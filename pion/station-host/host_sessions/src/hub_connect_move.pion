@@ -7,8 +7,7 @@ import "sql_db"
 import "station_drivers"
 import "station_mesh"
 
-let HUB_MOVE_LOCK : Mutex[Bool] = Mutex::new(false)
-let HUB_MOVE_ACTIVE : Map[String, Bool] = Map::new()
+let HUB_MOVE_ACTIVE : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
 fn is_hub_token_byte(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
@@ -164,21 +163,20 @@ fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
 }
 
 fn hub_move_claim(key : String) -> Bool {
-  let _ = HUB_MOVE_LOCK.lock()
-  let busy = HUB_MOVE_ACTIVE.get(key).is_some()
-  if !busy { HUB_MOVE_ACTIVE.set(key, true) }
-  HUB_MOVE_LOCK.unlock()
+  let busy = HUB_MOVE_ACTIVE.with_lock(fn(active : Map[String, Bool]) -> Bool {
+    let busy = active.get(key).is_some()
+    if !busy { active.set(key, true) }
+    busy
+  })
   !busy
 }
 
 fn hub_move_release(key : String) -> Unit {
-  let _ = HUB_MOVE_LOCK.lock()
-  let _ = HUB_MOVE_ACTIVE.remove(key)
-  HUB_MOVE_LOCK.unlock()
+  HUB_MOVE_ACTIVE.with_lock(fn(active : Map[String, Bool]) -> Unit { let _ = active.remove(key) })
 }
 
 fn hub_move(w : World, job : MemberConnects, asker : Asker, id : String, stage : String, input : base_codec::Json) -> Result[Answered, Refusal] {
-  if asker.viewer.role != "owner" && asker.viewer.role != "admin" { return Err(refusal_coded(403,"Only a workspace owner or admin can move connectors","station.refused.workspace.managersOnly")) }
+  if !asker.viewer.manages() { return Err(refusal_coded(403,"Only a workspace owner or admin can move connectors","station.refused.workspace.managersOnly")) }
   let ws = optional(asker.viewer.workspace).unwrap_or(asker.home)
   let turn_key = ws + "\u{0000}" + id
   if !hub_move_claim(turn_key) { return Err(refusal(409,"A connector move is already in progress")) }

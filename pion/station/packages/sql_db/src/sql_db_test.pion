@@ -234,3 +234,311 @@ test "write_i64 exact decimal output across boundaries including Int64 MIN/MAX" 
     expect(got == want, "write_i64 mismatch: got=" + got + " want=" + want)
   }
 }
+
+test "sql_write_target_table names a single-table write alone, fail-open otherwise" {
+  let named = [
+    ("INSERT INTO profile_status(profile) VALUES(?)", "profile_status"),
+    ("insert or replace into Profile_Status (profile) values (?);", "profile_status"),
+    ("  REPLACE INTO profile_status VALUES(1)  ", "profile_status"),
+    ("UPDATE profile_status SET quota_json='{}' WHERE profile=?1", "profile_status"),
+    ("update or ignore sessions set x=1", "sessions"),
+    ("DELETE FROM sessions WHERE id=?", "sessions"),
+  ]
+  for c in named {
+    expect(sql_write_target_table(c.0) == Some(c.1), "named: " + c.0)
+  }
+  let unknown = [
+    "INSERT INTO a VALUES(1); INSERT INTO b VALUES(2)", "CREATE TABLE a (x)", "DROP TABLE a",
+    "WITH q AS (SELECT 1) INSERT INTO a SELECT * FROM q", "INSERT INTO main.a VALUES(1)", "INSERT INTO \"a\" VALUES(1)",
+    "UPDATE main.a SET x=1", "DELETE a", "PRAGMA synchronous = NORMAL", "ROLLBACK", "",
+  ]
+  for sql in unknown {
+    expect(sql_write_target_table(sql) is None, "unknown: " + sql)
+  }
+}
+
+test "note_table_write moves a write's own table, every table where it is not known, and none for reads" {
+  let db = Db::mock_for_test(1L)
+  let ps0 = db.table_generation("profile_status")
+  let s0 = db.table_generation("sessions")
+  // reads, beginning, committing, savepoints and their release move nothing
+  for sql in ["SELECT * FROM profile_status", "PRAGMA data_version", "BEGIN", "BEGIN IMMEDIATE", "COMMIT", "SAVEPOINT sp", "RELEASE sp"] {
+    db.note_table_write(sql, true)
+  }
+  for sql in ["BEGIN", "BEGIN DEFERRED", "BEGIN IMMEDIATE", "COMMIT", "SAVEPOINT sp", "RELEASE sp"] {
+    db.note_table_write(sql, false)
+  }
+  expect(db.table_generation("profile_status") == ps0 && db.table_generation("sessions") == s0, "nothing moved")
+  // another table's writes leave profile_status's
+  for sql in ["INSERT INTO sessions(id) VALUES(1)", "UPDATE sessions SET x=1", "DELETE FROM sessions"] {
+    let before = db.table_generation("sessions")
+    db.note_table_write(sql, false)
+    expect(db.table_generation("sessions") > before, "sessions moved: " + sql)
+    expect(db.table_generation("profile_status") == ps0, "profile_status stays: " + sql)
+  }
+  // its own writes move it
+  for sql in [
+    "INSERT INTO profile_status(profile) VALUES(?)", "INSERT OR REPLACE INTO profile_status(profile) VALUES(?)",
+    "UPDATE profile_status SET check_json=? WHERE profile=?", "DELETE FROM profile_status WHERE profile=?",
+  ] {
+    let before = db.table_generation("profile_status")
+    let s = db.table_generation("sessions")
+    db.note_table_write(sql, false)
+    expect(db.table_generation("profile_status") == before + 1L, "profile_status moved: " + sql)
+    expect(db.table_generation("sessions") == s, "sessions stays: " + sql)
+  }
+  // a rollback (prepared as a read, or run by exec as a write), DDL, several statements: every table
+  let cases = [
+    ("ROLLBACK", true), ("rollback to sp", true), ("ROLLBACK", false), ("ROLLBACK TO sp", false), ("CREATE TABLE z (x)", false),
+    ("INSERT INTO a VALUES(1); INSERT INTO b VALUES(2)", false), ("PRAGMA synchronous = NORMAL;", false),
+  ]
+  for c in cases {
+    let p = db.table_generation("profile_status")
+    let s = db.table_generation("sessions")
+    db.note_table_write(c.0, c.1)
+    expect(db.table_generation("profile_status") == p + 1L && db.table_generation("sessions") == s + 1L, "all moved: " + c.0)
+  }
+}
+
+test "cpu_ms_of_ns keeps 0.1 ms, clamps a negative span, and with_cpu_ms appends cpuMs last" {
+  expect(cpu_ms_of_ns(0L) == 0.0, "zero ns is 0 ms")
+  expect(cpu_ms_of_ns(-5000000L) == 0.0, "negative span is 0 ms")
+  expect(cpu_ms_of_ns(99999L) == 0.0, "under 0.1 ms is 0")
+  expect(cpu_ms_of_ns(300000L) == 0.3, "0.3 ms is kept")
+  expect(cpu_ms_of_ns(12345678L) == 12.3, "12.345678 ms floors to 12.3")
+  expect(cpu_ms_text_of_ns(0L) == "0", "0 ms is written 0")
+  expect(cpu_ms_text_of_ns(-1L) == "0", "a negative span is written 0")
+  expect(cpu_ms_text_of_ns(300000L) == "0.3", "0.3 ms is written 0.3")
+  expect(cpu_ms_text_of_ns(5000000L) == "5", "5 ms is written 5, as JSON.stringify does")
+  expect(cpu_ms_text_of_ns(12345678L) == "12.3", "12.345678 ms is written 12.3")
+  let obj = with_cpu_ms(base_codec::json_obj([("id", base_codec::json_int(7)), ("ok", base_codec::json_bool(true))]), 1.5)
+  match obj {
+    base_codec::Json::Obj(fields) => {
+      expect(fields.length() == 3, "cpuMs is one more field")
+      let (k0, _) = fields[0]
+      let (k2, v2) = fields[2]
+      expect(k0 == "id", "the answer's own fields stay first")
+      match v2 {
+        base_codec::Json::Num(n, _) => expect(k2 == "cpuMs" && n == 1.5, "cpuMs is appended last")
+        _ => expect(false, "cpuMs is a number")
+      }
+    }
+    _ => expect(false, "an object stays an object")
+  }
+  match with_cpu_ms(base_codec::json_arr([base_codec::json_int(1)]), 1.5) {
+    base_codec::Json::Arr(items) => expect(items.length() == 1, "a non-object answer is left as it is")
+    _ => expect(false, "a non-object answer is left as it is")
+  }
+}
+
+test "outflowChats tracks only writes outside the audited tables until commit" {
+  let db = Db::mock_for_test(1L)
+  let gen = outflow_chats_write_gen()
+  for table in [
+    // None read by outflowchats.pion. The only outgoing triggers maintain active_thread_tags,
+    // archive_policy_lookup, legacy_decision_* and signin_save_lookup, all outside its inputs.
+    "ws_records", "inbox_state", "cloud_archives", "pending_cards",
+    "scheduling_policy", "mesh_relay_registrations", "device_builds", "device_builds_since",
+    "model_stars", "progress_prefs", "workspace_settings", "preset_projects",
+    "archive_suggestions", "archive_policy", "archive_verdicts", "decision_checks",
+    "signin_asks", "cap_admitted", "restate_guard", "active_thread_index",
+    "usage_quarter_totals", "usage_15m_replace",
+    "jobs", "job_ends", "job_notices", "remote_runs",
+    "usage", "usage_15m", "usage_15m_meta", "usage_scope_totals",
+    "usage_span", "usage_files", "usage_cache_dirty", "usage_cache_15m",
+    "usage_cache_fill", "usage_counter", "profile_status", "profile_quota_hours",
+    "profiles", "transcript_lengths", "mesh_announcements", "outbox",
+    "session_recover_waits", "session_recover_turn_stage", "turn_workload_by_id",
+    // Read by no outflowChats statement; of these only `deliveries` has triggers, writing latest_thread_*,
+    // pending_cards, session_first and workspace_activity.
+    "kept_sends", "session_usage", "host_15m", "profile_spent", "sandbox_name_rows", "legacy_agent_build",
+    "legacy_agent_times", "legacy_agent_meta", "cut_off_let_be", "card_choices", "dismissed", "muted_chats",
+    "session_compactions", "session_read_back", "usage_totals", "usage_compactions", "progress_last_post",
+    "handed_over", "deliveries",
+  ] {
+    for sql in ["INSERT INTO " + table + " VALUES(1)", "UPDATE " + table + " SET x=1", "DELETE FROM " + table] {
+      db.note_table_write(sql, false)
+      expect(!db.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+    }
+  }
+  for sql in [
+    "UPDATE threads SET title=1", "UPDATE sessions SET ws=1", "UPDATE turns SET x=1", "UPDATE entries SET x=1",
+    "UPDATE reads SET x=1", "DELETE FROM closed_cards", "DELETE FROM pending_system_cards", "DELETE FROM outflow_chat_order",
+    "UPDATE jobs SET x=1; DELETE FROM usage", "CREATE TABLE x(y)", "DELETE FROM unknown_table",
+    "DELETE FROM main.jobs", "DELETE FROM [jobs]", "WITH c AS (SELECT 1) DELETE FROM jobs", "PRAGMA user_version=1",
+  ] {
+    let writer = Db::mock_for_test(2L)
+    writer.note_table_write(sql, false)
+    writer.note_table_write("DELETE FROM jobs", false)
+    expect(writer.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+  }
+}
+
+test "shared table generations publish only pending writes and invalidate both on uncertain targets" {
+  let db = Db::mock_for_test(1L)
+  for sql in [
+    "UPDATE profile_status SET x=1", "DELETE FROM mesh_announcements", "INSERT INTO sessions VALUES(1)",
+    "ROLLBACK", "CREATE TABLE x(y)", "WITH c AS (SELECT 1) DELETE FROM jobs", "DELETE FROM jobs; DELETE FROM usage",
+  ] {
+    let chats = outflow_chats_write_gen()
+    let mesh = mesh_announcements_write_gen()
+    db.note_table_write(sql, sql == "ROLLBACK")
+    expect(chats == outflow_chats_write_gen() && mesh == mesh_announcements_write_gen(), "before commit " + sql)
+    db.publish_shared_writes()
+    db.publish_shared_writes()
+    let both = sql == "ROLLBACK" || sql.starts_with("CREATE") || sql.starts_with("WITH") || sql.contains(";")
+    let dc = if both || sql.contains("sessions") { 1 } else { 0 }
+    let dm = if both || sql.contains("mesh_announcements") { 1 } else { 0 }
+    expect(outflow_chats_write_gen() == chats + dc && mesh_announcements_write_gen() == mesh + dm, sql)
+  }
+}
+
+test "member event joins publish once per commit and only for their tables" {
+  let writer = Db::mock_for_test(2L)
+  for item in [
+    ("UPDATE sessions SET ws=NULL", 1, 1), ("DELETE FROM thread_sessions", 1, 0),
+    ("INSERT INTO jobs VALUES(1)", 0, 1), ("UPDATE entries SET x=1", 0, 0),
+    ("DELETE FROM turns", 0, 0), ("INSERT INTO ws_records VALUES(1)", 0, 0),
+    ("DELETE FROM reads", 0, 0), ("DELETE FROM usage", 0, 0),
+    ("ROLLBACK", 1, 1), ("CREATE TABLE x(y)", 1, 1),
+    ("WITH c AS (SELECT 1) DELETE FROM jobs", 1, 1), ("DELETE FROM entries; DELETE FROM jobs", 1, 1),
+  ] {
+    let (sql, dt, dj) = item
+    let threads = thread_ws_write_gen()
+    let jobs = job_ws_write_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(thread_ws_write_gen() == threads && job_ws_write_gen() == jobs, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(thread_ws_write_gen() == threads + dt && job_ws_write_gen() == jobs + dj, sql)
+  }
+}
+
+// Of `sessions`, `threads` and `jobs` what an outflowChats answer or a member event's workspace reads, and what may
+// change it fail-open, against the columns the busiest writes set.
+test "outflowChats and member event joins move only for the columns they read of sessions, threads and jobs" {
+  let writer = Db::mock_for_test(5L)
+  // (sql, outflowChats, thread_ws, job_ws)
+  let cases : Array[(String, Bool, Bool, Bool)] = [
+    ("UPDATE sessions SET last_active_at=?1 WHERE key=?2", false, false, false),
+    ("UPDATE sessions SET running=1, last_active_at=?1 WHERE key=?2", false, false, false),
+    ("UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", false, false, false),
+    ("UPDATE sessions SET runtime_session_id=?1, shown_at=?2, told_notes=?3, compactions=?4 WHERE key=?5", false, false, false),
+    ("UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7", false, false, false),
+    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", false, false, false),
+    ("UPDATE sessions SET original_runtime=?1 WHERE key=?2", false, false, false),
+    ("UPDATE threads SET project=?1, tags=?2 WHERE id=?3", false, false, false),
+    ("UPDATE threads SET archived_at=?1, default_hidden=0 WHERE id=?2", false, false, false),
+    ("UPDATE jobs SET state=?1, exit_code=?2, ended_at=?3, pgid=NULL WHERE id=?4 AND session_key=?5", false, false, false),
+    ("UPDATE sessions SET ws=?1 WHERE key=?2", true, true, true),
+    ("UPDATE sessions SET key=?1 WHERE key=?2", true, true, true),
+    ("UPDATE sessions SET rowid=5", true, true, true),
+    ("UPDATE sessions SET created_by=?1", true, false, false),
+    ("UPDATE sessions SET runtime=?1 WHERE key=?2", true, false, false),
+    ("UPDATE sessions SET last_active_at=1, model=?1", true, false, false),
+    ("UPDATE sessions SET token=?1", true, false, false),
+    ("INSERT INTO sessions(key) VALUES(?1)", true, true, true),
+    ("DELETE FROM sessions WHERE key=?1", true, true, true),
+    ("REPLACE INTO sessions(key) VALUES(?1)", true, true, true),
+    ("UPDATE threads SET title=?1", true, false, false),
+    ("UPDATE threads SET auto_title=?1, auto_title_n=?2", true, false, false),
+    ("UPDATE threads SET hidden_at=?1", true, false, false),
+    ("UPDATE threads SET surface=?1", true, false, false),
+    ("UPDATE threads SET channel=?1", true, false, false),
+    ("UPDATE threads SET thread_ts=?1", true, false, false),
+    ("UPDATE threads SET created_by=?1", true, false, false),
+    ("UPDATE threads SET created_at=?1", true, false, false),
+    ("UPDATE threads SET id=id+1", true, false, false),
+    ("INSERT INTO threads(id) VALUES(1)", true, false, false),
+    ("DELETE FROM threads WHERE id=1", true, false, false),
+    ("UPDATE jobs SET session_key=?1 WHERE id=?2", false, false, true),
+    ("UPDATE jobs SET id=?1", false, false, true),
+    ("INSERT INTO jobs(id) VALUES(?1)", false, false, true),
+    ("DELETE FROM jobs WHERE id=?1", false, false, true),
+    ("UPDATE thread_sessions SET left_at=1", true, true, false),
+    // not read for certain: taken as touching
+    ("UPDATE OR REPLACE sessions SET last_active_at=1", true, true, true),
+    ("UPDATE sessions AS s SET last_active_at=1", true, true, true),
+    ("UPDATE sessions SET last_active_at=1 -- , ws=2", true, true, true),
+    ("UPDATE sessions SET \"running\"=1", true, true, true),
+    ("UPDATE sessions SET s.running=1", true, true, true),
+    ("UPDATE sessions SET (running, ws) = (1, 'w')", true, true, true),
+    ("UPDATE threads SET project=1 /* x */", true, false, false),
+    ("UPDATE jobs SET state=(1", false, false, true),
+    ("UPDATE jobs SET state='open", false, false, true),
+    // unknown statements and every table at once
+    ("ROLLBACK", true, true, true),
+    ("CREATE TABLE x(y)", true, true, true),
+    ("WITH c AS (SELECT 1) UPDATE sessions SET running=1", true, true, true),
+    ("UPDATE sessions SET running=1; UPDATE jobs SET state=1", true, true, true),
+  ]
+  for c in cases {
+    let (sql, chats, threads, jobs) = c
+    let g = (outflow_chats_write_gen(), thread_ws_write_gen(), job_ws_write_gen())
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect((outflow_chats_write_gen(), thread_ws_write_gen(), job_ws_write_gen()) == g, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    let d = (if chats { 1 } else { 0 }, if threads { 1 } else { 0 }, if jobs { 1 } else { 0 })
+    expect(outflow_chats_write_gen() == g.0 + d.0, "outflowChats " + sql)
+    expect(thread_ws_write_gen() == g.1 + d.1, "thread_ws " + sql)
+    expect(job_ws_write_gen() == g.2 + d.2, "job_ws " + sql)
+  }
+}
+
+test "projects_live_write_gen moves for membership writes and for the columns the live projects read" {
+  let writer = Db::mock_for_test(3L)
+  let moves = [
+    "INSERT INTO sessions(key) VALUES(?1)", "INSERT OR REPLACE INTO sessions(key) VALUES(?1)", "REPLACE INTO threads(id) VALUES(1)",
+    "DELETE FROM sessions WHERE key=?1", "DELETE FROM threads WHERE id=?1", "INSERT INTO threads(id, project) VALUES(1, 'p')",
+    "INSERT INTO thread_sessions(thread, session) VALUES(1, 's')", "UPDATE thread_sessions SET left_at=1 WHERE thread=1",
+    "DELETE FROM thread_sessions WHERE thread=1", "INSERT INTO handed_over(session, station, at) VALUES('s', 'x', 1)",
+    "DELETE FROM handed_over WHERE session='s'",
+    "UPDATE sessions SET archived_at=?1 WHERE key=?2", "UPDATE sessions SET ws=NULL", "UPDATE sessions SET key=?1 WHERE key=?2",
+    "update Sessions set Archived_At = 1", "UPDATE sessions SET last_active_at=?1, archived_at=?2 WHERE key=?3",
+    "UPDATE sessions SET (turns, ws) = (1, 'w') WHERE key='k'", "UPDATE sessions SET summary=?1, WS=?2",
+    "UPDATE threads SET project=?1 WHERE id=?2", "UPDATE threads SET tags=json_array('a') WHERE id=1",
+    "UPDATE threads SET hidden_at=1", "UPDATE threads SET archived_at = CASE WHEN x THEN 1 END", "UPDATE threads SET id=id+1",
+    "UPDATE threads SET rowid=5 WHERE id=1", "UPDATE threads SET title=(SELECT 1 FROM t WHERE a=1), project=?1",
+    "UPDATE threads SET title='a'', where x', tags=?1",
+    // not read for certain: taken as touching
+    "UPDATE OR REPLACE threads SET title=?1", "UPDATE threads AS t SET title=?1", "UPDATE threads INDEXED BY x SET title=1",
+    "UPDATE threads SET \"title\"=1", "UPDATE threads SET [title]=1", "UPDATE threads SET title=1 -- , project=2",
+    "UPDATE threads SET title=1 /* x */", "UPDATE threads SET title=(1", "UPDATE threads SET title='open", "UPDATE threads SET title=1,",
+    "UPDATE threads SET t.title=1", "UPDATE threads SET title",
+    // unknown statements and every table at once
+    "ROLLBACK", "CREATE TABLE x(y)", "WITH c AS (SELECT 1) UPDATE threads SET title=1", "UPDATE jobs SET x=1; UPDATE threads SET title=1",
+  ]
+  for sql in moves {
+    let gen = projects_live_write_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(projects_live_write_gen() == gen, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(projects_live_write_gen() == gen + 1, "moves once: " + sql)
+  }
+  let stays = [
+    "UPDATE sessions SET last_active_at=?1 WHERE key=?2", "UPDATE sessions SET running=1, turns=turns+1 WHERE key=?1",
+    "UPDATE sessions SET summary=?1 WHERE key=?2 AND ws=?3", "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
+    "UPDATE sessions SET last_active_at = max(last_active_at, ?1) WHERE key IN (SELECT session FROM thread_sessions WHERE thread=?2)",
+    "UPDATE threads SET title=?1 WHERE id=?2 AND project IS NULL", "UPDATE threads SET auto_title=?1, auto_title_n=?2 WHERE id=?3",
+    "UPDATE threads SET read_n=?1 WHERE id=?2 RETURNING project, tags", "UPDATE threads SET title=?1 RETURNING id, project", "UPDATE threads SET default_hidden = 0 WHERE id = 1;",
+    "UPDATE threads SET title=:where, links=?2 WHERE id=1", "UPDATE threads SET title='project = 1', links=\"x\" WHERE id=1",
+    "UPDATE threads SET (title, links) = (?1, ?2) WHERE id=?3", "UPDATE threads SET title=x.limit FROM x WHERE x.id = threads.id",
+    "INSERT INTO entries(thread) VALUES(1)", "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET x=1",
+    "DELETE FROM deliveries", "INSERT INTO kept_sends VALUES(1)", "SELECT project FROM threads",
+  ]
+  for sql in stays {
+    let gen = projects_live_write_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(projects_live_write_gen() == gen, "stays: " + sql)
+  }
+  // a pending write is published by close as the others are
+  let closing = Db::mock_for_test(4L)
+  closing.note_table_write("UPDATE threads SET tags=NULL", false)
+  let gen = projects_live_write_gen()
+  closing.publish_shared_writes()
+  expect(projects_live_write_gen() == gen + 1, "pending published")
+}

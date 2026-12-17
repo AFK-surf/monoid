@@ -22,6 +22,17 @@ pub let MCP_TOKEN_VAR : String = "STILLFAIL_MCP_TOKEN"
 // 1. Claude Code (`claude`)
 // ---------------------------------------------------------------------------
 
+/// The command Claude Code runs for its key (`apiKeyHelper`): `cat` under a POSIX shell, `type` under the cmd.exe
+/// Windows gives it, whose PATH has no `cat` (Git adds only its `cmd`, not `usr/bin`) -- a missing one failing every
+/// request as a sign-in to renew (1:1 with `station/src/agents/profiles.ts` `keyHelperCommand`).
+pub fn claude_key_helper(file : String, os_name : String) -> String {
+  if os_name == "win32" || os_name == "windows" {
+    "cmd /c type " + cmd_quote(file)
+  } else {
+    "cat " + posix_quote(file)
+  }
+}
+
 pub fn claude_scrubbed() -> Array[String] {
   [
     "ANTHROPIC_API_KEY",
@@ -32,6 +43,29 @@ pub fn claude_scrubbed() -> Array[String] {
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
   ]
+}
+
+// Default privacy and telemetry-suppression variables for Claude Code invocations
+// (`station/src/agents/claude.ts` `CLAUDE_PRIVACY_ENV`). Applied without overwriting explicit values.
+pub fn claude_privacy_env() -> Array[(String, String)] {
+  [
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("BUN_ENABLE_CRASH_REPORTING", "0"),
+    ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1"),
+    ("DISABLE_BUG_COMMAND", "1"),
+    ("DISABLE_FEEDBACK_COMMAND", "1"),
+    ("CLAUDE_CODE_DISABLE_VITALS_EMITTER", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DO_NOT_TRACK", "1"),
+  ]
+}
+
+pub fn apply_claude_privacy_env(env : Array[(String, String)]) -> Array[(String, String)] {
+  let mut out = env
+  for kv in claude_privacy_env() {
+    out = env_set_default(out, kv.0, kv.1)
+  }
+  out
 }
 
 pub fn claude_disallowed_tools() -> Array[String] {
@@ -53,7 +87,7 @@ pub fn claude_silent_subagents_matcher() -> String {
 
 /// The station's MCP tools an external user's chat may call (host_sessions plugin_external.pion), as Claude Code names
 /// them.
-pub let NO_LOCAL_TOOLS_ALLOWED : Array[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
+pub let NO_LOCAL_TOOLS_ALLOWED : ImmArray[String] = ["mcp__stillfail__chat_post", "mcp__stillfail__chat_state", "mcp__stillfail__chat_history", "mcp__stillfail__chat_leave"]
 
 pub let NO_LOCAL_TOOLS_REFUSAL : String = "external plugin chats require a runtime that runs without local shell or file tools (claude)"
 
@@ -207,7 +241,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   if opts.no_local_tools && !opts.text_only {
     args.push("--allowedTools")
-    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED, ","))
+    args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED.to_array(), ","))
   }
   if ours {
     args.push("--disallowedTools")
@@ -303,7 +337,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     settings_entries.push(("hooks", base_codec::json_obj(hook_entries)))
   }
   match kf {
-    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str("cat " + posix_quote(f))))
+    Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
     None => ()
   }
   match opts.context {
@@ -364,6 +398,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   env = env_set_default(env, "CLAUDE_CODE_CERT_STORE", "bundled")
   env = env_set_default(env, "CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+  env = apply_claude_privacy_env(env)
   if disable_artifacts {
     env = env_set(env, "CLAUDE_CODE_DISABLE_ARTIFACT", "1")
   }
@@ -387,8 +422,8 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Claude,
     program: program,
-    args: launch_args,
-    env: env,
+    args: launch_args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: bridge_script,
     mcp_config_json: Some(mcp_config_str),
@@ -494,8 +529,13 @@ pub fn codex_thread_start_params_json(
     Some(e) => config_entries.push(("model_reasoning_effort", base_codec::json_str(e)))
     None => ()
   }
+  // Codex holds model_auto_compact_token_limit to 90% of the model's context_window (272K by default, up to its
+  // max_context_window such as 872K), so the cap sets the window and compacts at 90% of it.
   match opts.context {
-    Some(c) => config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c)))
+    Some(c) => {
+      config_entries.push(("model_context_window", base_codec::json_int(c)))
+      config_entries.push(("model_auto_compact_token_limit", base_codec::json_int(c * 9 / 10)))
+    }
     None => ()
   }
   if host_skills_off.length() > 0 {
@@ -581,8 +621,8 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Codex,
     program: "codex",
-    args: codex_host_args(opts.profile, sep=opts.sep, os=if opts.sep == "\\" { "win32" } else { "linux" }),
-    env: env,
+    args: codex_host_args(opts.profile, sep=opts.sep, os=if opts.sep == "\\" { "win32" } else { "linux" }).to_imm(),
+    env: env.to_imm(),
     // (the profile's app-server, shared by its sessions, runs in the profile's home as Node's does, codex.ts `Host.start`:
     // each thread's own directory goes in its `thread/start` and `thread/resume`)
     cwd: opts.profile.home,
@@ -1012,8 +1052,8 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Agy,
     program: program,
-    args: launch_args,
-    env: env,
+    args: launch_args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: bridge_script,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_split_mcp_servers_json(opts, mcp_url_for_acp) }),
@@ -1093,7 +1133,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     runtime: RuntimeKind::Cursor,
     program: opts.node_exec,
     args: [bridge],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1219,7 +1259,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
     runtime: RuntimeKind::Copilot,
     program: opts.node_exec,
     args: [bridge],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1447,8 +1487,8 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Pi,
     program: "pi",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1681,12 +1721,11 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
       chosen_model = Some(m)
     }
     Some(DshRoute::Deepseek) => {
+      // Leave `models` unset so dsh keeps its built-in catalog and official /models listing.
+      // Overriding `models` with a bare `{ id }` resets `inputModalities` to `["text"]` and disables live discovery.
       let ds_cfg : Array[(String, base_codec::Json)] = [("apiKeyEnv", base_codec::json_str("DEEPSEEK_API_KEY"))]
       let m = match model {
-        Some(mv) => {
-          ds_cfg.push(("models", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(mv))])])))
-          mv
-        }
+        Some(mv) => mv
         None => "deepseek-v4-flash"
       }
       let reasoning = dsh_deepseek_effort(opts.effort)
@@ -1755,7 +1794,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     runtime: RuntimeKind::Dsh,
     program: "dsh",
     args: ["--profile", "acp", "--patch", patch_file],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: Some(bridge),
     mcp_config_json: None,
@@ -1850,8 +1889,8 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Devin,
     program: "devin",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -1950,8 +1989,8 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Grok,
     program: "grok",
-    args: args,
-    env: env,
+    args: args.to_imm(),
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
@@ -2120,7 +2159,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     runtime: RuntimeKind::Hermes,
     program: "hermes",
     args: ["acp"],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),

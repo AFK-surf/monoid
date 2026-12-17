@@ -81,7 +81,6 @@ test "the foundations come first in the list, the parts after them" {
   if !(palette_y < button_y) { panic("assertion failed at foundations_wbtest.mbt:53: palette \{dmath::format_double_shortest(palette_y)}, button \{dmath::format_double_shortest(button_y)}") }
   // (where the parts are, said as the library's path, no · between it and their count)
   if !(t.find("libs/ui/src/controls") is Some(_)) { panic("assertion failed at foundations_wbtest.mbt:55: expected true") }
-  if !(t.find("apps/mbui/src/sf") is Option::None) { panic("assertion failed at foundations_wbtest.mbt:56: the old path") }
   // (each card's group and file side by side, not joined by ·)
   if !(collections::arr_iter(t.words()).all(fn(w) { !w.0.contains(" · button_node.mbt") && !w.0.contains("src/sf · ") })) { panic("assertion failed at foundations_wbtest.mbt:58: no words joined by ·") }
 }

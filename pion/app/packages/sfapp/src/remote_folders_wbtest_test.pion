@@ -1,0 +1,394 @@
+///|
+/// The wide frame over the made-up core's 远程 with `mode`'s folders and tabs (place-remote-folders: 发布值守 the team's
+/// with Willow's desktop, its tab shown, and a terminal; 我的调试 the person's own with Maple's desktop; ~/still.fail,
+/// 收件箱 - Proton Mail and ~/proj/api in no folder), a mouse its hand.
+fn fdesk(mode : String) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let src = fixture_app(mode)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_folders_wbtest_test.pion:8")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  (t, src)
+}
+
+///|
+/// Workspace ws1's folders and bookmarks as the core has them now.
+fn frecords(src : sfbase::Source) -> (Array[sfbase::RemoteFolder], Array[sfbase::RemoteItem]) {
+  signals::untracked(fn() { sfbase::remote_records(src, "ws1") })
+}
+
+///|
+/// The tab of ws1 showing page `p`'s key.
+fn ftab(p : sfbase::Page) -> String {
+  collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page == p })).id
+}
+
+///|
+/// The middle of the row saying `words` (its first).
+fn fat(t : ui::Tester, words : String) -> (Double, Double) {
+  match collections::arr_find_first(t.words(), fn(w) { w.0 == words && w.5 > 0.5 }) {
+    Some(w) => (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    Option::None => panic("no row saying " + words)
+  }
+}
+
+///|
+/// The row saying `from` carried by the mouse onto the row saying `to`, let go there.
+fn fcarry(t : ui::Tester, from : String, to : String) -> Unit {
+  let (x0, y0) = fat(t, from)
+  let (x1, y1) = fat(t, to)
+  t.drag(x0, y0, x1, y1, steps=12)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+let f_desk : sfbase::Page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
+
+///|
+let f_term : sfbase::Page = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+
+///|
+let f_mail : sfbase::Page = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })
+
+///|
+test "大屏 远程's folders: 团队文件夹 and 个人文件夹 over 今日打开, a bookmark's running tab listed under its folder alone; pressed, its tab shown; its × ends the tab, the bookmark kept; no corner off its ladder, in Comma's look too" {
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    let (t, src) = fdesk("place-remote-folders")
+    for words in ["团队文件夹", "发布值守", "个人文件夹", "我的调试", "今日打开", "一键整理"] {
+      if t.find(words) is Option::None { panic("the sidebar says " + words) }
+    }
+    if t.query(.Button, label="新建文件夹") is Option::None { panic("新建文件夹 at 今日打开's end") }
+    // (Willow's desktop runs as 发布值守's bookmark: listed there alone, not under 今日打开 too)
+    let desk_rows = collections::arr_filter(t.locate("Willow 的桌面"), fn(p) { p.0 < 460.0 })
+    if desk_rows.length() != 1 { panic("Willow 的桌面 listed once: \{desk_rows.length()}") }
+    let (_, desk_y) = fat(t, "Willow 的桌面")
+    let (_, today_y) = fat(t, "今日打开")
+    if !(desk_y < today_y) { panic("the bookmark under its folder, over 今日打开") }
+    // (a folder's ＋ and ⋯ and a running bookmark's × under the mouse: inside their rows' grounds, off their corners)
+    let (fx, fy) = fat(t, "发布值守")
+    t.move_to(fx, fy)
+    t.run_for(ui::move_most_ms)
+    let faults = t.corner_faults()
+    let (dx, dy) = fat(t, "Willow 的桌面")
+    t.move_to(dx, dy)
+    t.run_for(ui::move_most_ms)
+    for f in t.corner_faults() {
+      faults.push(f)
+    }
+    sf::set_comma_look(false)
+    if faults != [] { panic("corners (comma \{comma}): " + faults.join("; ")) }
+    if !comma {
+      // Maple's desktop's bookmark pressed: a tab of 远程's, shown
+      t.click(.Link, label="Maple 的屏幕")
+      t.run_for(ui::move_most_ms)
+      let maple = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st2", screen: "desktop", title: "Maple 的屏幕", until_gone: false })
+      if !sfbase::remote_space_has(maple) || sfbase::remote_space_active("ws1") != ftab(maple) { panic("the bookmark pressed: its tab shown") }
+      // Willow's desktop's ×: its tab ended, the bookmark kept
+      let (dx, dy) = fat(t, "Willow 的桌面")
+      t.move_to(dx, dy)
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label="断开 Willow 的桌面")
+      t.run_for(ui::move_most_ms)
+      if sfbase::remote_space_has(f_desk) { panic("×: its tab ended") }
+      if !collections::arr_any(frecords(src).1, fn(i) { i.title == "Willow 的桌面" }) { panic("×: the bookmark kept") }
+      ignore(src)
+    }
+  }
+}
+
+///|
+test "大屏 远程: a terminal's bookmark pressed shows the terminal of its station running in its working directory, else opens one there; a sign-in's tab never kept in a folder" {
+  let (t, src) = fdesk("place-remote-folders")
+  // ~/still.fail/station's bookmark: no terminal there runs, a new one opened in it
+  let before = sfbase::remote_space_tabs("ws1").length()
+  t.click(.Link, label="~/still.fail/station")
+  t.run_for(ui::move_most_ms)
+  let tabs = sfbase::remote_space_tabs("ws1")
+  if tabs.length() != before + 1 { panic("a terminal opened: \{tabs.length()}") }
+  let opened = tabs[tabs.length() - 1]
+  match opened.page {
+    sfbase::Page::Terminal(at) => if at.station != "ws1/st1" || at.cwd != "~/still.fail/station" { panic("in its working directory: " + at.cwd) }
+    _ => panic("a terminal")
+  }
+  if sfbase::remote_space_active("ws1") != opened.id { panic("shown") }
+  // pressed again: that one shown, none more
+  sfbase::remote_space_select("ws1", "")
+  t.run_for(ui::move_most_ms)
+  t.click(.Link, label="~/still.fail/station")
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != before + 1 || sfbase::remote_space_active("ws1") != opened.id { panic("the one running shown again") }
+  // a sign-in's tab carried to a folder: refused, said, nothing kept
+  let sign = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:T1", title: "登录 GitHub", until_gone: true })
+  let id = sfbase::remote_space_open("ws1", sign)
+  t.run_for(ui::move_most_ms)
+  let kept = frecords(src).1.length()
+  if sfpages::remote_tab_to_folder(src, "ws1", id, "personal", "f-mine") { panic("a sign-in refused") }
+  t.run_for(ui::move_most_ms)
+  if frecords(src).1.length() != kept { panic("nothing kept") }
+  if sfbase::toast_words() != "登录中的会话不能加入文件夹" { panic("said: " + sfbase::toast_words()) }
+}
+
+///|
+test "大屏 远程: a folder made in its panel (个人 first, 团队 chosen), renamed with what it says, made the person's own with its bookmarks, dissolved and put back by 撤销" {
+  let (t, src) = fdesk("place-remote-folders")
+  t.click(.Button, label="新建文件夹")
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::presented_rest() - t.time())
+  if !sf::presenting() { panic("its panel up") }
+  t.type_text("发布前检查")
+  t.click(.Radio, label="团队")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="新建")
+  t.run_for(ui::move_most_ms)
+  let made = collections::arr_find_first(frecords(src).0, fn(f) { f.name == "发布前检查" })
+  match made {
+    Some(f) => if f.realm != "team" { panic("the team's") }
+    Option::None => panic("made")
+  }
+  if t.find("发布前检查") is Option::None { panic("listed") }
+  // 发布值守 made the person's own: its bookmarks with it
+  let team = collections::opt_unwrap(collections::arr_find_first(frecords(src).0, fn(f) { f.id == "f-team" }))
+  let (fx, fy) = fat(t, "发布值守")
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("转为个人文件夹")
+  t.run_for(ui::move_most_ms)
+  let (folders, items) = frecords(src)
+  match collections::arr_find_first(folders, fn(f) { f.id == team.id }) {
+    Some(f) => if f.realm != "personal" { panic("made the person's own") }
+    Option::None => panic("still there")
+  }
+  if collections::arr_any(items, fn(i) { i.folder == team.id && i.realm != "personal" }) || collections::arr_filter(items, fn(i) { i.folder == team.id }).length() != 2 { panic("its bookmarks with it") }
+  // dissolved: gone with its bookmarks; 撤销: back
+  let (fx, fy) = fat(t, "发布值守")
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("解散文件夹")
+  t.run_for(ui::move_most_ms)
+  if collections::arr_any(frecords(src).0, fn(f) { f.id == team.id }) || collections::arr_any(frecords(src).1, fn(i) { i.folder == team.id }) { panic("dissolved with its bookmarks") }
+  // (its tab, running, under 今日打开 now)
+  if sfbase::remote_space_has(f_desk) == false { panic("its tab goes on") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_any(frecords(src).0, fn(f) { f.id == team.id }) || collections::arr_filter(frecords(src).1, fn(i) { i.folder == team.id }).length() != 2 { panic("撤销: back") }
+}
+
+///|
+test "大屏 远程, carried by a mouse: a tab of 今日打开 into a folder of the person's own and the team's (what runs goes on), a bookmark between folders of either whose, before another (its rank between), back to 今日打开 (taken away, its tab still there)" {
+  let (t, src) = fdesk("place-remote-folders")
+  // ~/still.fail onto 我的调试
+  fcarry(t, "~/still.fail", "我的调试")
+  let term = collections::arr_find_first(frecords(src).1, fn(i) { i.kind == "terminal" && i.cwd == "~/still.fail" })
+  match term {
+    Some(i) => if i.realm != "personal" || i.folder != "f-mine" { panic("in 我的调试") }
+    Option::None => panic("kept as a bookmark")
+  }
+  if !sfbase::remote_space_has(f_term) { panic("what runs goes on") }
+  // 收件箱 onto 发布值守 (the team's)
+  fcarry(t, "收件箱 - Proton Mail", "发布值守")
+  match collections::arr_find_first(frecords(src).1, fn(i) { i.screen == "browser:u_mail" }) {
+    Some(i) => if i.realm != "team" || i.folder != "f-team" { panic("in 发布值守") }
+    Option::None => panic("kept as the team's")
+  }
+  // Maple 的屏幕 (the person's own) before Willow 的桌面 (the team's): the team's now, ranked before it
+  fcarry(t, "Maple 的屏幕", "Willow 的桌面")
+  let items = frecords(src).1
+  let maple = collections::opt_unwrap(collections::arr_find_first(items, fn(i) { i.station == "st2" && i.kind == "screen" }))
+  let desk = collections::opt_unwrap(collections::arr_find_first(items, fn(i) { i.id == "i-team-desk" }))
+  if maple.realm != "team" || maple.folder != "f-team" || !(maple.rank < desk.rank) { panic("before Willow 的桌面 in 发布值守: \{maple.realm} \{maple.rank} \{desk.rank}") }
+  if collections::arr_any(items, fn(i) { i.id == maple.id && i.realm == "personal" }) { panic("the person's own's row taken away") }
+  // ~/still.fail back to 今日打开: its bookmark taken away, its tab there
+  fcarry(t, "~/still.fail", "今日打开")
+  if collections::arr_any(frecords(src).1, fn(i) { i.kind == "terminal" && i.cwd == "~/still.fail" }) { panic("taken away") }
+  if !sfbase::remote_space_has(f_term) || t.find("~/still.fail") is Option::None { panic("its tab under 今日打开") }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+}
+
+///|
+test "大屏 远程's 一键整理: its plan shown first, kept nowhere (its new folders the person's own); one made the team's, a tab left out by its ×; 应用 keeps it at once, the rows gliding to their folders; 撤销 takes it back" {
+  let (t, src) = fdesk("place-remote-organize")
+  let kept = frecords(src)
+  t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  match sfbase::remote_plan() {
+    Some(p) => {
+      if p.folders.is_empty() || collections::arr_any(p.folders, fn(f) { f.realm != "personal" }) { panic("its new folders the person's own") }
+      if p.moves.length() != 3 { panic("three tabs: \{p.moves.length()}") }
+    }
+    Option::None => panic("its plan shown")
+  }
+  if frecords(src) != kept { panic("nothing kept yet") }
+  if t.find("新建 2 个文件夹，整理 3 项") is Option::None { panic("its bar says what it does") }
+  if t.corner_faults() != [] { panic("preview corners: " + t.corner_faults().join("; ")) }
+  // Willow's folder made the team's; ~/proj/api left out
+  let chips = t.all(.Button, label="个人")
+  t.tap(chips[0].rect.0 + chips[0].rect.2 / 2.0, chips[0].rect.1 + chips[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let p = collections::opt_unwrap(sfbase::remote_plan())
+  if !collections::arr_any(p.folders, fn(f) { f.realm == "team" }) { panic("one made the team's") }
+  let api = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st2", terminal: "term-5", watch: false, cwd: "~/proj/api" })
+  t.click(.Button, label="不整理 ~/proj/api")
+  t.run_for(ui::move_most_ms)
+  if collections::opt_unwrap(sfbase::remote_plan()).moves.length() != 2 { panic("left out") }
+  // 应用: kept at once, the rows gliding
+  t.click(.Button, label="应用")
+  t.frame()
+  let (folders, items) = frecords(src)
+  if folders.length() != kept.0.length() + 1 || items.length() != kept.1.length() + 2 { panic("kept: \{folders.length()} \{items.length()}") }
+  if !collections::arr_any(folders, fn(f) { f.realm == "team" && f.name.starts_with("Willow") }) { panic("Willow's folder the team's") }
+  if sfbase::remote_plan() is Some(_) { panic("the plan gone") }
+  // (the rows glide from where they stood to their folders: drawn off their places a frame on, at them after)
+  let y_of = fn(words : String) { collections::opt_map_or(collections::arr_find_first(t.words(), fn(w) { w.0 == words && w.1 < 460.0 }), -1.0, fn(w) { w.2 }) }
+  let mid = y_of("收件箱 - Proton Mail")
+  t.run_for(ui::move_most_ms * 2.0)
+  let end = y_of("收件箱 - Proton Mail")
+  if !ui::reduced_motion() && !ui::test_at_a_rate() && !((mid - end).abs() > 1.0) { panic("收件箱 glides to its folder: \{mid} → \{end}") }
+  if !sfbase::remote_space_has(api) { panic("the one left out still a tab") }
+  if t.find("已整理 2 项") is Option::None && sfbase::toast_words() != "已整理 2 项" { panic("said, with 撤销") }
+  // 撤销: what it made taken away
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if frecords(src) != kept { panic("撤销: as it was") }
+}
+
+///|
+test "大屏 远程 with no tab, window nor folder: bare, the launchpad the pane's whole, no + 文件夹 nor form over its machines' cards; a folder made in the sidebar a tab brings, kept as the tab goes; dissolved, bare again" {
+  let (t, src) = fdesk("place-remote-ws")
+  t.click(.Button, label="远程")
+  t.run_for(ui::move_most_ms)
+  if sfpages::remote_sidebar_shown() || t.find("⌘T") is Some(_) { panic("bare") }
+  if t.query(.Button, label="文件夹") is Some(_) || t.find("筛选机器或会话") is Some(_) || t.find("屏幕") is Some(_) { panic("no + 文件夹, no form on the launchpad") }
+  if t.corner_faults() != [] { panic("bare corners: " + t.corner_faults().join("; ")) }
+  // (a folder made from the sidebar a tab brings: 今日打开's 新建文件夹)
+  let term = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
+  sfbase::remote_space_open("ws1", term) |> ignore
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="新建文件夹")
+  t.run_for(ui::move_most_ms)
+  t.run_for(sf::presented_rest() - t.time())
+  t.type_text("常用机器")
+  t.click(.Button, label="新建")
+  t.run_for(ui::move_most_ms)
+  if !sfpages::remote_sidebar_shown() || t.find("⌘T") is Option::None || t.find("常用机器") is Option::None { panic("its sidebar with the folder") }
+  let f = collections::opt_unwrap(collections::arr_find_first(frecords(src).0, fn(f) { f.name == "常用机器" }))
+  if f.realm != "personal" { panic("the person's own first") }
+  for tab in sfbase::remote_space_tabs("ws1") {
+    sfbase::remote_space_close("ws1", tab.id)
+  }
+  t.run_for(ui::move_most_ms)
+  let (fx, fy) = fat(t, "常用机器")
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("解散文件夹")
+  t.run_for(ui::move_most_ms)
+  if sfpages::remote_sidebar_shown() || t.find("⌘T") is Some(_) { panic("bare again") }
+}
+
+///|
+test "小屏 远程's page: the folders after 正在打开, each its bookmarks; a tab's menu offers 移至文件夹, which keeps it there" {
+  new_run()
+  let src = fixture_app("place-remote-folders")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_folders_wbtest_test.pion:250")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  for words in ["正在打开", "发布值守", "我的调试", "Maple 的屏幕", "~/still.fail/station"] {
+    if t.find(words) is Option::None { panic("远程's page says " + words) }
+  }
+  let tab = collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page == f_mail }))
+  match sfpages::remote_tab_move_item(src, "ws1", tab) {
+    Some(m) => if m.label != "移至文件夹" { panic("its words") }
+    Option::None => panic("移至文件夹 offered")
+  }
+  if !sfpages::remote_tab_to_folder(src, "ws1", tab.id, "personal", "f-mine") { panic("moved") }
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_any(frecords(src).1, fn(i) { i.screen == "browser:u_mail" && i.folder == "f-mine" }) { panic("kept in 我的调试") }
+  if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
+}
+
+///|
+test "remote folders' ranks: between two, after the last, several spread, as shared/ws-records.ts makes them" {
+  if sfbase::remote_rank_between(Option::None, Option::None) != "V" { panic("first: " + sfbase::remote_rank_between(Option::None, Option::None)) }
+  if sfbase::remote_rank_between(Some("V"), Option::None) != "W" { panic("after V") }
+  let m = sfbase::remote_rank_between(Some("V"), Some("W"))
+  if !(m > "V" && m < "W") { panic("between V and W: " + m) }
+  let spread = sfbase::remote_ranks_between(Some("A"), Some("B"), 3)
+  if spread.length() != 3 || !(spread[0] > "A" && spread[0] < spread[1] && spread[1] < spread[2] && spread[2] < "B") { panic("spread: " + spread.join(",")) }
+  if sfbase::remote_bare_station("ws1/st1") != "st1" { panic("bare") }
+}
+
+///|
+test "大屏 远程: a terminal kept in the home (~) stays its bookmark's as its station names the home; one in a directory of it only there" {
+  if !sfbase::remote_cwd_same("~", "/Users/admin") || !sfbase::remote_cwd_same("~", "/home/lin/") || !sfbase::remote_cwd_same("~", "/root") || !sfbase::remote_cwd_same("~", "~") { panic("the home, as its station names it") }
+  if sfbase::remote_cwd_same("~", "/Users/admin/still.fail") || sfbase::remote_cwd_same("~/still.fail", "/Users/admin/still.fail") || sfbase::remote_cwd_same("~", "/Users") { panic("a directory in it is not the home") }
+  let (t, src) = fdesk("place-remote-folders")
+  // (the team's folder's ＋'s terminal on Willow: kept as ~; its tab, opened, named /Users/admin by its station)
+  sfbase::remote_records_write(src, "ws1", [sfbase::remote_op_item("team", "i-home", "z", "f-team", "~", "Willow", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("terminal")), ("station", codec::Json::String("st1")), ("cwd", codec::Json::String("~"))])))])
+  sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-7", watch: false, cwd: "/Users/admin" })) |> ignore
+  t.run_for(ui::move_most_ms)
+  let home = collections::opt_unwrap(collections::arr_find_first(frecords(src).1, fn(i) { i.id == "i-home" }))
+  if !(sfbase::remote_item_tab("ws1", home) is Some(_)) { panic("the tab its bookmark's") }
+  if collections::arr_any(t.words(), fn(w) { w.0 == "/Users/admin" && w.1 < 460.0 }) { panic("not under 今日打开 too") }
+}
+
+///|
+test "大屏 远程's 一键整理 into a folder there is, folded: it opens, the rows seen where they land; 移至文件夹 › 新建文件夹 makes the folder and keeps the tab in it in one write" {
+  new_run()
+  let base = fixture_app("place-remote-folders")
+  let batches : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "wsRecords.batch" {
+      batches.push(settings::items(Some(params), "ops").length())
+    }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, windows_beside=true, loc="src/sfapp/remote_folders_wbtest_test.pion:330")
+  t.host_says_finger(Some(false))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  // (我的调试 renamed Willow, folded: the plan puts Willow's tabs in it)
+  sfbase::remote_records_write(src, "ws1", [sfbase::remote_op_folder("personal", "f-mine", "V", "Willow", "")])
+  sfbase::remote_folder_fold("personal", "f-mine", true)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="一键整理")
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_any(collections::opt_unwrap(sfbase::remote_plan()).moves, fn(m) { m.folder == "f-mine" && m.folder_realm == "personal" }) { panic("into Willow, the person's own") }
+  t.click(.Button, label="应用")
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfbase::remote_folder_folded("personal", "f-mine") { panic("the folder it went to opened") }
+  if !collections::arr_any(t.words(), fn(w) { w.0 == "~/still.fail" && w.1 < 460.0 }) { panic("the row seen where it lands") }
+  // 移至文件夹 › 新建文件夹 for ~/proj/api: one write, the folder and its bookmark
+  let api = collections::opt_unwrap(collections::arr_find_first(sfbase::remote_space_tabs("ws1"), fn(x) { x.page is sfbase::Page::Terminal(at) && at.cwd == "~/proj/api" }))
+  let n = batches.length()
+  match sfpages::remote_tab_move_item(src, "ws1", api) {
+    Some(m) => {
+      let sub = collections::opt_unwrap(m.submenu)()
+      let made = collections::opt_unwrap(collections::opt_unwrap(collections::arr_find_first(sub, fn(x) { collections::opt_map_or(x, false, fn(i) { i.label == "新建文件夹" }) })))
+      (made.select)()
+    }
+    Option::None => panic("移至文件夹 offered")
+  }
+  t.run_for(sf::presented_rest() - t.time())
+  t.run_for(ui::move_most_ms)
+  t.type_text("接口调试")
+  t.click(.Button, label="新建")
+  t.run_for(ui::move_most_ms)
+  if batches.length() != n + 1 || batches[n] != 2 { panic("one write of the folder and its bookmark: \{batches.length() - n}") }
+  let f = collections::opt_unwrap(collections::arr_find_first(frecords(src).0, fn(f) { f.name == "接口调试" }))
+  if !collections::arr_any(frecords(src).1, fn(i) { i.folder == f.id && i.cwd == "~/proj/api" }) { panic("kept in it") }
+}
+
+///|
+test "大屏 远程, another workspace shown and back: a bookmark carried back to 今日打开 still taken out of its folder" {
+  let (t, src) = fdesk("place-remote-folders")
+  sfbase::switch_workspace_to(src, "ws2")
+  t.run_for(ui::move_most_ms)
+  sfbase::switch_workspace_to(src, "ws1")
+  t.run_for(ui::move_most_ms)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  fcarry(t, "Maple 的屏幕", "今日打开")
+  if collections::arr_any(frecords(src).1, fn(i) { i.id == "i-mine-maple" }) { panic("taken out of its folder") }
+}

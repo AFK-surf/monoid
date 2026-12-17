@@ -426,16 +426,16 @@ fn ts_sgr(from : TermStyle, params : String) -> TermStyle {
 
 /// A text's characters (`Array.from`): each code point's own text and its value.
 fn ts_chars(text : String) -> Array[(Int, String)] {
-  let bs = text.to_bytes()
+  let len = text.length()
   let out : Array[(Int, String)] = []
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < len {
+    let b = text.code_unit_at(i)
     let (n, first) = if b < 0x80 { (1, b) } else if b < 0xE0 { (2, b & 0x1F) } else if b < 0xF0 { (3, b & 0x0F) } else { (4, b & 0x07) }
-    let end = if i + n > bs.length() { bs.length() } else { i + n }
+    let end = if i + n > len { len } else { i + n }
     let mut cp = first
     for k in (i + 1)..<end {
-      cp = cp * 64 + (bs[k].to_int() & 0x3F)
+      cp = cp * 64 + (text.code_unit_at(k) & 0x3F)
     }
     out.push((cp, text.slice(i, end)))
     i = end

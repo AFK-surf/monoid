@@ -106,6 +106,8 @@ fn ns_md(places : Bool, screens : Bool) -> MdNode {
     on_link_shown: Option::None,
     link_cards: Option::None,
     chat_title: fn(_) { Option::None },
+    chat_agents: fn(_) { [] },
+    station_mark: fn(_) { ("", "", false) },
     code: fn(_) { Option::None },
     files: if places { files } else { fn(_) { Option::None } },
     places: places,

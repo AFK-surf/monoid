@@ -421,11 +421,11 @@ pub fn begin_dedicated_mbc_cursor(
   let uid = (ports.current_uid)()
   let home_st = verify_owned_real_dir(fs, ports, home, uid, None)?
   let ci_dir = nodepath::join(fs.sep, [home, "stillfail-ci"])
-  let mbui_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
-  let mbc_dir = nodepath::join(fs.sep, [mbui_dir, "mbc"])
+  let app_ci_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
+  let mbc_dir = nodepath::join(fs.sep, [app_ci_dir, "mbc"])
   let mbc_st = match (
     verify_owned_real_dir(fs, ports, ci_dir, uid, Some(home_st.dev)),
-    verify_owned_real_dir(fs, ports, mbui_dir, uid, Some(home_st.dev)),
+    verify_owned_real_dir(fs, ports, app_ci_dir, uid, Some(home_st.dev)),
     verify_owned_real_dir(fs, ports, mbc_dir, uid, Some(home_st.dev)),
   ) {
     (Some(_), Some(_), Some(s)) => s

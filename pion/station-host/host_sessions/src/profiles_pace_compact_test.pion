@@ -15,7 +15,7 @@ fn ppc_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn ppc_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "alice@example.com",
     name: "Alice",

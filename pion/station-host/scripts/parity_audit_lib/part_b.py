@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import collections
+import functools
 import json
 import os
 import posixpath
@@ -20,7 +21,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import _regex_context, _regex_end, blank_comments, blank_pion_multiline_strings, match_close, read_text, rel, walk_files
+from .common import _regex_context, _regex_end, blank_comments, match_close, read_text, rel, walk_files
 
 LEDGER_STATUSES = ("ported_new", "covered_existing", "partial", "deferred_gap", "deferred_parity4", "node_only")
 BURNDOWN_BUCKETS = (*LEDGER_STATUSES, "unmapped")
@@ -74,16 +75,21 @@ def binary_resolvers(repo: Path) -> dict[str, str]:
     return out
 
 
+_LAUNCH_CALL_RE = re.compile(r"\b(?:const|let)\s+(\w+)\s*(?::[^=]+)?=\s*(?:await\s+)?(\w+)\(")
+_LAUNCH_ENV_RE = re.compile(r"\b(?:const|let)\s+(\w+)\s*(?::[^=]+)?=\s*process\.env\.(STILLFAIL_MB_STATION_BIN|STILLFAIL_PION_READER)\b")
+_LAUNCH_READER_PROP_RE = re.compile(r"\bSTILLFAIL_PION_READER\s*:\s*\w")
+
+
 def launch_evidence(txt: str, resolvers: dict[str, str]) -> tuple[str | None, str]:
     """("station" | "reader" | None, why): whether this test's own code starts a real Pion binary."""
     if "STILLFAIL_MB_STATION_BIN" not in txt and "STILLFAIL_PION_READER" not in txt and not any(r + "(" in txt for r in resolvers):
         return None, ""
     clean = blank_comments(txt, ts=True)
     bins: dict[str, str] = {}
-    for m in re.finditer(r"\b(?:const|let)\s+(\w+)\s*(?::[^=]+)?=\s*(?:await\s+)?(\w+)\(", clean):
+    for m in _LAUNCH_CALL_RE.finditer(clean):
         if m.group(2) in resolvers:
             bins[m.group(1)] = resolvers[m.group(2)]
-    for m in re.finditer(r"\b(?:const|let)\s+(\w+)\s*(?::[^=]+)?=\s*process\.env\.(STILLFAIL_MB_STATION_BIN|STILLFAIL_PION_READER)\b", clean):
+    for m in _LAUNCH_ENV_RE.finditer(clean):
         bins[m.group(1)] = "station" if m.group(2) == "STILLFAIL_MB_STATION_BIN" else "reader"
     best: tuple[str | None, str] = (None, "")
     for var, kind in sorted(bins.items(), key=lambda kv: kv[1] != "station"):
@@ -92,19 +98,26 @@ def launch_evidence(txt: str, resolvers: dict[str, str]) -> tuple[str | None, st
             if _NOT_LAUNCH.match(fn) or fn in resolvers:
                 continue
             return kind, f"{cm.group(1)}({var}, …) runs the {'Pion station' if kind == 'station' else 'Pion reader'} binary"
-    if re.search(r"\bSTILLFAIL_PION_READER\s*:\s*\w", clean):
+    if _LAUNCH_READER_PROP_RE.search(clean):
         best = ("reader", "points STILLFAIL_PION_READER at a real stillfail-pion binary")
     return best
 
 
+_SRC_IMPORT_RE = re.compile(r"""from\s+["']([^"']+)["']""")
+_USES_SPAWN_RE = re.compile(r"\b(?:spawn|spawnSync|execFile|execFileSync|fork)\(")
+_NODE_ONLY_V8_RE = re.compile(r"\b(?:v8|cpuProfile|heapSnapshot)\b")
+
+
 def _src_imports(txt: str) -> list[str]:
-    imports = re.findall(r"""from\s+["']([^"']+)["']""", txt)
+    if "../src/" not in txt:
+        return []
+    imports = _SRC_IMPORT_RE.findall(txt)
     return sorted({imp.split("../src/")[1].split("/")[0] for imp in imports if "../src/" in imp})
 
 
 def _test_type(name: str, txt: str, imports: list[str], launches: str | None) -> str:
     uses_http = "api" in imports or "fetch(" in txt or "createServer" in txt
-    uses_spawn = bool(re.search(r"\b(?:spawn|spawnSync|execFile|execFileSync|fork)\(", txt))
+    uses_spawn = bool(_USES_SPAWN_RE.search(txt))
     if launches == "station":
         return "already_runs_pion"
     if any(k in name for k in ("legacy", "compat", "oldest", "node-only", "station-pion-sync", "src-sync-calls", "main-thread-waits")):
@@ -128,13 +141,23 @@ READER_SIDE = frozenset({"read", "store", "ops", "platform"})
 NODE_ONLY_NAMES = ("heap", "cpu-profile", "main-thread-waits", "src-sync-calls", "station-pion-sync", "node-only", "services-layer")
 
 
-def classify(name: str, txt: str, resolvers: dict[str, str], e2e: dict[str, str]) -> dict[str, Any]:
+def classify(
+    name: str,
+    txt: str,
+    resolvers: dict[str, str],
+    e2e: dict[str, str],
+    _e2e_refs: list[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     imports = _src_imports(txt)
     launches, why = launch_evidence(txt, resolvers)
     test_type = _test_type(name, txt, imports, launches)
     # (a suite of pion/station-host/tests/e2e that says it is this test's, by naming it: a shared file name alone says
     # nothing, `passwords.test.ts` there is not this one)
-    match = next((f for f in sorted(e2e) if f"station/test/{name}" in e2e[f]), None)
+    needle = f"station/test/{name}"
+    if _e2e_refs is not None:
+        match = next((f for f, refs in _e2e_refs if needle in refs), None)
+    else:
+        match = next((f for f in sorted(e2e) if needle in e2e[f]), None)
     if launches == "station":
         status, sub, crit = "ALREADY_COVERED_ON_PION", "already_runs_pion_bin", why
     elif launches == "reader" and set(imports) <= READER_SIDE:
@@ -144,7 +167,7 @@ def classify(name: str, txt: str, resolvers: dict[str, str], e2e: dict[str, str]
             f"{why}, but also tests Node's [{', '.join(sorted(set(imports) - READER_SIDE))}]: that logic still needs the Pion station")
     elif match is not None:
         status, sub, crit = "ALREADY_COVERED_ON_PION", "covered_in_pion_e2e", f"restored black-box suite pion/station-host/tests/e2e/{match} runs on the Pion station"
-    elif any(k in name for k in NODE_ONLY_NAMES) or (set(imports) <= {"ops"} and re.search(r"\b(?:v8|cpuProfile|heapSnapshot)\b", txt)):
+    elif any(k in name for k in NODE_ONLY_NAMES) or (set(imports) <= {"ops"} and _NODE_ONLY_V8_RE.search(txt)):
         status, sub, crit = "NODE_ONLY", "node_only_runtime", "tests a Node/V8-only invariant (main-thread sync calls, V8 heap/CPU, Effect layers, or the TS-Pion sync guard)"
     elif test_type in ("http_api", "e2e_process"):
         status, sub, crit = "NEEDS_HARNESS_OR_PORT", "harness_adaptable_to_pion", "black-box HTTP/process test that could target stillfail-station-pion by adapting its harness"
@@ -182,104 +205,78 @@ def _extract_ledger_entries(data: Any, fname: str, errors: list[str]) -> list[di
     return out
 
 
+_PION_TEST_RAW = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|//[^\n]*|#\|[^\n]*|(?<![.\w])test[ \t]*"([^"\\]*(?:\\.[^"\\]*)*\\?)"?',
+    re.S,
+)
+_TS_TEST_SCAN = re.compile(
+    r'''/|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\.[^'\\]*)*(?:'|\\?$)|`[^`\\]*(?:\\.[^`\\]*)*(?:`|\\?$)|(?<![.\w])(?:test|it)\b''',
+    re.S,
+)
+_TS_TEST_HEAD = re.compile(r'''(?:\.(\w*))?[ \t\r\n]*\([ \t\r\n]*(['"`])''')
+_TS_QUOTED_BODY = {
+    '"': re.compile(r'([^"\\]*(?:\\.[^"\\]*)*\\?)"?', re.S),
+    "'": re.compile(r"([^'\\]*(?:\\.[^'\\]*)*\\?)'?", re.S),
+    "`": re.compile(r"([^`\\]*(?:\\.[^`\\]*)*\\?)`?", re.S),
+}
+_TS_COMMA_BRACE = re.compile(r"[ \t\r\n]*,[ \t\r\n]*\{")
+_TS_SKIP_OPT = re.compile(r'''(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)''')
+
+
+@functools.lru_cache(maxsize=2048)
+def _find_declared_test_names_cached(text: str, is_ts: bool) -> frozenset[str]:
+    if not is_ts:
+        if "test" not in text:
+            return frozenset()
+        return frozenset(g for m in _PION_TEST_RAW.finditer(text) if (g := m.group(1)) is not None)
+    if "test" not in text and "it" not in text:
+        return frozenset()
+    clean = blank_comments(text, ts=True)
+    names: set[str] = set()
+    pos = 0
+    while True:
+        m = _TS_TEST_SCAN.search(clean, pos)
+        if m is None:
+            break
+        s = m.start()
+        ch = clean[s]
+        if ch in "\"'`":
+            pos = m.end()
+            continue
+        if ch == "/":
+            if _regex_context(clean, s):
+                j = _regex_end(clean, s)
+                if j > 0:
+                    pos = j
+                    continue
+            pos = m.end()
+            continue
+        hm = _TS_TEST_HEAD.match(clean, m.end())
+        if hm is None or hm.group(1) in ("skip", "todo"):
+            pos = m.end()
+            continue
+        bm = _TS_QUOTED_BODY[hm.group(2)].match(clean, hm.end())
+        if bm is None:
+            pos = m.end()
+            continue
+        q_end = bm.end()
+        skipped = False
+        cb = _TS_COMMA_BRACE.match(clean, q_end)
+        if cb is not None:
+            brace_at = cb.end() - 1
+            opts = clean[brace_at:match_close(clean, brace_at, ts=True)]
+            if _TS_SKIP_OPT.search(opts):
+                skipped = True
+        if not skipped:
+            names.add(bm.group(1))
+        pos = q_end
+    return frozenset(names)
+
+
 def _find_declared_test_names(text: str, is_ts: bool) -> set[str]:
     """Lexically extract declared test names (`test "..."` in Pion, `test("...")`/`it("...")`/`describe("...")` in TS),
     skipping comments and string literals so a docstring like `'test("imaginary", () => {})'` never matches."""
-    clean = blank_comments(text, ts=is_ts)
-    if not is_ts:
-        clean = blank_pion_multiline_strings(clean)
-    names: set[str] = set()
-    i, n = 0, len(clean)
-    quotes = "\"'`" if is_ts else "\""
-    while i < n:
-        ch = clean[i]
-        if ch in quotes:
-            q = ch
-            i += 1
-            while i < n and clean[i] != q:
-                if clean[i] == "\\":
-                    i += 2
-                    continue
-                i += 1
-            i += 1
-            continue
-        if is_ts and ch == "/" and _regex_context(clean, i):
-            j = _regex_end(clean, i)
-            if j > 0:
-                i = j
-                continue
-        if ch.isalpha() or ch == "_":
-            start = i
-            while i < n and (clean[i].isalnum() or clean[i] == "_"):
-                i += 1
-            ident = clean[start:i]
-            # Must not be a member access like `foo.test(...)`
-            prev_ch = clean[start - 1] if start > 0 else ""
-            if prev_ch == ".":
-                continue
-            if not is_ts and ident == "test":
-                j = i
-                while j < n and clean[j] in " \t":
-                    j += 1
-                if j < n and clean[j] == '"':
-                    k = j + 1
-                    buf: list[str] = []
-                    while k < n and clean[k] != '"':
-                        if clean[k] == "\\" and k + 1 < n:
-                            buf.append(clean[k:k + 2])
-                            k += 2
-                            continue
-                        buf.append(clean[k])
-                        k += 1
-                    names.add("".join(buf))
-                    i = k + 1
-            elif is_ts and ident in ("test", "it"):
-                j = i
-                # Optional modifier (`.only` allowed; `.skip` / `.todo` are non-runnable and rejected).
-                if j < n and clean[j] == ".":
-                    j += 1
-                    mod_start = j
-                    while j < n and (clean[j].isalnum() or clean[j] == "_"):
-                        j += 1
-                    if clean[mod_start:j] in ("skip", "todo"):
-                        continue
-                while j < n and clean[j] in " \t\r\n":
-                    j += 1
-                if j < n and clean[j] == "(":
-                    j += 1
-                    while j < n and clean[j] in " \t\r\n":
-                        j += 1
-                    if j < n and clean[j] in quotes:
-                        q = clean[j]
-                        k = j + 1
-                        buf = []
-                        while k < n and clean[k] != q:
-                            if clean[k] == "\\" and k + 1 < n:
-                                buf.append(clean[k:k + 2])
-                                k += 2
-                                continue
-                            buf.append(clean[k])
-                            k += 1
-                        # Static scope: reject explicit literal `skip`/`todo` (`true` or non-empty string); dynamic
-                        # runtime expressions (e.g. `{ skip: skip }`) are left to the CI test runner.
-                        skipped = False
-                        m = k + 1
-                        while m < n and clean[m] in " \t\r\n":
-                            m += 1
-                        if m < n and clean[m] == ",":
-                            m += 1
-                            while m < n and clean[m] in " \t\r\n":
-                                m += 1
-                            if m < n and clean[m] == "{":
-                                opts = clean[m:match_close(clean, m, ts=True)]
-                                if re.search(r"""(?:(?:\b(?:skip|todo))|"(?:skip|todo)"|'(?:skip|todo)')\s*:\s*(?:true\b|"[^"]+"|'[^']+'|`[^`]+`)""", opts):
-                                    skipped = True
-                        if not skipped:
-                            names.add("".join(buf))
-                        i = k + 1
-            continue
-        i += 1
-    return names
+    return set(_find_declared_test_names_cached(text, is_ts))
 
 
 def _parse_pion_ref(item: Any) -> tuple[str | None, str | None]:
@@ -732,8 +729,13 @@ def audit_station_tests(repo: Path) -> dict[str, Any]:
     resolvers = binary_resolvers(repo)
     e2e_dir = repo / "pion" / "station-host" / "tests" / "e2e"
     e2e = {p.name: read_text(p) for p in walk_files(e2e_dir, (".test.ts",))}
+    e2e_refs = [
+        (f, "\n".join(ln for ln in txt.splitlines() if "station/test/" in ln))
+        for f, txt in sorted(e2e.items())
+        if "station/test/" in txt
+    ]
     tests = sorted((repo / "station" / "test").glob("*.test.ts"), key=lambda p: p.name)
-    rows = [classify(p.name, read_text(p), resolvers, e2e) for p in tests]
+    rows = [classify(p.name, read_text(p), resolvers, e2e, _e2e_refs=e2e_refs) for p in tests]
     valid_paths = {r["path"] for r in rows}
     pion_covered = {r["path"] for r in rows if r["sub_status"] in ("already_runs_pion_bin", "runs_pion_reader_bin")}
     auto_preserved: dict[str, str] = {}

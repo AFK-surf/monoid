@@ -1,0 +1,253 @@
+// Owning-station validation and non-blocking execution of `capAction` / `cap-action` events
+// from Feishu/Lark and Slack interactive buttons (1:1 aligned with `station/src/sessions/hub.ts` `handleCapAction`).
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+
+// Resolves and validates the target session and latest `other: session_cap` turn for a cap-action click.
+// Returns `Some((session_key, session_row, about_thread, about_n))` if valid and active, else `None` (stale).
+fn cap_action_validate(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+) -> Option[(String, Map[String, base_codec::Json], Int64, Int64)] {
+  if connect_id == "" || channel == "" || thread_ts == "" { return None }
+  // 1. Verify thread belongs to (surface, channel, thread_ts) in the target workspace (including scoped surfaces
+  // `base_surface + "@" + ws + ":" + connect_id` / `base_surface + "@" + ws`) and session belongs to (thread, connect_id).
+  let eff_ws = if workspace != "" { workspace } else { home_ws }
+  let tid = match find_workspace_thread_in_tx(db, surface, channel, thread_ts, eff_ws, home_ws, connect_id) {
+    Ok((Some((id, _)), _)) => id
+    _ => if eff_ws == "" {
+      match db.first(
+        "SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 ORDER BY id DESC LIMIT 1",
+        [base_codec::json_str(surface), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+      ) {
+        Ok(Some(r)) => int_column(r, "id")
+        _ => return None
+      }
+    } else {
+      return None
+    }
+  }
+  if tid <= 0L { return None }
+  let rows = match db.all(
+    "SELECT session FROM thread_sessions WHERE thread=?1 AND connect=?2 AND left_at IS NULL",
+    [sql_db::int64_to_json(tid), base_codec::json_str(connect_id)],
+  ) {
+    Ok(rs) => rs
+    _ => return None
+  }
+  let mut target_key = ""
+  if session != "" {
+    for r in rows {
+      if text_column(r, "session") == session { target_key = session; break }
+    }
+  } else if turn != "" {
+    for r in rows {
+      let cand = text_column(r, "session")
+      match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(cand)]) {
+        Ok(Some(tr)) if text_column(tr, "id") == turn => { target_key = cand; break }
+        _ => ()
+      }
+    }
+  }
+  if target_key == "" { return None }
+
+  // 2. Verify session is unarchived, idle, not held, not stopping, not suspended.
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(target_key)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  if owner.active.contains(target_key) || owner.stopping.contains(target_key) || owner.rooms.held(target_key) || has_suspended_turn(owner, target_key) || owner.cmft.has_settling(target_key) {
+    return None
+  }
+
+  // 3. Verify latest turn is failed `other: session_cap`, matching `turn` (if provided) and session profile.
+  let last = match db.first(
+    "SELECT id, outcome, detail, about_thread, about_n, profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [base_codec::json_str(target_key)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let last_id = text_column(last, "id")
+  if text_column(last, "outcome") != "failed" || text_column(last, "detail") != "other: session_cap" { return None }
+  if turn != "" && last_id != turn { return None }
+  let about_thread = int_column(last, "about_thread")
+  let about_n = int_column(last, "about_n")
+  if about_thread <= 0L || about_n <= 0L { return None }
+  let turn_prof = text_column(last, "profile")
+  let row_prof = text_column(srow, "profile")
+  if turn_prof != "" && turn_prof != row_prof { return None }
+  Some((target_key, srow, about_thread, about_n))
+}
+
+// Pure validation + `request_cap_choice` core for unit tests without a running `SessionEngine`.
+fn cap_action_apply_core(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  action : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+) -> String {
+  if action != "retry" && action != "reassign" { return "stale" }
+  let (key, srow, about_thread, about_n) = match cap_action_validate(db, owner, connect_id, surface, channel, thread_ts, session, turn, workspace~, home_ws~) {
+    Some(v) => v
+    None => return "stale"
+  }
+  if action == "reassign" {
+    if !request_cap_choice(db, owner, srow, key, about_thread, about_n) { return "stale" }
+    return "ok"
+  }
+  let raw_body = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(about_thread)),
+    ("seq", sql_db::int64_to_json(about_n)),
+  ]))
+  match retry_failed_preflight(db, owner, key, raw_body) {
+    Ok(_) => "ok"
+    Err((409, _)) | Err((404, _)) | Err((400, _)) => "stale"
+    Err(_) => "err"
+  }
+}
+
+// Owning-station execution of a `cap-action` / `capAction` event. Returns `"ok"`, `"stale"`, or `"err"`.
+fn handle_cap_action(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  action : String,
+  session : String,
+  turn : String,
+  workspace~ : String = "",
+  home_ws~ : String = "",
+) -> String {
+  if action != "retry" && action != "reassign" { return "stale" }
+  let (key, srow, about_thread, about_n) = match cap_action_validate(db, owner, connect_id, surface, channel, thread_ts, session, turn, workspace~, home_ws~) {
+    Some(v) => v
+    None => return "stale"
+  }
+  if action == "reassign" {
+    if !request_cap_choice(db, owner, srow, key, about_thread, about_n) { return "stale" }
+    match deliver_pending(w, s, engine, db, owner) {
+      Ok(_) => ()
+      Err(e) => io_eprintln(w, "cap reassign deliver_pending: " + e)
+    }
+    return "ok"
+  }
+  let raw_body = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(about_thread)),
+    ("seq", sql_db::int64_to_json(about_n)),
+  ]))
+  match retry_failed(w, s, engine, db, owner, key, raw_body) {
+    Ok(()) => "ok"
+    Err((409, _)) | Err((404, _)) | Err((400, _)) => "stale"
+    Err((code, msg)) => {
+      io_eprintln(w, "cap retry failed (" + code.to_string() + "): " + msg)
+      "err"
+    }
+  }
+}
+
+// Forwards a `cap-action` event to the station owning `(connect_id, channel, thread_ts)` if routed remotely,
+// telling `on_status` "ok", "stale" or "err". Returns `true` if forwarded remotely (or failed to forward),
+// `false` if this station owns the thread locally.
+fn maybe_forward_cap_action(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+  on_status : ForwardDone,
+) -> Bool {
+  let here = field(remoting.cloud_state(), "station")
+  let target = match db.first(
+    "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+    [base_codec::json_str(ev.connect_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+  ) {
+    Ok(Some(r)) => text_column(r, "station")
+    _ => ""
+  }
+  if target == "" || target == here { return false }
+  let p = match plane {
+    Some(pl) => pl
+    None => { on_status.status("err"); return true }
+  }
+  let ws = if ev.workspace != "" { ev.workspace } else { home_workspace(w, data).unwrap_or("") }
+  let entry = match local_connect_entry(data, ev.connect_id) {
+    Some(e) => e
+    None => { on_status.status("stale"); return true }
+  }
+  let _ = connects
+  let req = build_forward_connect_event(here, ws, entry, "", ev)
+  let job = Job::PeerConnectForward(PeerConnectForward::{
+    plane: p,
+    stop,
+    workspace: ws,
+    target,
+    request: base_codec::json_stringify(req),
+    on_done: None,
+    on_status: Some(on_status),
+  })
+  match submit_routed_forward(connect_pool, waits, job) {
+    ForwardFailed => on_status.status("err")
+    _ => ()
+  }
+  true
+}
+
+// Handles a local or remotely routed Feishu `cap-action` inbound event on the sessions actor.
+fn handle_feishu_cap_action_inbound(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  remoting : Remoting,
+  connects : Option[host_connects::ConnectsHandle],
+  plane : Option[host_mesh::PlaneInbox],
+  connect_pool : WaitPool,
+  waits : WaitPool,
+  stop : host_runtime::CancelToken,
+  ev : host_connects::ConnectInboundEvent,
+) -> Unit {
+  let msg_ts = ev.message_ts
+  let done = ForwardDone::FeishuCap(msg_ts)
+  if maybe_forward_cap_action(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, done) {
+    return
+  }
+  let parsed = match base_codec::json_parse(ev.text) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let home_ws = home_workspace(w, owner.data).unwrap_or("")
+  let status = handle_cap_action(
+    w, s, engine, db, owner,
+    ev.connect_id, ev.surface, ev.channel, ev.thread_ts,
+    field(parsed, "action"), field(parsed, "session"), field(parsed, "turn"),
+    workspace=ev.workspace, home_ws~,
+  )
+  host_connects::feishu_cap_action_done(msg_ts, status)
+}

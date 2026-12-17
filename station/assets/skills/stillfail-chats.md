@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy, and how usage is attributed (session_usage). Read it before using any of these."
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archiving another chat, and how usage is attributed (session_usage). Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -8,7 +8,7 @@ description: "Work across chats and services: read another chat by its link, wri
 ## Reading other chats
 - chat_history reads your own threads. Another chat's link (…/chats/<key>, …/o/<workspace>/<station>/<key>, ?history=<key>&entry=<n>): chat_read for its conversation, session_history for its agent's work. A chat shared by another workspace lapses after 6 hours unused.
 - chat_list finds chats by words, model, created_by (`"me"` or email), archived state, or station (`"all"` for every station of the workspace), and shows each session's runtime/model/effort and creator; search finds anything in the workspace, on every station at once. Nothing is indexed: it looks through things as they are now, the execution histories (what agents said, thought and ran, and what it gave) taking a few seconds, the most recently active sessions first; results come newest first after title matches.
-- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat.
+- chat_configure reads or changes a session's runtime, model, effort, speed, context, preset, account (`repick`), or ownership (`for`), here or on another station of the workspace (never cross-workspace shared chats). Omit change fields to inspect its current config (including `led` and `leader`); omit `chat` (or pass `"self"`) for your own session. With `for: "me"` you adopt a still.fail chat as your led sub-chat (cannot lead yourself, non-still.fail threads, or form a cycle); with `for: "person"` you hand a led sub-chat back to people so its turns no longer report to you and its asks go to them. Changes apply on the next turn (or once a running turn ends) and post a notice in that chat. `title` alone renames a sub-chat you lead (to say what it does now when you give it new work, or mark it `[-1]`, `[-2]`), as often as needed (a chat_create `title` included: it is your name for it, not people's), but never one people named.
 - Point people to a chat by its link (in a still.fail chat as [its title](link)), never its address or session key.
 
 ## Other agents
@@ -55,4 +55,3 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Archive
 - chat_archive archives another still.fail chat of this workspace by its link, here or on another station, as the app does. Its messages remain; its workspace files may later be cleaned up.
-- The station may recommend a chat marked all_done for the archive by its archive policy. When someone says a recommendation is wrong, read archive_policy: change it if the policy caused it (an option counted the wrong way, a situation missing, a rubric unclear), giving the policy's words or the list of options whole, or say the model misjudged.

@@ -8,17 +8,18 @@ import "station_store"
 let CAS_BUSY : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
 
 fn cas_enter(id : String) -> Bool {
-  let held = CAS_BUSY.lock()
-  let free = !held.contains(id)
-  if free { held.set(id,true) }
-  CAS_BUSY.unlock()
+  let free = CAS_BUSY.with_lock(fn(held) {
+    let free = !held.contains(id)
+    if free { held.set(id,true) }
+    free
+  })
   free
 }
 
 fn cas_leave(id : String) -> Unit {
-  let held = CAS_BUSY.lock()
-  let _ = held.remove(id)
-  CAS_BUSY.unlock()
+  CAS_BUSY.with_lock(fn(held) {
+    let _ = held.remove(id)
+  })
 }
 
 fn cas_live_roots(client : station_replica::S3Client, key : Bytes, ws : String, origin : String) -> Result[Map[String,Bool],String] {

@@ -259,7 +259,11 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
     // (the account it is of under its name only where the list holds more than one: one account's own name on every
     // row says nothing, a row each taller for it)
-    let account = fn() { if accounts_many() { w().email } else { "" } }
+    let account = fn() {
+      let email = if accounts_many() { w().email } else { "" }
+      let org = sfbase::workspace_org_name(id)
+      if org == "" { email } else { settings::join([org, email], " · ") }
+    }
     sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   // (narrow or touch anchored popovers keep the title; bottom sheets draw their own title, and desktop mouse popovers
@@ -293,13 +297,6 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       // sight above it)
       let scroll = view::Scroll::new()
       let may = fn() { drag is Option::None && held.untracked() is Option::None }
-      // (scrolling as a panel's list does: its bar along its right, faded towards an end it goes on past, as far as it
-      // does, at most ws_list_fade)
-      room.fades(.By(fn() {
-        let at = scroll.drawn(room.tree)
-        (0.0, sf::dclamp(at, 0.0, ws_list_fade), 0.0, sf::dclamp(scroll.reach() - at, 0.0, ws_list_fade))
-      }), loc="src/sfpages/workspace.pion@stillfail")
-      |> ignore
       room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(body) {
         body.box(fn(col) {
           let gap = ws_row_gap(col)
@@ -328,6 +325,13 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
         }, loc="src/sfpages/workspace.pion@stillfail")
         |> ignore
       })
+      |> ignore
+      // (scrolling as a panel's list does: its bar along its right, faded towards an end it goes on past, as far as it
+      // does, at most ws_list_fade)
+      room.fades(.By(fn() {
+        let at = scroll.drawn(room.tree)
+        (0.0, sf::dclamp(at, 0.0, ws_list_fade), 0.0, sf::dclamp(scroll.reach() - at, 0.0, ws_list_fade))
+      }), loc="src/sfpages/workspace.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
@@ -404,6 +408,7 @@ fn ws_mark_node(parent : view::View, w : () -> sfbase::Workspace) -> Unit {
 fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
   let m = fn() { Some(mark()) }
   parent.show(fn() { settings::text(m(), "tone") != "" }, fn(box) {
+    sf::popover_morph_trailing_alpha(box)
     sf::style_node(box, fn() { ws_counts() }, in_row=true, loc="src/sfpages/workspace.pion@stillfail")
     // (as tall as the row's first line, its marks across its middle: on that line, whatever is under it)
     box.height(.By(fn() {
@@ -542,15 +547,17 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
   b.show(fn() { pending().length() > 0 }, fn(l) { sfbase::workspace_label_node(l, fn() { sf::t("android-misc.invite.label") }, loc="src/sfpages/workspace.pion@stillfail") }, loc="src/sfpages/workspace.pion@stillfail")
   // (each in a box of no padding of its own: what comes and goes down a column closes its way to none of what it
   // holds, its padding not)
-  b.each(pending, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) {
+  b.each(pending, fn(p) { settings::text(p.0, "sub") + ":" + settings::text(Some(p.1), "id") }, fn(row, p) {
+    let sub = settings::text(p.untracked().0, "sub")
     let id = settings::text(Some(p.untracked().1), "id")
+    let row_key = sub + ":" + id
     let answer = fn(join : Bool) {
       if new_ws.responding.get() == "" {
         let (account, inv) = p.get()
         answer_invitation(src, account, id, join, settings::text(Some(inv), "name"), if join { close } else { fn() { } })
       }
     }
-    sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { settings::text(p.get().0, "email") }, fn() { answer(true) }, fn() { answer(false) }, joining=fn() { new_ws.responding.get() == "+" + id }, ignoring=fn() { new_ws.responding.get() == "-" + id }, loc="src/sfpages/workspace.pion@stillfail")
+    sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { settings::text(p.get().0, "email") }, fn() { answer(true) }, fn() { answer(false) }, joining=fn() { new_ws.responding.get() == "+" + row_key }, ignoring=fn() { new_ws.responding.get() == "-" + row_key }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
 
@@ -563,8 +570,9 @@ pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id
     failed()
     return
   }
-  new_ws.responding.set((if join { "+" } else { "-" }) + id)
-  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(account, "sub"))), ("id", codec::Json::String(id))]))
+  let sub = settings::text(account, "sub")
+  new_ws.responding.set((if join { "+" } else { "-" }) + sub + ":" + id)
+  let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))]))
   (src.call)(if join { "invitation.accept" } else { "invitation.decline" }, params, fn(r) {
     new_ws.responding.set("")
     match r {

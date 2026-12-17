@@ -53,6 +53,10 @@ struct ChatOpenSlot {
   mut f2a_boosted_epoch : Int
   // `attend.ts` visit & live-entry state while this chat stays subscribed (`cc_chat_attend.pion`)
   mut view_rendered : Bool
+  mut view_agents : Array[SlotViewAgent]
+  mut view_offline : Bool
+  mut view_had_future_unread : Bool
+  mut focus_clean : Bool
   mut view_shown_newest : Int
   mut view_short : Bool
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
@@ -104,6 +108,10 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     capped_offline: false,
     f2a_boosted_epoch: 0,
     view_rendered: false,
+    view_agents: [],
+    view_offline: true,
+    view_had_future_unread: false,
+    focus_clean: false,
     view_shown_newest: 0,
     view_short: false,
     view_tail: 0,
@@ -452,8 +460,8 @@ pub fn ClientCore::has_waiting_chat_open(self : ClientCore, station : String) ->
 
 /// O(log N) 1-row PK lookup of the highest locally held `entry` sequence for `(st, th)` (`0` when empty),
 /// never scanning or copying full `0..INT_MAX` entry lists!
-fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int) -> Int {
-  let max_n = match store::log_max_n(self.db, "entry", st, th) {
+fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Int {
+  let max_n = match held_entry_max_read(self.db, held, st, th) {
     sql::SqlResult::Ok(n) => n
     _ => 0
   }
@@ -517,6 +525,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   weighted : Bool,
   for_sub : Bool,
   read_parent : Option[ChatOpenReadParent] = None,
+  held : Option[ChatOpenHeld] = None,
 ) -> Option[protocol::CoreEvent] {
   if !for_sub || !self.has_live_chat_sync(st) {
     return None
@@ -533,7 +542,7 @@ pub fn ClientCore::prepare_chat_open_sync(
       }
       if has_summary {
         // (an opened window jumps nowhere, so its entries after what is held are read however far behind it is)
-        self.maybe_prioritize_catching_thread(st, th, slot, self.held_entry_max_n(st, th) > 0)
+        self.maybe_prioritize_catching_thread(st, th, slot, self.held_entry_max_n(st, th, held~) > 0)
       }
     }
     // (an unread opening's range not had whole: what is missing of it asked again, after its backoff, unless the
@@ -541,15 +550,15 @@ pub fn ClientCore::prepare_chat_open_sync(
     if online && slot.range_in_flight.is_none() && slot.retry_fiber.is_none() {
       match slot.pending_range {
         Some((pf, pt, pw)) => {
-          let held = self.entry_window_numbers(st, th, pf, pt, false)
+          let window_numbers = self.entry_window_numbers(st, th, pf, pt, false)
           let mut miss = pf
-          for n in held {
+          for n in window_numbers {
             if n == miss { miss += 1 } else if n > miss { break }
           }
           if miss > pt {
             slot.pending_range = None
-          } else if slot.gap_tried != Some((miss, pt, self.chat_latest(st, th), self.station_stream_no(st))) {
-            self.schedule_chat_open_range(st, th, miss, pt, pw, None, None, false)
+          } else if slot.gap_tried != Some((miss, pt, self.chat_latest(st, th, held~), self.station_stream_no(st))) {
+            self.schedule_chat_open_range(st, th, miss, pt, pw, None, None, false, held~)
           }
         }
         None => ()
@@ -565,8 +574,8 @@ pub fn ClientCore::prepare_chat_open_sync(
         }
         None => ()
       }
-      let span_max = self.held_entry_max_n(st, th)
-      let latest = self.chat_latest(st, th)
+      let span_max = self.held_entry_max_n(st, th, held~)
+      let latest = self.chat_latest(st, th, held~)
       if span_max > 0 && span_max < latest {
         self.schedule_chat_open_after(st, th, span_max)
       } else if span_max == 0 {
@@ -583,18 +592,18 @@ pub fn ClientCore::prepare_chat_open_sync(
 
   // (its summary and the highest entry held read once for all of the opening's questions: `chat_latest`,
   // `held_entry_max_n` and `effective_read_position` each read them again otherwise)
-  let summary_rec = match store::get_thread(self.db, st, th) {
-    sql::SqlResult::Ok(r) => r
+  let summary_rec = match held_thread_read(self.db, held, st, th) {
+    sql::SqlResult::Ok(r) => r.rec
     _ => None
   }
-  let held_max = match store::log_max_n(self.db, "entry", st, th) {
+  let held_max = match held_entry_max_read(self.db, held, st, th) {
     sql::SqlResult::Ok(n) => n
     _ => 0
   }
   let span_max = self.held_entry_max_from(st, th, held_max)
   let has_span = span_max > 0
   let latest = latest_of(summary_rec, held_max)
-  let eff_read = self.effective_read_position(st, th, thread_read=Some(match summary_rec { Some(r) => r.read; None => None }))
+  let eff_read = self.effective_read_position(st, th, held~, thread_read=Some(match summary_rec { Some(r) => r.read; None => None }))
   let summary_unread = match summary_rec {
     Some(r) => r.unread.unwrap_or(0)
     None => 0
@@ -632,10 +641,12 @@ pub fn ClientCore::prepare_chat_open_sync(
       let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
       let held_in_win = self.entry_window_numbers(st, th, from, to, false)
       let missing_in_win = held_in_win.length() < (to - from + 1)
-      let held_up_to_n = self.entry_window_numbers(st, th, from, n, false)
+      // (those up to `n` of what it holds of the window, ascending: `[from..n]` within `[from..to]`)
+      let held_up_to_n : Array[Int] = []
+      for x in held_in_win { if x <= n { held_up_to_n.push(x) } }
       if missing_in_win && online {
         slot.pending_range = Some((from, to, weighted))
-        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false,
+        self.schedule_chat_open_range(st, th, from, to, weighted, Some(n), target_at_offset, false, held~,
           read_parent=if held_up_to_n.length() == 0 { read_parent } else { None })
       }
       if held_up_to_n.length() == 0 {
@@ -708,7 +719,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   let latest_from = if latest > CHAT_PAGE { latest - CHAT_PAGE + 1 } else { 1 }
   if span_max < latest_from && online {
     // >= 1 page behind while station is up: jump directly to latest page (`from=151&to=200`), then backfill gaps!
-    self.schedule_chat_open_range(st, th, latest_from, latest, weighted, None, None, true, read_parent=read_parent)
+    self.schedule_chat_open_range(st, th, latest_from, latest, weighted, None, None, true, read_parent=read_parent, held~)
     self.sync_page_waiting_hook(st)
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -993,7 +1004,7 @@ fn ClientCore::run_chat_open_batch_k(
         Some(ev) => match ev.apply_thread_entries(th, b_json, quiet=true, cut=cut) {
           sql::SqlResult::Ok(_) => {
             match base_codec::json_get(b_json, "last") {
-              Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+              Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
               _ => ()
             }
             entries_ok[0] = true
@@ -1272,7 +1283,7 @@ fn ClientCore::run_chat_open_direct_cold_k(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           entries_ok[0] = true
@@ -1309,6 +1320,7 @@ fn ClientCore::schedule_chat_open_range(
   _at_offset : Option[Double],
   jump_to_latest : Bool,
   read_parent : Option[ChatOpenReadParent] = None,
+  held : Option[ChatOpenHeld] = None,
 ) -> Unit {
   let slot = self.chat_open_slot_for(st, th)
   match slot.range_in_flight {
@@ -1318,10 +1330,9 @@ fn ClientCore::schedule_chat_open_range(
   if slot.retry_fiber.is_some() {
     return
   }
-  // (the station answered this very range without any of it on this stream: not asked of it again till the stream
-  // opens again or the chat goes further, whoever asks)
+  // Retry an empty range only on a new stream or when the chat advances.
   let req_stream = self.station_stream_no(st)
-  if slot.gap_tried == Some((from, to, self.chat_latest(st, th), req_stream)) {
+  if slot.gap_tried == Some((from, to, self.chat_latest(st, th, held~), req_stream)) {
     return
   }
   let my_slot_id = slot.slot_id
@@ -1403,7 +1414,7 @@ fn ClientCore::schedule_chat_open_range(
         }
         if applied {
           match base_codec::json_get(body, "last") {
-            Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, th, n.to_int())
+            Some(base_codec::Json::Num(n, _)) => self.history_raise_last(st, th, n.to_int())
             _ => ()
           }
           cur.cancel_retry()

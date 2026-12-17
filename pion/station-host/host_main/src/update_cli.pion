@@ -139,6 +139,8 @@ fn build_host_ops_fs(w : World) -> station_ops::OpsFs {
       if !fs_exists(w, p) { return Err(station_ops::FsErr::NotFound) }
       Ok(fs_list_dir(w, p))
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }
@@ -333,7 +335,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
   let tmp = station_sys::tmpdir()
   let entry = host_mesh::cloud_entry_in(w, data)
   let start_ms = if process_start_ms > 0L { process_start_ms } else { clock_now_ms(w) }
-  station_cli::CliPorts::{
+  let base = station_cli::CliPorts::{
     fs: ops_fs,
     cloud_fs: cloud_fs,
     key_fs: key_fs,
@@ -431,7 +433,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     }),
     heap_stats: Some(fn() -> station_cli::HeapDiagSnapshot {
       let pid = getpid()
-      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes())
+      let (rss, cpu_ns) = host_parse_process_usage_entry(station_sys::process_usage_json([pid]), host_rss_bytes(w))
       let up = clock_now_ms(w) - start_ms
       station_cli::HeapDiagSnapshot::{
         pid: pid,
@@ -467,29 +469,9 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
       // Several agents may add worktrees of one repository at once: wait up to 15 s (1500 x 10 ms) in turn.
       station_ops::with_file_lock(path, f, attempts=1500)
     }),
-    warm_os: Some(station_cli::WarmOsOps::{
-      run_warm: fn(repo : String, from : String, clear : Bool) -> (Int, String, String) {
-        let req = base_codec::json_stringify(base_codec::json_obj([("repo", base_codec::json_str(repo)), ("from", base_codec::json_str(from)), ("clear", base_codec::json_bool(clear))]))
-        match station_sys::worktree_warm_json(req) {
-          Some(raw) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => (station_common::json_int_field(j, "code").unwrap_or(1), station_common::json_str_field(j, "stdout").unwrap_or(""), station_common::json_str_field(j, "stderr").unwrap_or(""))
-            _ => (1, "", "stillfail worktree warm: bad native response\n")
-          }
-          None => (1, "", "stillfail worktree warm: native call failed\n")
-        }
-      },
-      apply_warm: fn(common_dir : String, abs_path : String) -> (Int, String) {
-        let req = base_codec::json_stringify(base_codec::json_obj([("commonDir", base_codec::json_str(common_dir)), ("absPath", base_codec::json_str(abs_path))]))
-        match station_sys::worktree_warm_apply_json(req) {
-          Some(raw) => match base_codec::json_parse(raw) {
-            base_codec::JsonParseResult::Ok(j) => (station_common::json_int_field(j, "applied").unwrap_or(0), station_common::json_str_field(j, "stderr").unwrap_or(""))
-            _ => (0, "")
-          }
-          None => (0, "")
-        }
-      },
-    }),
+    warm_os: None,
   }
+  station_cli::CliPorts::{ ..base, warm_os: Some(station_cli::worktree_warm_ops(base)) }
 }
 
 fn collect_full_env() -> Map[String, String] {

@@ -228,9 +228,9 @@ fn handle_command(
       handle_revoke_phone_grant(store, doors, phones, now_ms, now_secs, id, email, workspace, reply, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers), event_subs=event_subs)
     }
     DeviceCommand::RegisterGrantServerPid(grant_id, pid, reply) => {
-      let m = grant_server_pids.lock()
-      m.set(own_str(grant_id), pid)
-      grant_server_pids.unlock()
+      grant_server_pids.with_lock(fn(m) {
+        m.set(own_str(grant_id), pid)
+      })
       let _ = reply.send(Ok(()))
     }
     DeviceCommand::OpenGrantDoor(grant_id, expected_workspace, backend_port, runners_csv, reply) => {
@@ -319,7 +319,12 @@ fn handle_command(
       handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
     }
     DeviceCommand::ResolveDeviceTunnel(workspace, station, device_id, reply) => {
-      let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[Bool, RigTunnelError] { sqlite_workspace_is_rig(cfg.db_path, workspace) }))
+      let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[DeviceScope, RigTunnelError] {
+        match device_roles(cfg.db_path) {
+          Some(raw) => device_scope_in(raw, workspace)
+          None => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
+        }
+      }))
     }
     DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
@@ -555,14 +560,14 @@ fn handle_admit_phone_listener_conn(
     }
   }
   let snap_pids : Map[String, Int] = Map::new()
-  let locked = grant_server_pids.lock()
-  for k in locked.keys() {
-    match locked.get(k) {
-      Some(v) => snap_pids.set(k, v)
-      None => ()
+  grant_server_pids.with_lock(fn(locked) {
+    for k in locked.keys() {
+      match locked.get(k) {
+        Some(v) => snap_pids.set(k, v)
+        None => ()
+      }
     }
-  }
-  grant_server_pids.unlock()
+  })
   let matched_grant = match phone_port_owner(store, owner_email, expected_workspace, snap_pids, accepted_fd, now_ms) {
     Err(e) => {
       let _ = reply.send(Err(e))
@@ -573,9 +578,9 @@ fn handle_admit_phone_listener_conn(
   }
   let child_tok = host_runtime::CancelToken::new()
   prune_cancelled_tunnel_tokens(ph.tunnel_tokens)
-  let tlist = ph.tunnel_tokens.lock()
-  tlist.push((own_str(matched_grant), "", child_tok))
-  ph.tunnel_tokens.unlock()
+  ph.tunnel_tokens.with_lock(fn(tlist) {
+    tlist.push((own_str(matched_grant), "", child_tok))
+  })
   let _ = reply.send(Ok((own_str(matched_grant), child_tok)))
 }
 

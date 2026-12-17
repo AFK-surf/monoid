@@ -103,6 +103,14 @@ fn ClientCore::vault_reanchor_target(self : ClientCore, ws : String, lock : vaul
   }
 }
 
+/// Whether `v` is one's own personal vault the lock trusts, or one waiting to be keyed anew this device would be keyed
+/// into, that recovery words may open (`isRecoverableOwnVault`).
+fn ClientCore::vault_recoverable_own(self : ClientCore, ws : String, lock : vault::LockView, sub : String, v : base_codec::Json) -> Bool {
+  !vj_true(v, "deleted") && !vault_is_ws(v) && vj_text(v, "owner") == sub && vault_members(v).contains(sub) &&
+  (match base_codec::json_get(v, "recovery") { Some(base_codec::Json::Str(_)) => true; _ => false }) &&
+  (self.vault_trusted(lock, v) || self.vault_waiting_as(ws, lock, v).is_some())
+}
+
 /// Whether `v`, re-anchored on the root pinned, has versions from before that check out or a read left to finish
 /// (`hasResumableReanchor`); what is held not read a failure, never taken as nothing left.
 fn ClientCore::vault_resumable(self : ClientCore, r : VaultRecovering, v : base_codec::Json) -> Result[Bool, protocol::CoreError] {
@@ -828,7 +836,9 @@ fn ClientCore::vault_reanchored_k(
   let cert = match r.cert { Some(c) => c; None => base_codec::json_null() }
   let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
   let may = fn() -> Bool { fence().is_none() }
-  self.vault_publish_box_k(r.ws, cert, may, fn(_took : Result[Array[String], protocol::CoreError]) -> Unit {
+  // (one made here for it: a refusal said, left to publish on the next try; this device's own, published as ever)
+  let made = !r.cert_published
+  self.vault_publish_box_k(r.ws, cert, may, fn(took : Result[Array[String], protocol::CoreError]) -> Unit {
     match fence() {
       Some(e) => {
         k(Err(e))
@@ -836,6 +846,14 @@ fn ClientCore::vault_reanchored_k(
       }
       None => ()
     }
+    match took {
+      Err(e) if made => {
+        k(Err(e))
+        return
+      }
+      _ => ()
+    }
+    r.cert_published = true
     let id = vj_text(committed, "id")
     self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(vj_text(v, "id")))
     let old = [(vj_num(v, "epoch"), v, key, item_lock)]

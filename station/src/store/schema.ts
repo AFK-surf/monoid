@@ -42,31 +42,6 @@ export const SCHEMA = `
 ${ENROLLMENT_TABLES}
 ${ANNOUNCEMENT_TABLE}
 ${RELAY_RECORD_TABLE}
-CREATE TABLE IF NOT EXISTS archive_suggestions (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS archive_policy (
-  id INTEGER PRIMARY KEY,
-  at INTEGER NOT NULL,
-  policy TEXT NOT NULL,
-  author TEXT NOT NULL,
-  summary TEXT NOT NULL
-, ws TEXT);
-CREATE TABLE IF NOT EXISTS archive_verdicts (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  verdict TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS decision_checks (
-  id INTEGER PRIMARY KEY,
-  session TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  result TEXT NOT NULL
-);
--- Decision lookups are installed after SCHEMA: an older populated table must not be indexed in one long startup write.
 CREATE TABLE IF NOT EXISTS sessions (
   key TEXT PRIMARY KEY,
   connect TEXT NOT NULL,
@@ -103,6 +78,9 @@ CREATE TABLE IF NOT EXISTS session_compactions (
   session TEXT PRIMARY KEY,
   times TEXT NOT NULL
 ) WITHOUT ROWID;
+-- Sessions whose context a person rotated to go on afresh (store.ts setRuntimeSessionId readBack): few and brief,
+-- kept beside sessions rather than widening every row of it.
+CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;
 -- The sessions shown (store.ts LIVE_SESSIONS): what the station's own periodic work goes over; the archived ones only grow.
 CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;
 -- Live sessions by profile (rows.ts LIVE_ON_PROFILE, LIVE_WITNESSES_ON_PROFILES): O(log N) covering seek per profile.
@@ -128,6 +106,7 @@ CREATE TABLE IF NOT EXISTS threads (
   links TEXT,
   project TEXT,
   project_locked INTEGER NOT NULL DEFAULT 0,
+  auto_project INTEGER NOT NULL DEFAULT 1,
   tags TEXT,
   default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER,
   UNIQUE (surface, channel, thread_ts)
@@ -571,6 +550,10 @@ CREATE TABLE IF NOT EXISTS device_builds_since (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sidebar_orders (
+  ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub)
+);
+
 -- The models a person starred in a workspace, as their devices carry them (api/routes/stars.ts; the stars as JSON,
 -- the Stars of preset-records.ts, the core's): one row a person (their sub) a workspace, read by its key.
 CREATE TABLE IF NOT EXISTS model_stars (
@@ -1668,6 +1651,8 @@ export function addPendingSystemCards(db: DatabaseSync): void {
 ///   it had was read.
 /// - turns_by_end: a session's turns by when they ended (`TOLD_BLOCKED`, whether a blocked ask was told already): by
 ///   when they started, every turn the session had was read.
+/// - turns_by_session_thread: skip turns without a thread when routing a notice. Keep rowid directly after started_at
+///   so the last row wins a tie without a sort.
 /// - turns_waiting: the turns that ended asking for a person, by when: by turns_ended, every turn of the week was looked
 ///   at, 0.4-1.1 s at a time on a busy station (mm2, 2026-11-23). store.ts WAITING_FOR_PEOPLE reads by sessions_live
 ///   now; the index stays, as an older station handed this database reads by it.
@@ -1677,6 +1662,9 @@ export function addTellIndexes(db: DatabaseSync): void {
   addSaidIndex(db);
   addAgentIndex(db);
   db.exec("CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at)");
+  db.exec("CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL");
+  // Catalog refresh reads only sessions with unpriced calls. Skip malformed usage on upgrade and on writes.
+  db.exec("CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0");
   db.exec("CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision')");
   // The archive's, a page at a time by
   // when each was archived (ARCHIVED_PAGE): its whole list was made at once, 60 s on a station (2026-11-03).
@@ -1771,15 +1759,22 @@ export function addListState(db: DatabaseSync): void {
   }
 }
 
+/// `session_read_back`: the sessions whose context a person rotated to go on afresh (`clear` with `readBack`), told to
+/// read back their earlier work as their next conversation starts; kept so a restart or a handover between engines
+/// keeps it. A row counts only while its session has no runtime session (`runtime_session_id` NULL): any written
+/// deletes it. A side table, as `session_compactions`: `sessions` is read whole by hot reads and never widened for it.
+export function addReadBack(db: DatabaseSync): void {
+  db.exec("CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;");
+}
+
 /// The columns a station in several workspaces came with: which workspace a session's chat
-/// is in (sessions.ws) and whose archive policy a row is (archive_policy.ws); NULL is the station's home workspace.
+/// is in (sessions.ws); NULL is the station's home workspace.
 export function addWorkspaceColumns(db: DatabaseSync): void {
   if (!has(db, "sessions", "ws")) db.exec("ALTER TABLE sessions ADD COLUMN ws TEXT");
   // A chat handed here from another station (replica/handover.ts): the station it came from (none: it began here, or
   // came back to where it began) and the one it began on (none: here).
   if (!has(db, "sessions", "came_from")) db.exec("ALTER TABLE sessions ADD COLUMN came_from TEXT");
   if (!has(db, "sessions", "began_on")) db.exec("ALTER TABLE sessions ADD COLUMN began_on TEXT");
-  if (!has(db, "archive_policy", "ws")) db.exec("ALTER TABLE archive_policy ADD COLUMN ws TEXT");
   // The sessions counted by connect and workspace (store.ts SESSION_COUNTS, in every overview): from the index alone.
   db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws)");
   // Which workspace each session is in, by its key (read/store.ts SEEN_OF, in each usage read): from the index alone,
@@ -1787,7 +1782,7 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_ws ON sessions (key, ws)");
   // A workspace's sessions by key (store.ts sessionsOfWs: what a migration plans, move/), a page at a time. On an
   // expression the other reads of `ws` do not name, so that it changes none of their plans (a plain (ws, key) index
-  // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
+  // took the join of sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
   // Drop retired indexes only when present so clean stores do not take a write lock at open:
@@ -1817,8 +1812,11 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (hasRenameEventsTbl && !has(db, "project_rename_events", "remote_updated")) db.exec("ALTER TABLE project_rename_events ADD COLUMN remote_updated INTEGER NOT NULL DEFAULT 0");
   if (hasRenameEventsTbl) db.exec("CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at)");
   if (!has(db, "threads", "project")) db.exec("ALTER TABLE threads ADD COLUMN project TEXT");
+  if (!has(db, "threads", "auto_project")) db.exec("ALTER TABLE threads ADD COLUMN auto_project INTEGER NOT NULL DEFAULT 1");
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
+  // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)
+  if (!has(db, "threads", "project_rev")) db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
   if (!has(db, "entries", "from_bot")) {
     db.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER");

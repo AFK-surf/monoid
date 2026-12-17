@@ -1,0 +1,175 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn sj_patch(db : sql::Sql, id : String, n : Int) -> Bool {
+  sar_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    if n < 0 { return store::session_detail_job_out_in_burst(b, "ws/a", "k", id) }
+    store::session_detail_job_in_burst(b, "ws/a", "k", base_codec::json_obj([
+      ("id", base_codec::json_str(id)), ("n", base_codec::json_int(n)),
+    ]))
+  }))
+}
+
+fn sj_read(db : sql::Sql) -> Array[String] {
+  let st = "ws/a"
+  let keys = ["k", "missing"]
+  let card = match store::session_agent_cards_many(db, st, keys).get("k") {
+    Some(c) => c
+    None => panic("missing card")
+  }
+  let raw = match store::session_agent_rows_many(db, st, keys).get("k") {
+    Some(row) => row.detail
+    None => panic("missing detail")
+  }
+  [sar_text(store::session_detail(db, st, "k")), sar_text(store::session_details_many(db, st, keys).get("k")),
+    sar_jobs(store::session_jobs(db, st, "k")), sar_jobs(card.jobs), sar_jobs(card.session_jobs), sar_text(raw)]
+}
+
+test "job changes read the jobs key and reuse the split detail metadata" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "split-jobs")).db
+  let old = sar_ok(store::open_account_db(sh.sh, "snapshot-jobs")).db
+  old.verified_tables.set("session_detail_jobs", false)
+  let pad = StringBuilder::new()
+  for _ in 0..<8192 { pad.write_string("0123456789abcdef") }
+  let answer = base_codec::json_obj([("turns", base_codec::json_str(pad.to_string())), ("jobs", base_codec::json_arr([])), ("other", base_codec::json_int(3))])
+  for d in [db, old] { sar_must(store::session_detail_put(d, "ws/a", "k", answer), "seed") }
+  let _ = sj_read(db)
+  for op in [("a", 1), ("a", 2), ("b", 1), ("a", -1)] {
+    let dg = db.table_generation("session_detail")
+    let start = sh.ran.length()
+    sar_must(sj_patch(db, op.0, op.1), "patch")
+    sar_must(db.table_generation("session_detail") == dg, "snapshot unchanged")
+    for i in start..<sh.ran.length() {
+      let q = sh.ran[i]
+      if q.starts_with("SELECT") {
+        sar_must(q.contains("SELECT jobs FROM session_detail_jobs") && sh.ran_steps[i] > 0L, "probe jobs first")
+      }
+    }
+    let at = sh.ran.length()
+    let current = sj_read(db)
+    sar_must(sh.ran[at].contains("sdj.jobs") && !sh.ran[at].contains("sd.detail") && sh.ran[at].contains("EXISTS"), "reuse metadata")
+    sar_must(sj_patch(old, op.0, op.1), "patch reference")
+    old.invalidate_caches()
+    let expected = sj_read(old)
+    db.invalidate_caches()
+    let cold = sj_read(db)
+    for i in 0..<expected.length() {
+      sar_must(current[i] == expected[i] && cold[i] == expected[i], "projection " + i.to_string())
+    }
+  }
+  let dg = db.table_generation("session_detail")
+  sar_must(store::session_detail_put(db, "ws/a", "k", answer) && db.table_generation("session_detail") == dg, "restore only jobs")
+  sar_must(sar_jobs(store::session_jobs(db, "ws/a", "k")) == "[]", "snapshot wins")
+  let g = db.write_generation()
+  sar_must(!store::session_detail_put(db, "ws/a", "k", answer) && db.write_generation() == g, "zero writes")
+  for v in [base_codec::json_obj([]), base_codec::json_obj([("jobs", base_codec::json_int(4))])] {
+    let _ = store::session_detail_put(db, "ws/a", "k", answer)
+    sar_must(store::session_detail_put(db, "ws/a", "k", v), "remove array")
+    sar_must(sar_ok(db.all("SELECT * FROM session_detail_jobs")).length() == 0, "no overlay")
+  }
+  sh.dispose()
+}
+
+test "lazy jobs survive legacy migration and reject stale trigger rows" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "lazy-jobs")).db
+  let run = fn(q : String) -> Unit { let _ = sar_ok(db.run(q)) }
+  let count = fn() -> Int { sar_ok(db.all("SELECT jobs FROM session_detail_jobs")).length() }
+  let pad = StringBuilder::new()
+  for _ in 0..<8192 { pad.write_string("0123456789abcdef") }
+  for inline in [true, false] {
+    run("DELETE FROM session")
+    let raw = "{\"turns\": [\"" + pad.to_string() + "\"], \"jo\\u0062s\": [ ]}"
+    sar_session(db, "ws/a", "k", 1, None, if inline { Some(raw) } else { None }, if inline { None } else { Some(raw) })
+    let dg = db.table_generation("session_detail")
+    sar_must(!sj_patch(db, "j", -1) && count() == 0, "do not canonicalize a no-op")
+    sar_must(sj_patch(db, "j", 1) && sj_patch(db, "j", 2) && count() == 1, "lazy insert then update")
+    sar_must(db.table_generation("session_detail") == dg, "no snapshot rewrite")
+    let expected = sar_jobs(store::session_jobs(db, "ws/a", "k"))
+    sar_must(expected == "[{\"id\":\"j\",\"n\":2}]", "updated job")
+    if inline {
+      let _ = store::maint_session_detail_migrate(db, None, 5)
+      sar_must(!store::maint_session_detail_pending(db), "migrated")
+      sar_must(sar_jobs(store::session_jobs(db, "ws/a", "k")) == expected, "migration preserved jobs")
+    }
+  }
+  for q in [
+    "UPDATE session_detail SET detail='{}'",
+    "INSERT OR REPLACE INTO session_detail VALUES ('ws/a','k','{}')",
+    "DELETE FROM session_detail",
+    "UPDATE session SET detail='{}'",
+    "INSERT OR REPLACE INTO session(station,key,detail) VALUES ('ws/a','k','{}')",
+    "DELETE FROM session",
+  ] {
+    sar_ok(db.exec("BEGIN IMMEDIATE"))
+    run(q)
+    sar_must(count() == 0 && store::session_jobs(db, "ws/a", "k").is_none(), q)
+    sar_ok(db.exec("ROLLBACK"))
+    sar_must(count() == 1 && store::session_jobs(db, "ws/a", "k").unwrap_or([]).length() == 1, "rollback")
+  }
+  sh.dispose()
+}
+
+test "repair drifted jobs triggers without discarding a live inline overlay" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "repair-jobs")).db
+  sar_session(db, "ws/a", "k", 1, None, Some("{\"jobs\":[]}"), None)
+  sar_must(sj_patch(db, "j", 1), "inline overlay")
+  sar_ok(db.exec("DROP TRIGGER session_detail_jobs_sess_upd"))
+  sar_ok(db.exec("CREATE TRIGGER session_detail_jobs_sess_upd AFTER UPDATE OF detail ON session BEGIN SELECT 1; END"))
+  let _ = sar_ok(db.run("INSERT INTO session_detail_jobs VALUES ('ws/a','orphan','[]')"))
+  let _ = sar_ok(db.run("INSERT INTO session(station,key) VALUES ('ws/a','empty')"))
+  let _ = sar_ok(db.run("INSERT INTO session_detail_jobs VALUES ('ws/a','empty','[]')"))
+  let reopened = sar_ok(store::open_account_db(sh.sh, "repair-jobs")).db
+  sar_must(sar_ok(reopened.all("SELECT jobs FROM session_detail_jobs")).length() == 1, "only live row remains")
+  sar_must(sar_jobs(store::session_jobs(reopened, "ws/a", "k")) == "[{\"id\":\"j\",\"n\":1}]", "inline job survived repair")
+  let _ = sar_ok(reopened.run("UPDATE session SET detail='{}' WHERE key='k'"))
+  sar_must(sar_ok(reopened.all("SELECT jobs FROM session_detail_jobs")).length() == 0, "repaired trigger")
+  sh.dispose()
+}
+
+test "an installed jobs table opens without repair and seeding identical snapshots is silent" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "jobs-ready")).db
+  let raw = "{\"jobs\":[],\"threadIds\":[]}"
+  sar_session(db, "ws/a", "inline", 1, None, Some(raw), None)
+  sar_session(db, "ws/a", "split", 1, None, None, Some(raw))
+  let at = sh.ran.length()
+  let again = sar_ok(store::open_account_db(sh.sh, "jobs-ready")).db
+  sar_must(store::has_session_detail_jobs(again), "ready")
+  for i in at..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("session_detail_jobs") {
+      sar_must(!q.contains("CREATE TABLE") && !q.contains("DROP TRIGGER") && !q.contains("CREATE TRIGGER") && !q.contains("DELETE FROM session_detail_jobs"), q)
+    }
+  }
+  let same = base_codec::json_obj([("jobs", base_codec::json_arr([]))])
+  for key in ["inline", "split"] {
+    let dg = again.table_generation("session_detail")
+    sar_must(!store::session_detail_put(again, "ws/a", key, same), "same content " + key)
+    sar_must((dg == again.table_generation("session_detail")) == (key == "split"), "only move inline")
+  }
+  sar_must(sar_ok(again.all("SELECT jobs FROM session_detail_jobs")).length() == 2, "both seeded")
+  sh.dispose()
+}
+
+test "a stray jobs row cannot turn a non-object into an agent card" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "jobs-object")).db
+  sar_session(db, "ws/a", "k", 1, Some("{}"), None, Some("[]"))
+  let check = fn() -> Unit {
+    match store::session_agent_cards_many(db, "ws/a", ["k"]).get("k") {
+      Some(c) => sar_must(!c.detail_is_obj && c.jobs.is_none() && c.session_jobs.is_none(), "no object")
+      None => panic("missing summary")
+    }
+  }
+  check()
+  let _ = sar_ok(db.run("INSERT INTO session_detail_jobs VALUES ('ws/a','k','[1]')"))
+  check()
+  db.invalidate_caches()
+  check()
+  sh.dispose()
+}

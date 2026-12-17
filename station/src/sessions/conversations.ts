@@ -44,7 +44,6 @@ import { keepPosters } from "../drive/posters.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { resolveSessionUploadsDir, sessionUploadsDir } from "./uploads-dir.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
-import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
@@ -882,7 +881,6 @@ export async function chatState(hub: Hub, key: string, args: Args): Promise<stri
       }
     }
   }
-  if (kind.kind === "all_done") suggestArchive(hub, key);
   return `Recorded state ${stateSaid(kind, watch)}.`;
 }
 

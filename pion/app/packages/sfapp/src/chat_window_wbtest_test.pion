@@ -23,7 +23,8 @@ import "utf16"
 /// The made-up core of a long chat: its window into 200 messages (`first` to `last`), what it was asked in order
 /// (`asked`: `window <rows>`, `sub`, `older`, `around <seq>`, `newer`), its answers held till the next frame (`held`),
 /// where it opens as the core does: about its first unread (`unread`, 0 none) whatever it was told, else at its end
-/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs).
+/// with as many as it was told (50 untold); what waits to be decided in it (`asks`, their seqs); its last the viewer's
+/// own (`mine_last`: 0 not, 1 its agents yet to take it, 2 taken, its time said).
 struct LongChat {
   first : signals::Signal[Int]
   last : signals::Signal[Int]
@@ -33,6 +34,7 @@ struct LongChat {
   asks : Array[Int]
   notices : Bool
   pieced : Array[Int]
+  mine_last : Int
 }
 
 ///|
@@ -92,6 +94,14 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
       m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md), ("openedChat", codec::Json::True)])))
     }
     m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
+    if l.mine_last > 0 && n == long_count {
+      m.set("mine", codec::Json::True)
+      m.set("authorKind", codec::Json::String("person"))
+      m.set("author", codec::Json::String("lin@example.com"))
+      m.set("joined", codec::Json::False)
+      m.set("waiting", if l.mine_last == 1 { codec::Json::True } else { codec::Json::False })
+      m.set("time", sffixture::ago("刚刚", "10/19 06:40:00"))
+    }
     for k in ["said", "attachments", "card", "options", "quotes"] {
       m.remove(k)
     }
@@ -216,7 +226,7 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
 
 ///|
 /// A long chat that opens at its end (`unread`: about that message, unread), its asks.
-fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int]) -> LongChat {
+fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array[Int], mine_last? : Int) -> LongChat {
   let unread = match unread { Some(v) => v, None => 0 }
   let asks = match asks { Some(v) => v, None => [] }
   let notices = match notices { Some(v) => v, None => false }
@@ -232,6 +242,7 @@ fn long_chat(unread? : Int, asks? : Array[Int], notices? : Bool, pieced? : Array
     asks: asks,
     notices: notices,
     pieced: pieced,
+    mine_last: mine_last.unwrap_or(0),
   }
 }
 
@@ -834,4 +845,241 @@ test "a chat's page made as nodes gone to a message before its told window, 小�
     if !(!collections::arr_iter(l.asked).any(fn(a) { a.starts_with("older") })) { panic("assertion failed at chat_window_wbtest.mbt:774: \{name}: \{ui::list_text(l.asked)}") }
     if !(long_drawn(t, 20, h)) { panic("assertion failed at chat_window_wbtest.mbt:775: \{name}: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
   }
+}
+
+///|
+test "comma look: the bell to what waits past a phone's screen stands clear of what is said under the viewer's last message, at 1 and 1.3" {
+  for scale in [1.0, 1.3] {
+    for mine_last in [1, 2] {
+      let l = long_chat(asks=[20], mine_last=mine_last)
+      new_run()
+      // (made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match kept.v {
+          Some(s) => s
+          Option::None => {
+            let s = long_source(l)
+            sfbase::open_chat(long_ref)
+            kept.v = Some(s)
+            s
+          }
+        }
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], begun=fn() {
+        sfbase::window_tall.v = 844.0
+      }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+      t.set_font_scale(scale)
+      let bell = sf::t("web-main.chat.asks.go")
+      long_run(t, l, long_opened_ms)
+      let at = "words at \{scale}, " + (if mine_last == 1 { "waiting" } else { "its time" })
+      let fail = fn(s : String) {
+        sf::set_comma_look(false)
+        panic(at + ": " + s)
+      }
+      if !sf::comma_look_now() {
+        fail("not drawn in Comma's look")
+      }
+      // (the composer focused, opened up as it is to be written in)
+      t.tap_text("发消息")
+      long_run(t, l, ui::move_most_ms)
+      let said = if mine_last == 1 { sf::t("web-main.chat.waitingAgent") } else { "刚刚" }
+      let mut said_r : Option[(Double, Double, Double, Double)] = Option::None
+      for x in t.words() {
+        if x.0 == said && x.5 > 0.99 {
+          said_r = Some((x.1, x.2, x.3, x.4))
+        }
+      }
+      let b = match t.try_get(.Button, label=bell) {
+        Ok(n) => n.rect
+        Err(e) => {
+          fail("the bell not shown: " + e)
+          (0.0, 0.0, 0.0, 0.0)
+        }
+      }
+      match said_r {
+        Some(r) =>
+        if r.1 + r.3 > b.1 + 0.01 && r.1 < b.1 + b.3 && r.0 + r.2 > b.0 && r.0 < b.0 + b.2 {
+          fail("\{said} at \{r.0},\{r.1} \{r.2}x\{r.3} under the bell at \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => fail("\{said} not seen")
+      }
+      t.click(.Button, label=bell)
+      for _ in 0..<6 {
+        long_run(t, l, ui::move_most_ms)
+      }
+      if !(l.first.get() <= 20) {
+        fail("the bell pressed went nowhere: " + ui::list_text(l.asked))
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "chat.around answering Ok without moving the window lets a repeat go_to retry without duplicating an in-flight call" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // First click starts one chat.around(20); clicking again while in flight must not fire a duplicate.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("expected one chat.around(20) in flight, got \{arounds.length()}") }
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20]) { panic("duplicate chat.around(20) while first in flight: \{arounds.length()}") }
+  // First chat.around answers Ok without moving the window (e.g. raced or short-circuited).
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing pending chat.around")
+  }
+  long_run(t, l, ui::move_most_ms)
+  // Clicking seq 20 again must send a fresh chat.around(20) and land once it moves the window.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("repeat go_to after unanswered Ok did not retry chat.around: \{arounds.length()}") }
+  match pending.pop() {
+    Some((seq, done)) => {
+      ui::came_from_outside()
+      l.first.set(long_max(1, seq - long_page))
+      l.last.set(long_min(long_count, seq + long_page - 1))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
+    }
+    None => panic("missing retried chat.around")
+  }
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(long_drawn(t, 20, h)) { panic("retried chat.around(20) did not land on message 20") }
+}
+
+///|
+test "go_to on a missing seq inside the current window asks chat.around before reporting messageGone" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let missing = signals::signal(185)
+  let arounds : Array[Int] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    guard name == "chat" && got.value is Some(codec::Json::Object(o)) else { return got }
+    let skip = missing.get()
+    if skip <= 0 {
+      return got
+    }
+    let out = o.copy()
+    let kept = collections::arr_filter(settings::items(Some(codec::Json::Object(o)), "messages"), fn(m) {
+      settings::number(Some(m), "seq").to_int() != skip
+    })
+    out.set("messages", codec::Json::Array(kept))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)), version: got.version * 10 + (if skip > 0 { 1 } else { 0 }) }
+  }, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    l.held.push(fn() {
+      ui::came_from_outside()
+      if seq == 185 {
+        missing.set(0)
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(185.0, Option::None))]))))
+      } else {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+      }
+    })
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  // Seq 185 is inside [171..200] but absent from messages: must ask chat.around(185) and land once restored.
+  signals::start_batch()
+  sfbase::go_to(long_ref, 185.0)
+  signals::end_batch()
+  for _ in 0..<4 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185]) { panic("missing in-range seq 185 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("prematurely toasted messageGone for recoverable gap 185") }
+  if !(long_drawn(t, 185, h)) { panic("restored seq 185 was not drawn") }
+  // When a missing in-range seq is genuinely absent on the station (chat.around returns seq: null), still toast messageGone.
+  missing.set(186)
+  ui::came_from_outside()
+  long_run(t, l, ui::move_most_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 186.0)
+  signals::end_batch()
+  for _ in 0..<2 {
+    long_run(t, l, ui::move_most_ms)
+  }
+  if !(arounds == [185, 186]) { panic("missing in-range seq 186 did not ask chat.around: \{arounds.length()}") }
+  if !(sfbase::toast_words() == sf::t("web-main.chat.messageGone")) { panic("genuinely absent seq 186 did not toast messageGone") }
+}
+
+///|
+test "dragging the list cancels a pending chat.around jump and lets a later go_to ask again" {
+  let k = long_ref.station + "\u{1}" + long_ref.session
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[0]
+  new_run()
+  let base = long_source(l)
+  let arounds : Array[Int] = []
+  let pending : Array[(Int, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    guard name == "chat.around" else { return (base.call)(name, params, done) }
+    let seq = settings::number(Some(params), "seq").to_int()
+    arounds.push(seq)
+    pending.push((seq, done))
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest.pion:0@stillfail")
+  long_run(t, l, long_opened_ms)
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20] && collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("initial chat.around(20) not pending") }
+  // User drags the list while chat.around(20) is pending: jump must be cancelled without toasting messageGone.
+  t.drag(195.0, 300.0, 195.0, 360.0, steps=4)
+  long_run(t, l, long_rest_ms)
+  if !(!collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("dragging the list did not cancel pending chat.around go_to") }
+  if !(sfbase::toast_words() != sf::t("web-main.chat.messageGone")) { panic("dragging the list toasted messageGone") }
+  // Clicking seq 20 again later must send a fresh chat.around(20).
+  signals::start_batch()
+  sfbase::go_to(long_ref, 20.0)
+  signals::end_batch()
+  long_run(t, l, ui::move_most_ms)
+  if !(arounds == [20, 20]) { panic("go_to after drag cancel did not retry chat.around: \{arounds.length()}") }
+  // Stale first callback arriving now must not cancel the new in-flight chat.around(20).
+  let stale = pending[0]
+  ui::came_from_outside()
+  (stale.1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+  long_run(t, l, ui::move_most_ms)
+  if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("stale chat.around callback cancelled newer jump") }
 }

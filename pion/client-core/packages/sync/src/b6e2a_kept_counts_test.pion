@@ -6,6 +6,12 @@ import "sql"
 test "B6e-2a drive-kept: part counts migrate once and a failed refill uses the old database" {
   let rt = effect::Runtime::new()
   let schema : Array[Array[base_codec::Json]] = [[kj_str(KEPT_SAVED_MTIME_COLUMN), kj_str("")]]
+  // (what says a file is all kept stands: only the counts are made here)
+  schema.push([kj_str(KEPT_COMPLETE_COLUMN), kj_str("")])
+  schema.push([kj_str(KEPT_COMPLETE_INDEX_NAME), kj_str(KEPT_COMPLETE_INDEX)])
+  for trigger in kept_complete_triggers() {
+    schema.push([kj_str(trigger.0), kj_str(trigger.1)])
+  }
   let seen : Array[String] = []
   let fail_refill = [true]
   let host = shell::Shell::stood_in(rt, fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
@@ -39,5 +45,28 @@ test "B6e-2a drive-kept: part counts migrate once and a failed refill uses the o
     schema.push([kj_str(trigger.0), kj_str(trigger.1)])
   }
   seen.clear()
-  dl_must(DriveKept::new(Some(db), kept_host, now).part_bytes && seen == [KEPT_DDL, KEPT_PART_SCHEMA], "both schema checks use one read and do not rebuild counts")
+  let opened = DriveKept::new(Some(db), kept_host, now)
+  dl_must(opened.part_bytes && opened.kept_complete && seen == [KEPT_DDL, KEPT_PART_SCHEMA], "every schema check uses one read and makes nothing again")
+  // An older database: no column, a trigger not as written, no index. All made in one transaction and filled.
+  let older : Array[Array[base_codec::Json]] = []
+  for row in schema {
+    let name = sql::col_text(row, 0)
+    if name != KEPT_COMPLETE_COLUMN && name != KEPT_COMPLETE_INDEX_NAME && name != "kept_complete_meta" {
+      older.push(row)
+    }
+  }
+  older.push([kj_str("kept_complete_meta"), kj_str("CREATE TRIGGER kept_complete_meta AFTER UPDATE OF size ON kept BEGIN SELECT 1; END")])
+  schema.clear()
+  for row in older {
+    schema.push(row)
+  }
+  seen.clear()
+  let migrated = DriveKept::new(Some(db), kept_host, now)
+  let tail = seen.length()
+  dl_must(
+    migrated.part_bytes && migrated.kept_complete && !seen.contains(KEPT_COUNT_REFILL) && tail >= 8 &&
+    seen[2] == "BEGIN IMMEDIATE" && seen[3] == KEPT_COMPLETE_ADD && seen[4] == "DROP TRIGGER kept_complete_meta" &&
+    seen.contains(KEPT_COMPLETE_INDEX) && seen[tail - 2] == KEPT_COMPLETE_FILL && seen[tail - 1] == "COMMIT",
+    "kept.complete made and filled once in one transaction: " + seen.join(" | "),
+  )
 }

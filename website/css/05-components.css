@@ -1,6 +1,6 @@
 /* =====================================================================================================================
    monoid's own app, drawn in HTML/CSS (the teams cells, the device cards, the scroll scene).
-   Every value is the product's (REFERENCE: web/src/styles, web/ui/src, web/src/mobile, apps/mbui tokens), at its own
+   Every value is the product's (REFERENCE: web/src/styles, web/ui/src, web/src/mobile, pion/ui's sf tokens), at its own
    1:1 size; a whole picture is scaled with `zoom`, never by shrinking its type. Inter + PingFang, never the site's
    Suisse; the product's own oranges (#DC5929 marks, #982E01 names), never the brand's. Radii are the product's x1.25
    (superellipse corners where the browser has them: r-nav 12 reads 15).
@@ -20,7 +20,7 @@
 .mk i { font-style: normal; }
 .mk code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; color: var(--code); }
 /* The phone theme (narrow web, native iOS / Android; the Duo's wide frame uses it too: web/src/mobile/styles/root.css.ts,
-   apps/mbui sf/tokens.mbt light_palette). */
+   pion/ui sf/tokens.pion light_palette). */
 .mk.mk-m { --cv: #F5F3EF; --sb: #ECE9E1; --se: #E1DBD1; --mu: #535559; --nb: rgb(50 45 36 / .075); --ac: #CC5A34; --at: #8F2B01; --gr: #2F8F5B;
   --raised: #FFFFFF; --ma: var(--cv); }
 
@@ -55,7 +55,7 @@
    sets its time. Reduced motion stands them still (00-base.css). */
 @keyframes step-turn { to { transform: rotate(1turn); } }
 .fpanel .mk-av.ag::after, .fpanel .mk-busy { animation: step-turn .8s steps(8) infinite; }
-/* Slack's mark in its own colours (web/ui/src/brands.tsx SlackLogo), 12 in a 16 cell at a title's end. */
+/* Slack's mark in its own colours, 12 in a 16 cell at a title's end. */
 .mk-kind { display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
 .mk-slack { width: 12px; height: 12px; background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 54 54'><path fill='%2336C5F0' d='M19.712.133a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386h5.376V5.52A5.381 5.381 0 0 0 19.712.133m0 14.365H5.376A5.381 5.381 0 0 0 0 19.884a5.381 5.381 0 0 0 5.376 5.387h14.336a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386'/><path fill='%232EB67D' d='M53.76 19.884a5.381 5.381 0 0 0-5.376-5.386 5.381 5.381 0 0 0-5.376 5.386v5.387h5.376a5.381 5.381 0 0 0 5.376-5.387m-14.336 0V5.52A5.381 5.381 0 0 0 34.048.133a5.381 5.381 0 0 0-5.376 5.387v14.364a5.381 5.381 0 0 0 5.376 5.387 5.381 5.381 0 0 0 5.376-5.387'/><path fill='%23ECB22E' d='M34.048 54a5.381 5.381 0 0 0 5.376-5.387 5.381 5.381 0 0 0-5.376-5.386h-5.376v5.386A5.381 5.381 0 0 0 34.048 54m0-14.365h14.336a5.381 5.381 0 0 0 5.376-5.386 5.381 5.381 0 0 0-5.376-5.387H34.048a5.381 5.381 0 0 0-5.376 5.387 5.381 5.381 0 0 0 5.376 5.386'/><path fill='%23E01E5A' d='M0 34.249a5.381 5.381 0 0 0 5.376 5.386 5.381 5.381 0 0 0 5.376-5.386v-5.387H5.376A5.381 5.381 0 0 0 0 34.249m14.336 0v14.364A5.381 5.381 0 0 0 19.712 54a5.381 5.381 0 0 0 5.376-5.387V34.249a5.381 5.381 0 0 0-5.376-5.387 5.381 5.381 0 0 0-5.376 5.387'/></svg>") center / contain no-repeat; }
 
@@ -66,7 +66,7 @@
 .mk-win.web .mk-app { height: calc(100% - 40px); }
 /* Rail + sidebar: one block on one warm ground, flush with the white page (web/src/styles/shell.css.ts). */
 .mk-dock { position: relative; display: flex; background: var(--sb); min-height: 0; }
-/* The Mac's buttons, the window key: 16 in, centred in the app's 44 top row (mbui host/mac_app.m). */
+/* The Mac's buttons, the window key: 16 in, centred in the app's 44 top row (Invar's host/mac_app.m). */
 .mk-tl { position: absolute; left: 16px; top: 16px; display: flex; gap: 8px; z-index: 1; }
 .mk-tl i, .mk-browser .tl i { width: 12px; height: 12px; border-radius: 50%; background: #FF5F57; box-shadow: inset 0 0 0 .5px rgb(0 0 0 / .14); }
 .mk-tl i:nth-child(2), .mk-browser .tl i:nth-child(2) { background: #FEBC2E; }
@@ -257,7 +257,7 @@
 .mk-mrow { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; height: 66px; padding: 0 16px 0 22px; }
 .mk-mrow .l1 { display: flex; align-items: center; gap: 8px; height: 22px; font-size: 15px; line-height: 22px; min-width: 0; }
 .mk-mrow .l1 > b { font-weight: 400; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mk-mrow.unread .l1 > b { font-weight: 600; } /* mbui: Semibold when unread */
+.mk-mrow.unread .l1 > b { font-weight: 600; } /* the app: Semibold when unread */
 .mk-mrow .l2 { display: flex; align-items: center; gap: 8px; height: 20px; font-size: 13px; line-height: 20px; color: var(--mu); }
 /* The aside: the model's 14 logo in a 16 box, 18 faces 16 along with a 1 ring of the page; the starter ringed 22 across. */
 .mk-mrow .mk-aside { padding-left: 2px; }
@@ -266,7 +266,7 @@
 .mk-mrow .mk-aside > .mk-face + .mk-face { margin-left: -2px; }
 .mk-mrow .mk-aside > .mk-face:has(+ .mk-face) { margin-right: 0; }
 
-/* Phone chat (the native app's, apps/mbui sfapp/chat.mbt): frosted 50 bar under the status bar, no line under it; the
+/* Phone chat (the native app's, sfapp/chat.mbt): frosted 50 bar under the status bar, no line under it; the
    back in the accent's ink; the agent's tile (card ground, a line round it) with the station's name. */
 .mk-mchat-top { position: absolute; left: 0; right: 0; top: 0; z-index: 3; border-radius: 40px 40px 0 0; display: flex; align-items: center; gap: 8px; height: 98px; padding: 53px 16px 5px 4px;
   background: rgb(245 243 239 / .7); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
@@ -337,7 +337,7 @@
 .fpanel .shade > .notif { animation: notif-in 420ms var(--ease-out) 360ms backwards; }
 
 /* ---- iPhone Duo, opened as a book: its inner screen at 1:1 (890 × 626 points) in its bezel, scaled whole ----
-   apps/mbui: a device whose system lays out the tabs is on the tape (sfdesk/tape_view.mbt), its cards across on the
+   the app: a device whose system lays out the tabs is on the tape (sfdesk/tape_view.mbt), its cards across on the
    sidebar's ground, 4 from the screen's edges and 4 apart: the sidebar its own 240 (tape_side_w), the page beside it
    (a line round it); corners at the screen's corners concentric with it (r − 4), the others pane_corner 42. No rail
    and no bottom bar: iOS lays the card's actions, the tabs (chats, files, stations, settings, the bell) and the new

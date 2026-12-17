@@ -192,14 +192,14 @@ elif a[:2] == ['run', 'download']:
 
 
 class StablePinTest(unittest.TestCase):
-    """stable.yml's mbui-web pin step, run as it is over a release's files."""
+    """stable.yml's app-web pin step, run as it is over a release's files."""
     A = ('0123456789abcdef' * 3)[:40]
     B = ('fedcba9876543210' * 3)[:40]
 
     @classmethod
     def setUpClass(cls):
         text = Path(__file__).with_name('workflows').joinpath('stable.yml').read_text()
-        job = text[text.index('\n  mbui-web:\n'):]
+        job = text[text.index('\n  app-web:\n'):]
         at = job.index('      - id: pin\n')
         body = job[job.index('        run: |\n', at) + len('        run: |\n'):]
         lines = []

@@ -169,7 +169,7 @@ test "Burst batches writes in one transaction, skips empty tx, rolls back on err
   let before = stand.asked.length()
   let _ = unwrap_sql(burst.commit())
   burst.rollback()
-  debug_assert(unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5, "empty in_tx")
+  guard unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5 else { panic("empty in_tx") }
   debug_assert(stand.asked.length() == before && burst.begun() == 1, "no extra sql")
 
   // Error inside in_tx triggers rollback and propagates error
@@ -501,17 +501,27 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
   }
   db.row_caches.set("k", (1L, Map::new()))
   db.list_caches.set("l", (1L, []))
-  let before_ro = db.table_generation("alpha")
-  db.set_read_only(true)
-  db.set_read_only(false)
-  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 {
-    panic("read-only toggle must bump table_generation and clear row_caches and list_caches")
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
+  let before_inv = db.table_generation("alpha")
+  db.invalidate_caches()
+  if db.table_generation("alpha") <= before_inv || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("invalidate_caches must bump table_generation and clear row_caches, list_caches and json_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
   db.list_caches.set("l", (1L, []))
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
+  let before_ro = db.table_generation("alpha")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches, list_caches and json_caches")
+  }
+  db.row_caches.set("k", (1L, Map::new()))
+  db.list_caches.set("l", (1L, []))
+  db.json_caches.set("j", (1L, base_codec::json_obj([])))
   db.close()
-  if db.row_caches.length() != 0 || db.list_caches.length() != 0 {
-    panic("close() must clear row_caches and list_caches")
+  if db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("close() must clear row_caches, list_caches and json_caches")
   }
 }
 
@@ -857,9 +867,11 @@ test "preempted watches require a confirmed rollback" {
   let db = unwrap_sql(Sql::open(stand.shell, "acct"))
   let gen = db.table_generation("alpha")
   let lease = db.watch_table("alpha", "reader", false)
+  db.json_caches.set("j", (gen, base_codec::json_obj([])))
   stand.interrupt = "open"
   let result = db.within_step(budget(steps=Some(1000L)), fn(_ : Sql) -> SqlResult[Int] { SqlResult::Ok(1) })
   if !(result is Within::Out(_)) || db.table_generation("alpha") != gen + 1L { panic("expected preemption") }
+  if db.json_caches.length() != 0 { panic("a rollback drops json_caches") }
   let checks = stand.transaction_checks()
   if !unwrap_sql(db.in_transaction()) { panic("expected an open transaction") }
   if db.watched_since("alpha", "reader", gen).is_some() {

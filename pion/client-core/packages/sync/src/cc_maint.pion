@@ -16,18 +16,27 @@ pub enum MaintJob {
   LogIndex(String)
   ChatDerive
   ChatCounts
+  TagCounts
+  RunCounts
+  ConnectRunning
+  ConnectActive
+  WorkspaceCounts
   Remake
   EntryThings
+  EntrySpan
+  EntryMedia
   SaidFill
   SlackFill
   SlackWho
   SlackIdentity
   SlackBot
+  SharedReword
   MdCopy
   MdSwap
   LogRecount
   LogBytes
   Prune
+  FileTrim
   Vacuum
   VacuumAgain(Bool)
   Trim
@@ -119,6 +128,13 @@ pub struct MaintState {
   mut last_stepped_name : String
   /// Whether the host's budget does not give way (the web's worker, `maint_turn`'s `web`): a rewrite there is in memory.
   mut web : Bool
+  /// Not before when the next quiet WAL checkpoint may go (`cc_maint_wal.pion`): after one, or one held back.
+  mut wal_ckpt_not_before : Int64
+  mut wal_ckpt_urgent_not_before : Int64
+  /// The last quiet checkpoint failed: its wait arms no timer (a shell that cannot run one is never woken for it).
+  mut wal_ckpt_failed : Bool
+  /// The last `wal_checkpoint_turn` ran one (`wal_checkpoint_ran`).
+  mut wal_ckpt_ran : Bool
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -134,7 +150,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false, wal_ckpt_not_before: 0L, wal_ckpt_urgent_not_before: 0L, wal_ckpt_failed: false, wal_ckpt_ran: false }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -186,6 +202,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   self.maint.spent.clear()
   self.maint.keep = None
   self.maint.begun = false
+  self.maint.wal_ckpt_not_before = 0L
+  self.maint.wal_ckpt_urgent_not_before = 0L
+  self.maint.wal_ckpt_failed = false
   let db = self.db
   if db.is_read_only() || self.membership.is_unauthenticated() {
     return
@@ -201,14 +220,35 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   if !db.verified_tables.contains("chat_counts") {
     self.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
   }
+  if db.verified_tables.contains("chat_tag_counts_fill") {
+    self.maint_add(maint_task("chat.tags", MaintJob::TagCounts))
+  }
+  if db.verified_tables.contains("session_connect_active_fill") {
+    self.maint_add(maint_task("session.connect.active", MaintJob::ConnectActive))
+  }
+  if db.verified_tables.contains("session_connect_running_fill") {
+    self.maint_add(maint_task("session.connect", MaintJob::ConnectRunning))
+  }
+  if db.verified_tables.contains("chat_running_counts_fill") {
+    self.maint_add(maint_task("chat.running", MaintJob::RunCounts))
+  }
+  if db.verified_tables.contains("chat_ws_counts_fill") {
+    self.maint_add(maint_task("chat.workspace", MaintJob::WorkspaceCounts))
+  }
   if store::maint_remake_marked(db) {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
   }
   for name in store::maint_log_indexes_left(db) {
-    self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+    self.maint_add_log_index(name)
   }
   if store::maint_entry_thing_pending(db) {
     self.maint_add(maint_task("entry.things", MaintJob::EntryThings))
+  }
+  if store::maint_entry_span_pending(db) {
+    self.maint_add(maint_task("entry.span", MaintJob::EntrySpan))
+  }
+  if store::maint_entry_media_pending(db) {
+    self.maint_add(maint_task("entry.media", MaintJob::EntryMedia))
   }
   if db.tasks_later.contains("md.copy") {
     self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
@@ -230,6 +270,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::slack_said_backfill_pending(db) {
     self.maint_add(maint_task("slack.bot", MaintJob::SlackBot))
+  }
+  if store::maint_shared_reword_pending(db, self.lang) {
+    self.maint_add(maint_task("shared.reword", MaintJob::SharedReword))
   }
   self.jobs_kept.pruning = false
   self.jobs_prune()
@@ -253,6 +296,13 @@ pub fn ClientCore::maint_prune(self : ClientCore) -> Unit {
     return
   }
   self.maint_add(maint_task("jobs.prune", MaintJob::Prune))
+}
+
+/// A thumbnail burst shares one task. Its next step reads the current weight.
+pub fn ClientCore::maint_file_trim(self : ClientCore) -> Unit {
+  if !self.db.is_closed() && !self.db.is_read_only() && !self.maint_has("files.trim") {
+    self.maint_add(maint_task("files.trim", MaintJob::FileTrim))
+  }
 }
 
 /// The logs not counted yet counted (`log.bytes`: `cache.usage`, the room), where any is left.
@@ -333,9 +383,11 @@ pub fn ClientCore::maint_names(self : ClientCore) -> Array[String] {
   out
 }
 
-/// The log index `name` registered as an open leaves it (a test's: `index:<name>`, its kept opens as the database says).
+/// The log index `name` registered as an open leaves it: a small table's `index:<name>` (its kept opens as the
+/// database says), a large log's `log.index:<name>` (never forced, nothing kept: `store::maint_is_small_index`).
 pub fn ClientCore::maint_add_log_index(self : ClientCore, name : String) -> Unit {
-  self.maint_add(maint_task("index:" + name, MaintJob::LogIndex(name)))
+  let prefix = if store::maint_is_small_index(name) { "index:" } else { "log.index:" }
+  self.maint_add(maint_task(prefix + name, MaintJob::LogIndex(name)))
 }
 
 /// The room the chats took given back after they were let go of (data.ts `#roomBack`, `cache.clear`,
@@ -438,15 +490,11 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   }
   self.maint.pending = left
   self.maint.sizes.remove(t.name)
-  match t.job {
-    // (the jobs let go of: the room they took given back after)
-    MaintJob::Prune => {
-      self.jobs_kept.pruning = false
-      if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
-        self.maint_add(maint_task("room.trim", MaintJob::Trim, least=store::ROOM_BACK_PAGES.to_int64()))
-      }
+  if t.job is MaintJob::Prune { self.jobs_kept.pruning = false }
+  if t.job is MaintJob::Prune || t.job is MaintJob::FileTrim {
+    if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
+      self.maint_add_trim(store::ROOM_BACK_PAGES.to_int64())
     }
-    _ => ()
   }
 }
 
@@ -550,7 +598,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
   if self.maint.pending.length() == 0 || !self.maint.begun {
     return None
   }
-  if self.db.is_read_only() || self.membership.is_unauthenticated() {
+  if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() {
     self.maint.pending = []
     return None
   }
@@ -585,7 +633,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       break
     }
     let k = self.maint_kept_of(t, spec)
-    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now)
+    let may = store::maint_whole_may(spec, k.0, k.1, quiet, now, web=web)
     if may == 2 || (may == 1 && !self.maint_cooling(t.name, quiet)) {
       force = may == 2
       pick = Some(t)
@@ -746,6 +794,11 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::WorkspaceCounts => store::maint_workspace_counts(db, b, n)
+    MaintJob::ConnectRunning => store::maint_connect_running(db, b, n)
+    MaintJob::ConnectActive => store::maint_connect_active(db, b, n)
+    MaintJob::RunCounts => store::maint_run_counts(db, b, n)
+    MaintJob::TagCounts => store::maint_tag_counts(db, b, n)
     MaintJob::ChatCounts => store::maint_chat_counts(db, b)
     MaintJob::Remake => {
       let s = store::maint_remake(db, b, n)
@@ -757,6 +810,8 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       s
     }
     MaintJob::EntryThings => store::maint_entry_things(db, b, n)
+    MaintJob::EntrySpan => store::maint_entry_span(db, b, n)
+    MaintJob::EntryMedia => store::maint_entry_media(db, b, n)
     MaintJob::SaidFill => {
       let s = store::maint_said_fill(db, b, n)
       match s {
@@ -801,6 +856,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::SharedReword => self.shared_reword_step(b, n)
     MaintJob::LogRecount => {
       let s = store::maint_log_recount(db, b)
       // (counted anew as it ends, as `#recount`'s `ended`)
@@ -816,6 +872,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       result
     }
     MaintJob::LogBytes => store::maint_log_bytes(db, b, n)
+    MaintJob::FileTrim => self.file_kept_trim_step(b, n)
     MaintJob::Prune => {
       // (counted again from its first step on, as it begins: `pruneTask`)
       if !t.begun {
@@ -1043,6 +1100,9 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
   // (marked let go of with its first part: what is held of it in memory goes with it)
   self.transcripts.timelines.remove(k)
   self.transcripts.spans.remove(k)
+  self.transcripts.ends.remove(k)
+  self.transcripts.unbroken.remove(k)
+  self.transcripts.probing.remove(k)
   self.transcript_room_evicted_loaded()
   self.transcripts.room.evicted.set(k, true)
   run.left = match run.left {

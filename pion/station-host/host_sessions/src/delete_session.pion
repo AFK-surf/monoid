@@ -652,12 +652,10 @@ fn finish_delete_session_done(owner : TurnOwner, op_id : Int64, key : String, re
   }
 }
 
-fn bind_session_replay(db : sql_db::Db, box : host_runtime::Mailbox[Request]) -> Result[() -> Unit, String] {
-  host_upkeep::bind_cloud_replay(db, fn(item : station_store::CloudReplay) -> Bool {
-    if !box.try_send(Request::ReplayDeletion(item)) { return false }
-    wake()
-    true
-  })
+// The backups' deletions to replay, handed to the sessions actor in `replays` and taken as its requests
+// (`take_actor_request`), each with a wake.
+fn bind_session_replay(db : sql_db::Db, replays : host_runtime::BoundedChan[station_store::CloudReplay]) -> Result[() -> Unit, String] {
+  host_upkeep::bind_cloud_replay(db, replays, wake=1L)
 }
 
 fn replay_current(db : sql_db::Db, item : station_store::CloudReplay) -> Bool {

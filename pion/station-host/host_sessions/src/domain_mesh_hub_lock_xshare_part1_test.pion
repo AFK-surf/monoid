@@ -23,7 +23,7 @@ fn d5_open_db() -> sql_db::Db {
 }
 
 fn d5_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     sub: "a@example.test",
     email: "a@example.test",
     name: "A",

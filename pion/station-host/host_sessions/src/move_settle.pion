@@ -7,14 +7,14 @@ import "host_upkeep"
 // modeled on `MoveHandle`'s `sizes_wake` worker so backlog sync never blocks `turn_loop` or startup `settle_all`.
 fn MoveHandle::wake_usage_sync(self : MoveHandle, only : String) -> Unit {
   if self.usage_stop.load() != 0 { return }
-  let q = self.usage_pending.lock()
-  if !q.contains(only) && !q.contains("") {
-    if only == "" {
-      while q.length() > 0 { let _ = q.pop() }
+  self.usage_pending.with_lock(fn(q) {
+    if !q.contains(only) && !q.contains("") {
+      if only == "" {
+        while q.length() > 0 { let _ = q.pop() }
+      }
+      q.push(only)
     }
-    q.push(only)
-  }
-  self.usage_pending.unlock()
+  })
   self.usage_wake.notify()
 }
 
@@ -22,10 +22,10 @@ fn MoveHandle::start_usage_sync(self : MoveHandle, w : World, s : Scope, data : 
   spawn(s, fn() -> Unit {
     while self.usage_wake.wait() && self.usage_stop.load() == 0 {
       let batch : Array[String] = []
-      let q = self.usage_pending.lock()
-      for t in q { batch.push(t) }
-      while q.length() > 0 { let _ = q.pop() }
-      self.usage_pending.unlock()
+      self.usage_pending.with_lock(fn(q) {
+        for t in q { batch.push(t) }
+        while q.length() > 0 { let _ = q.pop() }
+      })
       let (here, home) = here_of(plane)
       if here == "" { continue }
       let lang = host_upkeep::config_lang(w, data)

@@ -56,11 +56,11 @@ test "parity(claude): Portato servedAt profile routes default model and server U
     Ok(s) => s
     Err(e) => panic("build_claude_launch portato: " + e)
   }
-  debug_assert(claude_find_arg_value(spec.args, "--model") == Some("qwen-local"), "Portato chat with no model gets profile.model")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "ANTHROPIC_BASE_URL set to servedAt address")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_DEFAULT_HAIKU_MODEL") == Some("qwen-local"), "ANTHROPIC_DEFAULT_HAIKU_MODEL set to profile.model")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_SMALL_FAST_MODEL") == Some("qwen-local"), "ANTHROPIC_SMALL_FAST_MODEL set to profile.model")
-  debug_assert(station_drivers::env_get(spec.env, "CLAUDE_CODE_TMPDIR") == Some(tmp_room), "CLAUDE_CODE_TMPDIR set to tmpDir")
+  debug_assert(claude_find_arg_value(spec.args.to_array(), "--model") == Some("qwen-local"), "Portato chat with no model gets profile.model")
+  debug_assert(spec.env_var("ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "ANTHROPIC_BASE_URL set to servedAt address")
+  debug_assert(spec.env_var("ANTHROPIC_DEFAULT_HAIKU_MODEL") == Some("qwen-local"), "ANTHROPIC_DEFAULT_HAIKU_MODEL set to profile.model")
+  debug_assert(spec.env_var("ANTHROPIC_SMALL_FAST_MODEL") == Some("qwen-local"), "ANTHROPIC_SMALL_FAST_MODEL set to profile.model")
+  debug_assert(spec.env_var("CLAUDE_CODE_TMPDIR") == Some(tmp_room), "CLAUDE_CODE_TMPDIR set to tmpDir")
 
   // Verify the same Portato profile through build_planned_launch_spec when row has empty model.
   let row : Map[String, base_codec::Json] = Map::new()
@@ -88,8 +88,8 @@ test "parity(claude): Portato servedAt profile routes default model and server U
     Ok(s) => s
     Err(e) => panic("build_planned_launch_spec portato: " + e)
   }
-  debug_assert(claude_find_arg_value(planned.args, "--model") == Some("qwen-local"), "planned Portato launch gets profile.model")
-  debug_assert(station_drivers::env_get(planned.env, "ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "planned Portato launch gets server address")
+  debug_assert(claude_find_arg_value(planned.args.to_array(), "--model") == Some("qwen-local"), "planned Portato launch gets profile.model")
+  debug_assert(planned.env_var("ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "planned Portato launch gets server address")
 
   // Live subprocess execution with the built Portato env and args.
   let dump_path = dir + "/portato-dump.txt"
@@ -194,9 +194,9 @@ test "parity(claude): Portato servedAt profile routes default model and server U
     Ok(s) => s
     Err(e) => panic("build_claude_launch text_only: " + e)
   }
-  debug_assert(claude_find_arg_value(text_spec.args, "--tools") == Some(""), "textOnly passes empty --tools")
-  debug_assert(text_spec.args.join(" ").contains("--strict-mcp-config"), "textOnly passes --strict-mcp-config")
-  debug_assert(text_spec.args.join(" ").contains("--no-session-persistence"), "textOnly passes --no-session-persistence")
+  debug_assert(claude_find_arg_value(text_spec.args.to_array(), "--tools") == Some(""), "textOnly passes empty --tools")
+  debug_assert(text_spec.args.to_array().join(" ").contains("--strict-mcp-config"), "textOnly passes --strict-mcp-config")
+  debug_assert(text_spec.args.to_array().join(" ").contains("--no-session-persistence"), "textOnly passes --no-session-persistence")
   match text_spec.settings_json {
     Some(s) => debug_assert(!s.contains("disableAllHooks"), "textOnly settings omit disableAllHooks: " + s)
     None => ()

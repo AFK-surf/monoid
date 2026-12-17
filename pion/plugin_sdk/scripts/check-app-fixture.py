@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Holds the app's copies of `view_counter_demo`, `provider_stt_stream_demo` and `provider_stt_batch_demo`
-(pion/app/packages/sfplugin_fixture) to the examples: each manifest to the committed `manifest.json` and each module to
+"""Holds the copies of `view_counter_demo` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
+`provider_stt_batch_demo` (pion/client-core/packages/core_runtime's `stt_fixture_*_test.pion`) and of the speech-to-text
+providers the app carries built in (`provider_stt_dashscope`, `provider_stt_gemini`, `provider_stt_grok`: core_runtime's
+`builtin_stt_*.pion`) to the examples: each manifest to the committed `manifest.json` and each module to
 the one just built (`scripts/examples.sh`'s `<out-dir>`), byte for byte.
 
 usage: check-app-fixture.py <out-dir> [--write]   (--write: the copies written again, after the examples are stamped)
@@ -12,9 +14,12 @@ import sys
 
 root = pathlib.Path(__file__).resolve().parents[3]
 FIXTURES = [
-    ("view_counter", "view_counter_demo"),
-    ("stt_stream", "provider_stt_stream_demo"),
-    ("stt_batch", "provider_stt_batch_demo"),
+    ("view_counter", "view_counter_demo", "pion/app/packages/sfplugin_fixture/src/view_counter.pion"),
+    ("stt_stream", "provider_stt_stream_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_stream_test.pion"),
+    ("stt_batch", "provider_stt_batch_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_batch_test.pion"),
+    ("stt_dashscope", "provider_stt_dashscope", "pion/client-core/packages/core_runtime/src/builtin_stt_dashscope.pion"),
+    ("stt_gemini", "provider_stt_gemini", "pion/client-core/packages/core_runtime/src/builtin_stt_gemini.pion"),
+    ("stt_grok", "provider_stt_grok", "pion/client-core/packages/core_runtime/src/builtin_stt_grok.pion"),
 ]
 copy = root / "pion/app/packages/sfplugin_fixture/src/view_counter.pion"
 
@@ -30,9 +35,9 @@ def said(block: str) -> str:
     return "\n".join(line[2:] for line in block.splitlines())
 
 
-def check(prefix: str, ex: str, out: pathlib.Path, write: bool) -> bool:
+def check(prefix: str, ex: str, at: str, out: pathlib.Path, write: bool) -> bool:
     global copy
-    copy = root / f"pion/app/packages/sfplugin_fixture/src/{prefix}.pion"
+    copy = root / at
     manifest = (root / f"pion/plugin_sdk/examples/{ex}/manifest.json").read_text(encoding="utf-8").rstrip("\n")
     wasm = (out / f"{ex}.wasm").read_bytes()
     text = copy.read_text(encoding="utf-8")
@@ -53,8 +58,8 @@ def main() -> None:
     args = [a for a in sys.argv[1:] if a != "--write"]
     if len(args) != 1:
         sys.exit(__doc__)
-    for prefix, ex in FIXTURES:
-        if not check(prefix, ex, pathlib.Path(args[0]), "--write" in sys.argv):
+    for prefix, ex, at in FIXTURES:
+        if not check(prefix, ex, at, pathlib.Path(args[0]), "--write" in sys.argv):
             sys.exit(f"{copy.relative_to(root)} is not the example as built: run {sys.argv[0]} <out-dir> --write")
         print(f"the app's copy of {ex} is the example's")
 

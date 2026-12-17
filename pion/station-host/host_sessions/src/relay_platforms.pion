@@ -298,6 +298,7 @@ fn relay_post_in(w : World, data : String, groups : host_connects::GroupBridge, 
       match reply.recv_timeout(65000L) { Ok(Some(r)) => r; _ => Err("the group connect did not answer") }
     }
     _ => {
+      if !thread_ts.starts_with("omt_") { host_connects::feishu_check_binding(data,v.id,channel,thread_ts)? }
       let token = feishu_token(w,v)?
       let base = host_connects::feishu_base_url(w,field(v.own(),"domain"))
       let reply_root : Option[String] = if thread_ts.starts_with("omt_") {

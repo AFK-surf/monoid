@@ -141,7 +141,10 @@ test "waiting tile: upload confirmation keeps turning until success, including a
     t.frame_at(t.time() + 300.0)
     let (m, b) = upload_ring(t)
     if t.get(.ProgressBar).range != None { panic("expected indeterminate progress") }
-    if n == 0 || n >= partial.0 || n != m || a == b { panic("expected a turning quarter while waiting") }
+    let arcs = t.drawn_arcs()
+    if n != 2 || n != m || a == b || arcs.length() != 2 || (arcs[1].4 - spin_pi * 0.25).abs() > 0.001 {
+      panic("expected a turning quarter while waiting")
+    }
   }
   part.set(Some(1.0))
   check_turn()
@@ -160,4 +163,34 @@ test "waiting tile: upload confirmation keeps turning until success, including a
   t.draw()
   if tile_veiled(t) || upload_ring(t).0 != 0 { panic("confirmed tile still shows progress") }
   if t.audit() != [] { panic("upload tile failed the UI audit") }
+}
+
+///|
+test "waiting tile: as round as the corner given where it is drawn, as that changes; the composer's inner corner where none is" {
+  let corner = signals::signal(12.0, same=fn(a, b) { a == b })
+  let tiles : Array[view::View] = []
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=160.0, platform=0, loc="src/controls/waiting_tile_node_wbtest_test.pion:170@ui")
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  ui::set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.pad(.Is(24.0), loc="src/controls/waiting_tile_node_wbtest_test.pion:175@ui").row(.Is(true), loc="src/controls/waiting_tile_node_wbtest_test.pion:175@ui").gap(.Is(8.0), loc="src/controls/waiting_tile_node_wbtest_test.pion:175@ui") |> ignore
+      for given in [true, false] {
+        tiles.push(waiting_tile_node(page, fn(_) { }, fn() { false }, fn() { Option::None }, fn() { false }, fn() { }, fn() { "重试" }, corner?=if given { Some(fn() { corner.get() }) } else { Option::None }, loc="src/controls/waiting_tile_node_wbtest_test.pion:177@ui"))
+      }
+    }, loc="src/controls/waiting_tile_node_wbtest_test.pion:174@ui")
+    |> ignore
+  })
+  let radius_of = fn(v : view::View) {
+    match collections::arr_find_first(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.id == v.id() }) {
+      Some(d) => d.radius
+      Option::None => -1.0
+    }
+  }
+  for r in [12.0, 16.8] {
+    corner.set(r)
+    t.draw()
+    if !((radius_of(tiles[0]) - r).abs() < 0.01) { panic("assertion failed: the tile \{dmath::format_double_shortest(radius_of(tiles[0]))} round, not \{dmath::format_double_shortest(r)}") }
+    if !((radius_of(tiles[1]) - composer_inner()).abs() < 0.01) { panic("assertion failed: the tile given none not composer_inner's") }
+  }
 }

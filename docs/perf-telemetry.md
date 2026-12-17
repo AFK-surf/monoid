@@ -2,20 +2,13 @@
 
 This document defines the anti-regression guardrails for still.fail's client core across three pillars — **Connection**, **Loading**, and **Power / Battery** — and draws an explicit boundary between what deterministic benchmarks verify before merge versus what production Cloud Trace telemetry monitors after release.
 
-## Running the Benchmark Suite
+## Benchmarks
 
-```bash
-# Run the full Connection / Loading / Power benchmark suite (prints full Markdown table)
-pnpm --dir client/core-ts run bench
-
-# Machine-readable JSON output for before/after PR diffs
-pnpm --dir client/core-ts run bench -- --json
-
-# Run the deterministic CI budget gate alone
-(cd client/core-ts && node --import ./test/setup-env.mjs --test test/perf-budget.test.ts)
-```
-
-All CI-asserted budgets (`client/core-ts/test/perf-budget.test.ts`) measure **deterministic virtual-clock latency, counts, and byte totals** so busy CI runners never flake. Wall-clock timings are printed alongside in `pnpm --dir client/core-ts run bench` for local before/after profiling.
+The scenario budgets below were held by the TypeScript core's bench and its `perf-budget.test.ts`, deleted with that core
+(`git show fc6fef1bae:client/core-ts/test/perf-budget.test.ts`). The Pion core's are held by its own gates
+(`pion/client-core/packages/core_gate`'s `perf`, `core_gate pc-scale`, `pion-scale-gate.test.mjs`,
+`core_gate budgets`), and `node pion/client-core/scripts/core-perf-bench.mjs` measures it as a process of its
+own for before/after profiling.
 
 ## Pillar 1: Connection (Connect, Long-Wake Recovery, Relay Failover)
 
@@ -44,8 +37,6 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 |---|---|---|
 | `load.cold_start_multi_account` | 3-account real-SQLite cold start with 50 cached chats on active workspace opens only the active account DB with zero write transactions before first `chats` answer | `opened_account_dbs <= 1`, `account_sql_writes === 0`, `other_sql_writes <= 4` (`drive-kept` DDL baseline), `cached_chats_ready === 1`, `sql_reads <= 60` |
 | `load.wake_http_fanout` | Zero eager fetches of unshown pages (`/rigs`, `/devices`, `/screens`, `/terminals`, `/drive/transfers`, `/machine-logins`) + `station.back` emits stream open & event recovery | `cold_unshown_requests === 0`, `post_wake_station_requests <= 2`, `post_wake_cloud_requests <= 6`, `post_wake_unshown_requests === 0`, `back_requests === 0`, `back_bytes === 0`, `back_span_event === 1`, `back_span_opened === 1` |
-
-Complementary existing tests in `client/core-ts/test/`: `cold-start-db.test.ts`, `coldstart-fanout.test.ts`, `chat-open-perf.test.ts`, `history-perf.test.ts`, `idle-history-focus.test.ts`, and `topic-work.test.ts`.
 
 ### What benchmarks cannot simulate -> Production Cloud Trace
 

@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
-import { adminOrigins, betaOrigin, extraOauthOrigins, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
 import type { Env } from "./env";
 import type { Role } from "./types";
 
@@ -98,22 +99,23 @@ export const validId = (value: unknown): value is string => typeof value === "st
 // The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」; monoid.zone) come back on a scheme of their own.
 export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback", "monoid://auth/callback", "monoid-beta://auth/callback"];
 /**
- * The Android apps' own: each build comes back on its package (apps/mbui WebAuth, its manifest's
+ * The Android apps' own: each build comes back on its package (the app's WebAuth, its manifest's
  * `${applicationId}://auth`), so the stable, beta and dev apps installed side by side never take each other's.
  */
 const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|\.dev)?:\/\/auth\/callback$/;
 
 /**
  * Where a login may return: the web app's own callback on one of its origins
- * (the test channel's included), the admin console's on one of its, an
+ * (the test channel's included), the admin and organization consoles' callbacks, an
  * explicitly configured extra HTTPS OAuth origin (`OAUTH_EXTRA_ORIGINS` at
  * `/oauth/callback`), the native app's callback, or a loopback listener of a
  * command-line client.
  */
 export function validRedirect(env: Env, value: string): boolean {
   const beta = betaOrigin(env);
+  const org = orgOrigin(env);
   if (
-    [...publicOrigins(env), ...adminOrigins(env), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)
@@ -133,7 +135,7 @@ export function bearerToken(request: Request): string | null {
 
 /** Whether anyone can sign in: through Google/OIDC, Sign in with Apple, or a code sent to an email (mail.ts). */
 export function authConfigured(env: Env): boolean {
-  return Boolean((providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
+  return Boolean((afkConfigured(env) || providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
 }
 
 export function reply(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -149,6 +151,11 @@ export const limited = (seconds = 60) => reply({ error: "rate_limited" }, 429, {
 export const minuteLeft = () => 60 - (nowSeconds() % 60);
 
 export async function readText(request: Request | Response, maximum = 8192): Promise<string> {
+  return (await readTextSized(request, maximum)).text;
+}
+
+/** A body's text and how many bytes it came as, as they were received (never as its JSON is written again). */
+export async function readTextSized(request: Request | Response, maximum = 8192): Promise<{ text: string; bytes: number }> {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("body_required");
   const chunks: Uint8Array[] = [];
@@ -170,17 +177,23 @@ export async function readText(request: Request | Response, maximum = 8192): Pro
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(bytes);
+    return { text: new TextDecoder().decode(bytes), bytes: length };
   } finally {
     reader.releaseLock();
   }
 }
 
 export async function readJson(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await readJsonSized(request, maximum)).data;
+}
+
+/** `readJson` with the bytes its body came as (`readTextSized`). */
+export async function readJsonSized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error("content_type");
-  const body = JSON.parse(await readText(request, maximum));
+  const { text, bytes } = await readTextSized(request, maximum);
+  const body = JSON.parse(text);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
-  return body;
+  return { data: body, bytes };
 }
 
 export async function signToken(env: Env, type: "access" | "refresh", claims: Record<string, unknown>, expires: number, issued = nowSeconds()): Promise<string> {

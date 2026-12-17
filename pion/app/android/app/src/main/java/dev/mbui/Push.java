@@ -1,5 +1,6 @@
 package dev.mbui;
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.os.SystemClock;
 
@@ -19,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  * Pushes, as still.fail's Android app has them: Firebase Cloud Messaging, set up by hand from the app's
  * resources rather than google-services.json. Each product's resource overlay names its Firebase project and its
  * stable and beta apps (still.fail's in res/values/push.xml, monoid's in src/monoid/res/values/push.xml). Other
- * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to mbui's host (dev.mbui.Notices.token),
+ * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to Invar's host (dev.invar.Notices.token),
  * which the app registers as the core's {@code notify} says (src/sfapp/notices.mbt push_sync: {@code push.register},
  * a new token registered again).
  */
@@ -55,7 +56,7 @@ final class Push {
     }
 
     /**
-     * The device's token, asked for as the app starts (StillfailApp): given to mbui's host once FCM has it. Unlike the
+     * The device's token, asked for as the app starts (StillfailApp): given to Invar's host once FCM has it. Unlike the
      * Kotlin app (Push.sync asks only when the core wants pushes), the token is made whether or not they are on: the
      * app's MoonBit side reads it ({@code push_token}) and registers it only when the core's {@code notify} says so.
      */
@@ -78,6 +79,8 @@ final class Push {
     private static final long SHOWN_MS = 5_000;
     /** How long a new token is given to be registered (PushService.onNewToken). */
     private static final long REGISTER_MS = 30_000;
+    /** The id invar's Notices shows every notification with, beside its tag (Notices.ID). */
+    private static final int NOTICE_ID = 1;
     /** When a push last woke the core while the app was off screen (elapsedRealtime; 0 none). */
     private static long woke;
 
@@ -109,7 +112,7 @@ final class Push {
 
     /**
      * What the app's environment says of `key`, as its activity sets it (MainActivity: the process's own, else the
-     * defaults its manifest's dev.mbui.env says): "" none. A push's process may have no activity yet. The process's own
+     * defaults its manifest's dev.invar.env says): "" none. A push's process may have no activity yet. The process's own
      * is read each time (the activity sets it as it is made); the manifest's is read once a process (manifestEnv).
      */
     static String env(Context c, String key) {
@@ -122,7 +125,7 @@ final class Push {
         return "";
     }
 
-    /** The manifest's dev.mbui.env, its `k=v` parts: read once (PackageManager's a call to the system each time). */
+    /** The manifest's dev.invar.env (an APK of before: dev.mbui.env), its `k=v` parts: read once (PackageManager's a call to the system each time). */
     private static volatile String[] manifestEnv;
 
     private static String[] manifestEnv(Context c) {
@@ -134,7 +137,8 @@ final class Push {
             try {
                 android.os.Bundle meta = c.getPackageManager()
                         .getApplicationInfo(c.getPackageName(), android.content.pm.PackageManager.GET_META_DATA).metaData;
-                String defaults = meta == null ? null : meta.getString("dev.mbui.env");
+                String defaults = meta == null ? null : meta.getString("dev.invar.env");
+                if (defaults == null && meta != null) defaults = meta.getString("dev.mbui.env");
                 if (defaults != null) got = defaults.split(";");
             } catch (Exception e) {
                 // (not kept: asked again next time)
@@ -146,15 +150,15 @@ final class Push {
         }
     }
 
-    /** still.fail cloud, as the app's core is given it (sfcore start: MBUI_CLOUD, else still.fail's own). */
+    /** still.fail cloud, as the app's core is given it (sfcore start: STILLFAIL_APP_CLOUD, else still.fail's own). */
     static String cloud(Context c) {
-        String v = env(c, "MBUI_CLOUD");
+        String v = env(c, "STILLFAIL_APP_CLOUD");
         return v.isEmpty() ? "https://app.still.fail" : v;
     }
 
-    /** Whether the app's core is a beta's (sfcore start: MBUI_BETA=1, the beta app's build and still.fail mbui's). */
+    /** Whether the app's core is a beta's (sfcore start: STILLFAIL_APP_BETA=1, the beta app's build and still.fail preview's). */
     static boolean beta(Context c) {
-        return env(c, "MBUI_BETA").equals("1");
+        return env(c, "STILLFAIL_APP_BETA").equals("1");
     }
 
     /**
@@ -193,6 +197,12 @@ final class Push {
         @Override
         public void onMessageReceived(RemoteMessage message) {
             Map<String, String> data = message.getData();
+            // A chat read on another device (cloud/src/push.ts `dismiss`): both of its notifications taken off, the
+            // core not woken; nothing shown.
+            if ("dismiss".equals(data.get("type"))) {
+                dismiss(this, data.get("tag"), data.get("urgentTag"));
+                return;
+            }
             String tag = data.get("tag"), url = data.get("url");
             if (!"notice".equals(data.get("type")) || tag == null || url == null) return;
             long lease = CoreHost.acquireAlone(cloud(this), beta(this));
@@ -213,6 +223,18 @@ final class Push {
             } finally {
                 if (core) CoreHost.releaseAlone(lease);
             }
+        }
+
+        /**
+         * Takes a chat's notifications off by their tags (its done and messages', its waits' and failures' `#urgent`),
+         * as invar's Notices shows them: `notify(tag, 1, …)`.
+         */
+        static void dismiss(Context c, String tag, String urgentTag) {
+            NotificationManager m = c.getSystemService(NotificationManager.class);
+            if (m == null) return;
+            if (tag != null && !tag.isEmpty()) m.cancel(tag, NOTICE_ID);
+            if (urgentTag != null && !urgentTag.isEmpty()) m.cancel(urgentTag, NOTICE_ID);
+            Host.log("push: dismissed " + tag);
         }
 
         /**

@@ -227,8 +227,8 @@ pub fn StationTransport::with_build(self : StationTransport, own : BuildSaid) ->
 pub fn StationEventStream::with_build(self : StationEventStream, own : BuildSaid) -> StationEventStream {
   let open_live = match self.open_live_k {
     Some(open) => Some(fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
-      on_chunk : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      open(path, with_station_headers(headers, path, own.build, lang=own.lang), on_headers, on_chunk, on_live, k)
+      on_chunk : (Bytes) -> Unit, on_live : () -> Unit, on_fallback : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      open(path, with_station_headers(headers, path, own.build, lang=own.lang), on_headers, on_chunk, on_live, on_fallback, k)
     })
     None => None
   }
@@ -250,6 +250,7 @@ pub fn StationEventStream::with_build(self : StationEventStream, own : BuildSaid
 /// says (its head said so, no piece of its body handed on, the read let go of at once).
 pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> StationStreams {
   StationStreams::{
+    note_answering: self.note_answering,
     bulk_lanes: self.bulk_lanes,
     read_k: fn(
       method_name : String,

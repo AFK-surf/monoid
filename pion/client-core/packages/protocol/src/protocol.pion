@@ -116,7 +116,6 @@ fn param_fits(v : base_codec::Json, kind : ParamKind) -> Bool {
 
 fn is_valid_station_part(part : String) -> Bool {
   part == "archiving" ||
-  part == "automaticDecisions" ||
   part == "profiles" ||
   part == "machineLogins" ||
   part == "logins" ||
@@ -255,6 +254,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
     ])
   }
+  if name == "wsRecords" {
+    return Some([("workspace", ParamKind::PStr, ParamHow::HReq), ("kinds", ParamKind::PStr, ParamHow::HDef)])
+  }
   if name == "chatRow" || name == "chatWatch" || name == "chatFeedback" {
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }
@@ -331,11 +333,20 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
     ])
   }
-  if name == "connect" || name == "connectCandidates" {
+  if name == "connect" {
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("id", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "connectCandidates" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("station", ParamKind::PStr, ParamHow::HReq),
+      ("id", ParamKind::PStr, ParamHow::HReq),
+      ("runtime", ParamKind::PStr, ParamHow::HSkip),
+      ("stations", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "chat" {
@@ -373,6 +384,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("project", ParamKind::PStr, ParamHow::HSkip),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
+      ("subchats", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "search" {
@@ -382,6 +394,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
       ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+      ("archived", ParamKind::PBool, ParamHow::HSkip),
+      ("project", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "stationSearch" {
@@ -514,8 +529,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   }
   if name == "slackTokens" ||
   name == "connectFlow" ||
-  name == "decisionForm" ||
-  name == "policyForm" ||
   name == "agentEnvForm" ||
   name == "profileFlow" {
     return Some([("station", req_s.0, req_s.1), ("form", req_s.0, req_s.1)])
@@ -566,6 +579,13 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("workspace", ParamKind::PStr, ParamHow::HReq),
       ("vault", ParamKind::PStr, ParamHow::HReq),
       ("item", ParamKind::PStr, ParamHow::HReq),
+    ])
+  }
+  if name == "vaultGrants" {
+    return Some([
+      ("workspace", ParamKind::PStr, ParamHow::HReq),
+      ("vault", ParamKind::PStr, ParamHow::HSkip),
+      ("item", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   None
@@ -637,7 +657,7 @@ pub fn parse_topic(raw : base_codec::Json) -> Option[Topic] {
   }
   if name == "chats" {
     match base_codec::json_obj_get(params, "groupBy") {
-      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" { return None }
+      Some(base_codec::Json::Str(g)) => if g != "time" && g != "project" && g != "arc" { return None }
       Some(_) => return None
       None => ()
     }
@@ -702,7 +722,8 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "plugin" ||
   n == "sttSession" ||
   n == "vaultItems" ||
-  n == "vaultUses" {
+  n == "vaultUses" ||
+  n == "vaultGrants" {
     return true
   }
   if n == "stationPart" {
@@ -716,7 +737,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
 
 /// Device-global and transport-only topics exempt from `(account, workspace)` `authGen`
 /// (1:1 with `client/core-ts/src/topic-policy.ts:244-256` `DEVICE_GLOBAL_TOPICS` and
-/// `apps/mbui/src/core/client.mbt:117-122`).
+/// `core/client.mbt:117-122`).
 /// Note: `downloads` is NOT device-global (carries user file data).
 pub fn is_device_global_topic(name : String) -> Bool {
   name == "releases" ||
@@ -732,18 +753,18 @@ pub fn is_device_global_topic(name : String) -> Bool {
 }
 
 /// Vault-scoped topics requiring `vaultGen` on every outbound wire frame
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_vault_topic(name : String) -> Bool {
-  name == "vaults" || name == "vaultItems" || name == "vaultUses"
+  name == "vaults" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants"
 }
 
 /// Cross-workspace aggregate topics tracked under `aggregateAuthGen`
-/// (1:1 with `apps/mbui/src/core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
+/// (1:1 with `core/client.mbt` and `client/core-ts/src/auth-gen.ts`).
 pub fn is_aggregate_topic(name : String) -> Bool {
   name == "workspaces" || name == "lockPrompts" || name == "downloads"
 }
 
-/// Extract the workspace id a topic belongs to, 1:1 with `apps/mbui/src/core/client.mbt:81-102`
+/// Extract the workspace id a topic belongs to, 1:1 with `core/client.mbt:81-102`
 /// and `client/core-ts/src/auth-gen.ts` (`topicScopeOf`).
 /// Never guesses a workspace for parameterless topics.
 pub fn topic_workspace(t : Topic) -> Option[String] {
@@ -768,7 +789,7 @@ pub fn topic_workspace(t : Topic) -> Option[String] {
   None
 }
 
-/// Extract the vault id a vault topic belongs to (`apps/mbui/src/core/client.mbt:105-114`).
+/// Extract the vault id a vault topic belongs to (`core/client.mbt:105-114`).
 pub fn topic_vault_id(t : Topic) -> Option[String] {
   match t.param("vault") {
     Some(base_codec::Json::Str(v)) => if v.length() > 0 { Some(v) } else { None }
@@ -778,7 +799,7 @@ pub fn topic_vault_id(t : Topic) -> Option[String] {
 
 /// Unified outbound generation envelope stamped onto every subscription wire frame
 /// (`Value`, `Delta`, `Same`, `Unsubscribed`, `Waiting`, sub `Err`), matching
-/// `apps/mbui/src/core/client.mbt` `msg_stale_for` 1:1.
+/// `core/client.mbt` `msg_stale_for` 1:1.
 pub struct WireOutGen {
   pub conn : Int64
   pub auth_gen : Option[Int]
@@ -1110,7 +1131,7 @@ fn append_wire_out_gen(fields : Array[(String, base_codec::Json)], gen : WireOut
 
 /// Unified outbound subscription frame encoder stamping `conn` (always), `authGen` (all
 /// non-device-global topics), and `vaultGen` (all vault topics) onto `Value`, `Delta`, `Same`,
-/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`apps/mbui/src/core/client.mbt`).
+/// `Unsubscribed`, `Waiting`, and subscription `Err` frames (`core/client.mbt`).
 pub fn encode_sub_event_with_auth(ev : CoreEvent, gen : WireOutGen) -> (String, Option[Bytes]) {
   match ev {
     CoreEvent::Value(id, v, bytes) => {

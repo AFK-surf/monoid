@@ -1983,6 +1983,63 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
 }
 
 ///|
+test "批量管理 batch delete: the rows gone as confirmed, before their stations answer; one refused is back" {
+  // (the core shows a profile asked deleted gone at once and answers late: `profile.delete` shown so, never on `doing`)
+  let gone : signals::Signal[Array[String]] = signals::signal([])
+  let held : Array[(String, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = setting_tester(.ProfilesManage(""), 900.0, platform=0, h=1400.0, over=fn(base) {
+    let s = with_share_auto(base)
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let v = s.topic(name, params).get().snapshot()
+      let out = gone.get()
+      match v.value {
+        Some(codec::Json::Object(o)) if name == "profiles" && !out.is_empty() => {
+          let m = o.copy()
+          m.set("items", codec::Json::Array(collections::arr_filter(settings::items(v.value, "items"), fn(r) { !out.contains(settings::text(settings::field(Some(r), "profile"), "id")) })))
+          sfbase::Topic::{ ..v, value: Some(codec::Json::Object(m)) }
+        }
+        _ => v
+      }
+    }, call: fn(name, params, done) {
+      if name == "profile.delete" {
+        let id = settings::text(Some(params), "id")
+        gone.set(({ let next = gone.untracked().copy(); next.push(id); next }))
+        held.push((id, done))
+      } else {
+        (s.call)(name, params, done)
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Checkbox, label="Claude 主账号")
+  t.run_for(ui::move_most_ms)
+  t.click(.Checkbox, label="备用 key")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="更多操作")
+  presented_in(t)
+  t.click(.MenuItem, label="删除")
+  presented_in(t)
+  let dels = t.all(.Button, label="删除")
+  let (dx, dy, dw, dh) = dels[dels.length() - 1].rect
+  t.tap(dx + dw / 2.0, dy + dh / 2.0)
+  t.run_for(motion::presence_out_ms)
+  t.run_for(ui::move_most_ms)
+  // (both asked, neither answered: both rows gone from the list, nothing said yet)
+  if !(collections::arr_map(held, fn(h) { h.0 }) == ["cc", "k2"]) { panic("both asked at once: \{held.length()}") }
+  if t.find("Claude 主账号") is Some(_) || t.find("备用 key") is Some(_) { panic("the rows gone as confirmed, before their stations answer") }
+  if sfbase::toast_words() != "" { panic("nothing said before their stations answer: " + sfbase::toast_words()) }
+  // (one deleted, one refused: the core shows the refused again and answers so; it is back and the reason is said)
+  (held[0].1)(Ok(settings::obj([])))
+  gone.set(["cc"])
+  (held[1].1)(Err(settings::obj([("code", codec::Json::String("conflict")), ("message", codec::Json::String("still used by a chat"))])))
+  t.run_for(ui::move_most_ms)
+  if t.find("Claude 主账号") is Some(_) { panic("the one deleted stays gone") }
+  if !(t.find("备用 key") is Some(_)) { panic("the one refused is back") }
+  let expected_said = sf::t("web-pages.profiles.batch.partial", args=[("ok", "1"), ("failed", "1"), ("why", "still used by a chat")])
+  if sfbase::toast_words() != expected_said { panic("the partial failure reason said: got " + sfbase::toast_words() + ", want " + expected_said) }
+}
+
+///|
 test "批量管理 B1 single-row authoritative read preserves allow, rejects error/missing without fallback, and H2 single custom row reuses it" {
   let station_ready : signals::Signal[Bool] = signals::signal(false)
   let station_err : signals::Signal[Bool] = signals::signal(false)
@@ -2212,7 +2269,7 @@ test "profiles_batch_foot_node (page=true): liquid glass card with outside shado
           }
         }
       }
-      // MBUI_GLASS=solid fallback: 0 glass + 1pt border
+      // INVAR_GLASS=solid fallback: 0 glass + 1pt border
       ui::set_glass_solid(Some(true))
       t.draw()
       t.run_for(ui::move_most_ms)

@@ -188,7 +188,7 @@ fn Sharing::describe_auto(self : Sharing, peer : String, ws : String, counted : 
   self.auto_describing.set(peer,[])
   self.sel.describing(peer)
   let req_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
-  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", MODEL_POLICY_CAPS)]
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", model_policy_caps())]
   if ws != "" { fields.push(("workspace",base_codec::json_str(ws))) }
   self.ask(peer,if ws == "" { None } else { Some(ws) },base_codec::json_obj(fields),AutoDescribe(peer,counted,req_gen))
 }
@@ -444,7 +444,7 @@ fn Sharing::allow_among(self : Sharing, w : Option[World], p : base_codec::Json,
   let open = match allow { Arr(_) => false; _ => true }
   if before.is_none() && open { return Ok(base_codec::json_null()) }
   if before.is_none() && reached.is_none() {
-    return Err(said_lang(w,self.data,"这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改","This station has not heard yet which stations its workspaces have; change it in a while"))
+    return Err(station_ops::tr_with_product(said_lang(w,self.data), station_ops::stillfail_product(), "station.share.stationsUnknown", []))
   }
   let next : Array[String] = []
   let add = fn(s : String) -> Unit { if !station_common::str_array_contains(next,s) { next.push(s) } }

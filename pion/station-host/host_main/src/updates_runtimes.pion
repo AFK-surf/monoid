@@ -400,8 +400,8 @@ fn switch_codex_checked(found : Found, captured_lstat : String, captured_stat : 
 }
 
 /// `readRuntime` (`readSdk` for Cursor's and Copilot's SDKs).
-fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app : String, kind : String) -> Seen {
-  let path = path_with_own_nodes(host_upkeep::MachineLogins::new().command_path(w, kind_command(kind)), data)
+fn read_runtime(w : World, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, data : String, app : String, kind : String) -> Seen {
+  let path = path_with_own_nodes(logins.command_path(w, kind_command(kind)), data)
   let own = own_node_for_app(w, data, app)
   if kind == "cursor" || kind == "copilot" {
     let prefix = data + "/runtimes/" + kind
@@ -498,14 +498,15 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
   let door = self.door
   let stop = self.stop
   let works = self.works
+  let logins = self.logins
   let node_lock = self.node_install_lock
   spawn(s, fn() -> Unit {
-    let base_path = host_upkeep::MachineLogins::new().command_path(w, kind_command(kind))
+    let base_path = logins.command_path(w, kind_command(kind))
     match plan.node {
       Some(own) => match install_own_node(w, stop, node_lock, data, own, own_node_dist_base(w), base_path, fn(step : host_upkeep::Said) -> Unit { works.put(door, Work::Progress(kind, step, None)) }) {
         Ok(_) => ()
         Err(why) => {
-          works.put(door, Work::RuntimeEnded(kind, Some(why), Some(read_runtime(w, stop, data, app, kind)), removal))
+          works.put(door, Work::RuntimeEnded(kind, Some(why), Some(read_runtime(w, stop, logins, data, app, kind)), removal))
           return
         }
       }
@@ -552,7 +553,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
       match plan.no_update { Some(n) if n == code => Some(said("station.updates.noApplicableUpdate", [("program", no_update_program_label(plan.program)), ("said", tail_said(said_text, words))])); _ => Some(host_upkeep::Said::Text(tail_said(said_text, words))) }
     } else { None }
-    works.put(door, Work::RuntimeEnded(kind, failed, Some(read_runtime(w, stop, data, app, kind)), removal))
+    works.put(door, Work::RuntimeEnded(kind, failed, Some(read_runtime(w, stop, logins, data, app, kind)), removal))
   })
 }
 
@@ -564,18 +565,19 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
   let door = self.door
   let stop = self.stop
   let works = self.works
+  let logins = self.logins
   let node_lock = self.node_install_lock
   let home = env_get(w, "HOME").unwrap_or("")
   let os = station_sys::os_name()
   let captured_lstat = station_sys::lstat_raw(found.on_path).unwrap_or("")
   let captured_stat = station_sys::stat_raw(found.on_path).unwrap_or("")
   spawn(s, fn() -> Unit {
-    let base_path = host_upkeep::MachineLogins::new().command_path(w, "codex")
+    let base_path = logins.command_path(w, "codex")
     match plan.node {
       Some(own) => match install_own_node(w, stop, node_lock, data, own, own_node_dist_base(w), base_path, fn(step : host_upkeep::Said) -> Unit { works.put(door, Work::Progress("codex", step, None)) }) {
         Ok(_) => ()
         Err(why) => {
-          works.put(door, Work::RuntimeEnded("codex", Some(why), Some(read_runtime(w, stop, data, app, "codex")), false))
+          works.put(door, Work::RuntimeEnded("codex", Some(why), Some(read_runtime(w, stop, logins, data, app, "codex")), false))
           return
         }
       }
@@ -613,7 +615,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
         Some(said("station.updates.codexRepairIncomplete", []))
       }
     }
-    works.put(door, Work::RuntimeEnded("codex", failed, Some(read_runtime(w, stop, data, app, "codex")), false))
+    works.put(door, Work::RuntimeEnded("codex", failed, Some(read_runtime(w, stop, logins, data, app, "codex")), false))
   })
 }
 
@@ -623,7 +625,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   let os = station_sys::os_name()
   let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
-  let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: false }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]

@@ -6,7 +6,7 @@ import "ui"
 import "view"
 
 // still.fail's parts (web/ui parts.tsx, styles/controls.css.ts, page.css.ts,
-// waiting.tsx), drawn with mbui: buttons, icon buttons, chips, a segmented
+// waiting.tsx), drawn with Invar: buttons, icon buttons, chips, a segmented
 // choice, small panels and their rows, page heads and cards, and the three
 // ways of waiting.
 
@@ -44,7 +44,7 @@ pub fn button_start_reach() -> ui::Style {
 // moved to 00_init_order.pion: button_icon
 
 ///|
-/// A button's height (button_h = 32, matching icon_button_side / float_button_side / bar_key_side / dialog_close), on
+/// A button's height (button_h = 32, matching icon_button_side / float_button_side / bar_key_side() / dialog_close), on
 /// every screen with either native input; its press reaching the 44 every press has.
 pub fn button_height() -> Double {
   button_h
@@ -101,7 +101,8 @@ pub fn segmented_height() -> Double {
   if look() is .Narrow {
     segmented_narrow_h
   } else {
-    segmented_h + 2.0 * segmented_pad
+    // (its pad round its options as seg_node lays it: Comma's 2)
+    segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
   }
 }
 
@@ -220,6 +221,8 @@ pub struct MenuItem {
   pub mark : Option[ChoiceMark]
   pub danger : Bool
   pub disabled : Bool
+  pub disabled_by : Option[() -> Bool]
+  pub stays_open : Bool
   pub chosen : Option[Bool]
   pub checkbox : Bool
   pub heading : Bool
@@ -231,7 +234,13 @@ pub struct MenuItem {
 }
 
 ///|
-pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
+/// A repeating command can reach its limit while the same menu is still on screen.
+fn menu_disabled(item : MenuItem) -> Bool {
+  item.disabled || (item.disabled_by is Some(off) && off())
+}
+
+///|
+pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, stays_open~ : Bool = false, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
   let icon = match icon { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let disabled = match disabled { Some(v) => v, None => false }
@@ -245,7 +254,7 @@ pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? :
   }
 
   MenuItem::{
-    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, heading: heading, further: further, quick: quick, select: select,
+    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, disabled_by, stays_open, heading: heading, further: further, quick: quick, select: select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
     submenu: submenu,
@@ -540,7 +549,7 @@ fn head_line_drop(v : view::View, size : ui::TextSize, leading? : ui::Leading, h
 /// An untitled dialog's close button (dialog): in its top right corner as far in as makes it concentric with it
 /// (capsule_in), from its outer edges (a layer is laid over the whole of the box, its padding too).
 fn dialog_close_corner() -> ui::Style {
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(mt=room(d), mr=room(d))
 }
 
@@ -553,25 +562,27 @@ fn dialog_close_corner() -> ui::Style {
 /// How far from its padding's end the first row of an untitled or stepped dialog keeps clear of its 36pt close button
 /// (and 8pt gap).
 fn dialog_close_clear() -> Double {
-  paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + 8.0
+  dialog_corner_key_inset() - dialog_pad + dialog_corner_key_side + 8.0
 }
 
 ///|
 /// An untitled dialog's body from under its 36pt close button (no title over it to stand 18 under): what it holds
 /// clear of the button in its corner, pressed where it is drawn (the user, 2026-11-04: 内容让开关闭按钮).
 fn dialog_untitled_top() -> ui::Style {
-  ui::style(pt=room(paint::capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad))
+  ui::style(pt=room(dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad))
 }
 
 ///|
 /// Where its close button stands at its title's row's end: in its top right corner as far in as makes it concentric
 /// with `dialog_r` (`capsule_in(38, 36) = 20`).
-/// `drop`: how far further down it stands to be on its title's first line (head_line_drop).
-fn dialog_close_at(drop? : Double) -> ui::Style {
+/// `drop`: how far further down it stands to be on its title's first line (head_line_drop); `end`: how far in its end
+/// stands from the dialog's (dialog_corner_key_inset where not said).
+fn dialog_close_at(drop? : Double, end? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
-  ui::style(mt=room(d - dialog_pad + drop), mr=room(d - dialog_pad))
+  let d = dialog_corner_key_inset()
+  let end = match end { Some(v) => v, None => d }
+  ui::style(mt=room(d - dialog_pad + drop), mr=room(end - dialog_pad))
 }
 
 ///|
@@ -580,7 +591,7 @@ fn dialog_close_at(drop? : Double) -> ui::Style {
 fn dialog_back_at(drop? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(ml=room(d - panel_words), mt=room(d - dialog_pad + drop))
 }
 
@@ -679,7 +690,7 @@ fn dialog_foot_room(footed : Bool) -> Double {
 /// capsule and lines to type in (textarea) are one grown taller, its corners its ends'.
 pub fn field_round() -> Double {
   // (Comma's look: a field's corner its controls', not a capsule's)
-  if comma_look() { comma_control_corner } else { theme().control_h / 2.0 }
+  control_corner_live(fn() { theme().control_h / 2.0 })
 }
 
 ///|
@@ -1230,10 +1241,7 @@ pub fn waiting_page_node(parent : view::View, mark : String, title : () -> Strin
 pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Double, color : () -> Int64, loc~ : String = "") -> Unit {
   let stroke = icon_stroke * size / 24.0
   let side = size * coming_ring / 24.0 + stroke
-  let pi = 3.141592653589793
-  let mid = side / 2.0
-  let r = mid - stroke / 2.0
-  let ring = paint::arc(mid, mid, r, from=0.0, sweep=2.0 * pi)
+  let ring = SpinRing::new(side, stroke)
   let part = fn() {
     let k = coming()
     if k < 0.0 {
@@ -1254,13 +1262,7 @@ pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Doubl
       .width(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .lines(.By(fn() {
-        let t = theme()
-        let shown = way.shown(m)
-        let lines = [paint::line(ring, width=stroke, color=t.p.line_strong)]
-        if shown > 0.0 {
-          lines.push(paint::line(paint::arc(mid, mid, r, from=-0.5 * pi, sweep=shown * 2.0 * pi), width=stroke, color=t.p.accent))
-        }
-        lines
+        ring.come_lines(way.shown(m), theme().p)
       }), loc="src/controls/parts.pion@ui")
       |> ignore
     }, loc="src/controls/parts.pion@ui")
@@ -1314,3 +1316,18 @@ fn coming_mark_box(size : Double) -> ui::Style {
 /// A menu's row at a dialog's foot: a capsule (row_line's there).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: menu_row_capsule
+
+///|
+fn dialog_corner_key_inset() -> Double {
+  if comma_look_now() { 12.0 } else { paint::capsule_in(dialog_r, dialog_corner_key_side) }
+}
+
+///|
+fn dialog_foot_inset() -> Double {
+  if comma_look_now() { dialog_pad } else { paint::capsule_in(dialog_r, button_height()) }
+}
+
+///|
+fn panel_foot_inset() -> Double {
+  if comma_look_now() { panel_pad } else { paint::capsule_in(r_menu, button_height()) }
+}

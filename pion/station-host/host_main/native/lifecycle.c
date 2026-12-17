@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -24,9 +25,6 @@
 #include <stdatomic.h>
 #include <sys/event.h>
 #else
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #include <sys/inotify.h>
 #include <sys/signalfd.h>
 #include <sys/syscall.h>
@@ -276,7 +274,16 @@ int64_t host_pid_rss(int pid) {
 #endif
 }
 
-int64_t host_rss_bytes(void) { return host_pid_rss(getpid()); }
+// This process's threads on macOS; 0 on Linux, whose trend reads Threads from /proc/self/status.
+int32_t host_thread_count(void) {
+#ifdef __APPLE__
+  struct proc_taskinfo ti;
+  return proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti) ? (int32_t)ti.pti_threadnum
+                                                                                                : 0;
+#else
+  return 0;
+#endif
+}
 
 // Register before inspecting hub.json or heap.answer so a rename cannot be lost.
 int host_watch_dir(const char *path) {
@@ -341,17 +348,59 @@ int host_launcher_pipe(const char *name) {
 
 int host_local_mode(void) { return (int)umask(0077); }
 
-// Tune glibc malloc arena cap before worker threads spawn on Linux without mutating
-// the process environment (so child processes never inherit MALLOC_ARENA_MAX).
-// Respects an explicit non-empty MALLOC_ARENA_MAX; returns 1 when applied, 0 otherwise.
-int32_t host_tune_allocator(int32_t arena_max) {
-  if (arena_max <= 0) return 0;
-  const char *env = getenv("MALLOC_ARENA_MAX");
-  if (env && env[0] != '\0') return 0;
-#if defined(__linux__) && defined(__GLIBC__) && defined(M_ARENA_MAX)
-  return mallopt(M_ARENA_MAX, (int)arena_max) == 1 ? 1 : 0;
+#if defined(__linux__) && defined(__GLIBC__)
+// glibc's `struct mallinfo2` (2.33 on), bound weakly and under no symbol version as host_shim's `sth_malloc_stats`
+// does: a release links against glibc 2.28, which lacks it.
+struct host_mallinfo2 {
+  size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+extern struct host_mallinfo2 host_glibc_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+// std/os's C allocator tuning, linked in with it: bit 0 arena_max, bit 1 mmap_threshold, bit 2 trim_threshold set.
+extern int32_t pion_os_tune_c_allocator(int32_t arena_max, int32_t mmap_threshold, int32_t trim_threshold);
+#endif
+
+// For tests: in a forked child (so the caller's allocator keeps its thresholds), pins the thresholds through std/os
+// when `pin` is set, frees a 2 MiB block once written (what raises glibc's thresholds when not pinned), then holds a
+// 512 KiB one. Answers -1 where it cannot tell (no glibc with `mallinfo2`, no fork), else what the child saw: bit 1 the
+// held block was mmap'd, bit 2 the mmap'd bytes fell back once it was freed, bits 4 and 8 the mmap and trim thresholds
+// `pion_os_tune_c_allocator` set.
+int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
+#if defined(__linux__) && defined(__GLIBC__)
+  if (host_glibc_mallinfo2 == NULL) return -1;
+  pid_t pid = fork();
+  if (pid < 0) return -1;
+  if (pid == 0) {
+    int code = 0;
+    if (pin) code |= (pion_os_tune_c_allocator(0, mmap_threshold, trim_threshold) >> 1) << 2;
+    size_t big = (size_t)2 << 20, held = (size_t)512 << 10;
+    char *b = (char *)malloc(big);
+    if (b == NULL) _exit(64);
+    memset(b, 1, big);
+    __asm__ volatile("" : : "r"(b) : "memory");
+    free(b);
+    size_t before = host_glibc_mallinfo2().hblkhd;
+    char *h = (char *)malloc(held);
+    if (h == NULL) _exit(64);
+    memset(h, 1, held);
+    __asm__ volatile("" : : "r"(h) : "memory");
+    size_t during = host_glibc_mallinfo2().hblkhd;
+    free(h);
+    size_t after = host_glibc_mallinfo2().hblkhd;
+    if (during >= before + held) code |= 1;
+    if (during >= before + held && after + held <= during) code |= 2;
+    _exit(code);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return -1;
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) >= 64) return -1;
+  return (int32_t)WEXITSTATUS(status);
 #else
-  return 0;
+  (void)mmap_threshold;
+  (void)trim_threshold;
+  (void)pin;
+  return -1;
 #endif
 }
 
@@ -444,6 +493,7 @@ int host_proc_exe_basename(int pid, char *buf, int cap) {
 #include <windows.h>
 #include <io.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -697,7 +747,21 @@ int64_t host_pid_rss(int pid) {
   return rss;
 }
 
-int64_t host_rss_bytes(void) { return host_pid_rss((int)GetCurrentProcessId()); }
+// This process's threads, as the process snapshot counts them; 0 where it cannot be taken.
+int32_t host_thread_count(void) {
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return 0;
+  DWORD self = GetCurrentProcessId();
+  PROCESSENTRY32W pe;
+  memset(&pe, 0, sizeof pe);
+  pe.dwSize = sizeof pe;
+  int32_t n = 0;
+  for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+    if (pe.th32ProcessID == self) { n = (int32_t)pe.cntThreads; break; }
+  }
+  CloseHandle(snap);
+  return n;
+}
 
 // Register before inspecting hub.json or heap.answer so a rename cannot be lost: a name made, renamed or removed in
 // the directory, or a file of it written.
@@ -961,9 +1025,11 @@ int host_proc_exe_basename(int pid, char *buf, int cap) {
   return len - 1;
 }
 
-int32_t host_tune_allocator(int32_t arena_max) {
-  (void)arena_max;
-  return 0;
+int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
+  (void)mmap_threshold;
+  (void)trim_threshold;
+  (void)pin;
+  return -1;
 }
 
 int32_t host_set_env(const char *name, const char *value, int32_t set) {
@@ -971,11 +1037,3 @@ int32_t host_set_env(const char *name, const char *value, int32_t set) {
   return _putenv_s(name, (set && value) ? value : "") == 0 ? 0 : -1;
 }
 #endif
-
-extern int sqlite3_config(int, ...);
-enum { SQLITE_CONFIG_MEMSTATUS = 9 };
-
-// SQLite takes a global lock to count allocations across connections.
-int32_t host_disable_sqlite_memstatus(void) {
-  return sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0);
-}

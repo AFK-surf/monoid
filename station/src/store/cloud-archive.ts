@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
 );
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
 CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS cloud_archive_objects (
   target_id TEXT NOT NULL,
   key TEXT NOT NULL,
@@ -259,6 +260,8 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     if (members.some((m) => m.archivedAt === null)) return "not archived";
     if (members.some((m) => m.running)) return "running";
     if (new Set(members.map((m) => m.ws)).size > 1) return "several workspaces";
+    // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
+    if (members.some((m) => m.ws !== null && m.ws.startsWith("retired:"))) return "retired";
     // A thread another conversation's session is (or was) in is not this conversation's alone to put away.
     if (one(db, `SELECT 1 FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1))
       AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1`, ids, keys) !== undefined) return "shared thread";
@@ -368,6 +371,21 @@ const THREAD_SIDE_TABLES = ["thread_sessions", "reads", "hidden_chats", "shown_c
 const tableExists = (db: DatabaseSync, table: string): boolean =>
   one(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table) !== undefined;
 
+/// When a round of upkeep last let conversations go (null: none yet, or no table), so a station started again keeps
+/// the time between such rounds (replica/cloud-archive.ts `EVICT_EVERY_MS`): one row, written by the round alone (never
+/// `evictNow`, never undone by a conversation brought back). The Pion station reads and writes the same (station_store
+/// `cloud_archive.pion` `cloud_last_evict_at`, `set_cloud_last_evict_at`).
+export function cloudLastEvictAt(db: DatabaseSync): number | null {
+  if (!tableExists(db, "cloud_evict_cooldown")) return null;
+  const row = db.prepare("SELECT at FROM cloud_evict_cooldown WHERE id = 1").get() as { at: number | bigint } | undefined;
+  return row === undefined ? null : Number(row.at);
+}
+
+/// Inside a write transaction: a round of upkeep let conversations go at `at` (`cloudEvictInTx` `cooldownAt`).
+export function setCloudLastEvictAt(db: DatabaseSync, at: number): void {
+  db.prepare("INSERT INTO cloud_evict_cooldown (id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at").run(at);
+}
+
 /// One line of the archive's chat package: a row of `t`.
 export type CloudRow = { t: string; r: Record<string, unknown> };
 
@@ -415,7 +433,22 @@ export function* cloudRows(db: DatabaseSync, conv: CloudConversation): Generator
 
 /// What `cloudEvict` acts on, as it was when its archive was checked.
 /// `targets`: those whose receipts hold the conversation as it stands (marked let go to).
-export type CloudEvictPlan = { anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[] };
+/// What a round of upkeep reads as it checks the archive (`CloudArchive` always gives them; a plan without one checks
+/// nothing of it): which of its threads and sessions were let go already and the latest its receipts were read
+/// (`evictedThreads`, `evictedSessions`, `maxTouchedAt`, as Pion's `CloudEvictPlan`), the runtime transcripts going with
+/// it alone (`transcripts`: none taken up by a session of another conversation since), and the receipt it verified
+/// (`receipt`: the same archive still there).
+export type CloudEvictPlan = {
+  anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[];
+  evictedThreads?: number[]; evictedSessions?: string[]; maxTouchedAt?: number;
+  transcripts?: { runtime: string; id: string }[];
+  receipt?: { targetId: string; archiveId: string; manifestSha256: string };
+};
+
+/// The latest a conversation's receipts were read (-1: never), as Pion's `cloud_max_touched_at`.
+export function cloudMaxTouchedAt(db: DatabaseSync, anchor: string): number {
+  return Number(one(db, "SELECT COALESCE(MAX(touched_at), -1) AS t FROM cloud_archives WHERE conversation_key = ?", anchor)?.t ?? -1);
+}
 
 // Keep the evidence for a later retention check until the normal deletion transaction.
 export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
@@ -425,14 +458,28 @@ export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
 /// Inside a write transaction: let conversation `plan` go from the store, after checking it is as it was. Each thread
 /// keeps its last entry and letter (where its log goes on: a message coming to a platform's thread meanwhile is numbered
 /// after them, never over an archived one; and its list shows it as before) and each session its latest turn; the rest
-/// of their entries, letters and turns go. False: it changed, nothing written.
-export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number): boolean {
+/// of their entries, letters and turns go. A round of upkeep gives its time (`cooldownAt`), kept with the eviction in the
+/// same transaction (`setCloudLastEvictAt`: one kept without the other, a restart would let the next round go early or
+/// hold it back for none); `evictNow` gives none. False: it changed, nothing written.
+export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: number, cooldownAt?: number): boolean {
   const conv = cloudConversation(db, plan.anchor);
   if (conv.blocked !== null) return false;
   if (cmftBlocksEviction(db, plan.anchor)) return false;
   const same = (a: readonly (string | number)[], b: readonly (string | number)[]) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
   if (!same(conv.members.map((m) => m.key), plan.members) || !same(conv.threads, plan.threads)) return false;
   if (conv.maxArchivedAt !== plan.maxArchivedAt) return false;
+  if (plan.evictedThreads !== undefined && !same(cloudEvictedThreads(db, conv.threads), plan.evictedThreads)) return false;
+  if (plan.evictedSessions !== undefined && !same(conv.members.filter((m) => m.evictedAt !== null).map((m) => m.key), plan.evictedSessions)) return false;
+  if (plan.maxTouchedAt !== undefined && cloudMaxTouchedAt(db, plan.anchor) !== plan.maxTouchedAt) return false;
+  // (a transcript another conversation's session took up since: it stays, and so does this conversation)
+  const members = new Set(plan.members);
+  if (plan.transcripts?.some((t) => transcriptReferencedOutside(db, t.runtime, t.id, members))) return false;
+  if (plan.receipt !== undefined) {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    const r = plan.receipt;
+    const now = cloudReceipts(db, plan.anchor).find((x) => x.targetId === r.targetId);
+    if (now === undefined || now.archiveId !== r.archiveId || now.manifestSha256 !== r.manifestSha256 || !receiptFresh(now, conv)) return false;
+  }
   for (const t of conv.threads) {
     const a = conv.maxN[String(t)] ?? [0, 0];
     const b = plan.maxN[String(t)] ?? [0, 0];
@@ -454,6 +501,7 @@ export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: numb
   db.prepare("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))").run(keys, now);
   db.prepare(`UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1
     AND target_id IN (SELECT value FROM json_each(?3))`).run(plan.anchor, now, JSON.stringify(plan.targets));
+  if (cooldownAt !== undefined) setCloudLastEvictAt(db, cooldownAt);
   return true;
 }
 

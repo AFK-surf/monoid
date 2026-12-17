@@ -30,6 +30,9 @@ export { NOW_MS };
 /** Where the test service account of `telemetry` gets its token. */
 const TELEMETRY_TOKEN_URI = "https://oauth.example/telemetry-token";
 
+/** What a stand-in answers an outbound request with (`push`): its own headers besides the JSON body's type. */
+export type PushAnswer = { status: number; body?: string; headers?: Record<string, string> };
+
 /** A request the Worker made to somewhere outside (a push service, say), as a stand-in sees it. */
 export interface OutboundRequest {
   url: string;
@@ -46,6 +49,11 @@ export const L4ES_CLIENT = { id: "cl_3f9a7c1e2b", secret: "s3cret:with/odd+chars
 /** The Cloudflare Access team the harness's `access` puts in front of the console. */
 const ACCESS_TEAM = "https://team.cloudflareaccess.example";
 
+// The mock providers keep their signing keys for the life of this test file. Each harness still exports
+// its own public JWKs and owns its codes, cloud keys and Worker state.
+let providerKeys: ReturnType<typeof generateKeyPair> | undefined;
+let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 export async function harness(
   options: {
     relay?: string;
@@ -56,6 +64,8 @@ export async function harness(
     noGoogle?: boolean;
     /** Sign in with Apple (apple.ts): its keys and endpoints mocked deterministically; `appleRevokeFail` makes /auth/revoke return 500. */
     apple?: boolean;
+    afk?: boolean;
+    afkDiscovery?: () => number | "wrong-issuer";
     appleRevokeFail?: boolean;
     /** LOGIN_LIMIT_TIMES: the sign-ins an address may start, times this (env.ts). */
     loginLimitTimes?: number;
@@ -129,7 +139,7 @@ export async function harness(
     /** MOVING: accounts moving between clouds (move.ts). */
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
-    push?: (request: OutboundRequest) => Promise<{ status: number; body?: string }> | { status: number; body?: string };
+    push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
@@ -144,7 +154,7 @@ export async function harness(
   const signingKey = options.signingKey ?? randomSecret(),
     adminToken = randomSecret(),
     feedbackToken = randomSecret();
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (providerKeys ??= generateKeyPair("RS256"));
   const publicJwk = {
     ...(await exportJWK(publicKey)),
     kid: "test-google",
@@ -155,7 +165,7 @@ export async function harness(
   const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown> }>();
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
-  const apple = options.apple ? await generateKeyPair("RS256") : null;
+  const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
   const applePublicJwk = apple ? { ...(await exportJWK(apple.publicKey)), kid: "test-apple", alg: "RS256", use: "sig" } : null;
   const appleTeamKey = options.apple ? await generateKeyPair("ES256", { extractable: true }) : null;
   const appleTeamPem = appleTeamKey ? await exportPKCS8(appleTeamKey.privateKey) : null;
@@ -216,10 +226,12 @@ export async function harness(
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
+        ORG_ORIGIN: "https://org.relay.example",
         ADMIN_ORIGIN_ALIASES: oldAdminOrigin,
         BETA_ORIGIN: betaOrigin,
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
+        ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n" } : {}),
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,
@@ -263,7 +275,7 @@ export async function harness(
       },
       r2Buckets: ["RELEASES"],
       durableObjects: {
-        ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS"][i], { className, useSQLite: true }])),
+        ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "OrgAudit"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "ORG_AUDIT"][i], { className, useSQLite: true }])),
         RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
         RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
       },
@@ -283,6 +295,24 @@ export async function harness(
         if (options.upstream && url.href.startsWith("https://upstream.test/releases/")) {
           const answer = options.upstream(url.pathname.slice("/releases/".length), { url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array() });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
+        }
+        if (options.afk && url.origin === "https://afk.example.test") {
+          if (url.pathname === "/.well-known/openid-configuration") {
+            const status = options.afkDiscovery?.() ?? 200;
+            const issuer = status === "wrong-issuer" ? "https://other.example.test" : url.origin;
+            return MFResponse.json({ issuer, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status: typeof status === "number" ? status : 200 });
+          }
+          if (url.pathname === "/keys") return MFResponse.json({ keys: [publicJwk] });
+          if (url.pathname === "/token") {
+            const body = new URLSearchParams(await request.text());
+            const code = codes.get(body.get("code") ?? "");
+            codes.delete(body.get("code") ?? "");
+            if (!code || body.get("client_secret") !== "afk-secret" || body.get("client_id") !== "afk-client" || await digest(body.get("code_verifier") ?? "") !== code.challenge ||
+                ![origin, ...(options.guests ?? []).map(g => (g as { origin: string }).origin)].some(o => body.get("redirect_uri") === o + "/v1/auth/afk/callback")) return new MFResponse(null, { status: 401 });
+            const claims = { iss: url.origin, aud: "afk-client", iat: now(), exp: now() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
+            const token = new SignJWT(claims).setProtectedHeader({ kid: "test-google", alg: code.invalid === "algorithm" ? "HS256" : "RS256", typ: code.invalid === "typ" ? "service+jwt" : "JWT" });
+            return MFResponse.json({ id_token: await token.sign(code.invalid === "algorithm" ? new Uint8Array(32) : privateKey) });
+          }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
           return MFResponse.json({ issuer: OIDC_ISSUER, authorization_endpoint: `${OIDC_ISSUER}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` });
@@ -394,7 +424,7 @@ export async function harness(
         }
         if (options.push) {
           const answer = await options.push({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
-          return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.body ? { "content-type": "application/json" } : {} });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: { ...(answer.body ? { "content-type": "application/json" } : {}), ...answer.headers } });
         }
         throw new Error("unexpected outbound request: " + url.origin + url.pathname);
       },
@@ -429,7 +459,7 @@ export async function harness(
   const fetchWorker = async (name: string, url: string, init?: RequestInit) => ((await mf.getWorker(name)) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> }).fetch(url, init);
   /** One of the API's Durable Objects, by its binding and name, with the test hooks test/worker.ts gives it. */
   // deno-lint-ignore no-explicit-any
-  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD", name: string): Promise<any> => {
+  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT", name: string): Promise<any> => {
     const namespace: any = await mf.getDurableObjectNamespace(binding, "api");
     return namespace.get(namespace.idFromName(name));
   };
@@ -475,7 +505,7 @@ export async function harness(
     });
     let response = await fetch("/v1/auth/google/start?" + start, { redirect: "manual" });
     // With signing in by email or Apple offered, the page that asks how comes first: Google, as a browser chooses it.
-    if (response.status === 200 && (options.mail || options.apple)) {
+    if (response.status === 200 && (options.mail || options.apple || options.afk)) {
       const id = /action="\/v1\/auth\/login\/([A-Za-z0-9_-]{43})"/.exec(await response.text())?.[1];
       const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
       response = await fetch(`/v1/auth/login/${id}`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin, cookie }, body: new URLSearchParams({ csrf: cookie.split("=")[1] ?? "", via: "google" }).toString() });
@@ -592,10 +622,12 @@ export async function harness(
 export const STAND_IN_FILES: Record<string, string> = {
   "/web/index.html": "<title>still.fail</title>",
   "/web/web.html": "<title>still.fail · web</title>",
+  "/web/build.json": JSON.stringify({ version: "0.1.123", build: 123, revision: "0".repeat(40), appVersion: "123" }),
   "/web/assets/app.js": "// the web app",
   "/web/sw.js": "// the notifications' worker",
-  "/web/mbui/app.js": "// the app, as mbui-web built it",
-  "/web/mbui/host.js": "// mbui's web host",
+  "/web/mbui/app.js": "// the app, as app-web built it",
+  "/web/mbui/host.js": "// the app's web host",
+  "/web/mbui/host_webgpu.js": "// the app's webgpu host",
   "/admin/index.html": "<title>still.fail 管理后台</title>",
   "/admin/assets/console.js": "// the console",
   "/preview/_stillfail/frame.html": "<title>still.fail preview</title>",
@@ -603,14 +635,17 @@ export const STAND_IN_FILES: Record<string, string> = {
   "/preview/404.html": "这是 still.fail 的预览地址",
 };
 
-/** Model cloud/pack-web.ts with a Brotli copy of app.js and a missing copy of host.js. */
-const STAND_IN_PACKED: Record<string, string> = { "/web/mbui/app.js.br": "/web/mbui/app.js" };
+/** Model cloud/pack-web.ts with a Brotli copy of app.js and host_webgpu.js, and a missing copy of host.js. */
+const STAND_IN_PACKED: Record<string, string> = {
+  "/web/mbui/app.js.br": "/web/mbui/app.js",
+  "/web/mbui/host_webgpu.js.br": "/web/mbui/host_webgpu.js",
+};
 
 function standInAssets(request: Request): Response {
   const path = new URL(request.url).pathname;
   const packed = STAND_IN_PACKED[path];
   if (packed) return new MFResponse(brotliCompressSync(STAND_IN_FILES[packed]!)) as unknown as Response;
   const body = STAND_IN_FILES[path];
-  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : {};
+  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
 }

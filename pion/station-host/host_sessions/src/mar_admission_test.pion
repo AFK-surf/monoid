@@ -38,10 +38,10 @@ test "MAR custom model and session environment" {
   let opts = d::OpenOptions::{ ..base,text_only:true,model:Some("local-unknown"),git_identity:Some(identity),station_env:[("HTTPS_PROXY","http://proxy"),("TMPDIR","/example/tmp"),("OPENAI_API_KEY","private")],agent_env:[("NO_PROXY","example.com"),("CUSTOM","ok"),("STILLFAIL_DSH_KEY","private")] }
   let spec = match d::build_mar_launch(opts) { Ok(v) => v; Err(e) => panic(e) }
   for item in [("CUSTOM","ok"),("HTTPS_PROXY","http://proxy"),("TMPDIR","/example/tmp"),("GIT_CONFIG_KEY_0","user.name"),("GIT_CONFIG_VALUE_0","Dev"),("GIT_CONFIG_KEY_1","user.email"),("GIT_CONFIG_VALUE_1","dev@example.com")] {
-    debug_assert(d::env_get(spec.env,item.0) == Some(item.1),item.0)
+    debug_assert(spec.env_var(item.0) == Some(item.1),item.0)
   }
   for item in spec.env { debug_assert(item.1 != "private",item.0) }
-  debug_assert(d::env_get(spec.env,"NO_PROXY").unwrap_or("").contains("example.com"))
+  debug_assert(spec.env_var("NO_PROXY").unwrap_or("").contains("example.com"))
   let raw = mar_setup(opts).unwrap_or("")
   debug_assert(raw.contains("128000") && raw.contains("8192"))
 }

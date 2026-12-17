@@ -1,0 +1,491 @@
+// Each table's write generation on this connection (`Db::table_generation`), as pion/base's `Sql::table_generation`
+// keeps it (`pion/base/packages/sql/src/sql.pion`): what a caller keeps of a table in memory stands while it stays.
+// It moves on every write this connection makes that names the table alone, and for every table at once (fail-open)
+// on a write whose table is not known (several statements, DDL, `WITH`, a qualified or quoted name), a rollback, a
+// backup or a close. Only the table a write names is known: one a trigger changes is not told. Another connection's
+// commits are not seen here: `Db::data_version` (schema.pion) tells them.
+
+// All connections in this process publish writes after commit. Other processes change data_version alone.
+let SHARED_OUTFLOW_CHATS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn outflow_chats_write_gen() -> Int { SHARED_OUTFLOW_CHATS_GEN.load() }
+
+let SHARED_MESH_ANNOUNCEMENTS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.load() }
+
+// Member event targets depend on sessions and one join table. The station owns these writes.
+// No trigger on another table changes these joins.
+// member_events.pion reads `s.ws` of `thread_sessions t JOIN sessions s ON s.key = t.session` and of `jobs j JOIN
+// sessions s ON s.key = j.session_key` by `j.id`: of `sessions` and `jobs` only the columns
+// `MEMBER_WS_SESSIONS_COLUMNS` and `JOB_WS_JOBS_COLUMNS` name. No trigger on either writes `sessions`'s `key` or
+// `ws`, `thread_sessions` or `jobs` (`sessions_original_runtime` writes `original_runtime` alone).
+let SHARED_THREAD_WS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_JOB_WS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn thread_ws_write_gen() -> Int { SHARED_THREAD_WS_GEN.load() }
+
+pub fn job_ws_write_gen() -> Int { SHARED_JOB_WS_GEN.load() }
+
+// The workspace's live projects and tags (host_sessions peer_projects.pion) read only `sessions`, `thread_sessions`,
+// `threads` and `handed_over`, and of `sessions` and `threads` only the columns `PROJECTS_LIVE_*_COLUMNS` name besides
+// what no `UPDATE` changes (`left_at`, `session`, `thread` ride on writes to `thread_sessions`). No trigger writes those
+// columns (`sessions_original_runtime` writes `original_runtime`, `default_hidden_asked` `threads.default_hidden`).
+let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
+
+let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
+let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
+
+// outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime` and `model`, and of
+// `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at`. The triggers
+// on them that write what an answer reads fire on the other columns these name: `outflow_session_before`/`_after` on
+// `sessions`'s `key`, `ws` and `token` (`outflow_chat_order`), `outflow_thread_before`/`_after` on `threads`'s `id`,
+// `surface`, `channel`, `thread_ts` and `created_at` (the same), `sessions_original_runtime` on `runtime`. Every other
+// trigger on either writes only tables no answer reads.
+let OUTFLOW_CHATS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
+let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
+  "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "rowid", "_rowid_", "oid",
+]
+
+let PROJECTS_LIVE_SESSIONS_COLUMNS : ImmArray[String] = ["archived_at", "ws", "key", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_THREADS_COLUMNS : ImmArray[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
+
+fn bump_all_shared_writes() -> Unit {
+  let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
+  let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
+  let _ = SHARED_JOB_WS_GEN.fetch_add(1)
+  let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+}
+
+// Exclude a table only if neither it nor its triggers can change an outflowChats answer.
+fn is_non_outflow_chats_table(tbl : String) -> Bool {
+  match tbl {
+    "ws_records" => true
+    "inbox_state" => true
+    "cloud_archives" => true
+    "pending_cards" => true
+    "scheduling_policy" => true
+    "mesh_relay_registrations" => true
+    "device_builds" => true
+    "device_builds_since" => true
+    "model_stars" => true
+    "progress_prefs" => true
+    "workspace_settings" => true
+    "preset_projects" => true
+    "archive_suggestions" => true
+    "archive_policy" => true
+    "archive_verdicts" => true
+    "decision_checks" => true
+    "signin_asks" => true
+    "cap_admitted" => true
+    "restate_guard" => true
+    "active_thread_index" => true
+    "usage_quarter_totals" => true
+    "usage_15m_replace" => true
+    "jobs" => true
+    "job_ends" => true
+    "job_notices" => true
+    "remote_runs" => true
+    "usage" => true
+    "usage_15m" => true
+    "usage_15m_meta" => true
+    "usage_scope_totals" => true
+    "usage_span" => true
+    "usage_files" => true
+    "usage_cache_dirty" => true
+    "usage_cache_15m" => true
+    "usage_cache_fill" => true
+    "usage_counter" => true
+    "profile_status" => true
+    "profile_quota_hours" => true
+    "profiles" => true
+    "transcript_lengths" => true
+    "mesh_announcements" => true
+    "outbox" => true
+    "session_recover_waits" => true
+    "session_recover_turn_stage" => true
+    "turn_workload_by_id" => true
+    // Neither read by outflowchats.pion nor the table of any trigger but `deliveries`, whose triggers write only
+    // `latest_thread_*`, `pending_cards`, `session_first` and `workspace_activity`, none of them with triggers.
+    "kept_sends" => true
+    "session_usage" => true
+    "host_15m" => true
+    "profile_spent" => true
+    "sandbox_name_rows" => true
+    "legacy_agent_build" => true
+    "legacy_agent_times" => true
+    "legacy_agent_meta" => true
+    "cut_off_let_be" => true
+    "card_choices" => true
+    "dismissed" => true
+    "muted_chats" => true
+    "session_compactions" => true
+    "session_read_back" => true
+    "usage_totals" => true
+    "usage_compactions" => true
+    "progress_last_post" => true
+    "handed_over" => true
+    "deliveries" => true
+    _ => false
+  }
+}
+
+fn Db::flush_shared_writes(self : Db) -> Unit {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_projects_live_write {
+    if self.raw.autocommit() { self.publish_shared_writes() }
+  }
+}
+
+fn Db::publish_shared_writes(self : Db) -> Unit {
+  if self.pending_outflow_chats_write {
+    self.pending_outflow_chats_write = false
+    let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  }
+  if self.pending_mesh_announcements_write {
+    self.pending_mesh_announcements_write = false
+    let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
+  }
+  if self.pending_thread_ws_write {
+    self.pending_thread_ws_write = false
+    let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
+  }
+  if self.pending_job_ws_write {
+    self.pending_job_ws_write = false
+    let _ = SHARED_JOB_WS_GEN.fetch_add(1)
+  }
+  if self.pending_projects_live_write {
+    self.pending_projects_live_write = false
+    let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
+  }
+}
+
+fn Db::note_all_shared_writes(self : Db) -> Unit {
+  self.pending_outflow_chats_write = true
+  self.pending_mesh_announcements_write = true
+  self.pending_thread_ws_write = true
+  self.pending_job_ws_write = true
+  self.pending_projects_live_write = true
+}
+
+/// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
+pub fn Db::table_generation(self : Db, table : String) -> Int64 {
+  self.any_table_gen + self.table_gens.get(table).unwrap_or(0L)
+}
+
+/// Before `sql` runs here (`schema_note`, or `schema_after_exec` after `exec` ran it, as a write), whether SQLite
+/// calls it read-only or not: a read moves nothing but a rollback; a write moves its table's generation, or every
+/// table's where its table is not known. Beginning, committing, a savepoint and its release move nothing.
+fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
+  if reads_only {
+    if is_tx_word(sql) && !is_tx_control_sql(sql) {
+      self.note_all_shared_writes()
+      self.any_table_gen = self.any_table_gen + 1L
+    }
+    return
+  }
+  if is_tx_control_sql(sql) {
+    return
+  }
+  match sql_write_target_table(sql) {
+    Some(tbl) => {
+      self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if thread_ws_write_touches(tbl, sql) { self.pending_thread_ws_write = true }
+      if job_ws_write_touches(tbl, sql) { self.pending_job_ws_write = true }
+      if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
+      if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
+      if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
+    }
+    None => {
+      self.any_table_gen = self.any_table_gen + 1L
+      self.note_all_shared_writes()
+    }
+  }
+}
+
+fn tg_is_space(u : Int) -> Bool {
+  u == 32 || u == 9 || u == 10 || u == 13
+}
+
+fn tg_is_ident(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+fn tg_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    if u >= 65 && u <= 90 {
+      sb.write_byte((u + 32).to_byte())
+    } else {
+      sb.write_byte(u.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn tg_next_word(s : String, start : Int) -> (String, Int) {
+  let n = s.length()
+  let mut i = start
+  while i < n && tg_is_space(s.code_unit_at(i)) {
+    i += 1
+  }
+  let word_start = i
+  while i < n && tg_is_ident(s.code_unit_at(i)) {
+    i += 1
+  }
+  (tg_ascii_lower(s.slice(word_start, i)), i)
+}
+
+/// The one table a single-statement `INSERT [OR x] INTO`, `REPLACE INTO`, `UPDATE [OR x]` or `DELETE FROM` writes, in
+/// lower case; none (fail-open) for several statements, any other statement, or a qualified or quoted name. 1:1 with
+/// pion/base's `sql_write_target_table`.
+fn sql_write_target_table(sql : String) -> Option[String] {
+  let n = sql.length()
+  let mut end = n
+  while end > 0 && tg_is_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+  }
+  for i in 0..<end {
+    if sql.code_unit_at(i) == 59 {
+      return None
+    }
+  }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (tbl, pt) = match w0 {
+    "insert" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "into" {
+        tg_next_word(sql, p1)
+      } else if w1 == "or" {
+        let (_, p2) = tg_next_word(sql, p1)
+        let (w3, p3) = tg_next_word(sql, p2)
+        if w3 == "into" { tg_next_word(sql, p3) } else { ("", p3) }
+      } else {
+        ("", p1)
+      }
+    }
+    "replace" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "into" { tg_next_word(sql, p1) } else { ("", p1) }
+    }
+    "update" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "or" {
+        let (_, p2) = tg_next_word(sql, p1)
+        tg_next_word(sql, p2)
+      } else {
+        (w1, p1)
+      }
+    }
+    "delete" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "from" { tg_next_word(sql, p1) } else { ("", p1) }
+    }
+    _ => ("", p0)
+  }
+  if tbl.length() == 0 {
+    return None
+  }
+  if pt < end {
+    let next = sql.code_unit_at(pt)
+    if !tg_is_space(next) && next != 40 {
+      return None
+    }
+  }
+  Some(tbl)
+}
+
+/// Whether a write naming `tbl` alone can change the live projects and tags (`projects_live_write_gen`): any write to
+/// `handed_over` or `thread_sessions`, and to `sessions` or `threads` all but a plain `UPDATE` whose `SET` names only
+/// other columns.
+fn projects_live_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "sessions" => update_touches_any(sql, PROJECTS_LIVE_SESSIONS_COLUMNS)
+    "threads" => update_touches_any(sql, PROJECTS_LIVE_THREADS_COLUMNS)
+    _ => tbl == "handed_over" || tbl == "thread_sessions"
+  }
+}
+
+/// Whether a write naming `tbl` alone can change an outflowChats answer (`outflow_chats_write_gen`): any write to a
+/// table not excluded, but to `sessions` or `threads` a plain `UPDATE` whose `SET` names only other columns.
+fn outflow_chats_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "sessions" => update_touches_any(sql, OUTFLOW_CHATS_SESSIONS_COLUMNS)
+    "threads" => update_touches_any(sql, OUTFLOW_CHATS_THREADS_COLUMNS)
+    _ => !is_non_outflow_chats_table(tbl)
+  }
+}
+
+/// Whether a write naming `tbl` alone can change a chat's workspace a member event is sent by (`thread_ws_write_gen`).
+fn thread_ws_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "thread_sessions" => true
+    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    _ => false
+  }
+}
+
+/// Whether a write naming `tbl` alone can change a job's workspace a member event is sent by (`job_ws_write_gen`).
+fn job_ws_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "jobs" => update_touches_any(sql, JOB_WS_JOBS_COLUMNS)
+    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    _ => false
+  }
+}
+
+/// Whether `sql` can change any of `watched`: all but a plain `UPDATE` whose `SET` names only other columns. What
+/// cannot be read for certain (`UPDATE OR`, an alias, a quoted name, a comment) is taken as touching.
+fn update_touches_any(sql : String, watched : ImmArray[String]) -> Bool {
+  match update_set_columns(sql) {
+    Some(cols) => {
+      for c in cols {
+        if watched.contains(c) { return true }
+      }
+      false
+    }
+    None => true
+  }
+}
+
+fn tg_skip_space(s : String, start : Int) -> Int {
+  let mut i = start
+  while i < s.length() && tg_is_space(s.code_unit_at(i)) {
+    i += 1
+  }
+  i
+}
+
+/// The columns, in lower case, a single `UPDATE <table> SET ...` assigns, read up to its `FROM`, `WHERE`,
+/// `RETURNING`, `ORDER` or `LIMIT` at the top level; none for any other statement, `UPDATE OR`, a table with an alias
+/// or `INDEXED BY`, a quoted or qualified column, a comment, or brackets or quotes left open.
+fn update_set_columns(sql : String) -> Option[Array[String]] {
+  let n = sql.length()
+  let (w0, p0) = tg_next_word(sql, 0)
+  if w0 != "update" {
+    return None
+  }
+  let (tbl, pt) = tg_next_word(sql, p0)
+  if tbl.length() == 0 || tbl == "or" {
+    return None
+  }
+  let (w2, p2) = tg_next_word(sql, pt)
+  if w2 != "set" || (p2 < n && !tg_is_space(sql.code_unit_at(p2)) && sql.code_unit_at(p2) != 40) {
+    return None
+  }
+  let cols : Array[String] = []
+  let mut i = p2
+  let mut depth = 0
+  let mut at_target = true
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if tg_is_space(u) {
+      i += 1
+      continue
+    }
+    if at_target {
+      if u == 40 {
+        // (a, b) = (...)
+        i += 1
+        let mut closed = false
+        while !closed {
+          let (w, p) = tg_next_word(sql, i)
+          if w.length() == 0 {
+            return None
+          }
+          cols.push(w)
+          let j = tg_skip_space(sql, p)
+          if j >= n {
+            return None
+          }
+          if sql.code_unit_at(j) == 41 {
+            closed = true
+          } else if sql.code_unit_at(j) != 44 {
+            return None
+          }
+          i = j + 1
+        }
+      } else {
+        let (w, p) = tg_next_word(sql, i)
+        if w.length() == 0 {
+          return None
+        }
+        cols.push(w)
+        i = p
+      }
+      i = tg_skip_space(sql, i)
+      if i >= n || sql.code_unit_at(i) != 61 {
+        return None
+      }
+      i += 1
+      at_target = false
+      continue
+    }
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      let mut closed = false
+      while i < n && !closed {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          closed = true
+        }
+        i += 1
+      }
+      if !closed {
+        return None
+      }
+      continue
+    }
+    if u == 91 {
+      while i < n && sql.code_unit_at(i) != 93 {
+        i += 1
+      }
+      if i >= n {
+        return None
+      }
+      i += 1
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return None
+    }
+    if u == 40 {
+      depth += 1
+    } else if u == 41 {
+      depth -= 1
+      if depth < 0 {
+        return None
+      }
+    } else if u == 44 && depth == 0 {
+      at_target = true
+    } else if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) {
+        i += 1
+      }
+      // (a parameter's or a qualified name's word is no keyword: `:where`, `t.limit`)
+      let before = if start > 0 { sql.code_unit_at(start - 1) } else { 32 }
+      if depth == 0 && before != 58 && before != 64 && before != 36 && before != 63 && before != 46 {
+        let w = tg_ascii_lower(sql.slice(start, i))
+        if w == "where" || w == "from" || w == "returning" || w == "order" || w == "limit" {
+          return Some(cols)
+        }
+      }
+      continue
+    }
+    i += 1
+  }
+  if depth != 0 || at_target {
+    return None
+  }
+  Some(cols)
+}

@@ -45,7 +45,7 @@ fn font_setting_reset() -> Unit {
 // moved to 00_init_order.pion: advanced_open
 
 ///|
-/// Fixture hook to open the collapsible advanced typography section on mount (`MBUI_FIXTURE=settings-fonts-advanced`).
+/// Fixture hook to open the collapsible advanced typography section on mount (`STILLFAIL_FIXTURE=settings-fonts-advanced`).
 // kept across runs: said by the fixture, taken by the block; font_setting_reset puts it back
 // moved to 00_init_order.pion: fx_advanced_up
 
@@ -61,7 +61,7 @@ struct FontPreset {
 }
 
 ///|
-// kept across runs: static table of curated pairings (all 7 published font IDs only)
+// kept across runs: static table of curated pairings (published font IDs only)
 // moved to 00_init_order.pion: font_presets
 
 ///|

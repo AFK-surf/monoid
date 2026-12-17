@@ -608,12 +608,13 @@ fn is_station_id(id : String) -> Bool {
 // the station's, whose sessions may name none), `author`'s alone where it names one: the sessions that posted them.
 // `there`: the station the login ran on, which its cards name (a card naming none, or another, is not its);
 // none: one of this station's, whose cards name no station.
-fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String, there : Option[String]) -> Array[String] {
+fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, home : String, author : String, there : Option[String], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Array[String] {
   let authors : Array[String] = []
   if !is_login_id(login) || ws == "" { return authors }
   let pattern = "%\"login\":\"" + login + "\"%"
   let station = match there { Some(st) if is_station_id(st) => "%\"station\":\"" + st + "\"%"; Some(_) => return authors; None => "" }
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  let moved : Array[base_codec::Json] = []
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     // login_card_keys only indexes login tokens up to 40 chars (builders_legacy::login_cards_step); longer IDs (41..64) fall back to scanning entries.
     let use_legacy = login.length() <= 40 && t.has_schema("table", "login_card_meta")? && t.has_schema("table", "login_card_keys")?
     let rows = if use_legacy {
@@ -627,12 +628,14 @@ fn close_login_cards(db : sql_db::Db, login : String, now : Int64, ws : String, 
       t.all("SELECT thread,n,author FROM entries WHERE kind='message' AND author_kind='agent' AND card LIKE '%\"login\"%' AND card LIKE ?1 AND (?2='' OR author=?2) AND author IN (SELECT key FROM sessions WHERE COALESCE(ws,?3)=?4) AND (CASE WHEN ?5='' THEN card NOT LIKE '%\"station\":%' ELSE card LIKE ?5 END) AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",[base_codec::json_str(pattern),base_codec::json_str(author),base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str(station)])?
     }
     for r in rows {
+      moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
       let _ = t.run("INSERT OR IGNORE INTO closed_cards (thread,n,viewer,at) VALUES (?1,?2,?3,?4)",[sql_db::row_val(r,"thread"),sql_db::row_val(r,"n"),sql_db::row_val(r,"author"),sql_db::int64_to_json(now)])?
       let a = text_column(r,"author")
       if a != "" && !authors.contains(a) { authors.push(a) }
     }
     Ok(())
   })
+  if committed.is_ok() && moved.length() > 0 { if let Some(tell) = on_rows { tell(moved) } }
   authors
 }
 

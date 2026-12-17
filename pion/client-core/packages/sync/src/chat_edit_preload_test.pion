@@ -13,6 +13,8 @@ struct EpProbe {
   mut phase : String
   batches : Array[Array[String]]
   writes : Array[String]
+  /// The scans of which older readings are kept (`store::sql_md_reading_prefixes`), by phase.
+  scans : Array[String]
 }
 
 fn ep_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, probe : EpProbe) -> ClientCore {
@@ -31,13 +33,31 @@ fn ep_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, probe : EpProbe)
         let params = present::cj_arr(args, "params")
         co_must(op == "sql.all" && params.length() == 2 && sql::col_text(params, 1) == CO_ST, "size parameters")
         probe.writes.push("sizes " + sql::col_text(params, 0) + " " + base_codec::json_stringify(result))
-      } else if stmt == store::sql_md_put() || stmt == store::sql_md_drop() {
+      } else if store::is_md_put_sql(stmt) || stmt == store::sql_md_drop() || stmt == store::sql_md_drop_many() {
         co_must(probe.phase == "seed flush" || probe.phase == "md_ahead_step", "unexpected write path " + stmt)
         let params = present::cj_arr(args, "params")
         co_must(sql::col_text(params, 0) == CO_ST, "write station")
-        let key = sql::col_text(params, 1)
-        co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
-        probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
+        if stmt == store::sql_md_drop() || stmt == store::sql_md_put() {
+          let key = sql::col_text(params, 1)
+          co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(1)), "one row changed")
+          probe.writes.push(if stmt == store::sql_md_drop() { "drop " + key } else { "put " + key })
+        } else if stmt == store::sql_md_drop_many() {
+          let keys = match base_codec::json_parse(sql::col_text(params, 1)) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+            _ => panic("drop keys")
+          }
+          co_must(op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(keys.length())), "rows dropped")
+          for i in 0..<keys.length() { probe.writes.push("drop " + sql::col_text(keys, i)) }
+        } else {
+          let rows = params.length() / 6
+          co_must(rows > 1 && rows * 6 == params.length() && op == "sql.run" && base_codec::json_eq(result, base_codec::json_int(rows)), "rows put")
+          for i in 0..<rows {
+            co_must(sql::col_text(params, i * 6) == CO_ST, "put station")
+            probe.writes.push("put " + sql::col_text(params, i * 6 + 1))
+          }
+        }
+      } else if stmt == store::sql_md_reading_prefixes() {
+        probe.scans.push(probe.phase)
       } else if op == "sql.all" && (stmt.contains("FROM md_kept") || stmt.contains("JOIN md_kept")) {
         let params = present::cj_arr(args, "params")
         co_must(sql::col_text(params, 0) == CO_ST, "station")
@@ -78,7 +98,7 @@ fn ep_keys(texts : Array[String]) -> Array[String] {
 test "edited Markdown preload keeps only the text still needed by this batch" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let probe = EpProbe::{ phase: "setup", batches: [], writes: [] }
+  let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
   co_must(store::ensure_md_kept_counted(seed.db) is sql::SqlResult::Ok(_), "md table")
@@ -120,7 +140,9 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
   let shown = co_messages(page)
   co_must(shown.length() == 4 && j_str(shown[0], "text") == link && j_str(shown[1], "text") == "changed" &&
     j_str(shown[2], "text") == "shared" && j_str(shown[3], "text", fallback="missing") == "", "edited texts")
-  co_must(batches.length() == 2 && batches[1] == old, "one current batch and one older batch")
+  // (the one older reading kept, 16, asked alone: never the other 15)
+  co_must(batches.length() == 2 && batches[1] == [old[0]], "one current batch and one older batch")
+  co_must(probe.scans == ["co_chat"], "older readings scanned once")
   co_must(batches[0] == ep_keys(["shared", "changed", link, ""]), "superseded keys in preload: " + batches[0].join(","))
   co_must(base_codec::json_stringify(page).contains("example.com/stale") && core.md_ahead.remaining() == 1, "provisional")
   probe.phase = "md_ahead_step"
@@ -167,7 +189,7 @@ test "edited Markdown preload keeps only the text still needed by this batch" {
 test "edited Markdown preload preserves uncertain edits and an untouched message" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let probe = EpProbe::{ phase: "setup", batches: [], writes: [] }
+  let probe = EpProbe::{ phase: "setup", batches: [], writes: [], scans: [] }
   let batches = probe.batches
   let seed = ep_core(rt, s, probe)
   co_must(store::ensure_md_kept_counted(seed.db) is sql::SqlResult::Ok(_), "md table")
@@ -185,11 +207,8 @@ test "edited Markdown preload preserves uncertain edits and an untouched message
   co_must(batches.length() == 0, "no preload during setup")
   probe.phase = "invalid"
   co_must(store::read_chat_entries(core.md_store_for(CO_ST), 7, 0L) is sql::SqlResult::Ok(_), "read")
-  let older : Array[String] = []
-  for key in ep_keys(["keep", "future", "later", "self", "other", "fraction", ""]) {
-    for k in store::older_md_keys(key) { older.push(k) }
-  }
-  co_must(batches.length() == 2 && batches[1] == older, "invalid older batch")
+  // (no older reading kept: none asked)
+  co_must(batches.length() == 1 && probe.scans == ["invalid"], "no older batch")
   co_must(batches[0] == ep_keys(["keep", "future", "later", "self", "other", "fraction", ""]), "conservative keys")
   s.dispose()
 }

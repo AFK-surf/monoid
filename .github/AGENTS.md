@@ -2,7 +2,7 @@
 
 - `workflows/pipeline.yml` targets `main`. Ready same-repo PRs run Linux checks (incl. ARM64 shell for portable tests); forks use `contributions`; drafts skip. Queue (`merge_group`) tests the combined tree on Linux/Mac/Windows + release smoke. Both require `gate`. Main pushes deploy beta: `pipeline.yml` (`deployed/beta`, clients/cloud/TUI) and `workflows/beta-station.yml` (`deployed/beta-station`, bootstrapping from `deployed/beta`, station). Use `workflow_dispatch` for manual checks; `scripts/plan.sh` selects parts/checks.
 - `scripts/wait-shell.sh` and `scripts/acquire-*` find runs by head SHA (`event=push` on main, `event=merge_group` in queue, else PR/push); verify receipts by artifact suffix (PR merge SHA) and keep checkout/OIDC/uploads on `github.sha`.
-- `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `rules`, `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use `push: [main]` + `pull_request: [main]` (matching `paths` except `pion-ui.yml` omits `pull_request.paths` for Ruleset `pion-ui-gate`, PR concurrency, draft/fork guards; L4ES excludes `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA`). `pion-ui.yml` adds `merge_group`, 4h cache-warm `schedule`, PR tiering, `main` `tree_id`/skip reuse, and `pion-ui-gate`; `pion-station-main.yml` adds `main` PR `tree_id`/diff reuse and 5d idle-skip `schedule`. `workflows/cache-prune.yml` uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll 15 s (skip `/artifacts` while queued), save caches on change only.
+- `workflows/preview.yml` is `main` push/dispatch only. Standalone workflows (`pion-updater`, `pion-launcher`, `pion-runner`, `rules`, `apptools`, `pion-plugin-registry`, `pion-plugin-sdk`, `station-docker`, `pion-ui`, `pion-station-main`, `pion-station`) use `push: [main]` + `pull_request: [main]` (matching `paths` except `pion-ui`/`pion-station-main`/`pion-station` omit `pull_request.paths` for Ruleset `*-gate`, PR concurrency, draft/fork guards; L4ES excludes `pull_request`; `pion-station*` pass `PIPELINE_HEAD_SHA`). `pion-ui`, `pion-station-main`, and `pion-station` add `merge_group`, PR tiering, `main` `tree_id`/skip reuse (`pion-station-main`: +4h CAS freshness, 5d idle-skip `schedule`; `pion-ui`: 4h cache-warm `schedule`), and `*-gate`. `cache-prune.yml` uses schedule/dispatch. Stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit: prefer git/GraphQL, poll 15 s (skip `/artifacts` while queued), save caches on change only.
 - Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
@@ -10,7 +10,7 @@
   `@$((JOB_END - 35))` (by what follows it), `JOB_END` set by the first step minus 5 s setup (preview ios/windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
-- Pion station jobs use `actions/pion-cas` before builds (one CAS slot `pion-cas-v2-*` per writer; all `station-host-e2e` shards read one slot, only `faults-0` writes it). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`); drop bare mirrors before saving; save only on main with `reserve` seconds before `JOB_END`; skip caches on persistent self-hosted runners. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not as its own job.
+- Pion station jobs use `actions/pion-cas` (one `pion-cas-v2-*` slot per writer; `station-host-linux-bin` builds once on `station-host-e2e-faults-0` for e2e/engines/rows-parity/token). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v2-*` for `pion/station-host` and `station-pion`); drop bare mirrors first; save only on main, `reserve` s before `JOB_END`; skip self-hosted caches. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not its own job.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
   (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
   `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
@@ -29,12 +29,12 @@
   and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes
   missing `--linux`/`--mac` archives behind blocked `pipeline.yml` (push + 15m schedule, <=2 fails/SHA; skips active
   `plan`). Main publishes by source key; branches stage in R2 with per-slot receipt artifacts.
-  `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
+  `natives-readers-linux`, `natives-linux-readers`, and `natives-win-reader` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
   use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
-  `workflows/macos-pion-cache.yml` warms hosted CAS and toolchains. Keep the four `natives-mac*` builds separate
+  `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
   so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
   `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
   env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
@@ -72,11 +72,11 @@
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
   Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
   Use main's `scripts/promote-web.py` with `STILLFAIL_REPO_ROOT` set to the release checkout. Otherwise build it there.
-- Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `mbui-web` (sparse checkout, `actions/node`,
+- Every beta and preview ships the pure-Pion app: `pipeline.yml`'s `app-web` (sparse checkout, `actions/node`,
   `pion/app/scripts/web-app.sh` with no MoonBit or pnpm), `desktop-build` (links it in its bundling step), `desktop-win`
   and `desktop-win-arm64` (no MoonBit installed; `setup-bare.exe` cached by exact source hash and shared with
   `preview.yml`'s `windows`/`windows-arm64`) and `android`,
-  `mbui-testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
+  `testflight.yml` (its `tests` `pion-ui.yml`'s jobs, called) and `preview.yml`'s Linux, Windows and iOS apps (the
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
   same library; main saves).
@@ -112,7 +112,7 @@
   `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
 - Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
-  cross-built on `windows-2025` (`MBUI_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
+  cross-built on `windows-2025` (`STILLFAIL_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named
   `aarch64-pc-windows-msvc-clang`); its native shell (`shell`:
   `win32-arm64`) is built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,

@@ -1,5 +1,6 @@
 # Working in `pion/station/packages/sql_db` (for agents)
 
+- The one exception to single-thread ownership is a `BackupTemplate` whose raw `:memory:` handle is shared and closed across threads only under the `FRESH_SCHEMAS` lock.
 - Run a statement under a budget only through `Db::*_within` (`meter.pion`; its steps and snapshots, as every
   transaction here, in `sql_db.pion`): outside any transaction or in the step it opens, a `SELECT`/`WITH` read alone
   also inside another's. SQLite rolls a whole transaction back when a write in it is
@@ -16,3 +17,13 @@
   only fall: `station/test/pion-static-guards.test.ts`). Nothing seen while the connection has a write of its own
   open is kept: a rolled-back change's cookie is handed again to the next one. Outside a transaction what a read of
   it brought is kept only if the cookie, read again after it, has not moved.
+- What a connection read whole of `sqlite_master` is shared with the process's other connections on the same file
+  (`SHARED_SCHEMA`) only once the host enables `set_schema_file_id_mode` (Stat, device and inode), under that cookie. Its
+  cache entries hold only `Map`/`Array`/`String`/`Int64` made by the putting thread: the runtime freezes them as shared. A
+  file made again at a path (`Db::create`) or written whole (`backup_from`) lets go of what was shared under it, as
+  an inode taken again could carry the same cookie.
+- Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
+  and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
+  Only `mesh_announcements`, outflow chat answers and live projects may defer the file check for up to 15 seconds
+  while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
+  only its named target.

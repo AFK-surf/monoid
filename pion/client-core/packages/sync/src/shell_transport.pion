@@ -411,7 +411,7 @@ fn ClientCore::mesh_lock_retry_policy(self : ClientCore, ws : String, held : Loc
     _ => false
   }
   let approved = match self.lock_writes.reads.get(ws) {
-    Some(reads) => held.moved && reads.approved_root == Some(root)
+    Some(reads) => reads.approved_root == Some(root) && self.lock_uses_person_approval(ws)
     None => false
   }
   MeshLockRetry::{ root, live, moved: held.moved, approved }

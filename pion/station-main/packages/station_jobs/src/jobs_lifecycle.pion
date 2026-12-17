@@ -153,6 +153,8 @@ pub fn JobManager::relaunch(
       Some(j) => j
       None => continue
     }
+    // (one that ended long ago is the store's to tell: `get_job`)
+    if job_ended_long_ago(job, now_ms) { continue }
     let _ = self.load_from_store(job)
     if !job_state_is_up(job.state) {
       continue
@@ -579,6 +581,10 @@ pub let COLLECT_BATCH_SIZE : Int = 500
 /// Pure off-actor log rotation + job file collection over a snapshot of running job IDs/logs.
 /// Queries `jobs_ends` in bounded `COLLECT_BATCH_SIZE` batches; any batch whose lookup fails
 /// (DB locked / reader closed) retains every file in that batch without deleting anything.
+/// `known_terminal` (job ID -> ended_at), kept by the caller across passes, skips the lookup for
+/// a job already seen ended within `JOB_LOGS_KEPT_MS`: such files are only ever kept, never
+/// removed on the cache's word. Once a cached job reaches the window it is evicted and looked up
+/// again; IDs running now or with no file left are dropped, so the map never outgrows the disk.
 pub fn upkeep_files_with_ends(
   fs : FsPort,
   jobs_dir : String,
@@ -586,6 +592,7 @@ pub fn upkeep_files_with_ends(
   running_logs : Array[String],
   now_ms : Int64,
   jobs_ends : (Array[String]) -> Result[Map[String, (String, Option[Int64])], String],
+  known_terminal : Option[Map[String, Int64]] = None,
 ) -> JobUpkeepResult {
   let mut capped = 0
   for i in 0..<running_logs.length() {
@@ -597,6 +604,10 @@ pub fn upkeep_files_with_ends(
   let up_set : Map[String, Bool] = Map::new()
   for i in 0..<running_ids.length() {
     up_set.set(running_ids[i], true)
+    match known_terminal {
+      Some(kt) => kt.remove(running_ids[i])
+      None => ()
+    }
   }
   let entries : Array[(String, String)] = []
   let unique_ids : Array[String] = []
@@ -633,24 +644,68 @@ pub fn upkeep_files_with_ends(
       }
     }
   }
+  // Kept on the cache's word: ended within the window, so no file of theirs is due yet.
+  let kept_ids : Map[String, Bool] = Map::new()
+  let ask_ids : Array[String] = []
+  match known_terminal {
+    Some(kt) => {
+      let gone : Array[String] = []
+      for id in kt.keys() {
+        if !seen_ids.contains(id) {
+          gone.push(id)
+        }
+      }
+      for id in gone {
+        kt.remove(id)
+      }
+      for id in unique_ids {
+        match kt.get(id) {
+          Some(ended) => {
+            if ended <= now_ms && now_ms - ended < JOB_LOGS_KEPT_MS {
+              kept_ids.set(id, true)
+            } else {
+              kt.remove(id)
+              ask_ids.push(id)
+            }
+          }
+          None => ask_ids.push(id)
+        }
+      }
+    }
+    None => {
+      for id in unique_ids { ask_ids.push(id) }
+    }
+  }
   let known_ends : Map[String, (String, Option[Int64])] = Map::new()
   let failed_ids : Map[String, Bool] = Map::new()
   let mut offset = 0
-  while offset < unique_ids.length() {
+  // Visit nearby job_ends keys together, even across batch boundaries.
+  ask_ids.sort()
+  while offset < ask_ids.length() {
     let mut end = offset + COLLECT_BATCH_SIZE
-    if end > unique_ids.length() {
-      end = unique_ids.length()
+    if end > ask_ids.length() {
+      end = ask_ids.length()
     }
     let batch : Array[String] = []
     for i in offset..<end {
-      batch.push(unique_ids[i])
+      batch.push(ask_ids[i])
     }
     match jobs_ends(batch) {
       Ok(found) => {
         for i in 0..<batch.length() {
           let id = batch[i]
           match found.get(id) {
-            Some(pair) => known_ends.set(id, pair)
+            Some(pair) => {
+              known_ends.set(id, pair)
+              match (known_terminal, pair) {
+                (Some(kt), (state, Some(ended))) => {
+                  if state != "running" && state != "queued" && state != "stopping" && ended <= now_ms && now_ms - ended < JOB_LOGS_KEPT_MS {
+                    kt.set(id, ended)
+                  }
+                }
+                _ => ()
+              }
+            }
             None => ()
           }
         }
@@ -667,7 +722,7 @@ pub fn upkeep_files_with_ends(
   let collected : Array[String] = []
   for i in 0..<entries.length() {
     let (id, full) = entries[i]
-    if failed_ids.contains(id) {
+    if failed_ids.contains(id) || kept_ids.contains(id) {
       continue
     }
     let should_remove = match known_ends.get(id) {

@@ -52,7 +52,12 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
-fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
+fn ClientCore::commit_prefs_doc(
+  self : ClientCore,
+  next_prefs : base_codec::Json,
+  ws_explicit : Bool = false,
+  defer_commit : Bool = false,
+) -> Result[base_codec::Json, String] {
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, _)) => {
@@ -120,7 +125,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
         if existing_ws.length() > 0 {
           sqlite_pairs.push(("workspace", base_codec::json_str(existing_ws)))
         }
-        let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)))
+        let _ = self.prefs_doc_put(base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)), defer_commit)
       }
       self.prefs_override = Some(next_prefs)
       Ok(next_prefs)
@@ -140,7 +145,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
             } else {
               next_prefs
             }
-            match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(sqlite_doc)) {
+            match self.prefs_doc_put(base_codec::json_stringify(sqlite_doc), defer_commit) {
               sql::SqlResult::Ok(_) => { self.prefs_override = None }
               sql::SqlResult::Err(_) => { self.prefs_override = Some(sqlite_doc) }
             }
@@ -148,7 +153,7 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
           }
         }
       } else {
-        match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
+        match self.prefs_doc_put(base_codec::json_stringify(next_prefs), defer_commit) {
           sql::SqlResult::Ok(_) => { self.prefs_override = None }
           sql::SqlResult::Err(_) => { self.prefs_override = Some(next_prefs) }
         }
@@ -156,6 +161,17 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
       }
     }
   }
+}
+
+/// The prefs' row written: at once, or (`defer_commit`: what a person sets, `prefs.set`, `keys.set` and the patches of
+/// where a page is, its tabs and drafts, the device's own record already written first by `on_prefs_saved`) in a
+/// savepoint of the account's deferred transaction, committed with it (`flush_soon` as the app hides, stops or
+/// `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone.
+fn ClientCore::prefs_doc_put(self : ClientCore, raw : String, defer_commit : Bool) -> sql::SqlResult[Unit] {
+  if !defer_commit {
+    return store::put_account_doc(self.db, "prefs", raw)
+  }
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_account_doc_in_burst(b, "prefs", raw) })
 }
 
 /// Single authoritative read-modify-write path for partial prefs patches across `sync`:
@@ -176,7 +192,7 @@ fn ClientCore::patch_prefs_doc(
       return Err((code, msg))
     }
   }
-  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some()) {
+  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some(), defer_commit=true) {
     Ok(committed) => Ok(committed)
     Err(msg) => Err(("storage_error", msg))
   }
@@ -206,24 +222,13 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "sql_error:" + e.to_string() }))
   }
-  let previous_archive_hint = if base_codec::json_get(params, "archiveHint").is_some() {
-    Some(store::archive_hint_of(cur_prefs))
-  } else {
-    None
-  }
-  // (the failures let go as they were, the rows' stage reads them: looked at again only where they are written)
-  let previous_fails_gone = if base_codec::json_get(params, "failsGone").is_some() {
-    Some(base_codec::json_get(cur_prefs, "failsGone").unwrap_or(base_codec::Json::Null))
-  } else {
-    None
-  }
   match store::apply_prefs_patch(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
     Err(msg) => {
       let err_code = if msg.starts_with("sql_error:") { "sql_error" } else { "invalid_params" }
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
-      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some()) {
+      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true) {
         Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         Ok(doc) => doc
       }
@@ -254,25 +259,8 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       self.device_touch("prefs")
       self.push_topic_changes("prefs")
-      if base_codec::json_get(params, "groupCollapsed").is_some() {
-        for ws in collapsed_moved(cur_prefs, committed) { self.chats_grouped_said_again(ws) }
-      }
-      let hint_moved = match previous_archive_hint {
-        Some(previous) => previous != store::archive_hint_of(committed)
-        None => false
-      }
-      let gone_moved = match previous_fails_gone {
-        Some(previous) => !protocol::json_equal(previous, base_codec::json_get(committed, "failsGone").unwrap_or(base_codec::Json::Null))
-        None => false
-      }
-      if hint_moved || gone_moved {
-        for name in ["chats", "chatRow"] {
-          self.device_touch(name)
-          self.push_topic_changes(name)
-        }
-      }
-      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
-      base_codec::json_get(params, "failsGone").is_some() {
+      self.refresh_chat_prefs(cur_prefs, committed, patch=Some(params))
+      if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() {
         self.push_topic_changes("workspaceMarks")
       }
       if base_codec::json_get(params, "jobsSeen").is_some() || base_codec::json_get(params, "badgeKinds").is_some() {
@@ -330,7 +318,7 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   let (patch, moved, words) = views::keymap_change(prefs, action, keys, self.lang)
   match store::apply_prefs_patch(prefs, base_codec::json_obj([("keys", patch)]), false, self.rt.now()) {
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
-    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs) {
+    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs, defer_commit=true) {
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
       Ok(_) => ()
     }
@@ -469,7 +457,8 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       self.lang
     }
   }
-  self.set_row_language(eff_lang)
+  // (what the device says as it starts: its rows worded after the first views, never at once)
+  self.set_row_language(eff_lang, reword=false)
   let product = i18n::product_of(self.cloud_origin)
   let brand = match client_name {
     "" => brand_name(product, cloud_channel_is_beta(), true)
@@ -528,8 +517,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if app_changed {
     self.device_touch("chats")
     for pair in self.refresh_chats_headers() {
-      let (json, bytes) = self.encode_sub_event(pair.0, pair.1)
-      self.emit_wire_out(json, bytes=bytes)
+      self.emit_sub_out(pair.0, pair.1)
     }
   }
   self.device_touch("prefs")
@@ -586,6 +574,13 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   match base_codec::json_get(params, "inFront") {
     Some(base_codec::Json::Bool(b)) => { self.notify_in_front = b }
     _ => ()
+  }
+  // (`dndUntil`, at or below 0 clearing it; `suppressWhenActive`: `attend.ts` `set`)
+  let rest_given = self.notify_rest_read(params)
+  if rest_given {
+    self.notify_rest_arm()
+    // (whether this device says its person is here may have changed: said, or taken back, at once)
+    self.presence_moved()
   }
   // Support both `workspaces: { wsId: boolean }` patch (`true` = heard/unmuted, `false` = muted)
   // and explicit `muted: [wsId]` array.
@@ -668,14 +663,20 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("message", base_codec::json_bool(self.notify_kinds.message)),
     ("billed", base_codec::json_bool(self.notify_kinds.billed)),
   ])
-  let persist_j = base_codec::json_obj([
+  let persist_fields : Array[(String, base_codec::Json)] = [
     ("on", base_codec::json_bool(self.notify_on)),
     ("asked", base_codec::json_bool(self.notify_asked)),
     ("kinds", kinds_j),
     ("preview", base_codec::json_bool(self.notify_preview)),
     ("muted", base_codec::json_arr(muted_j)),
-  ])
-  let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
+  ]
+  for f in self.notify_rest_fields() {
+    persist_fields.push(f)
+  }
+  let persist_j = base_codec::json_obj(persist_fields)
+  // (in the account's deferred batch, a savepoint of its own: `prefs_doc_put`)
+  let notify_raw = base_codec::json_stringify(persist_j)
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::put_account_doc_in_burst(b, "notify", notify_raw) })
   match self.save_device_notify {
     Some(save) => {
       self.device_notify = Some(persist_j)
@@ -688,6 +689,10 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
+  // (a rest set or ended said to every page of `notify` at once: its key and its 设置 page)
+  if rest_given {
+    self.push_topic_changes("notify")
+  }
   self.push_topic_changes("chatWatch")
   // (a workspace turned off or on again: its mark says so and the badge counts it or not, `marks.ts` `marks` reading
   // `views.heard`)
@@ -705,7 +710,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
     return None
   }
-  let mut shows_moved = false
+  let mut shows_moved = rest_given
   for f in ["kinds", "preview", "workspaces"] {
     match base_codec::json_get(params, f) {
       Some(base_codec::Json::Null) | None => ()
@@ -749,5 +754,28 @@ pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
       Err(_) => ()
     }
     sql::SqlResult::Err(_) => ()
+  }
+}
+
+/// A secondary slot can commit a device change before the primary receives the call.
+/// Refresh both the router and the runtime where the primary first sees that change.
+pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Json, after : base_codec::Json, patch~ : Option[base_codec::Json] = None) -> Unit {
+  // A secondary slot supplies complete documents. Deleted keys no longer appear in the new one.
+  let changed = fn(key : String) { match patch { Some(p) => base_codec::json_get(p, key).is_some(); None => true } }
+  if changed("groupCollapsed") {
+    for ws in collapsed_moved(before, after) { self.chats_grouped_said_again(ws) }
+  }
+  let hint_moved = changed("archiveHint") && store::archive_hint_of(before) != store::archive_hint_of(after)
+  let gone_moved = changed("failsGone") &&
+  !protocol::json_equal(base_codec::json_get(before, "failsGone").unwrap_or(base_codec::Json::Null), base_codec::json_get(after, "failsGone").unwrap_or(base_codec::Json::Null))
+  if hint_moved || gone_moved {
+    for name in ["chats", "chatRow"] {
+      self.device_touch(name)
+      self.push_topic_changes(name)
+    }
+  }
+  if gone_moved {
+    self.device_touch("workspaceMarks")
+    self.push_topic_changes("workspaceMarks")
   }
 }

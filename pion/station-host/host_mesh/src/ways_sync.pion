@@ -312,12 +312,6 @@ fn Plane::handle_peer_ways_rpc(
   }
 }
 
-/// A peer's refusal that says it keeps no ways (ways.ts `before`).
-fn ways_before(why : String) -> Bool {
-  let w = station_common::ascii_lower(why)
-  w.contains("unknown method") || w.contains("unknown ways method") || w.contains("no such method") || w.contains("not found")
-}
-
 fn Plane::ways_sync_issue(
   self : Plane,
   ws : String,
@@ -379,7 +373,7 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   for m in listed {
     // (a workspace this station is a rig of: it asks none of its stations, station/src/rig/AGENTS.md; they bring it
     // the ways)
-    if m.rig.is_some() { continue }
+    if m.is_restricted() { continue }
     let ws = m.workspace
     let fp = ways_fingerprint(self.ways, ws)
     // (its rigs too, kept on the relays the workspace keeps on as a station is, which answer `ways.*` as one does)
@@ -464,7 +458,7 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     let peer = pend.peer
     match rep.result {
       // (a station from before the ways were the stations': nothing to bring level with it until this one's change)
-      Err(why) if ways_before(why) => {
+      Err(why) if peer_sync_unavailable(why, include_not_found=true) => {
         self.ways_sync_done(ws, peer, pend.fp)
         any_freed = true
       }

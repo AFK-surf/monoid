@@ -42,3 +42,13 @@ test "machine_logins: claude credentials detail, max_20x ultra normalization, an
   debug_assert(MACHINE_RUNTIMES.length() == 2 && MACHINE_RUNTIMES[0] == "claude" && MACHINE_RUNTIMES[1] == "codex", "Node machine.ts scans claude and codex only")
   debug_assert(runtime_cli_name("claude").0 == "claude" && runtime_cli_name("codex").0 == "codex", "cli names")
 }
+
+test "shell PATH caches each mode separately and retries a failed probe after expiry" {
+  let m = MachineLogins::new()
+  let cached = fn() -> String { panic("unexpected shell probe") }
+  debug_assert(m.shell_path_with(false, 100L, fn() -> String { "" }) == None, "failed probe")
+  debug_assert(m.shell_path_with(true, 100L, fn() -> String { "/login" }) == Some("/login"), "login probe")
+  debug_assert(m.shell_path_with(false, 101L, cached) == None, "negative result kept")
+  debug_assert(m.shell_path_with(true, 101L, cached) == Some("/login"), "login result kept")
+  debug_assert(m.shell_path_with(false, 100L + SHELL_KEEP_MS, fn() -> String { "/new" }) == Some("/new"), "probe again")
+}

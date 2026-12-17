@@ -203,6 +203,13 @@ pub fn project_prefs(
     Some(f) => f
     None => base_codec::json_obj([])
   }
+  let fonts = store::font_chosen(fonts_kept)
+  // Match sfbase's ui_cjk_shown without changing the stored choice.
+  let win_polish_cjk = if j_str(fonts, "uiCjk") == "" && store::feature_enabled("winTextPolish", stored, test_channel) {
+    ["noto-sans-sc"]
+  } else {
+    []
+  }
   // (as kept, said only where kept: `prefs.ts` `shown` passes it on as `set` left it and fills in none)
   let badge_kinds_norm = match prefs_m.get("badgeKinds") {
     Some(bk) => Some(store::badge_kinds_of(prefs_m, bk))
@@ -229,6 +236,7 @@ pub fn project_prefs(
     ("moveTo", base_codec::json_obj([])),
     ("saveTo", base_codec::json_obj([])),
     ("webPartitions", base_codec::json_obj([])),
+    ("speechConfig", base_codec::json_obj([])),
     ("openChat", base_codec::json_obj([])),
     ("chatTabs", base_codec::json_obj([])),
     ("dropFiles", base_codec::json_obj([])),
@@ -252,9 +260,9 @@ pub fn project_prefs(
     ("rails", base_codec::json_obj([])),
     ("bars", bars_norm),
     ("barsBy", bars_by_of(prefs_m.get("barsBy"))),
-    ("fonts", store::font_chosen(fonts_kept)),
+    ("fonts", fonts),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
-    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val, path_of=font_path)),
+    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val, path_of=font_path, extra_cjk=win_polish_cjk)),
     ("keymap", keymap_view(base_codec::json_obj([
       ("device", device_val),
       ("keys", match prefs_m.get("keys") { Some(k) => k; None => base_codec::Json::Null }),

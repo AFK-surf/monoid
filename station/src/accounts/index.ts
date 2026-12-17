@@ -56,9 +56,7 @@ import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type Profil
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
-import { LEGACY_OPTIONS, policyFrom, savePolicy } from "../sessions/archive-policy.ts";
 import { Fibers, wall, within } from "../ops/fibers.ts";
-import { checkAutomaticDecisions } from "./check.ts";
 import { CONSOLE_FILE, type ConsoleLogin, consoleIn, readConsole, RenewRefused, renewToken, writeConsole } from "./console.ts";
 import { CURSOR, authFile as cursorAuthFile, cursorIn } from "./cursor.ts";
 import { KIMI_AUTH, kimiAuthBase, kimiDue, kimiLoginAuthBase, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
@@ -250,9 +248,6 @@ const KIMI_RENEW_EVERY_MS = 60_000;
 const PENDING_KEPT_MS = 15 * 60_000;
 /// Default active-session cap automatically applied to newly signed-in subscription profiles.
 export const DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS = 8;
-/// The checks the policy page counts: of the last days, and the chats it names for each option at most.
-const POLICY_DAYS = 7;
-const POLICY_CHATS = 20;
 
 /// What the pages are refused, and with which status (admin/mod.rs `http_error`): the routes' own.
 export { Refusal };
@@ -283,8 +278,6 @@ export type AccountsDeps = {
   /// back to `store`.
   readProfileHours?: (req: ProfileHoursReadRequest, signal?: AbortSignal) => Promise<ProfileHoursReadResult>;
   /// The hub, whose account pool picks profiles by their checks and allowances (and knows which ran out lately).
-  /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
-  reviewUndecided?: () => number | null | Promise<number | null>;
   hub?: {
     accounts: {
       setHealth(health: (id: string) => ProfileHealth): void;
@@ -413,6 +406,11 @@ const named = (runtime: Runtime) => runtimeLabel(runtime);
 /// A copy of a profile another station shares (share/index.ts): edited, checked and signed in only there.
 export const borrowed = (p: Json): boolean => isObject(p?.share) && p.share.borrowed === true;
 
+/// Whether an account's sign-ins open in its own Chrome on a profile in its home (browser/account-browsers.ts, Pion
+/// `login_page_own`): every local account with a home of its own, a subscription or a service alike (Colab, OpenCode Go
+/// and Kimi too); never this machine's own login (no home of its own) nor a borrowed copy, which sign in as before.
+export const ownsBrowserProfile = (p: Json): boolean => typeof p?.home === "string" && p.home !== "" && p.machine !== true && !borrowed(p);
+
 const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   claude: "station.profile.claudeSubscription",
   codex: "station.profile.chatgptSubscription",
@@ -452,7 +450,15 @@ async function lentLoginVersion(home: string): Promise<string | null> {
 
 /// What a profile's home says, as the overview shows it: whether it is there, and whose account its files say (a
 /// subscription's, or a console sign-in's).
+/// What the overview says of the account a Codex login is signed in to (`account`): a digest of its identity
+/// (`codexAccountIdentity`), the same on every station signed in to it, telling apart two ChatGPT workspaces or plans of
+/// one address without saying either's id. The Pion station's `codex_account_mark` makes the same.
+export const profileAccountMark = (identity: string): string => createHash("sha256").update(`codex:${identity}`).digest("hex").slice(0, 16);
+
 type HomeSays = { exists: boolean; email: string | null };
+
+/// A Codex subscription: one whose account a ChatGPT login says (`codexAccountIdentity`).
+const isCodexSubscription = (p: Profile): boolean => p.runtime === "codex" && accessKind(p) === "subscription";
 
 /// What a profile's home is read for: the home, and what in it says whose account it is.
 function homeAsked(p: Json): { home: string; runtime?: Runtime; service?: string; files: "account" | "console" | "service" | null } {
@@ -503,6 +509,7 @@ export class Accounts {
   #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
+  private readonly checksRediscovering = new Map<string, Promise<ProfileCheck>>();
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
@@ -596,6 +603,7 @@ export class Accounts {
     // A Cursor sign-in's key is named for this machine in the person's Cursor dashboard (accounts/cursor.ts).
     this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `still.fail · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
     this.logins.setStateFile((id) => this.loginStateFile(id));
+    this.logins.setHome((id) => this.loginHome(id));
     this.machine =
       deps.machine !== undefined ? deps.machine : new MachineLogins(this.env, (runtime, env) => machineUsage(runtime, env, this.urls, undefined, deps.claudeVersion?.() ?? null), undefined, deps.clock);
     this.checkFn =
@@ -819,6 +827,12 @@ export class Accounts {
   /// changed under it), the pool's picks never waiting on its file. Not read yet: none said (`codexAccountsRead`).
   private codexAccount(profile: Profile): string | null {
     void this.codexAccountRead(profile);
+    return this.codexAccountKept(profile);
+  }
+
+  /// Which Codex account `profile` is signed in to, as last read, reading nothing (the overview's `account`: read before
+  /// it is first made, `homesReadSoon`; again with the homes, `readHomesSoon`, and as a sign-in ends).
+  private codexAccountKept(profile: Profile): string | null {
     const kept = this.codexAccounts.get(profile.id);
     return kept?.home === profile.home ? kept.account : null;
   }
@@ -830,7 +844,12 @@ export class Accounts {
     const read: Promise<void> = (under?.read ?? Promise.resolve())
       .catch(() => {})
       .then(() => codexAccountIdentity(profile.home))
-      .then((account) => void this.codexAccounts.set(profile.id, { home: profile.home, account }))
+      .then((account) => {
+        const before = this.codexAccountKept(profile);
+        this.codexAccounts.set(profile.id, { home: profile.home, account });
+        // (the overview says the account: made again where it moved)
+        if (account !== before && !this.closed) this.changed();
+      })
       .finally(() => {
         if (this.codexAccountReads.get(profile.id)?.read === read) this.codexAccountReads.delete(profile.id);
       });
@@ -840,8 +859,7 @@ export class Accounts {
 
   /// Every Codex subscription profile's account read again (the station starting; a test after it changed one).
   async codexAccountsRead(): Promise<void> {
-    const codex = this.profiles().filter((p) => p.runtime === "codex" && accessKind(p) === "subscription");
-    await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
+    await Promise.all(this.profiles().filter(isCodexSubscription).map((p) => this.codexAccountRead(p, true)));
   }
 
   /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
@@ -1680,6 +1698,35 @@ export class Accounts {
     return join(pending.home, LOGIN_BROWSER_FILE);
   }
 
+  /// Where `id`'s sign-in's own Chrome keeps its profile (browser/account-browsers.ts): the local account's home, or the
+  /// pending login's (following its rename once `pendingChanged` creates the profile); null for a machine login or a
+  /// borrowed copy (an isolated context of the station's browser, as before), and once a pending one is dropped or failed.
+  private loginHome(id: string): string | null {
+    const profile = this.profile(id);
+    if (profile) return ownsBrowserProfile(profile) ? profile.home : null;
+    const pending = this.pending.get(id);
+    if (!pending) return null;
+    if (pending.created !== null) {
+      const made = this.profile(pending.created);
+      return made && ownsBrowserProfile(made) ? made.home : null;
+    }
+    const state = this.logins.get(id)?.state;
+    if (state === "failed" || state === "cancelled") return null;
+    return pending.home;
+  }
+
+  /// Once `id`'s sign-in page has ended, its own Chrome's process confirmed gone: what moves or removes the home it
+  /// keeps its profile in waits for this. Refused (said why) where that end is not confirmed: the home then stays.
+  private async loginBrowserGone(id: string): Promise<string | null> {
+    try {
+      await this.logins.pageClosed(id);
+      return null;
+    } catch (e) {
+      log.warn("accounts", "a sign-in's own browser did not end; its home is kept", { login: id, error: (e as Error).message });
+      return (e as Error).message;
+    }
+  }
+
   /// POST /profiles/:id/login: a subscription profile signed in (again).
   async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
     const profile = this.profile(id);
@@ -1812,7 +1859,8 @@ export class Accounts {
     if (pending.committing === true || !this.logins.cancel(id)) return false;
     this.pending.delete(id);
     this.changed();
-    if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
+    // (its own browser's process ended first: never a home taken away from under a Chrome still writing its profile)
+    if (pending.created === null && (await this.loginBrowserGone(id)) === null) await rm(pending.home, { recursive: true, force: true });
     return true;
   }
 
@@ -1921,7 +1969,7 @@ export class Accounts {
     if (!p) return;
     const state = this.logins.get(id)?.state;
     if (state === "failed" || state === "cancelled") {
-      await rm(p.home, { recursive: true, force: true });
+      if ((await this.loginBrowserGone(id)) === null) await rm(p.home, { recursive: true, force: true });
       return;
     }
     if (state !== "done" || p.created !== null || p.error !== null) return;
@@ -1995,6 +2043,14 @@ export class Accounts {
   }
 
   private async makeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
+    // Its own browser's process ended first (its profile moves with the home): one not ended keeps the home where it is.
+    const running = await this.loginBrowserGone(id);
+    if (gone()) return;
+    if (running !== null) {
+      p.error = tr(lang, "station.login.homeFailed", { error: running });
+      this.changed();
+      return;
+    }
     try {
       await rename(p.home, target);
     } catch (e) {
@@ -2063,7 +2119,9 @@ export class Accounts {
     const p = this.pending.get(id);
     if (p) {
       p.error = error;
-      void rm(p.home, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
+      void this.loginBrowserGone(id)
+        .then((running) => (running === null ? rm(p.home, { recursive: true, force: true }) : undefined))
+        .catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
     }
     this.changed();
   }
@@ -2255,7 +2313,7 @@ export class Accounts {
         }
       }
       try {
-        await this.check(id);
+        await this.check(id, stationLang(), false, false, false, false, true);
       } catch (e) {
         log.warn("accounts", "check after sign-in failed", { profile: id, error: (e as Error).message });
       }
@@ -2266,7 +2324,7 @@ export class Accounts {
         this.logins.clearFinished(id, loginStartedAt);
       }
       // A reading started before the new sign-in must finish before its own is asked.
-      await this.readQuota(id, true);
+      await this.readQuota(id, true, false, { allowDisabled: true });
     });
   }
 
@@ -2600,11 +2658,18 @@ export class Accounts {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
     }
-    const key = JSON.stringify([id, lang, this.loginGeneration.get(id) ?? 0, fingerprint(profile), anew]);
-    const asked = this.checksAsked.get(key);
+    // Only a manager asking by hand may retry a billed probe after a transient failure.
+    const rediscover = anew && (viewer === undefined || managesStation(viewer)) && this.checks.get(id)?.decision?.state !== "ready";
+    // An ordinary check must not take a later order and discard a manager's pending result.
+    const loginGen = this.loginGeneration.get(id) ?? 0;
+    const fp = fingerprint(profile);
+    const rediscoverKey = JSON.stringify([id, loginGen, fp]);
+    const key = JSON.stringify([id, lang, loginGen, fp, anew, rediscover]);
+    const asked = this.checksRediscovering.get(rediscoverKey) ?? this.checksAsked.get(key);
     if (asked !== undefined) return asked;
-    const now = this.check(id, lang, false, false, false, anew);
+    const now = this.check(id, lang, false, false, rediscover, anew);
     this.checksAsked.set(key, now);
+    if (rediscover) this.checksRediscovering.set(rediscoverKey, now);
     try {
       const done = await now;
       if (done.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
@@ -2614,6 +2679,7 @@ export class Accounts {
       }
       return done;
     } finally {
+      if (this.checksRediscovering.get(rediscoverKey) === now) this.checksRediscovering.delete(rediscoverKey);
       if (this.checksAsked.get(key) === now) this.checksAsked.delete(key);
     }
   }
@@ -2634,18 +2700,18 @@ export class Accounts {
   /// POST /profiles/:id/check: asks the provider or runtime whether the profile works, its models, its reasoning levels
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
-  /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
+  /// `rediscover`: what the profile can decide with is probed again, not kept.
   /// `anew`: a person asked for it (`keepCheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover, anew);
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false, allowDisabled = false): Promise<ProfileCheck> {
+    const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
     if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
     return result;
   }
 
-  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean): Promise<ProfileCheck> {
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean, allowDisabled = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
+    if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
@@ -2653,6 +2719,7 @@ export class Accounts {
     // nothing of a list asked before it), else the one the check itself says.
     const planAtStart = tierOf(this.quotas.get(id)?.plan);
     const order = this.checkOrder(id);
+    const loginGen = this.loginGeneration.get(id) ?? 0;
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -2847,7 +2914,7 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
-    if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
+    if ((this.loginGeneration.get(id) ?? 0) !== loginGen || this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check, false, !stands, anew);
     // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
@@ -3138,7 +3205,7 @@ export class Accounts {
     id: string,
     afterReset: boolean,
     manual = false,
-    opts?: { stands?: boolean; out?: { unanswered?: boolean } },
+    opts?: { stands?: boolean; out?: { unanswered?: boolean }; allowDisabled?: boolean },
   ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
@@ -3147,7 +3214,7 @@ export class Accounts {
     const read = (async () => {
       if (busy) await busy;
       // (asked because it changed, a reset used or signed in anew: what was read before is not what stands)
-      return this.askQuota(id, stands, manual, opts?.out);
+      return this.askQuota(id, stands, manual, opts?.out, opts?.allowDisabled === true);
     })();
     const done: Promise<void> = read.then(
       () => {},
@@ -3161,10 +3228,10 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) {
+    if (profile.enabled === false && !allowDisabled) {
       this.quotaUnanswered.delete(id);
       return this.quotas.get(id) ?? null;
     }
@@ -3478,7 +3545,7 @@ export class Accounts {
     throw new Refusal(502, t("station.quota.resetUnconfirmed"));
   }
 
-  // ── the automatic decisions ──
+  // ── the decision models ──
 
   /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it. With
   /// `workspace` (a connect's automatic run, sessions/model-tiers.ts), only of profiles that workspace may use.
@@ -3504,36 +3571,19 @@ export class Accounts {
     return [...models.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, profiles]) => ({ id, name: modelName(id), profiles: [...profiles] }));
   }
 
-  /// PUT /automatic-decisions (a workspace manager's).
-  async putAutomaticDecisions(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnly"));
-    try {
-      checkAutomaticDecisions(input);
-    } catch {
-      throw new Refusal(400, tr(lang, "station.decisions.badSettings"));
-    }
-    const rule: Json = isObject(input.completion) ? input.completion : {};
-    const config = { completion: { enabled: rule.enabled === true, model: typeof rule.model === "string" ? rule.model : null } };
-    if (config.completion.enabled && !this.decisionModels().some((m) => m.id === config.completion.model)) {
-      throw new Refusal(400, tr(lang, "station.decisions.pickVerified"));
-    }
-    await this.save(viewer, "automatic decisions", (raw) => {
-      raw.automaticDecisions = config;
-    });
-  }
-
   /// PUT /archiving (a workspace manager's): how chats go to the archive on their own (sessions/lifecycle.ts
-  /// autoArchive): `days` idle (0: never), `slackDays` for Slack's sessions stopped at a block, and `reviewed`: only
-  /// those the archive review recommended.
+  /// autoArchive): `days` idle (0: never) and `slackDays` for Slack's sessions stopped at a block. A `reviewed` an app
+  /// from before still sends is let be: archiving by a model's review is gone, and what an older station kept of it is
+  /// dropped here.
   async putArchiving(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.archiving.managersOnly"));
     const days = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 365;
-    if (!days(input.days) || !days(input.slackDays) || typeof input.reviewed !== "boolean") throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
-    const { days: idle, slackDays, reviewed } = input;
+    if (!days(input.days) || !days(input.slackDays)) throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
+    const { days: idle, slackDays } = input;
     await this.save(viewer, "archiving", (raw) => {
       raw.autoArchiveDays = idle;
       raw.slackArchiveDays = slackDays;
-      raw.autoArchiveReviewed = reviewed;
+      delete raw.autoArchiveReviewed;
     });
   }
 
@@ -3569,115 +3619,7 @@ export class Accounts {
     });
   }
 
-  /// POST /automatic-decisions/review: the done chats no decision has answered, reviewed now in the background; how many.
-  async reviewUndecided(viewer: Viewer, lang: Lang = stationLang()): Promise<number> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyReview"));
-    const review = this.deps.reviewUndecided;
-    if (!review) throw new Refusal(503, tr(lang, "station.decisions.reviewUnsupported"));
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    const queued = await review();
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    if (queued === null) throw new Refusal(409, tr(lang, "station.decisions.modelUnavailable"));
-    return queued;
-  }
-
-  /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
-  async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
-    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
-  }
-
   // ── what the overview shows of the accounts ──
-
-  /// What the session's chat is called in the chat list; its key only where it has no chat.
-  private chatTitleOf(session: string): string {
-    const chat = this.deps.store.sessionChat(session);
-    if (chat) return titleOf(chat.thread, chat.firstText, null);
-    return this.deps.store.getSession(session)?.title ?? session;
-  }
-
-  /// The overview's `automaticDecisions`. A workspace overview supplies its own policy and names, and filters the
-  /// already limited recent checks before naming them; direct callers keep the station-wide policy and checks.
-  automaticDecisionsView(viewer: Viewer, options: { includePolicy?: boolean; visible?: (session: string) => boolean; title?: (session: string) => string } = {}): Json {
-    if (!manages(viewer)) return { canEdit: false, settings: {}, models: [], recent: [] };
-    const lang = stationLang();
-    const titles = new Map<string, string>();
-    const title = (session: string) => {
-      let t = titles.get(session);
-      if (t === undefined) titles.set(session, (t = options.title?.(session) ?? this.chatTitleOf(session)));
-      return t;
-    };
-    // For pages from before the policy: the checks one by one.
-    const recent = this.deps.store.recentDecisions().filter((row: Json) => options.visible?.(typeof row.session === "string" ? row.session : "") ?? true).map((row: Json) => {
-      const d = row.detail ?? {};
-      const session = typeof row.session === "string" ? row.session : "";
-      return {
-        id: row.id, session, title: title(session), at: row.at, label: checkLabel(d, lang),
-        accepted: d.accepted ?? null, model: d.model ?? null, profile: d.profile ?? null, elapsedMs: d.elapsedMs ?? null, error: d.error ?? null,
-      };
-    });
-    const settings = this.deps.config.raw()?.automaticDecisions;
-    const completion = isObject(settings?.completion) ? settings.completion : {};
-    return {
-      canEdit: true,
-      canReview: this.deps.reviewUndecided !== undefined,
-      settings: { completion: { enabled: completion.enabled === true, model: typeof completion.model === "string" ? completion.model : null } },
-      models: this.decisionModels(),
-      recent,
-      ...(options.includePolicy === false ? {} : { policy: this.policyView(title) }),
-    };
-  }
-
-  /// The archive policy as the pages show it: its words, its options each with the chats the checks of the last days
-  /// put there (by their latest check), who changed it last, and how many checks failed.
-  private policyView(title: (session: string) => string): Json {
-    const store = this.deps.store;
-    const saved = store.archivePolicy();
-    const policy = policyFrom(saved);
-    const latest = new Map<string, Json>();
-    for (const row of store.latestDecisionsSince(store.now() - POLICY_DAYS * 86_400_000)) if (typeof row.session === "string") latest.set(row.session, row);
-    const byOption = new Map<string, Json[]>();
-    let failed = 0;
-    for (const [session, row] of [...latest.entries()].reverse()) {
-      const picked = pickedOf(row.detail);
-      if (picked === null) {
-        failed++;
-        continue;
-      }
-      const list = byOption.get(picked) ?? [];
-      list.push({ session, at: row.at, recommended: row.detail?.accepted === true });
-      byOption.set(picked, list);
-    }
-    const by = saved?.change.by;
-    return {
-      text: policy.policy,
-      options: policy.options.map((o) => {
-        const chats = byOption.get(o.id) ?? [];
-        // Named only as shown: each name is a lookup of the chat's (a week's checks came to many chats on a station).
-        return { ...o, count: chats.length, chats: chats.slice(0, POLICY_CHATS).map(({ session, ...c }) => ({ session, title: title(session), ...c })) };
-      }),
-      days: POLICY_DAYS,
-      checked: latest.size,
-      failed,
-      edited: saved !== null,
-      change: saved
-        ? { at: saved.change.at, summary: saved.change.summary, by: by?.kind === "agent" ? { kind: "agent", session: by.session, title: title(by.session), runtime: store.getSession(by.session)?.runtime ?? null } : { kind: "person", email: by?.email ?? null, name: by?.name ?? null } }
-        : null,
-    };
-  }
-
-  /// PUT /automatic-decisions/policy (a workspace manager's): the policy in words and its options; the done chats are
-  /// checked again under it.
-  putArchivePolicy(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyPolicy"));
-    let changed: string | null;
-    try {
-      changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null }, null, lang);
-    } catch (e) {
-      throw new Refusal(400, (e as Error).message);
-    }
-    if (changed !== null) this.deps.reviewUndecided?.();
-  }
 
   /// The overview's `profiles`: the station's own to the members of every workspace it is in alike (`serves` says
   /// whether the viewer's may run on each, so a manager can still turn a withheld one on), and a copy of another
@@ -3724,6 +3666,10 @@ export class Accounts {
         id: p.id, name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
         ...(p.runtime === "acp" && p.acp !== undefined ? { acp: p.acp } : {}),
         email,
+        ...(() => {
+          const account = isCodexSubscription(p) ? this.codexAccountKept(p) : null;
+          return account === null ? {} : { account: profileAccountMark(account) };
+        })(),
         // A provider's key says `env` where an older core reads it; the provider next to it tells a newer core it is not.
         access: {
           kind: kind === "api-provider" ? "env" : kind, key: mask(String(a.key ?? "").trim()),
@@ -4343,8 +4289,11 @@ export class Accounts {
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the
   /// overview waits for before it is made.
   async homesReadSoon(): Promise<void> {
-    const profiles = this.profiles().filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
-    await Promise.all(profiles.map((p) => this.homeRead(p, false)));
+    const all = this.profiles();
+    const profiles = all.filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
+    // (and the Codex accounts not read yet, or of another home: the overview says each)
+    const codex = all.filter((p) => isCodexSubscription(p) && this.codexAccounts.get(p.id)?.home !== p.home);
+    await Promise.all([...profiles.map((p) => this.homeRead(p, false)), ...codex.map((p) => this.codexAccountRead(p))]);
   }
 
   private homeVersion(id: string): number {
@@ -4394,6 +4343,8 @@ export class Accounts {
     void (async () => {
       let changed = false;
       for (const p of profiles) {
+        // (its Codex account read again too, told where it moved: `codexAccountRead`)
+        if (isCodexSubscription(p)) void this.codexAccountRead(p).catch(() => {});
         const asked = JSON.stringify(homeAsked(p));
         const since = this.homeVersion(p.id);
         const says = await homeSaysSoon(p, this.services).catch(() => null);
@@ -4567,18 +4518,6 @@ export const secretKey = (key: string) => ["KEY", "TOKEN", "SECRET", "PASSWORD",
 
 /// Masks a secret for the pages: its first five and last four characters.
 export const mask = maskValue;
-
-/// A check in a line, for the pages that list them one by one: the option the model picked and what came of it, or
-/// that it failed. Checks from before the policy had options name the fixed four's.
-export function checkLabel(d: Json, lang: Lang): string {
-  const selected = typeof d?.result?.selected === "string" ? d.result.selected : null;
-  if (selected === null) return tr(lang, "station.decisions.failed");
-  const name = typeof d.option?.name === "string" ? d.option.name : (LEGACY_OPTIONS[selected]?.name ?? selected);
-  return `${name} · ${tr(lang, d.accepted === true ? "station.decisions.archive" : "station.decisions.keep")}`;
-}
-
-/// The id of the option a check picked, null when it failed.
-const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "string" ? d.result.selected : null);
 
 /// A plan as tiers are told apart (case and spaces aside); "" for none.
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");

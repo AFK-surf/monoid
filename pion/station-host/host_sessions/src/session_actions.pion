@@ -46,13 +46,15 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
 // 1000 pending handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
 // any captured row was actually marked. Not of an archived session, whose messages wait for it to come back.
 // `upto`: only what came no later than it (a thread's `-stop`: what waited as it came; hub.ts `deliver` stops as each
-// message is delivered, so one after it was never there to let go).
-fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[Bool,sql_db::SqlError] {
+// message is delivered, so one after it was never there to let go). What it has yet to take after it is told to
+// `owner`'s members (`session-pending`), or a device would show its messages waiting for the agent.
+fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None, owner~ : Option[TurnOwner] = None) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
   let handed = station_store::pending_handed_db(db, key, limit=1000, upto=upto)?
   if handed.is_empty() { return Ok(false) }
-  let marked = station_store::mark_handed_delivered_db(db, key, handed, at)?
+  let (marked, left) = station_store::mark_handed_delivered_with_pending_db(db, key, handed, at)?
+  match (owner, left) { (Some(o), Some(n)) => told_session_pending(o, key, n); _ => () }
   Ok(marked > 0)
 }
 
@@ -133,17 +135,20 @@ fn stop_session_at(
   }
   if stop_suspended_auth_turn(db, owner, key, now_ms) {
     let _ = stop_waiting_session(db, owner, key)
-    let _ = match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+    let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
     let _ = owner.failed_input.remove(key)
     post_notice()?
     return Ok(())
   }
-  // (a person's stop is a stop: a change of its run asked before it takes nothing up again, `switch_now`)
+  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `switch_now`,
+  // `stop_for_afresh`)
   let _ = owner.switching.remove(key)
+  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
+  let _ = owner.afresh_pending.remove(key)
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
-      let _ = match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+      let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       let _ = owner.failed_input.remove(key)
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -181,7 +186,7 @@ fn stop_session_at(
         Some(failed_mark) if !stopped_wait && !stopped_tools_retry && !warming && !held => pending_newest_for(db, owner, key)? == Some(failed_mark)
         _ => false
       }
-      let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
+      let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
       if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -262,22 +267,34 @@ fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, 
 
 fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let run = match owner.active.get(key) { Some(r) => r; None => return false }
+  // (a place held for a login being read is no turn to stop: cancelling it would end what waits on the login)
+  if run.turn == "" || owner.failover.login_holds.contains(key) { return false }
   if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) { return false }
   // (a compaction under way is left to finish, as the Node station's actor leaves one: `compacting`)
-  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "kind") == "compact" => false
-    Ok(_) => true
-    Err(_) => false
-  }
+  !run.compact
 }
 
 fn stop_for_switch_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  stop_quietly(db, owner, key, fn(turn : String) -> Unit { owner.switching.set(key, turn) })
+}
+
+// A person's afresh while a turn runs (session_context.pion `clear_session_at` with `readBack`): the turn stopped as a
+// change of its run stops it, nothing let go of (its wait, its jobs, what waits to be handed), its context rotated as
+// it ends (`owner.clearing` with `read_back`, `afresh_end_of`). Whether it was.
+fn stop_for_afresh(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  stop_quietly(db, owner, key, fn(turn : String) -> Unit { owner.clearing.set(key, (turn, true)) })
+}
+
+// The turn under way stopped for something that goes on after it (`mark`: what is kept for its end), never as the
+// person's stop: nothing it waits on or was yet to be handed let go of. Refused where none runs, a compaction runs, or
+// it is stopping or suspending already.
+fn stop_quietly(db : sql_db::Db, owner : TurnOwner, key : String, mark : (String) -> Unit) -> Bool {
   if !can_switch_now_run(db, owner, key) { return false }
   let run = match owner.active.get(key) { Some(r) => r; None => return false }
   let _ = owner.nudging.remove(key)
   owner.failover.tools.reset_restarts(key)
   let _ = owner.failover.tools.cancel_retry(key)
-  owner.switching.set(key, run.turn)
+  mark(run.turn)
   owner.stopping.set(key, run.turn)
   host_runtime::cancel(run.stop)
   if owner.failover.deferred_runner_launches.contains(key) { wake() }
@@ -318,6 +335,31 @@ fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owne
     Err((_, err)) => io_eprintln(w, "going on with " + key + " on its new run failed: " + err)
     Ok(_) => ()
   }
+}
+
+// The turn a person's afresh stopped before it said a state, ended and its context rotated: the work goes on at once in
+// the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
+// turn, or the chat was archived or handed over meanwhile (`switched_go_on`; sessions_actors `afresh_go_on_k`).
+fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64) -> Unit {
+  if owner.active.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return }
+  // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
+  let thread = afresh_thread(db, key, thread)
+  if thread <= 0L { return }
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  match resume_turn(w, s, e, db, owner, srow, key, thread, station_drivers::GO_ON_AFTER_AFRESH) {
+    Err((_, err)) => io_eprintln(w, "going on with " + key + " in its new conversation failed: " + err)
+    Ok(_) => ()
+  }
+}
+
+// The thread a session gone on afresh goes on in: its turn's, else the one its notices go to (`session_notice_thread`:
+// its last turn's thread, else its home); 0 where it has none.
+fn afresh_thread(db : sql_db::Db, key : String, thread : Int64) -> Int64 {
+  if thread > 0L { return thread }
+  match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => 0L }
 }
 
 fn session_here(db : sql_db::Db, key : String) -> Bool {
@@ -451,25 +493,38 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
+// Who a clear of a session's ended jobs is answered to: a member's ask, or (tests) a channel of status and body.
+enum ClearAnswer {
+  Member(host_mesh::MemberAsk)
+  Chan(Channel[(Int, String)])
+}
+
+fn ClearAnswer::say(self : ClearAnswer, status : Int, body : String) -> Unit {
+  match self {
+    Member(ask) => ask.answer(status, "application/json", body)
+    Chan(ch) => { let _ = ch.send((status, body)) }
+  }
+}
+
 struct ClearEndedUnlinkJob {
   gate : Channel[Result[String, (Int, String)]]
-  paths : Array[String]
-  reply_fn : (Int, String) -> Unit
+  paths : ImmArray[String]
+  to : ClearAnswer
 }
 
 fn ClearEndedUnlinkJob::run(self : ClearEndedUnlinkJob) -> Unit {
   match self.gate.recv() {
     Some(Ok(body)) => {
       for p in self.paths { let _ = station_sys::unlink(p) }
-      (self.reply_fn)(200, body)
+      self.to.say(200, body)
     }
-    Some(Err((code, msg))) => (self.reply_fn)(code, msg)
-    None => (self.reply_fn)(503, "{\"error\":\"station is stopping\"}")
+    Some(Err((code, msg))) => self.to.say(code, msg)
+    None => self.to.say(503, "{\"error\":\"station is stopping\"}")
   }
 }
 
 fn ClearEndedUnlinkJob::refuse(self : ClearEndedUnlinkJob) -> Unit {
-  (self.reply_fn)(503, "{\"error\":\"station is stopping\"}")
+  self.to.say(503, "{\"error\":\"station is stopping\"}")
 }
 
 fn clear_ended_unlink_paths(jobs : station_jobs::JobManager, rows : Array[(String, String)]) -> Array[String] {
@@ -493,7 +548,7 @@ fn clear_ended_jobs_async(
   events : MemberEvents,
   key : String,
   waits : WaitPool,
-  reply_fn : (Int, String) -> Unit,
+  to : ClearAnswer,
 ) -> Option[host_http::Reply] {
   if !session_here(db, key) { return Some(said_refusal(404, "unknown session " + key)) }
   let k = base_codec::json_str(key)
@@ -508,7 +563,7 @@ fn clear_ended_jobs_async(
   for r in preview { preview_pairs.push((text_column(r, "id"), text_column(r, "log"))) }
   let unlink_paths = clear_ended_unlink_paths(jobs, preview_pairs)
   let gate : Channel[Result[String, (Int, String)]] = Channel::new(1)
-  if !waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate: gate, paths: unlink_paths, reply_fn: reply_fn })) {
+  if !waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate: gate, paths: unlink_paths.to_imm(), to: to })) {
     return Some(reply(503, "{\"error\":\"station is busy\"}"))
   }
   let gone = db.tx(fn(t : sql_db::Db) -> Result[Array[(String,String)],sql_db::SqlError] {
@@ -529,6 +584,7 @@ fn clear_ended_jobs_async(
       return None
     }
   }
+  if gone.length() > 0 { station_store::note_jobs_deleted() }
   let ids : Array[String] = []
   let out_json : Array[base_codec::Json] = []
   let told : Array[base_codec::Json] = []
@@ -565,6 +621,7 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
     Ok(out)
   })
   let gone = match gone { Ok(g) => g; Err(e) => return Err((500,e.message)) }
+  if gone.length() > 0 { station_store::note_jobs_deleted() }
   let ids : Array[String] = []
   let told : Array[base_codec::Json] = []
   for p in clear_ended_unlink_paths(jobs, gone) { let _ = station_sys::unlink(p) }

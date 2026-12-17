@@ -45,9 +45,36 @@ fn ClientCore::vault_settled(self : ClientCore, ws : String, id : String, outcom
       }
     }
   }
+  // (the chat that asked kept in 待处理 as handled, however its card was answered: read before the request goes)
+  self.vault_keep_asking_chat(ws, id)
   self.vault_drop_request(ws, id)
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+}
+
+/// The chat request `id` of `ws` was asked in (its `session`, on the station that asked) kept in 待处理 as handled
+/// (`inbox_auto_keep_chat_by_session`): nothing where the inbox is off or the request is not held.
+fn ClientCore::vault_keep_asking_chat(self : ClientCore, ws : String, id : String) -> Unit {
+  if !self.inbox_feature_enabled() {
+    return
+  }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(_) => return
+  }
+  let r = match h.get_in("requests", id) {
+    Some(r) => r
+    None => return
+  }
+  let asked = match vj_str(h.get_in("asked", id)) {
+    Some(s) if s.length() > 0 => s
+    _ => vj_text(r, "station")
+  }
+  let session = vj_text(r, "session")
+  if asked.length() == 0 || session.length() == 0 {
+    return
+  }
+  self.inbox_auto_keep_chat_by_session(ws + "/" + asked, session)
 }
 
 /// How a request decided here went, where it was (`vaultOutcome`).

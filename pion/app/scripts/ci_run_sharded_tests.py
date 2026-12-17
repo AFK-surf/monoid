@@ -179,8 +179,8 @@ def build_and_find_testbin(
     out_bin = os.path.join(tmp_dir, "testbin")
     env = os.environ.copy()
     # Linking runs no test; keep motion judge and FPS sweeps out of the build's environment.
-    env.pop("MBUI_TEST_MOTION", None)
-    env.pop("MBUI_TEST_FPS", None)
+    env.pop("INVAR_TEST_MOTION", None)
+    env.pop("INVAR_TEST_FPS", None)
     r = subprocess.run(
         [pionc, "test", "--release", "--no-run", "--json", "-o", out_bin, pkg_dir],
         capture_output=True,
@@ -469,6 +469,87 @@ def build_chunks(
     return chunks
 
 
+def parse_shard_spec(raw: str) -> tuple[int, int]:
+    parts = raw.split("/")
+    if len(parts) != 2:
+        raise ValueError(f"invalid shard {raw!r}")
+    k, n = int(parts[0]), int(parts[1])
+    if not (1 <= k <= n):
+        raise ValueError(f"invalid shard {raw!r}")
+    return k, n
+
+
+def select_tests(
+    all_tests: list[tuple[int, str, str]],
+    pkg_dir: str,
+    include_file: list[str],
+    include_file_substr: list[str],
+    include_name_substr: list[str],
+    exclude_file_substr: list[str],
+    flag_prefix: str = "",
+) -> list[tuple[int, str, str]]:
+    """Filter `all_tests` by exclude/include selectors, failing closed (exit 2) on any 0-match selector."""
+    eligible: list[tuple[int, str, str]] = []
+    for idx, fn, name in all_tests:
+        if exclude_file_substr and any(s in fn for s in exclude_file_substr):
+            continue
+        eligible.append((idx, fn, name))
+
+    if include_file:
+        unmatched_exact = [
+            f for f in include_file if not any(fn == f for _, fn, _ in eligible)
+        ]
+        if unmatched_exact:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-file selector(s) matched 0 tests in {pkg_dir}: {unmatched_exact} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    if include_file_substr:
+        unmatched = [
+            s for s in include_file_substr if not any(s in fn for _, fn, _ in eligible)
+        ]
+        if unmatched:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-file-substr selector(s) matched 0 tests in {pkg_dir}: {unmatched} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    if include_name_substr:
+        unmatched_names = [
+            s for s in include_name_substr if not any(s in name for _, _, name in eligible)
+        ]
+        if unmatched_names:
+            sys.stderr.write(
+                f"FAIL: --{flag_prefix}include-name-substr selector(s) matched 0 tests in {pkg_dir}: {unmatched_names} "
+                f"(exclude={exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            sys.exit(2)
+
+    has_include = bool(include_file or include_file_substr or include_name_substr)
+    exact_files = set(include_file)
+    selected: list[tuple[int, str, str]] = []
+    for idx, fn, name in eligible:
+        if has_include and not (
+            fn in exact_files
+            or any(s in fn for s in include_file_substr)
+            or any(s in name for s in include_name_substr)
+        ):
+            continue
+        selected.append((idx, fn, name))
+
+    if not selected:
+        sys.stderr.write(
+            f"FAIL: 0 tests matched {flag_prefix}filters in {pkg_dir} "
+            f"(include_file={include_file}, include={include_file_substr}, include_name={include_name_substr}, "
+            f"exclude={exclude_file_substr}, total={len(all_tests)})\n"
+        )
+        sys.exit(2)
+    return selected
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pkg_dir")
@@ -485,6 +566,7 @@ def main() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument("--build-only", action="store_true", help="Save the package testbin without running tests")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 4)))
@@ -492,12 +574,45 @@ def main() -> int:
     ap.add_argument(
         "--fps",
         default=None,
-        help="Optional comma-separated MBUI_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
+        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
     )
+    ap.add_argument(
+        "--motion-fps",
+        default=None,
+        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) for an additional INVAR_TEST_MOTION=judge pass scheduled in the same worker pool on the same linked testbin",
+    )
+    ap.add_argument("--motion-shard", default=None, help="1-indexed k/N for --motion-fps (default 1/1)")
+    ap.add_argument("--motion-include-file", action="append", default=[])
+    ap.add_argument("--motion-include-file-substr", action="append", default=[])
+    ap.add_argument("--motion-include-name-substr", action="append", default=[])
+    ap.add_argument("--motion-exclude-file-substr", action="append", default=[])
+    ap.add_argument("--motion-weights-file", default=None)
+    ap.add_argument("--motion-chunk-size", type=int, default=None)
+    ap.add_argument("--motion-known-fail-file", default=None)
     args = ap.parse_args()
 
+    if args.build_only and not args.save_testbin:
+        ap.error("--build-only requires --save-testbin")
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
+        return 2
+
+    if args.chunk_size <= 0:
+        sys.stderr.write(f"FAIL: --chunk-size must be positive, got {args.chunk_size}\n")
+        return 2
+
+    motion_flags_set = any([
+        args.motion_shard is not None,
+        bool(args.motion_include_file),
+        bool(args.motion_include_file_substr),
+        bool(args.motion_include_name_substr),
+        bool(args.motion_exclude_file_substr),
+        args.motion_weights_file is not None,
+        args.motion_chunk_size is not None,
+        args.motion_known_fail_file is not None,
+    ])
+    if motion_flags_set and args.motion_fps is None:
+        sys.stderr.write("FAIL: --motion-* options require --motion-fps\n")
         return 2
 
     try:
@@ -506,17 +621,45 @@ def main() -> int:
         sys.stderr.write(f"FAIL: invalid --fps {args.fps!r}: {e}\n")
         return 2
 
+    motion_fps_passes: list[int] = []
+    if args.motion_fps is not None:
+        try:
+            motion_fps_passes = [x for x in parse_fps_list(args.motion_fps) if x is not None]
+        except ValueError as e:
+            sys.stderr.write(f"FAIL: invalid --motion-fps {args.motion_fps!r}: {e}\n")
+            return 2
+
+    if args.motion_chunk_size is not None and args.motion_chunk_size <= 0:
+        sys.stderr.write(f"FAIL: --motion-chunk-size must be positive, got {args.motion_chunk_size}\n")
+        return 2
+
     try:
         heavy_singleton_s, tests_w, files_w = load_weights(args.weights_file)
     except (OSError, ValueError, json.JSONDecodeError) as e:
         sys.stderr.write(f"FAIL: invalid --weights-file {args.weights_file!r}: {e}\n")
         return 2
 
-    k_s, n_s = args.shard.split("/")
-    k, n = int(k_s), int(n_s)
-    if not (1 <= k <= n):
-        sys.stderr.write(f"FAIL: invalid shard {args.shard}\n")
+    m_heavy_singleton_s, m_tests_w, m_files_w = 0.0, {}, {}
+    if args.motion_weights_file is not None:
+        try:
+            m_heavy_singleton_s, m_tests_w, m_files_w = load_weights(args.motion_weights_file)
+        except (OSError, ValueError, json.JSONDecodeError) as e:
+            sys.stderr.write(f"FAIL: invalid --motion-weights-file {args.motion_weights_file!r}: {e}\n")
+            return 2
+
+    try:
+        k, n = parse_shard_spec(args.shard)
+    except ValueError as e:
+        sys.stderr.write(f"FAIL: {e}\n")
         return 2
+
+    mk, mn = 1, 1
+    if args.motion_fps is not None:
+        try:
+            mk, mn = parse_shard_spec(args.motion_shard or "1/1")
+        except ValueError as e:
+            sys.stderr.write(f"FAIL: invalid --motion-shard: {e}\n")
+            return 2
 
     pionc = os.environ.get("PIONC", "pionc")
     all_tests = discover_tests(args.pkg_dir)
@@ -524,63 +667,20 @@ def main() -> int:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
 
-    eligible: list[tuple[int, str, str]] = []
-    for idx, fn, name in all_tests:
-        if args.exclude_file_substr and any(s in fn for s in args.exclude_file_substr):
-            continue
-        eligible.append((idx, fn, name))
+    if args.build_only:
+        with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
+            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
+        return 0
 
-    if args.include_file:
-        unmatched_exact = [
-            f for f in args.include_file if not any(fn == f for _, fn, _ in eligible)
-        ]
-        if unmatched_exact:
-            sys.stderr.write(
-                f"FAIL: --include-file selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_exact} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    if args.include_file_substr:
-        unmatched = [
-            s for s in args.include_file_substr if not any(s in fn for _, fn, _ in eligible)
-        ]
-        if unmatched:
-            sys.stderr.write(
-                f"FAIL: --include-file-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    if args.include_name_substr:
-        unmatched_names = [
-            s for s in args.include_name_substr if not any(s in name for _, _, name in eligible)
-        ]
-        if unmatched_names:
-            sys.stderr.write(
-                f"FAIL: --include-name-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_names} "
-                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-            )
-            return 2
-
-    has_include = bool(args.include_file or args.include_file_substr or args.include_name_substr)
-    exact_files = set(args.include_file)
-    selected: list[tuple[int, str, str]] = []
-    for idx, fn, name in eligible:
-        if has_include and not (
-            fn in exact_files
-            or any(s in fn for s in args.include_file_substr)
-            or any(s in name for s in args.include_name_substr)
-        ):
-            continue
-        selected.append((idx, fn, name))
-
-    if not selected:
-        sys.stderr.write(
-            f"FAIL: 0 tests matched filters in {args.pkg_dir} "
-            f"(include_file={args.include_file}, include={args.include_file_substr}, include_name={args.include_name_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
-        )
-        return 2
+    selected = select_tests(
+        all_tests,
+        args.pkg_dir,
+        args.include_file,
+        args.include_file_substr,
+        args.include_name_substr,
+        args.exclude_file_substr,
+    )
 
     known_fails = load_known_fails(args.known_fail_file)
     selected_names = {name for _, _, name in selected}
@@ -604,6 +704,40 @@ def main() -> int:
         sys.stderr.write(f"FAIL: shard {k}/{n} selected 0 tests (only {len(selected)} selected tests total)\n")
         return 2
 
+    motion_shard_tests: list[tuple[int, str, str]] = []
+    motion_known_fails: dict[str, dict] = {}
+    motion_chunk_size = args.motion_chunk_size if args.motion_chunk_size is not None else args.chunk_size
+    if motion_fps_passes:
+        motion_selected = select_tests(
+            all_tests,
+            args.pkg_dir,
+            args.motion_include_file,
+            args.motion_include_file_substr,
+            args.motion_include_name_substr,
+            args.motion_exclude_file_substr,
+            flag_prefix="motion-",
+        )
+        motion_known_fails = load_known_fails(args.motion_known_fail_file)
+        motion_selected_names = {name for _, _, name in motion_selected}
+        stale_motion_known = sorted(name for name in motion_known_fails if name not in motion_selected_names)
+        if stale_motion_known:
+            sys.stderr.write(
+                f"FAIL: --motion-known-fail-file contains {len(stale_motion_known)} test name(s) not present in selected motion tests "
+                f"for {args.pkg_dir}: {stale_motion_known}\n"
+            )
+            return 2
+        motion_shard_tests = partition_tests(motion_selected, mk, mn, m_tests_w, m_files_w)
+        print(
+            f"Motion shard {mk}/{mn} for {args.pkg_dir}: {len(motion_shard_tests)}/{len(motion_selected)} tests "
+            f"(fps={','.join(str(x) for x in motion_fps_passes)}, jobs={args.jobs}, chunk={motion_chunk_size}, known_fails={len(motion_known_fails)})",
+            flush=True,
+        )
+        if not motion_shard_tests and not args.allow_empty_shard:
+            sys.stderr.write(
+                f"FAIL: motion shard {mk}/{mn} selected 0 tests (only {len(motion_selected)} selected motion tests total)\n"
+            )
+            return 2
+
     any_failed = False
     t_all = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
@@ -621,38 +755,77 @@ def main() -> int:
             tests_w=tests_w,
             files_w=files_w,
         )
+        motion_weighted_chunks = (
+            build_chunks(
+                motion_shard_tests,
+                motion_chunk_size,
+                motion_known_fails,
+                heavy_singleton_s=m_heavy_singleton_s,
+                tests_w=m_tests_w,
+                files_w=m_files_w,
+            )
+            if motion_fps_passes and motion_shard_tests
+            else []
+        )
 
-        # Schedule all (fps, chunk) work items through ONE shared ThreadPoolExecutor,
-        # ordering higher-FPS and heavier chunks first so heavy tests never sit behind
-        # a cross-FPS barrier idling worker cores.
+        # Schedule all (pass, chunk) work items across normal + optional motion passes
+        # through ONE shared ThreadPoolExecutor, ordering by estimated chunk duration (LPT)
+        # so heavy normal or motion chunks always start first and never sit behind lighter work.
         # Each pass runs the testbin under the env pionc gives it (`PION_TEST_PKG_DIR`), as `pionc test` does.
-        pass_envs: dict[int | None, dict[str, str] | None] = {}
+        # Pass tuple: (shard_str, pass_tag, env, chunks, known_fails, priority_scale)
+        has_normal_weights = bool(tests_w or files_w)
+        has_motion_weights = bool(m_tests_w or m_files_w)
+        normal_fps_sum = float(sum(f for f in fps_passes if f is not None))
+        motion_fps_sum = float(sum(motion_fps_passes))
+        passes: list[tuple[str, str, dict[str, str], list[tuple[float, list[tuple[int, str]]]], dict[str, dict], float]] = []
         for fps in fps_passes:
             e = os.environ.copy()
             e.update(bin_env)
+            if motion_fps_passes and fps is None:
+                e.pop("INVAR_TEST_MOTION", None)
+                e.pop("INVAR_TEST_FPS", None)
             if fps is not None:
-                e["MBUI_TEST_FPS"] = str(fps)
-            pass_envs[fps] = e
+                e["INVAR_TEST_FPS"] = str(fps)
+            fps_tag = f" [{fps}fps]" if fps is not None else ""
+            if has_normal_weights:
+                fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
+            else:
+                fps_scale = (float(fps) / 60.0) if fps is not None else 1.0
+            passes.append((f"{k}/{n}", fps_tag, e, weighted_chunks, known_fails, fps_scale))
 
-        work_items: list[tuple[float, int, int, int | None, list[tuple[int, str]]]] = []
-        for pass_idx, fps in enumerate(fps_passes):
-            fps_scale = float(fps) if fps is not None else 60.0
-            for chunk_idx, (w, chunk) in enumerate(weighted_chunks):
-                work_items.append((w * fps_scale, pass_idx, chunk_idx, fps, chunk))
+        for mfps in motion_fps_passes:
+            if not motion_weighted_chunks:
+                continue
+            e = os.environ.copy()
+            e.update(bin_env)
+            e["INVAR_TEST_MOTION"] = "judge"
+            e["INVAR_TEST_FPS"] = str(mfps)
+            if has_motion_weights:
+                m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
+            elif has_normal_weights:
+                m_scale = float(mfps) / 60.0
+            else:
+                m_scale = (float(mfps) / 60.0) * 2.0
+            passes.append((f"{mk}/{mn}", f" [motion {mfps}fps]", e, motion_weighted_chunks, motion_known_fails, m_scale))
+
+        work_items: list[tuple[float, int, int, list[tuple[int, str]]]] = []
+        for pass_idx, (_, _, _, p_chunks, _, p_scale) in enumerate(passes):
+            for chunk_idx, (w, chunk) in enumerate(p_chunks):
+                work_items.append((w * p_scale, pass_idx, chunk_idx, chunk))
         work_items.sort(key=lambda it: (-it[0], it[1], it[2]))
 
         results_by_pass: dict[int, list[tuple[int, list[tuple[str, bool, int, str]]]]] = {
-            i: [] for i in range(len(fps_passes))
+            i: [] for i in range(len(passes))
         }
         pass_remaining: dict[int, int] = {
-            i: len(weighted_chunks) for i in range(len(fps_passes))
+            i: len(passes[i][3]) for i in range(len(passes))
         }
         pass_elapsed: dict[int, float] = {}
         t_exec = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
             fut_meta = {
-                ex.submit(run_chunk, testbin, chunk, pass_envs[fps]): (pass_idx, chunk_idx)
-                for _, pass_idx, chunk_idx, fps, chunk in work_items
+                ex.submit(run_chunk, testbin, chunk, passes[pass_idx][2]): (pass_idx, chunk_idx)
+                for _, pass_idx, chunk_idx, chunk in work_items
             }
             for fut in concurrent.futures.as_completed(fut_meta):
                 pass_idx, chunk_idx = fut_meta[fut]
@@ -662,8 +835,7 @@ def main() -> int:
                     pass_elapsed[pass_idx] = time.monotonic() - t_exec
         exec_elapsed = time.monotonic() - t_exec
 
-        for pass_idx, fps in enumerate(fps_passes):
-            fps_tag = f" [{fps}fps]" if fps is not None else ""
+        for pass_idx, (shard_str, pass_tag, _, _, p_known_fails, _) in enumerate(passes):
             ordered = sorted(results_by_pass[pass_idx], key=lambda pair: pair[0])
             results: list[tuple[str, bool, int, str]] = []
             for _, batch in ordered:
@@ -676,11 +848,11 @@ def main() -> int:
             for name, ok, rc, full_detail in results:
                 if ok:
                     passed += 1
-                    if name in known_fails:
+                    if name in p_known_fails:
                         unexpected_passed.append(name)
                 else:
-                    if name in known_fails:
-                        matched, why = match_known_fail(known_fails[name], rc, full_detail)
+                    if name in p_known_fails:
+                        matched, why = match_known_fail(p_known_fails[name], rc, full_detail)
                         if matched:
                             expected_failed += 1
                         else:
@@ -694,24 +866,24 @@ def main() -> int:
                         unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
 
             p_elapsed = pass_elapsed.get(pass_idx, exec_elapsed)
-            pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(fps_passes) > 1 else ""
+            pool_note = f" (shared pool {exec_elapsed:.1f}s)" if len(passes) > 1 else ""
             print(
-                f"Shard {k}/{n}{fps_tag} done in {p_elapsed:.1f}s{pool_note}: "
+                f"Shard {shard_str}{pass_tag} done in {p_elapsed:.1f}s{pool_note}: "
                 f"passed={passed}, expected_upstream_red={expected_failed}, unexpected_failed={len(unexpected_failed)}",
                 flush=True,
             )
             for name in unexpected_passed:
                 print(
-                    f"::notice::Known upstream-red test now PASSES{fps_tag} (remove from allowlist): {name}",
+                    f"::notice::Known upstream-red test now PASSES{pass_tag} (remove from allowlist): {name}",
                     flush=True,
                 )
             for name, detail in unexpected_failed:
-                print(f"::error::FAIL{fps_tag}: {name}\n{detail}", flush=True)
+                print(f"::error::FAIL{pass_tag}: {name}\n{detail}", flush=True)
             if unexpected_failed:
                 any_failed = True
-    if len(fps_passes) > 1:
+    if len(passes) > 1:
         print(
-            f"Shard {k}/{n} all {len(fps_passes)} FPS passes done in {time.monotonic() - t_all:.1f}s",
+            f"Shard {k}/{n} all {len(passes)} passes done in {time.monotonic() - t_all:.1f}s",
             flush=True,
         )
     return 1 if any_failed else 0

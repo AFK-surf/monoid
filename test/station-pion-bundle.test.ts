@@ -26,6 +26,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "bin/stillfail.ps1",
     ".node-version",
     "natives/stillfail-station",
+    "natives/stillfail-station.exe",
     "natives/stillfail-station-w.exe",
     "natives/mesh.node",
     "natives/stillfail-runner",
@@ -48,6 +49,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
   const fakeStationPionUnix = file("natives/stillfail-station-pion", "orig-station-pion-unix");
   const fakeStationPionWin = file("natives/stillfail-station-pion.exe", "orig-station-pion-win32");
   file("natives/mar", "orig-mar");
+  file("natives/mar.exe", "orig-mar-win32");
 
   // Mock `node` honoring STILLFAIL_STATION_PION for `native.ts file station-pion <target>`.
   file(
@@ -58,14 +60,14 @@ case "$1" in
   */native.ts)
     [ "$2" != check-win ] || exit 0
     case "$3" in
-      launcher) name=stillfail-station ;;
+      launcher) name=stillfail-station; case "$4" in win32-*) name=stillfail-station.exe ;; esac ;;
       mesh) name=mesh.node ;;
       runner) name=stillfail-runner ;;
       rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
       helper) name='still.fail Helper.app' ;;
       pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;;
       cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;;
-      mar) name=mar ;;
+      mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then
           printf '%s\\n' "$STILLFAIL_STATION_PION"
@@ -86,11 +88,38 @@ case "$1" in
 esac
 `,
   );
-  file("mock-bin/git", `#!/bin/sh\nprintf '123\\n'\n`);
+  file("mock-bin/git", `#!/bin/sh
+if [ "$3" = rev-list ] && [ -n "\${STILLFAIL_BUILD:-}" ]; then exit 1; fi
+printf '123\\n'\n`);
   chmodSync(join(root, "mock-bin/node"), 0o755);
   chmodSync(join(root, "mock-bin/git"), 0o755);
   return { root, file, fakeStationPionUnix, fakeStationPionWin };
 }
+
+test("station-bundle.sh uses the planned build without counting commits and rejects invalid numbers", { skip: process.platform === "win32" }, (t) => {
+  const { root, fakeStationPionUnix } = makeBundleSandbox(t);
+  const bundle = (build?: string) => spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      BUNDLE_TEST_ROOT: root,
+      STILLFAIL_STATION_BUILT: "1",
+      STILLFAIL_STATION_PION: fakeStationPionUnix,
+      STILLFAIL_BUILD: build,
+      PATH: `${join(root, "mock-bin")}:${process.env.PATH ?? ""}`,
+    },
+  });
+  for (const build of [undefined, "", "456"]) {
+    const result = bundle(build);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(root, "out/stillfail/BUILD"), "utf8"), `${build || "123"}\n`);
+  }
+  for (const build of ["0", "01", "-1", "12a"]) {
+    const result = bundle(build);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /invalid STILLFAIL_BUILD/);
+  }
+});
 
 test("station-bundle.sh bundles stillfail-station-pion for every platform including Windows' .exe", { skip: process.platform === "win32" }, (t) => {
   const { root, fakeStationPionUnix, fakeStationPionWin } = makeBundleSandbox(t);
@@ -109,11 +138,15 @@ test("station-bundle.sh bundles stillfail-station-pion for every platform includ
     const bundled = join(out, "stillfail/station", isWin ? "stillfail-station-pion.exe" : "stillfail-station-pion");
     assert.ok(existsSync(bundled), `${platform}: expected ${bundled}`);
     assert.equal(readFileSync(bundled, "utf8"), isWin ? "orig-station-pion-win32" : "orig-station-pion-unix", `${platform}: bytes`);
+    const release = join(out, "stillfail/mesh/target/release");
+    assert.ok(existsSync(join(release, isWin ? "stillfail-station.exe" : "stillfail-station")), platform);
+    assert.equal(existsSync(join(release, "stillfail-station-w.exe")), isWin, platform);
     const bundledRescue = join(out, "stillfail/rescue", isWin ? "stillfail-rescue.exe" : "stillfail-rescue");
     assert.ok(existsSync(bundledRescue), `${platform}: expected ${bundledRescue}`);
     const bundledMar = join(out, "stillfail/station/mar");
     if (isWin) {
       assert.equal(existsSync(bundledMar), false, `${platform}: unexpected ${bundledMar}`);
+      assert.equal(readFileSync(`${bundledMar}.exe`, "utf8"), "orig-mar-win32", `${platform}: mar.exe bytes`);
     } else {
       assert.ok(existsSync(bundledMar), `${platform}: expected ${bundledMar}`);
       assert.equal(readFileSync(bundledMar, "utf8"), "orig-mar", `${platform}: mar bytes`);
@@ -150,6 +183,8 @@ done
   const pairs = readFileSync(signLog, "utf8").trim().split("\n");
   const expectedTarget = `${join(outOk, "stillfail/station/stillfail-station-pion")}|fail.still.station-pion`;
   assert.ok(pairs.includes(expectedTarget), `expected ${expectedTarget} in sign-station.sh args:\n${pairs.join("\n")}`);
+  assert.ok(pairs.includes(`${join(outOk, "stillfail/station/stillfail-runner")}|fail.still.runner`));
+  assert.ok(pairs.includes(`${join(outOk, "stillfail/mesh/target/release/stillfail-station")}|fail.still.station`));
   const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
   assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
   const expectedMar = `${join(outOk, "stillfail/station/mar")}|fail.still.mar`;
@@ -211,11 +246,13 @@ const keyBy = (script: string, part: string, target: string) => execFileSync(pro
 
 // The station's parts, readers and shells of every target (Windows on ARM64's station parts are new targets beside
 // them, the keys of those before stay theirs). station-pion is the station host on every platform, its own inputs and
-// recipe; not the engine's (its sources moved to client/hermes-host/engine with apps/mbui, its key changed once there).
+// recipe; not the engine's (its sources moved to client/hermes-host/engine with the MoonBit app, its key changed once there).
 // A change that means to change one of these keys says so here, by what it brings in that its base lacks (the base's
 // text without it, the head's with it), and holds the key to that one difference.
 const STATION = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
 const KEYED: [string, string][] = [
+  ["runner", "win32-arm64"],
+  ["launcher", "win32-arm64"],
   ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => STATION.map((t): [string, string] => [p, t])),
   ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
   ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
@@ -234,7 +271,31 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   assert.equal(show.status, 0, `scripts/native.ts at the merge base ${base}: ${show.stderr}`);
   const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const baseScript = keying(tmp, "native-base.ts", show.stdout);
+  // Apply only the shell test split to an older base. Readers embed the production shell key.
+  let source = show.stdout;
+  if (!source.includes('"shell-tests-win"')) {
+    const exclusions = [
+      ":(exclude,glob)client/shell/src/**/*tests.rs",
+      ":(exclude,glob)client/shell/tests/**",
+      ":(exclude,glob)client/shell/**/*.md",
+    ];
+    source = source.replaceAll('inputs: ["client/shell",', 'inputs: ["client/shell", ' + exclusions.map((p) => JSON.stringify(p)).join(", ") + ",")
+      .replace('"stillfail_shell.dll.lib", "tests"', '"stillfail_shell.dll.lib"')
+      .replace("cargo: shellTests(t)", 'cargo: ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]');
+  }
+  // Apply only the client shell profile change (`--release` -> `--profile release-client`) to an older base.
+  if (!source.includes('const CLIENT_PROFILE = "release-client";')) {
+    source = source
+      .replace(
+        'const shellWinBuild = (t: Target) => ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"];',
+        'const shellWinBuild = (t: Target) => ["build", "--lib", "--profile", "release-client", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"];',
+      )
+      .replace(
+        'cargo: ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]',
+        'cargo: ["build", "--lib", "--profile", "release-client", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]',
+      );
+  }
+  const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
   const SUMMARY = [
@@ -248,10 +309,40 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
     const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
     assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
-    readerScript = keying(tmp, "native-base-reader.ts", show.stdout.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+    readerScript = keying(tmp, "native-base-reader.ts", source.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+  }
+  // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
+  let runnerScript = baseScript;
+  const rustRunner = /runner: withGhosttyVt\(\{ \.\.\.stationCrate\("station\/native\/runner".*$/m;
+  if (rustRunner.test(show.stdout)) {
+    const inputs = [
+      "pion/runner/packages", "pion/runner/pion.toml", "pion/runner/pion.lock", "pion/runner/scripts/build.sh",
+      "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+      "pion/station/packages/host_shim/native/job_memory_fence.h", "pion/cli/scripts/pe-imports.py",
+      ...["*_test.pion", "*_test.c", "AGENTS.md", "CLAUDE.md", "README.md"].map((f) => `:(exclude,glob)pion/runner/packages/**/${f}`),
+    ];
+    runnerScript = keying(tmp, "native-base-runner.ts", show.stdout.replace(rustRunner, `runner: withGhosttyVt({
+      files: (t) => [exe("stillfail-runner")(t)], targets: STATION_BINS, publish: STATION_BINS,
+      env: "STILLFAIL_RUNNER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
+    }),`));
+  }
+  // Only the Rust-to-Pion cutover changes the launcher recipe. Keep all other keys.
+  let launcherScript = baseScript;
+  const rustLauncher = /launcher: withHidden\(stationCrate\("station\/native\/launcher".*$/m;
+  if (rustLauncher.test(show.stdout)) {
+    const inputs = [
+      "pion/launcher/launcher", "pion/launcher/pion.toml", "pion/launcher/pion.lock", "pion/launcher/scripts/build.sh",
+      "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+      "pion/cli/scripts/pe-imports.py",
+      ...["*_test.pion", "*_test.c", "AGENTS.md", "CLAUDE.md", "README.md"].map((f) => `:(exclude,glob)pion/launcher/launcher/**/${f}`),
+    ];
+    launcherScript = keying(tmp, "native-base-launcher.ts", show.stdout.replace(rustLauncher, `launcher: {
+      files: (t) => WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"], targets: STATION_BINS, publish: STATION_BINS,
+      env: "STILLFAIL_LAUNCHER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
+    },`));
   }
   for (const [part, target] of KEYED) {
-    const script = part === "pion-reader" ? readerScript : baseScript;
+    const script = part === "pion-reader" ? readerScript : part === "launcher" ? launcherScript : part === "runner" ? runnerScript : baseScript;
     assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
 });

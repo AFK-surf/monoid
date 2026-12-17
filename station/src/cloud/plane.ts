@@ -5,6 +5,7 @@
 // use, so a station enrolled elsewhere while it runs follows without a restart.
 import { Effect, Stream, SubscriptionRef } from "effect";
 import type { Notice } from "../read/notices.ts";
+import type { Dismiss } from "./notify.ts";
 import { otlpBody } from "../mesh/traces.ts";
 import { nowSecs } from "../ops/files.ts";
 import { type StationKey, sha256hex } from "./key.ts";
@@ -23,13 +24,17 @@ export type ControlPlaneShape = {
   readonly presence: Effect.Effect<never>;
   /// Notices for people's devices, split to at most 20 recipients per notice and 50 notices per post.
   /// `workspace`: a joined one's notices; absent, the home one's, as planes before that read.
-  readonly notify: (notices: Notice[], workspace?: string) => Effect.Effect<void, Error>;
+  /// `dismiss`: chats read elsewhere, their notifications taken off people's phones (still.fail's plane alone reads it).
+  readonly notify: (notices: Notice[], workspace?: string, dismiss?: Dismiss[]) => Effect.Effect<void, Error>;
   /// Obtains a Cloud-signed post-quantum ML-DSA-87 `monoid-hub+jwt` bound to this station's ML-DSA-87 `pkSha256`.
   readonly hubToken: (pkSha256: string) => Effect.Effect<{ hub_url: string; token: string; expires_at: number; workspaces: string[] }, Error>;
-  /// A batch of the mesh's spans; dropped where the provider takes none.
-  readonly traces: (spans: unknown[]) => Effect.Effect<void, Error>;
-  /// A batch of the station's log (OTLP JSON, ops/log-export.ts); dropped where the provider takes none.
-  readonly logs: (body: string) => Effect.Effect<void, Error>;
+  /// A batch of the mesh's spans; dropped where the provider takes none. `signal` aborts it in flight.
+  readonly traces: (spans: unknown[], signal?: AbortSignal) => Effect.Effect<void, Error>;
+  /// A batch of the station's log (OTLP JSON, ops/log-export.ts); dropped where the provider takes none. `signal` aborts
+  /// it in flight.
+  readonly logs: (body: string, signal?: AbortSignal) => Effect.Effect<void, Error>;
+  /// Whether the presence socket was retired for a handover (`retirePresence(true)`): the next process is taking over.
+  readonly handedOver: () => boolean;
   /// Where the station's releases and installer are (`<base>/releases/station.json`, `<base>/install.sh`), while in a
   /// workspace.
   readonly releaseBase: () => string | null;
@@ -106,7 +111,7 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
   };
   type Telemetry = NonNullable<ProviderSpec["telemetry"]>;
   /// A batch of telemetry posted where `path` says, signed like the presence socket over its body's hash.
-  const telemetry = (path: (t: Telemetry) => string | null, made: (station: string) => string) =>
+  const telemetry = (path: (t: Telemetry) => string | null, made: (station: string) => string, signal?: AbortSignal) =>
     Effect.tryPromise({
       try: async () => {
         const plane = spec();
@@ -118,7 +123,7 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
         const digest = sha256hex(body);
         const targetOrigin = plane.provider === "stillfail" ? telemetryOrigin(s.origin) : s.origin;
         const headers = { "content-type": "application/json", ...signedHeaders(plane.telemetry.prefixes, s.station, ts, (prefix) => key.sign(`${prefix}-station-telemetry-v1:${targetOrigin}:${s.station}:${ts}:${digest}`)) };
-        const response = await (plane.provider === "stillfail" ? state.request : fetch)(`${targetOrigin}${to}`, { method: "POST", headers, body, signal: AbortSignal.timeout(30_000) });
+        const response = await (plane.provider === "stillfail" ? state.request : fetch)(`${targetOrigin}${to}`, { method: "POST", headers, body, signal: signal ? AbortSignal.any([AbortSignal.timeout(30_000), signal]) : AbortSignal.timeout(30_000) });
         await response.body?.cancel();
         if (!response.ok) {
           const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
@@ -140,16 +145,21 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
       if (handover) handedOver = true;
       Effect.runFork(SubscriptionRef.set(presenceRetired, true));
     },
-    notify: (notices, workspace) =>
+    notify: (notices, workspace, dismiss) =>
       Effect.tryPromise({
         try: async () => {
-          const batches = splitNotifyBatches(notices);
-          if (batches.length === 0) return;
           const plane = spec();
+          const dismissing = plane.provider === "stillfail" && dismiss !== undefined && dismiss.length > 0 ? dismiss.slice(0, NOTIFY_MAX_NOTICES) : [];
+          const batches = splitNotifyBatches(notices);
+          if (batches.length === 0 && dismissing.length === 0) return;
+          if (batches.length === 0) batches.push([]);
           const transport = plane.provider === "stillfail" ? state.request : fetch;
-          // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>".
-          for (const batch of batches) {
-            await signedPost(state, key, plane.notifyPath, plane.notifyTag, workspace === undefined ? { notices: batch } : { notices: batch, workspace }, plane.name, transport);
+          // Signed over "<tag>:<origin>:<station>:<ts>:<sha256 of the body, hex>"; dismissals with the first batch.
+          for (const [i, batch] of batches.entries()) {
+            const body: Record<string, unknown> = { notices: batch };
+            if (workspace !== undefined) body.workspace = workspace;
+            if (i === 0 && dismissing.length > 0) body.dismiss = dismissing;
+            await signedPost(state, key, plane.notifyPath, plane.notifyTag, body, plane.name, transport);
           }
         },
         catch: (e) => e as Error,
@@ -172,8 +182,9 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
         },
         catch: (e) => e as Error,
       }),
-    traces: (spans) => telemetry((t) => t.path, (station) => otlpBody(station, spans, traceResource)),
-    logs: (body) => telemetry((t) => t.logs, () => body),
+    traces: (spans, signal) => telemetry((t) => t.path, (station) => otlpBody(station, spans, traceResource), signal),
+    logs: (body, signal) => telemetry((t) => t.logs, () => body, signal),
+    handedOver: () => handedOver,
     releaseBase: () => {
       const origin = state.state?.origin;
       return origin ? spec().releaseBase(origin) : null;

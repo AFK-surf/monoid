@@ -23,6 +23,7 @@
 import { tr, type Lang } from "./i18n.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
+import { WEB_DELTA } from "./release-names.ts";
 export { tuiInstallScript } from "./install-tui.ts";
 
 /**
@@ -102,7 +103,7 @@ const APP_FILES: [RegExp, string][] = [
   [/^desktop\/stillfail-mac\.yml$/, "text/yaml; charset=utf-8"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.zip$/, "application/zip"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.dmg$/, "application/x-apple-diskimage"],
-  // The Mac app's own updater's feeds, stable and beta (it is mbui's, apps/mbui, in the Electron app's place:
+  // The Mac app's own updater's feeds, stable and beta (it is the Pion app's, `pion/app`, in the Electron app's place:
   // scripts/release.sh desktop; an AppRelease naming the zip above, which stillfail(-beta)-mac.yml names too).
   [/^mac\/(beta\/)?latest\.json$/, "application/json"],
   // Its blockmap, for the updater to download only what changed since the zip it has (releases.ts).
@@ -120,11 +121,11 @@ const APP_FILES: [RegExp, string][] = [
   // installer's raw form, what later releases' deltas are made from.
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
-  // It is mbui's (apps/mbui) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
+  // It is the Pion app's (`pion/app`) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
   // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's; ARM64's on
   // win-arm64/ (desktop-win-arm64).
   [/^win(-arm64)?\/(beta\/)?latest\.json$/, "application/json"],
-  // The web app the beta Electron app took without a new app, until it was moved to mbui's (2026-10-26): its signed
+  // The web app the beta Electron app took without a new app, until it was moved to the MoonBit app's (2026-10-26): its signed
   // feed and the archives it names.
   [/^desktop\/web\/stillfail-beta-web\.json$/, "application/json"],
   [/^desktop\/web\/stillfail-beta-web-[0-9.]+\.tar\.gz$/, "application/gzip"],
@@ -132,22 +133,23 @@ const APP_FILES: [RegExp, string][] = [
   // monoid's (release.sh --product monoid), in its own bucket: monoid(-beta)-<n>.apk.
   [/^android\/(stillfail|stillfail-beta|monoid|monoid-beta)-[0-9]+\.apk$/, "application/vnd.android.package-archive"],
   [/^android\/(stillfail|stillfail-beta|monoid|monoid-beta)-[0-9]+\.apk\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  // still.fail mbui (apps/mbui: the Android app in mbui, fail.still.mbui, a test app of its own; apps/mbui/scripts/beta.sh):
+  // still.fail preview (`pion/app`'s Android app as fail.still.mbui, a test app of its own; pion/app/scripts/beta.sh):
   // its feed and the builds it names.
   [/^android\/mbui\/latest\.json$/, "application/json"],
   [/^android\/stillfail-mbui-[0-9]+\.apk$/, "application/vnd.android.package-archive"],
-  // and its macOS app (apps/mbui/scripts/mac-app.sh): the same kind of feed, the zips it names
+  // and its macOS app (pion/app/scripts/mac-app.sh): the same kind of feed, the zips it names
   [/^mac\/mbui\/latest\.json$/, "application/json"],
   [/^mac\/stillfail-mbui-[0-9]+-arm64-mac\.zip$/, "application/zip"],
-  // and its Windows app (apps/mbui/scripts/beta.sh win: its installer, signed; before 2026-10-26 the .exe with its DLLs
-  // and core.hbc, zipped)
+  // and its Windows app (pion/app/scripts/beta.sh win: its installer, signed; before 2026-10-26 the MoonBit app's .exe with
+  // its DLLs and core.hbc, zipped)
   // (and for ARM64: its own feed, win-arm64/mbui, its installers beside x64's)
   [/^win(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   [/^win\/stillfail-mbui-[0-9]+-x64-win\.zip$/, "application/zip"],
-  // and its Linux app (apps/mbui/scripts/beta.sh linux: the program with its engine, shell and core.hbc, and its installer),
+  // and its Linux app (pion/app/scripts/beta.sh linux: the program with the shell beside it, no engine or core.hbc
+  // (scripts/linux.sh), and its installer),
   // each machine's builds a feed of their own (x64's linux/mbui, arm64's linux-arm64/mbui)
   [/^linux(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^linux\/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz$/, "application/gzip"],
@@ -187,6 +189,7 @@ export const L4ES_IMAGE_MANIFEST = "l4es/monoid-station.json";
 export function sharedRelease(file: string): boolean {
   if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
   if (L4ES_IMAGE.test(file) || file === L4ES_IMAGE_MANIFEST) return true;
+  if (WEB_DELTA.test(file)) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
@@ -196,6 +199,7 @@ export function releaseType(file: string): string | null {
   if (TUI_ARCHIVE.test(file)) return "application/gzip";
   if (L4ES_IMAGE.test(file)) return "application/zstd";
   if (file === L4ES_IMAGE_MANIFEST) return "application/json";
+  if (WEB_DELTA.test(file)) return "application/octet-stream";
   const archive = file.endsWith(".zip") ? "application/zip" : file.endsWith(".tar.xz") ? "application/x-xz" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;

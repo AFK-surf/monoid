@@ -1,0 +1,362 @@
+// The `chat` row a station burst writes over (`upsert_chat_change_in_burst`'s `existing`), read where it stands
+// (`sql::Burst::query_each`): its columns as `sql::col_*` of the JSON row read them, its old count columns and its
+// target columns (`strict_col_opt_*`) taken as it is read, and its `chat.json` parsed at most once, only where a put
+// needs it.
+
+import "base_codec"
+import "sql"
+import "views"
+
+/// The columns `pick_targeted_chat_update` compares, each as it stands: `Some(None)` a NULL, `Some(Some(v))` a value
+/// of the column's own kind, `None` a value of another kind (as a JSON row's `strict_col_opt_*` read them).
+struct ChatTargetCols {
+  ord : Option[Option[Double]]
+  unread : Option[Option[Int64]]
+  mine : Option[Option[Int64]]
+  pinned_at : Option[Option[Int64]]
+  running : Option[Option[Int64]]
+  tone : Option[Option[String]]
+  asks : Option[Option[Int64]]
+  desk : Option[Option[Int64]]
+  made : Option[Option[Int64]]
+  thread : Option[Option[Int64]]
+  session : Option[Option[String]]
+  client_key : Option[Option[String]]
+  last_active : Option[Option[Int64]]
+  state : Option[Option[String]]
+  watched : Option[Option[Int64]]
+  waiting : Option[Option[Int64]]
+  hidden : Option[Option[Int64]]
+  led : Option[Option[Int64]]
+  title : Option[Option[String]]
+  archived_mark : Option[Option[Int64]]
+  archived_at : Option[Option[Double]]
+  project : Option[Option[String]]
+  origin_thread : Option[Option[Double]]
+  tags_json : Option[Option[String]]
+  agents_json : Option[Option[String]]
+}
+
+/// A held `chat` row: `ord, unread, mine, pinned_at, running, tone, asks, desk, json` as `sql::col_*` read them, its
+/// kept key where it was read, its old count columns where they were read (`count_shape`: the width and tags read,
+/// -1 none) and its target columns where all 17 were read.
+struct ChatExistingRow {
+  ord : Double
+  unread : Option[Int64]
+  mine : Int
+  pinned_at : Option[Int64]
+  running : Int
+  tone : Option[String]
+  asks : Int
+  desk : Int
+  json : String
+  opened_id_kept : Bool
+  opened_sess_kept : Option[String]
+  kept_key : Option[String]
+  count_shape : Int
+  count_old : Option[views::ListCountRow]
+  target : Option[ChatTargetCols]
+  mut parsed : Option[base_codec::Json]
+  mut parse_tried : Bool
+  // (the few fields a put inherits or compares, read alone of `json` where it is not parsed whole: `prev_fields`)
+  mut fields : Option[base_codec::Json]
+  mut fields_tried : Bool
+}
+
+fn row_strict_double(r : sql::SqlRow, i : Int) -> Option[Option[Double]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_int64(i) {
+    Some(_) => Some(Some(r.col_double(i)))
+    None => None
+  }
+}
+
+fn row_strict_int64(r : sql::SqlRow, i : Int) -> Option[Option[Int64]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_int64(i) {
+    Some(iv) => if iv.to_double() == r.col_double(i) { Some(Some(iv)) } else { None }
+    None => None
+  }
+}
+
+fn row_strict_str(r : sql::SqlRow, i : Int) -> Option[Option[String]] {
+  if i < 0 || i >= r.col_count() { return None }
+  if r.col_is_null(i) { return Some(None) }
+  match r.col_opt_text(i) {
+    Some(s) => Some(Some(s))
+    None => None
+  }
+}
+
+/// The width and tags of the old count columns `read` reads (`count_columns`), -1 for none: no two reads of other
+/// columns share one.
+fn count_shape(read : views::CountRead) -> Int {
+  match read {
+    views::CountRead::Skip => -1
+    views::CountRead::Flags(check) => 1 + (if check { 1 } else { 0 })
+    views::CountRead::Project(check) => 3 + (if check { 1 } else { 0 })
+    views::CountRead::Window(check) => 5 + (if check { 1 } else { 0 })
+    // TagWindow checks copied columns and includes hidden and led tags.
+    views::CountRead::TagWindow => 7
+  }
+}
+
+/// `old_count_row` of a row read where it stands: its first eight columns from `lead`, its count columns from `at`,
+/// `n` long as the JSON row of them would be.
+fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead : Int, at : Int, n : Int) -> Option[views::ListCountRow] {
+  let (width, tags) = match read {
+    views::CountRead::Skip => return None
+    views::CountRead::Flags(check) => (1, check)
+    views::CountRead::Project(check) => (3, check)
+    views::CountRead::Window(check) => (5, check)
+    views::CountRead::TagWindow => (5, true)
+  }
+  let expected = 10 + width + (if tags { 1 } else { 0 })
+  if n != expected && n != expected + 17 { return None }
+  let flags = match r.col_opt_int64(at) { Some(v) => v.to_int(); None => return None }
+  let latest = if width == 1 { 0L } else { match r.col_opt_int64(at + 1) { Some(v) => v; None => return None } }
+  let run = (flags & 1) != 0
+  let unread = r.col_opt_int64(lead + 1)
+  let mine = r.col_opt_int64(lead + 2)
+  let pinned_at = r.col_opt_int64(lead + 3)
+  let asks = r.col_opt_int64(lead + 6)
+  let tone = r.col_opt_text(lead + 5)
+  Some(views::ListCountRow::{
+    ord: r.col_double(lead), pinned_at,
+    project: if width > 1 { r.col_opt_text(at + width - 1) } else { None },
+    thread: if width == 5 { r.col_opt_int64(at + 2) } else { None },
+    session: if width != 5 { None } else if (flags & 32) != 0 { Some(id) } else { r.col_opt_text(at + 3) },
+    unread: unread == Some(1L),
+    mine: mine == Some(1L),
+    watched: (flags & 4) != 0,
+    old_tags: if tags { r.col_opt_text(at + width) } else { None },
+    waiting: (flags & 64) != 0,
+    hidden: (flags & 8) != 0,
+    led: (flags & 16) != 0,
+    run,
+    group_run: run || ((flags & 2) != 0 && r.col_opt_int64(lead + 4) == Some(1L)),
+    ask: asks == Some(1L),
+    done: tone == Some("done"),
+    alert: tone == Some("alert"),
+    active: (flags & 2) == 0 || asks == Some(1L) || pinned_at.is_some() || (mine == Some(1L) && unread == Some(1L)),
+    latest,
+  })
+}
+
+/// A held row as `r` reads it: `ord .. desk` from `lead`, `json` at `json_at`, the kept key at `key_at`, the old count
+/// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 17
+/// target columns last.
+fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int, opened : Bool = false) -> ChatExistingRow {
+  let width = r.col_count() - (if opened { 2 } else { 0 })
+  let n = width - (at - 10)
+  let count_old = old_count_typed(r, id, counted, lead, at, n)
+  let target = if n >= 27 {
+    let base = width - 17
+    Some(ChatTargetCols::{
+      ord: row_strict_double(r, lead),
+      unread: row_strict_int64(r, lead + 1),
+      mine: row_strict_int64(r, lead + 2),
+      pinned_at: row_strict_int64(r, lead + 3),
+      running: row_strict_int64(r, lead + 4),
+      tone: row_strict_str(r, lead + 5),
+      asks: row_strict_int64(r, lead + 6),
+      desk: row_strict_int64(r, lead + 7),
+      made: row_strict_int64(r, base),
+      thread: row_strict_int64(r, base + 1),
+      session: row_strict_str(r, base + 2),
+      client_key: row_strict_str(r, base + 3),
+      last_active: row_strict_int64(r, base + 4),
+      state: row_strict_str(r, base + 5),
+      watched: row_strict_int64(r, base + 6),
+      waiting: row_strict_int64(r, base + 7),
+      hidden: row_strict_int64(r, base + 8),
+      led: row_strict_int64(r, base + 9),
+      title: row_strict_str(r, base + 10),
+      archived_mark: row_strict_int64(r, base + 11),
+      archived_at: row_strict_double(r, base + 12),
+      project: row_strict_str(r, base + 13),
+      origin_thread: row_strict_double(r, base + 14),
+      tags_json: row_strict_str(r, base + 15),
+      agents_json: row_strict_str(r, base + 16),
+    })
+  } else {
+    None
+  }
+  ChatExistingRow::{
+    ord: r.col_double(lead),
+    unread: r.col_opt_int64(lead + 1),
+    mine: r.col_int(lead + 2),
+    pinned_at: r.col_opt_int64(lead + 3),
+    running: r.col_int(lead + 4),
+    tone: r.col_opt_text(lead + 5),
+    asks: r.col_int(lead + 6),
+    desk: r.col_int(lead + 7),
+    json: r.col_text(json_at),
+    opened_id_kept: opened && r.col_int(width) != 0,
+    opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
+    kept_key: if n > 9 { Some(r.col_text(key_at)) } else { None },
+    count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
+    count_old,
+    target,
+    parsed: None,
+    parse_tried: false,
+    fields: None,
+    fields_tried: false,
+  }
+}
+
+/// A row given as its JSON (`prior`), read as the row alone is (`ord .. json, key` then its count columns).
+fn chat_existing_of_json(row : Array[base_codec::Json], id : String, counted : views::CountRead) -> ChatExistingRow {
+  read_chat_existing_row(sql::SqlRow::of_json(row), id, counted, 0, 8, 9, 10)
+}
+
+/// `old_count_row` of the row as `read` reads it: none where its count columns were not of that read.
+fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -> Option[views::ListCountRow] {
+  let shape = count_shape(read)
+  if shape < 0 || shape != self.count_shape { None } else { self.count_old }
+}
+
+/// A targeted update keeps creator. Compare the old record already parsed for the merge.
+fn ChatExistingRow::creator_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
+  let prev = match self.prev_fields() { Some(doc) => doc; None => return false }
+  match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
+    (None, None) => true
+    (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    _ => false
+  }
+}
+
+/// Its `chat.json` parsed, none where it is not JSON: parsed once however often asked.
+fn ChatExistingRow::prev_json(self : ChatExistingRow) -> Option[base_codec::Json] {
+  if !self.parse_tried {
+    self.parse_tried = true
+    self.parsed = match base_codec::json_parse(self.json) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+  }
+  self.parsed
+}
+
+/// The fields a put reads of its `chat.json` (`PREV_FIELDS`), as `prev_json` would answer them: its record parsed whole
+/// where it is already, else those fields alone of its text (the rest only checked, never built: a coordinating chat's
+/// `opened` runs to hundreds of KB). None where `prev_json` is none; text `json_parse_fields` does not take (not an
+/// object) is parsed whole, so a JSON value of another kind still answers as `prev_json` does.
+fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Json] {
+  if self.parse_tried { return self.parsed }
+  if !self.fields_tried {
+    self.fields_tried = true
+    self.fields = base_codec::json_parse_fields(self.json, PREV_FIELDS)
+  }
+  match self.fields {
+    Some(f) => Some(f)
+    None => self.prev_json()
+  }
+}
+
+/// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
+/// `kept`), its `creator` (`creator_unchanged`) and its `tags` (`chat_tags_match`).
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "kept", "creator", "tags"]
+
+/// `chat_row_held` of it, of its `chat.json` parsed once.
+fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {
+  match self.prev_json() {
+    Some(j) => match self.unread {
+      Some(u) => Some(j_set_field(j, "unread", base_codec::json_bool(u == 1L)))
+      None => Some(j)
+    }
+    None => None
+  }
+}
+
+/// The columns SQLite makes of a chat's record (`store::chat_columns`), as its JSON says them: 1:1 with each
+/// expression there.
+struct ChatMadeCols {
+  hidden : Int64
+  led : Int64
+  title : Option[String]
+  archived_mark : Int64
+  archived_at : Option[Double]
+  project : Option[String]
+  origin_thread : Option[Double]
+  tags_json : Option[String]
+  agents_json : Option[String]
+}
+
+/// `chat_columns`' `tags_json` / `agents_json`: the texts kept (the tags not empty, the agents' keys), in their order,
+/// as one JSON array, none where none. Where SQLite's text of them differs from this, a targeted write is only
+/// passed over: both are JSON of the same strings or of different ones.
+fn chat_made_texts(arr : Option[base_codec::Json], key : Option[String]) -> Option[String] {
+  let xs = match arr {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    match key {
+      None => match x {
+        base_codec::Json::Str(s) if s != "" => out.push(x)
+        _ => ()
+      }
+      Some(k) => match x {
+        base_codec::Json::Obj(_) => match base_codec::json_get(x, k) {
+          Some(base_codec::Json::Str(v)) => out.push(base_codec::json_str(v))
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  if out.length() == 0 { None } else { Some(base_codec::json_stringify(base_codec::json_arr(out))) }
+}
+
+fn chat_made_cols(merged : base_codec::Json) -> ChatMadeCols {
+  let archived = base_codec::json_get(merged, "archived")
+  ChatMadeCols::{
+    hidden: match base_codec::json_get(merged, "hidden") {
+      Some(base_codec::Json::Bool(true)) => 1L
+      _ => 0L
+    },
+    led: match base_codec::json_get(merged, "opener") {
+      Some(opener) => match base_codec::json_get(opener, "led") {
+        Some(base_codec::Json::Bool(true)) => 1L
+        _ => 0L
+      }
+      None => 0L
+    },
+    title: match base_codec::json_get(merged, "title") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    archived_mark: match archived {
+      Some(base_codec::Json::Obj(_)) => 1L
+      _ => 0L
+    },
+    archived_at: match archived {
+      Some(arch_obj) if arch_obj is base_codec::Json::Obj(_) => match base_codec::json_get(arch_obj, "at") {
+        None | Some(base_codec::Json::Null) => match base_codec::json_get(merged, "lastActiveAt") {
+          Some(base_codec::Json::Num(n, _)) => Some(n)
+          _ => None
+        }
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      _ => None
+    },
+    project: match base_codec::json_get(merged, "project") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    },
+    origin_thread: match base_codec::json_get(merged, "origin") {
+      Some(orig) => match base_codec::json_get(orig, "thread") {
+        Some(base_codec::Json::Num(n, _)) => Some(n)
+        _ => None
+      }
+      None => None
+    },
+    tags_json: chat_made_texts(base_codec::json_get(merged, "tags"), None),
+    agents_json: chat_made_texts(base_codec::json_get(merged, "agents"), Some("key")),
+  }
+}

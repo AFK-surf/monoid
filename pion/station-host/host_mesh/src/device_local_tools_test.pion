@@ -10,7 +10,7 @@ import "station_sys"
 // through the real production `PresenceTools::handle` entry point.
 
 fn dt_mktemp(tag : String) -> String {
-  let dir = "/tmp/stillfail-dt-" + tag + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-dt-" + tag + "-" + clock_monotonic_us().to_string()
   let ok = station_sys::mkdir_p(dir)
   debug_assert(ok, "mkdir_p temp dir " + dir)
   dir

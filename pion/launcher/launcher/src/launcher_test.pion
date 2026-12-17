@@ -1,0 +1,280 @@
+import "json"
+
+fn fixture() -> State {
+  let config = Config::{
+    app : "app",
+    data : "data",
+    run : "data/run/",
+    raw : [],
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  let p = Ports::{ lock : 10, mcp : 11, admin : 12, parent : 2 }
+  let tm = Times::{
+    ready : 60000L,
+    exit : 30000L,
+    stop : 30000L,
+    backoff : 100L,
+    backoff_max : 300L,
+    stable : 60000L,
+    parent : 2000L,
+    drained : 300000L,
+    take : 90000L,
+    rollback : 10000L,
+    front : 10000L,
+    heartbeat : 90000L,
+    front_retry : 300000L,
+    front_probe : 30000L,
+    kill_grace : 10000L,
+    mesh_unready : 90000L
+  }
+  initial(config, p, tm, "", never)
+}
+
+test "flags consume only one pair and preserve command order" {
+  let a = Args::{ words : ["--app", "release", "run", "--app", "extra", "--data", "d", "--with-parent"] }
+  debug_assert(take(a, "--data").unwrap_or("") == "d", "data")
+  debug_assert(take(a, "--app").unwrap_or("") == "release", "app")
+  debug_assert(take(a, "--with-parent").is_some() && a.words.length() == 3 && a.words[0] == "run", "rest")
+}
+
+test "default data directory follows path components" {
+  debug_assert(normalized("/a/./b//") == normalized("/a/b"), "same")
+  debug_assert(normalized("/a/b") != normalized("a/b"), "relative")
+}
+
+test "ports reject non-integral or out of range values" {
+  debug_assert(num(parse("{\"p\":0}"), "p") == 0, "explicit zero")
+  debug_assert(num(parse("{\"p\":\"1\"}"), "p") < 0, "string")
+  debug_assert(num(parse("{\"p\":65536}"), "p") > 65535, "overflow")
+}
+
+test "rig requires all active memberships to be rigs" {
+  let rig = "{\"owner\":\"owner\",\"person\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
+  let home = "{\"workspace\":\"one\",\"rig\":" + rig
+  debug_assert(role(parse(home + "}")) == "rig", "home")
+  debug_assert(role(parse(home + ",\"removed_at\":null}")) == "whole", "removed")
+  debug_assert(role(parse(home + ",\"joined\":[{\"workspace\":\"two\"}]}")) == "whole", "mixed")
+  debug_assert(role(parse(home + ",\"joined\":[{}, {\"workspace\":\"two\",\"rig\":" + rig + "}]}")) == "rig", "joined")
+}
+
+test "probe accepts only a single line of four words" {
+  let line = "stillfail-station-pion 1 roles:rig,whole commands:status,id"
+  debug_assert(words(line + "\r\n").length() == 4, "valid")
+  debug_assert(words(line + "\nextra").length() == 0 && words(" " + line + " x").length() == 0, "extra")
+  debug_assert(words("stillfail-station-pion 1 commands: roles:").length() == 0, "order")
+  debug_assert(!listed("status,identity", "id"), "exact")
+}
+
+test "probe cooldown expires at the deadline and metadata invalidates early" {
+  let e = Probe::{ path : "bin", metadata : "4:9.3:2/0.1:493", until : 30000L, words : [] }
+  debug_assert(reusable(e, e.metadata, 29999L), "cooldown")
+  debug_assert(!reusable(e, e.metadata, 30000L), "expired")
+  debug_assert(!reusable(e, "4:9.3:2/0.1:420", 1L), "chmod")
+}
+
+test "a persisted identity differs from the process cache key" {
+  let e = Engine::{ program : "p", kind : "pion", script : "", key : "4:9.3:2", version : "1" }
+  let record = "{\"trippedAtMs\":5,\"reason\":\"x\",\"fallbackEngine\":\"node\",\"pionVersion\":\"1\""
+  debug_assert(holds(breaker(record + "}"), e), "legacy")
+  debug_assert(!holds(breaker(record + ",\"pionStamp\":\"4:9.3:3\"}"), e), "new inode")
+  debug_assert(!holds(breaker("{}"), e), "incomplete")
+}
+
+test "G6 excludes ordinary exits and retains a rolling window" {
+  debug_assert(!abnormal(0) && !abnormal(257) && !abnormal(258) && !abnormal(271) && abnormal(265) && abnormal(1), "classification")
+  let history = [Crash::{ at : 1L, detail : "" }, Crash::{ at : 3L, detail : "" }, Crash::{ at : 4L, detail : "" }]
+  debug_assert(recent(history, 300001L).length() == 3 && recent(history, 300002L).length() == 2, "rolling")
+}
+
+test "ready promotes once and publication waits for both ports and retirement" {
+  let s = fixture()
+  let a = child(20, -1, empty_engine(), 60L)
+  s.current = a
+  a.mcp = 5
+  a.admin = 6
+  debug_assert(!can_publish(s), "not ready")
+  ready(s, a, 10L, "1")
+  ready(s, a, 11L, "ignored")
+  debug_assert(can_publish(s) && a.version == "1", "first ready")
+  a.taken = true
+  let b = child(21, -1, empty_engine(), 70L)
+  s.next = b
+  ready(s, b, 20L, "2")
+  debug_assert(s.current.id == 21 && s.retiring.id == 20 && s.next.id == 0 && a.by == 30020L, "promoted")
+  debug_assert(missing(b) == "missing_admin_mcp", "missing")
+  b.mcp = 3
+  debug_assert(missing(b) == "missing_admin", "one")
+  b.admin = 4
+  debug_assert(!can_publish(s) && missing(b) == "old_not_gone", "old")
+  s.retiring = vacant()
+  debug_assert(can_publish(s), "publish")
+  stop(s, 30L, 42)
+  debug_assert(!can_publish(s) && s.exit == 42 && b.by == 30030L, "sleep")
+}
+
+test "failure delay saturates and fifth failed start exits" {
+  let s = fixture()
+  delay_restart(s, 10L, true)
+  debug_assert(s.restart == 110L, "one")
+  delay_restart(s, 20L, true)
+  debug_assert(s.restart == 220L, "two")
+  delay_restart(s, 30L, true)
+  debug_assert(s.restart == 330L, "cap")
+  delay_restart(s, 40L, true)
+  delay_restart(s, 50L, true)
+  debug_assert(s.stopping && s.exit == 1 && s.restart == never, "give up")
+}
+
+test "wake grants one heartbeat interval, never a stop extension" {
+  let a = child(10, -1, empty_engine(), 500L)
+  a.taken = true
+  a.heartbeat = 100L
+  extend(a, 99L, 100L)
+  extend(a, 130L, 100L)
+  debug_assert(a.heartbeat == 199L && a.by == 500L, "once")
+  debug_assert(wake(16000L, 1000L, 1000L) && wake(16000L, 16000L, 1000L), "wake")
+  debug_assert(!wake(-10000L, 20000L, 20000L), "backward clock")
+}
+
+test "line buffer and resume preserve partial UTF-8 and raw bytes" {
+  let a = vacant()
+  let prefix = decode_bytes(parse("[228,184]")).unwrap_or("")
+  debug_assert(encode_bytes(prefix) == "[228,184]", "bytes")
+  debug_assert(feed(a, "one\ntwo\n" + prefix).length() == 2, "two")
+  let lines = feed(a, decode_bytes(parse("[173,10]")).unwrap_or(""))
+  debug_assert(lines[0] == "中" && a.pending == "", "split scalar")
+  debug_assert(decode_bytes(parse("[256]")).is_none(), "bad bytes")
+}
+
+test "front modes use the first valid CSV and exact boundaries" {
+  debug_assert(mesh_supported("reader MODES:footprint,MESH\n"), "case")
+  debug_assert(!mesh_supported("modes:mesh2 modes:mesh"), "first")
+  debug_assert(!mesh_supported("xmodes:mesh modes:mesh.v2"), "boundaries")
+  debug_assert(retry_delay(300000L, 5) == 3600000L, "cap")
+}
+
+test "diagnosis omits addresses and caps UTF-8 on a character boundary" {
+  debug_assert(shorten("abc中", 5) == "abc", "utf8")
+  debug_assert(kernel_stack("[<ff>] wait+0x1\n[<aa>] read") == "wait+0x1 <- read", "stack")
+  let h = parse("{\"pid\":1" + proc_fields("42 (a)b) S 1", "VmRSS:\t10 kB\nThreads: 2", "poll", "", 4) + "}")
+  debug_assert(num(h, "rssBytes") == 10240 && num(h, "threads") == 2 && str(h, "procState") == "S", "proc")
+}
+
+test "sample follows only the heaviest branch of the main thread" {
+  let sample = "Call graph:\n  9 Thread_1\n  + 9 side\n  8 Thread_2 com.apple.main-thread\n  + 8 main (in /a (b)/node) + 42 [0x123]\n  +   1 light\n  +   7 poll (in /a/mesh) + 4\n  +     7 kevent\n\n"
+  debug_assert(main_stack(sample) == "main (in node) -> poll (in mesh) -> kevent", "heaviest")
+}
+
+test "retry direct binding separately from restoring the front" {
+  let s = fixture()
+  s.current = child(20, -1, empty_engine(), never)
+  s.current.linked = true
+  retry_switch(s, 10L)
+  debug_assert(s.relink == 110L && s.front.due == never, "first retry")
+  retry_switch(s, 110L)
+  debug_assert(s.relink == 310L, "backoff")
+  s.next = child(21, -1, empty_engine(), never)
+  ready(s, s.next, 320L, "v")
+  debug_assert(!needs_switch(s) && s.relink == never, "direct bind ready")
+}
+
+test "crash fields use fixed reasons and the virtual clock" {
+  let a = child(22, -1, empty_engine(), never)
+  a.ready = 12L
+  a.reason = "take_timeout_" + missing(a)
+  let obj = parse("{" + crash_fields(a, 20L, 265, 3) + "}")
+  debug_assert(str(obj, "reason") == "take_timeout_missing_admin_mcp", "reason")
+  debug_assert(str(obj, "how") == "was ended by signal 9" && num(obj, "uptimeMs") == 8, "status")
+  debug_assert(!yes(obj, "taken") && num(obj, "failures") == 3, "context")
+}
+
+test "both transports advertise carry heartbeat and sleep, only Unix installs" {
+  let c = fixture().c
+  let unix = launcher_args(c, "", "")
+  let windows = launcher_args(c, "pipe", "1,2")
+  debug_assert(unix.length() == 11 && windows.length() == 12, "arity")
+  debug_assert(unix[5] == "--launcher-fds" && unix[6] == "3,4,5" && unix[10] == "--launcher-installer", "fds")
+  debug_assert(windows[5] == "--launcher-pipe" && windows[6] == "pipe" && windows[7] == "--launcher-ports" && windows[8] == "1,2", "pipe")
+  let mut i = 0
+  for flag in ["--launcher-carries", "--launcher-heartbeat", "--launcher-sleep"] {
+    debug_assert(unix[7 + i] == flag && windows[9 + i] == flag, "shared flag")
+    i = i + 1
+  }
+}
+
+test "Windows renew round trip includes the remote handle and an unfinished line" {
+  let a = child(42, 10, Engine::{kind : "pion-prev", program : "", script : "", key : "", version : "v"}, never)
+  a.version = "v"
+  a.heartbeat = 10L
+  a.pending = decode_bytes(parse("[0,255,123]")).unwrap_or("")
+  a.mcp = 100
+  a.admin = 101
+  let line = transfer_line(Transfer::{from : 40, mcp : 200, admin : 201, mcp_info : a.pending, admin_info : "abc", control : 4294967301L, station : a, queued : [parse("{\"ready\":true}")]})
+  let v = match decode_transfer(parse(line), 3, 100L, 10L) {
+    Some(x) => x
+    None => { debug_assert(false,"frame"); return }
+  }
+  debug_assert(v.from == 40 && v.control == 4294967301L && v.station.heartbeat == 110L, "ownership")
+  debug_assert(v.station.engine.kind == "pion" && v.station.pending == a.pending && v.mcp_info == a.pending, "bytes")
+  debug_assert(v.station.admin == 101 && v.mcp == 200 && yes(v.queued[0],"ready"), "routes")
+  debug_assert(decode_transfer(parse(line), 4, 0L, 0L).is_none() && unhex("xz", 1) == "", "wrong protocol info")
+  let legacy = line.replace(",\"engine\":\"Pion\"", "")
+  debug_assert(decode_transfer(parse(legacy), 3, 0L, 0L).unwrap_or(v).station.engine.kind == "node","legacy engine")
+}
+
+test "Windows renew waits for confirmed lock or recovers after release" {
+  let old = after_take(parse("{\"took\":true}"))
+  let current = after_take(parse("{\"took\":true,\"confirmLock\":true}"))
+  let no = parse("null")
+  debug_assert(match after_take(no) { LockStep::Retain => true
+    _ => false }, "no take")
+  debug_assert(match after_release(old, true, no) { LockStep::Transferred => true
+    _ => false }, "legacy")
+  debug_assert(match after_release(old, false, no) { LockStep::Recover => true
+    _ => false }, "broken pipe")
+  debug_assert(match after_release(current, true, no) { LockStep::Recover => true
+    _ => false }, "lost ack")
+  for error in [lock_reply(false, 4), lock_reply(true, -2), lock_reply(true, -1)] {
+    debug_assert(match after_release(current, true, parse(error)) { LockStep::Recover => true
+      _ => false }, "not held")
+  }
+  debug_assert(match after_release(current, true, parse(lock_reply(true, 4))) { LockStep::Transferred => true
+    _ => false }, "held")
+  debug_assert(match after_recovery(false, 4) { LockStep::Recover => true
+    _ => false }, "retry")
+  debug_assert(match after_recovery(true, 5) { LockStep::Recovered => true
+    _ => false }, "last try")
+  debug_assert(match after_recovery(false, 5) { LockStep::Lost => true
+    _ => false }, "fail closed")
+}
+
+test "strict selection identifies the missing role or command" {
+  let parts = words("stillfail-station-pion 1 roles:rig commands:id")
+  debug_assert(advertised(parts, "run", "whole").contains("required role 'whole'"), "whole")
+  debug_assert(advertised(parts, "run", "rig") == "", "rig")
+  debug_assert(advertised(parts, "status", "").contains("command 'status'"), "status")
+  debug_assert(advertised([], "run", "whole").contains("not usable"), "probe")
+}
+
+test "engine config errors never print input values" {
+  for raw in ["{", "[\"secret\"]", "{\"engine\":[\"secret\"]}", "{\"engine\":null}", "{\"engine\":\"  \"}"] {
+    match config_engine(parse(raw)) {
+      Ok(_) => debug_assert(false, "invalid config")
+      Err(reason) => debug_assert(reason.starts_with("could not read engine from config.json") && !reason.contains("secret"), "redacted")
+    }
+  }
+}
+
+test "the current and last good Pion share a startup label" {
+  debug_assert(engine_label("node") == "Node", "node")
+  debug_assert(engine_label("pion") == "Pion", "pion")
+  debug_assert(engine_label("pion-prev") == "Pion", "last good")
+}
+
+test "a retired engine and an unavailable engine give distinct notices" {
+  debug_assert(node_notice("node", "") == "", "explicit Node")
+  debug_assert(node_notice("moonbit", "") == "the station engine \"moonbit\" is retired; starting Node instead", "retired")
+  debug_assert(node_notice("pion", "not usable") == "not usable; falling back to Node", "fallback")
+}

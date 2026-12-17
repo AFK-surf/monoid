@@ -166,6 +166,11 @@ pub fn EventCursor::has_owed(self : EventCursor) -> Bool {
   self.owed.length() > 0
 }
 
+/// Whether `list` is currently owed from the latest reading afresh.
+pub fn EventCursor::owes(self : EventCursor, list : String) -> Bool {
+  self.owed.get(list).is_some()
+}
+
 /// A list of reading `epoch` could not be read: nothing is written down until a read of it brings it (`paid`), or
 /// another reading reads it all. A failure of an earlier reading, landing late, says nothing of this one.
 pub fn EventCursor::owe(self : EventCursor, list : String, epoch : Int) -> Unit {
@@ -214,7 +219,7 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
   let key = heard_pref_key(address)
   let raw = base_codec::json_stringify(base_codec::json_str(id))
   // (one held for the commit is older than this one: never written over it)
-  heard_pending_forget(b.db, workspace, key)
+  let _ = heard_pending_forget(b.db, workspace, key)
   match b.run(sql_pref_put(), params=[base_codec::json_str(workspace), base_codec::json_str(key), base_codec::json_str(raw)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
@@ -277,11 +282,17 @@ pub fn heard_pending_get(db : sql::Sql, workspace : String, key : String) -> Opt
   }
 }
 
-/// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise.
-pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Unit {
+/// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise. Whether one was held (and so
+/// what the table keeps of it is not what was last said of it).
+pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Bool {
   match heard_pending_map(db) {
-    Some(map) => map.remove(heard_pending_key(workspace, key))
-    None => ()
+    Some(map) => {
+      let k = heard_pending_key(workspace, key)
+      if map.get(k).is_none() { return false }
+      map.remove(k)
+      true
+    }
+    None => false
   }
 }
 
@@ -427,4 +438,8 @@ pub fn heard_put(db : sql::Sql, workspace : String, address : String, id : Strin
 /// What was written down of station `address` let go of: it is being read afresh (`snapshot`'s `forgetRecord`).
 pub fn heard_forget(db : sql::Sql, workspace : String, address : String) -> sql::SqlResult[Unit] {
   delete_workspace_pref(db, workspace, heard_pref_key(address))
+}
+
+pub fn cursor_valid(id : String) -> Bool {
+  cursor_parse(id).is_some()
 }

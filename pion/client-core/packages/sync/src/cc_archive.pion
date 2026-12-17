@@ -4,6 +4,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "views"
 import "sql"
 
 enum ArchiveDemand {
@@ -52,12 +53,7 @@ fn ClientCore::archive_names_station(self : ClientCore, topic : protocol::Topic,
         Some((at, th, sess)) => {
           if at == st { return true }
           match self.chat_opened_source(at, th, sess) {
-            Some(row) => {
-              for entry in self.chat_opened_entries(at, row, self.lang, false) {
-                if entry.1 == st { return true }
-              }
-              false
-            }
+            Some(row) => self.chat_opened_stations(at, row).contains(st)
             None => false
           }
         }
@@ -205,6 +201,7 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
 }
 
 fn ClientCore::archive_changed(self : ClientCore, st : String) -> Unit {
+  if self.outbox.waiting() > 0 { self.frame_touched.archive_changed = true }
   self.archive_waiting.remove(st)
   self.archive_slot_token.remove(st)
   self.archive_slots.forget(st)
@@ -230,11 +227,9 @@ fn ClientCore::archive_rows_confirmed(self : ClientCore, st : String) -> Bool {
 
 /// Whether a station's archive was read whole once (`data.listed(station, "archived")`: `list` of `archived`), what
 /// `views.ts` `listKnown` takes for known.
+/// Held of memory as `cc_list_marks.pion` keeps it.
 fn ClientCore::archive_listed(self : ClientCore, st : String) -> Bool {
-  match self.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'archived'", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-    sql::SqlResult::Err(_) => false
-  }
+  self.list_marked("archived", st)
 }
 
 fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bool) -> Unit {
@@ -401,8 +396,8 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     (ArchiveDemand::Fleet(needed), Some(at)) if at < needed => Some(needed)
     _ => None
   }
-  let worded : Array[base_codec::Json] = []
-  for row in rows { worded.push(archived_row_in_words(row, self.lang)) }
+  let worded : Array[views::NormalizedChatRow] = []
+  for row in rows { worded.push(views::normalize_archived_station_row(row, self.lang)) }
   let page = ArchivedPage::{
     rows: worded, seen: r.seen, prev_ord: r.ord, upper: r.upper, lower: end,
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),
@@ -436,6 +431,14 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
       }
       put.changed
     }
+  }
+  if next.is_none() {
+    self.tag_rows_committed(r.station)
+    let gone : Array[Int] = []
+    for ov in self.local_outbox.overlays_at.values(r.station) {
+      if ov.done && is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, r.station, ov) { gone.push(ov.op_id) }
+    }
+    if gone.length() > 0 { self.local_outbox.drop_completed_overlays(r.station, gone) }
   }
   if next.is_none() || floor.is_some() {
     r.slot.reading = false

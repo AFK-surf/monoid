@@ -147,7 +147,8 @@ pub struct FleetStation {
   pub station : String
   pub online : Bool
   pub today : Bool
-  pub running : Map[String, Bool]
+  pub running_count : Int
+  pub is_running : (String) -> Bool
   pub chat_of : (String) -> Option[String]
   /// Day-bucketed `(moment_ms, count)` pairs directly from SQLite `GROUP BY day` (`count > 0`).
   pub archived : Array[(Int64, Int)]
@@ -408,10 +409,10 @@ pub fn fleet_view(
         None => ()
       }
     }
-    if had_today || s.running.length() > 0 { used.set(s.station, true) }
+    if had_today || s.running_count > 0 { used.set(s.station, true) }
     if !homes.contains(s.station) {
       homes.set(s.station, s)
-      chats += s.running.length()
+      chats += s.running_count
     }
   }
   for s in online {
@@ -424,7 +425,7 @@ pub fn fleet_view(
           match homes.get(owner_st) {
             Some(home) => {
               let cid = (home.chat_of)(owner_sess).unwrap_or(owner_sess)
-              if !home.running.contains(cid) { remote.set(home.station + "\n" + cid, true) }
+              if !(home.is_running)(cid) { remote.set(home.station + "\n" + cid, true) }
               used.set(home.station, true)
               used.set(s.station, true)
             }

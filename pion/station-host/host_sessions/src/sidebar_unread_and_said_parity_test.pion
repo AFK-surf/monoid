@@ -336,7 +336,7 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read la
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "write config.json")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let me = su_viewer("me")
-  let viewer_rec = host_mesh::Viewer::{
+  let viewer_rec = host_mesh::Viewer::{ managed_by_org: false,
     sub: "me",
     email: "me",
     name: "Me",
@@ -606,9 +606,7 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read la
   b4.release_handover()
   debug_assert(b4.next_work() is ReadIndexWork::NoneWork, "stop() must clear pending queue")
   let bg_left = {
-    let bg = b4.bg_keys.lock()
-    let n = bg.length()
-    b4.bg_keys.unlock()
+    let n = b4.bg_keys.with_lock(fn(bg) { bg.length() })
     n
   }
   debug_assert(bg_left == 0, "stop() must clear bg_keys")

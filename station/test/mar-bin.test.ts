@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { marVersion, probeMar } from "../src/agents/mar-bin.ts";
+import { marPrograms, marVersion, probeMar } from "../src/agents/mar-bin.ts";
 
 test("MAR accepts both binary names only with a version and protocol 1", () => {
   for (const name of ["agent-runtime", "mar"]) {
@@ -33,5 +33,21 @@ test("MAR tries agent-runtime then mar on PATH and never replaces an override", 
     await rm(bad);
     assert.deepEqual(await probeMar(env), { program: "mar", version: "0.1.0" });
     assert.equal(await probeMar({ ...env, STILLFAIL_MAR_BIN: bad }), null);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("MAR finds Windows executables beside the station before PATH", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mar windows-"));
+  try {
+    await writeFile(join(dir, "mar"), "");
+    assert.deepEqual(await marPrograms({}, dir, "windows"), ["agent-runtime", "mar"]);
+    const mar = join(dir, "mar.exe");
+    await writeFile(mar, "");
+    assert.deepEqual(await marPrograms({}, dir, "windows"), [mar]);
+    const legacy = join(dir, "agent-runtime.exe");
+    await writeFile(legacy, "");
+    assert.deepEqual(await marPrograms({}, dir, "windows"), [legacy]);
+    assert.deepEqual(await marPrograms({ STILLFAIL_MAR_BIN: "custom" }, dir, "windows"), ["custom"]);
+    assert.deepEqual(await marPrograms({}, dir, "linux"), [join(dir, "mar")]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

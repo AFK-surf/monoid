@@ -42,6 +42,12 @@ if [ "${STILLFAIL_STATION_BUILT:-}" = 1 ] && [ ! -s "$root/station/dist/pion-rul
   echo "Missing station/dist/pion-rules/rules.wasm. Run pnpm --dir station run build:node before bundling." >&2
   exit 1
 fi
+if [ -n "${STILLFAIL_BUILD:-}" ]; then
+  case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "station-bundle.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
+  build=$STILLFAIL_BUILD
+else
+  build=$(git -C "$root" rev-list --count HEAD)
+fi
 native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
 win=; case "$platform" in win32-*) win=1 ;; esac
 x=; [ -z "$win" ] || x=.exe
@@ -50,7 +56,7 @@ mesh="$(native mesh)"
 runner="$(native runner)"
 rescue="$(native rescue)"
 cli="$(native cli)"
-mar=; [ -n "$win" ] || mar="$(native mar)"
+mar="$(native mar)"
 helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
 # The multi-call Pion binary (`stillfail-station-pion`, also serving `stillfail-pion` reader/builder/mesh-front modes).
 station_pion="$(native station-pion)"
@@ -79,8 +85,7 @@ cp "$mesh" "$runner" "$app/station/"
 [ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
 cp "$rescue" "$app/rescue/stillfail-rescue$x"
 cp "$station_pion" "$app/station/"
-cp "$cli" "$app/station/"
-[ -z "$mar" ] || cp "$mar" "$app/station/"
+cp "$cli" "$mar" "$app/station/"
 # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
 # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
 [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"
@@ -117,6 +122,6 @@ printf '{"type":"module"}\n' > "$app/station/package.json"
 # The Node it runs on, every release and CI alike (.node-version): what the tests ran on.
 cp "$root/.node-version" "$app/NODE_VERSION"
 git -C "$root" rev-parse HEAD > "$app/VERSION"
-git -C "$root" rev-list --count HEAD > "$app/BUILD"
+printf '%s\n' "$build" > "$app/BUILD"
 printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
 [ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2

@@ -71,7 +71,7 @@ test "agent_frame_bounds Codex keeps both turns through large notifications" {
 test "agent_frame_bounds byte accounting is independent of chunk boundaries" {
   let bytes = "\n123456\r\nskip!xx+abc\n12345678\nok\nskip!z\nabc".to_bytes()
   for step in 1..<(bytes.length()+1) {
-    let reader = BoundedLineScanner::new(7,drop_prefixes=["skip!".to_bytes()])
+    let reader = BoundedLineScanner::new(7,drop_prefixes=["skip!"])
     let got : Array[String] = []
     let mut at = 0
     let mut acked = 0L
@@ -102,7 +102,8 @@ test "agent_frame_bounds byte accounting is independent of chunk boundaries" {
 }
 
 test "agent_frame_bounds discard megabytes without holding or acknowledging them" {
-  for prefix in CODEX_DROP_PREFIXES {
+  for text in CODEX_DROP_PREFIXES {
+    let prefix = text.to_bytes()
     let scanner = BoundedLineScanner::new(1024,drop_prefixes=CODEX_DROP_PREFIXES)
     for i in 0..<prefix.length() {
       let (_,taken) = scanner.push(slice_bytes(prefix,i,1))

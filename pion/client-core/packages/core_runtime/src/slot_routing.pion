@@ -294,14 +294,12 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
         SlotRoute::Wait => {
           let gen_ok = dev.core.sub_gen_ok(topic, gen)
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: if gen_ok { have } else { None }, from_id: if gen_ok { from_id } else { None }, refused: false })
-          let (j, b) = dev.core.encode_sub_event(topic, protocol::CoreEvent::Waiting(id))
-          emit_wire(j, payload=b)
+          emit_sub(dev.core, topic, protocol::CoreEvent::Waiting(id))
           let _ = drain_and_emit(dev)
         }
         SlotRoute::NoAccess => {
           dev.slots.waiting.push(WaitingSub::{ id, topic, keyed, have: None, from_id: None, refused: true })
-          let (j, b) = dev.core.encode_sub_event(topic, refusal_event(dev, topic, id))
-          emit_wire(j, payload=b)
+          emit_sub(dev.core, topic, refusal_event(dev, topic, id))
         }
       }
     }
@@ -325,11 +323,10 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
     }
     protocol::CoreRequest::Cancel(id, _) => {
       if take_waiting_call(dev, id).is_some() {
-        let (j, b) = protocol::encode_sub_event_with_auth(
+        emit_with_gen(
           protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cancelled", message: "cancelled" }),
-          protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: Some(dev.core.auth.global_gen()), vault_gen: None },
+          Some(protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: Some(dev.core.auth.global_gen()), vault_gen: None }),
         )
-        emit_wire(j, payload=b)
         return
       }
       let s = match dev.slots.calls.get(id) {
@@ -420,11 +417,10 @@ fn no_access_error(dev : RuntimeSession) -> protocol::CoreError {
 }
 
 fn emit_reply_unsubscribed(dev : RuntimeSession, id : Int64) -> Unit {
-  let (j, b) = protocol::encode_sub_event_with_auth(
+  emit_with_gen(
     protocol::CoreEvent::Unsubscribed(id, None),
-    protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: None, vault_gen: None },
+    Some(protocol::WireOutGen::{ conn: dev.core.auth.conn_seq(), auth_gen: None, vault_gen: None }),
   )
-  emit_wire(j, payload=b)
 }
 
 fn note_held(dev : RuntimeSession, id : Int64, s : RuntimeSession, topic : protocol::Topic, keyed : Bool) -> Unit {
@@ -543,7 +539,14 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
     for s in others {
       runtime_wake(s, wake, device=false)
     }
-    let _ = drain_and_emit(dev)
+    if (wake.suspects_connections() || wake.checks_connections()) && dev.slots.failed.length() > 0 {
+      for sub in dev.slots.failed.keys() {
+        if account_info_of(dev, sub).is_some() {
+          open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+        }
+      }
+    }
+    drain_wake_call(dev)
     return
   }
   if name == "cloud.sync" && opt_str_param(params, "workspace").is_none() {
@@ -551,6 +554,13 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
       match s.cloud {
         Some(cs) => cs.trigger_me_reconcile()
         None => ()
+      }
+    }
+    if dev.slots.failed.length() > 0 {
+      for sub in dev.slots.failed.keys() {
+        if account_info_of(dev, sub).is_some() {
+          open_account_slot_k(dev, sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+        }
       }
     }
     return
@@ -1046,8 +1056,7 @@ fn take_up_waiting_now(dev : RuntimeSession) -> Unit {
           release_waiting_everywhere(dev, w.id)
           if !w.refused {
             w.refused = true
-            let (j, b) = dev.core.encode_sub_event(w.topic, refusal_event(dev, w.topic, w.id))
-            emit_wire(j, payload=b)
+            emit_sub(dev.core, w.topic, refusal_event(dev, w.topic, w.id))
           }
           dev.slots.waiting.push(w)
         }
@@ -1105,16 +1114,27 @@ fn merge_workspaces(dev : RuntimeSession, own : base_codec::Json) -> base_codec:
     }
     let base = match entry {
       Some(e) => e
-      // (not running yet, or its core signed out of it: as signed in with nothing read this run)
-      None => base_codec::json_obj([
-        ("account", match entry_of(base_codec::json_arr(primary_entries), a.sub) {
-          Some(e) => base_codec::json_get(e, "account").unwrap_or(account_view_json(a))
-          None => account_view_json(a)
-        }),
-        ("workspaces", base_codec::json_arr([])),
-        ("invitations", base_codec::json_arr([])),
-        ("loaded", base_codec::json_bool(false)),
-      ])
+      // (not running yet, or its core signed out of it: as signed in with nothing read this run;
+      // if its slot failed to mount, attach an explicit error so UI does not stall `answered=false`)
+      None => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("account", match entry_of(base_codec::json_arr(primary_entries), a.sub) {
+            Some(e) => base_codec::json_get(e, "account").unwrap_or(account_view_json(a))
+            None => account_view_json(a)
+          }),
+          ("workspaces", base_codec::json_arr([])),
+          ("invitations", base_codec::json_arr([])),
+          ("loaded", base_codec::json_bool(false)),
+        ]
+        if dev.slots.failed.contains(a.sub) {
+          let err = sync::host_failure(sess_lang(dev), "account database unavailable", what="account_slot")
+          fields.push(("error", base_codec::json_obj([
+            ("code", base_codec::json_str("slot_failed")),
+            ("message", base_codec::json_str(err.message)),
+          ])))
+        }
+        base_codec::json_obj(fields)
+      }
     }
     let owned : Array[base_codec::Json] = []
     let ids = owners.keys()

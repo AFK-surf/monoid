@@ -200,7 +200,7 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   t.frame()
   let cold = chat_nodes_heaviest(0)
@@ -525,7 +525,7 @@ test "a chat's page made as nodes left kept at rest, holding no chat meanwhile, 
     let b = sfbase::chat_ref("ws1/st1", "s-c2")
     let a_params = sfbase::core_topic_params("chat", sfbase::chat_params(a))
     sfbase::open_chat(a)
-    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:650:13-650:134@stillfail")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:650:13-650:134@stillfail")
     t.frame()
     chat_kept_left_answer(client, sfbase::chat_params(a))
     t.run_for(sfapptest::squeeze_opening)

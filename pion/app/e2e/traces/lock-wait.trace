@@ -1,6 +1,6 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"step":"peer lock-on"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794228127}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-lock_wait/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794228127}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-lock_wait/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794227833773.565}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794227833773.854}
@@ -13,7 +13,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794227833859.223}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794227833864.702}
 {"step":"timeout 90000","w":1794227833864.717}
-{"step":"#env MBUI_PLATFORM=android","w":1794227833864.722}
+{"step":"#env INVAR_PLATFORM=android","w":1794227833864.722}
 {"step":"answered client.device","w":1794227833864.732}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M704ZSVXZVPJS06H30QKXWBY","name":"Dev","role":"owner","created_at":1794227824,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794227824000,"ago":"刚刚","full":"11/9 21:37:04","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28800","loaded":true,"beta":true}]},"w":1794227833878.051}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794227833878.082}

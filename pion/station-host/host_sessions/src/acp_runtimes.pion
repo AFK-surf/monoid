@@ -37,7 +37,7 @@ fn agy_open_fail_kind(said : String) -> TurnFailKind {
 }
 
 // Extracts the `--log-file <path>` argument from an Antigravity CLI launch (direct or wrapped by a proxy).
-fn agy_log_file_from_args(args : Array[String]) -> Option[String] {
+fn agy_log_file_from_args(args : ImmArray[String]) -> Option[String] {
   let mut i = 0
   while i + 1 < args.length() {
     if args[i] == "--log-file" && args[i + 1] != "" { return Some(args[i + 1]) }
@@ -135,12 +135,12 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
     _ => []
   }
   let header : Array[(String,base_codec::Json)] = match spec.runtime {
-    Hermes => match station_drivers::env_get(spec.env,"HERMES_HOME") { Some(h) => [("hermesHome",base_codec::json_str(h))]; None => [] }
+    Hermes => match spec.env_var("HERMES_HOME") { Some(h) => [("hermesHome",base_codec::json_str(h))]; None => [] }
     _ => []
   }
   let secrets = if input.credential != "" { [input.credential] } else { [] }
   for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY"] {
-    match station_drivers::env_get(spec.env,name) { Some(v) if v != "" => secrets.push(v); _ => () }
+    match spec.env_var(name) { Some(v) if v != "" => secrets.push(v); _ => () }
   }
   let agy_log = match spec.runtime { Agy => agy_log_file_from_args(spec.args); _ => None }
   let agy_consumer = match spec.runtime { Agy => agy_log.is_some() && agy_is_consumer_profile(input.profile_home); _ => false }

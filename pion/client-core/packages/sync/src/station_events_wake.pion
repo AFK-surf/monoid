@@ -73,6 +73,8 @@ struct StreamWoke {
   mut wall_now : Option[() -> Int64]
   // a reconnect waiting: a wake takes it out of its wait; each wait numbered, so one ended late lets go of none after it
   mut waiting : Option[effect::Deferred[Unit]]
+  // that wait is `OFFLINE_RETRY_MS`'s: a plain wake of the UI leaves it be (`note_wake`'s `wake_offline`)
+  mut waiting_offline : Bool
   mut wait_gen : Int
   // the running stream's watch for silence
   mut idle : Option[effect::Fiber[Unit]]
@@ -96,15 +98,26 @@ struct StreamWoke {
   mut staged_delta_gone : Array[String]
   mut staged_delta_fence : String
   mut staged_delta_reading : Int
+  mut archive_outbox : Option[LocalOutbox]
+  mut staged_archive_epoch : Option[Int]
   mut staged_delta_tag : Option[(String, String)]
   mut staged_shared_tag : Option[(String, String)]
   mut overview_dirty_gen : Int
+  /// Overviews a write's answer carried kept whole (`keep_inline_overview`) and committed overview writes (clean GET
+  /// or inline reply): monotonically advance so older replies/reads never overwrite a newer overview.
+  mut overview_kept_inline : Int
+  mut overview_commit_gen : Int
   mut marks_dirty_gen : Int
   // by thread: how far the station took a read asked here, the floor of its marks (`floor_station_reads`); and a read
   // asked here it has not taken, its rows shown read over what it says meanwhile (`shown_read_mark`)
   reads_confirmed : Map[Int, Int]
+  // (the whole marks a `GET /marks` answer last wrote with its tag: `marks_replay`)
+  mut marks_kept : Option[MarksKept]
   reads_asked : Map[Int, Int]
   mut shared_dirty_gen : Int
+  mut shared_slice_gen : Int64
+  mut shared_slice_touched : Option[Map[String, Bool]]
+  mut shared_slice_applying : Bool
   mut shared_delta_projected : Int
   mut shared_delta_written : Int
   // burst slicing for real async yield-boundary cursor flush + stale check (`event-burst.test.ts`)
@@ -119,6 +132,7 @@ struct StreamWoke {
   mut behind_in_view : Option[(() -> Unit) -> Unit]
   // where the station's log was as a resumed stream joined (`stillfail-head`): what it tells up to it is told again
   mut told_head : Option[String]
+  mut replay_ended_head : Option[String]
   // whether the event handed on now was told again (`Told.event`'s `again`)
   mut again_now : Bool
   // committed chat ids (including archived rows) notified per burst so `fleet` & `chatRow` converge immediately
@@ -146,6 +160,69 @@ struct StreamWoke {
   mut recorder_line : Option[(String) -> Unit]
   mut cloud_down_getter : Option[() -> Bool]
   mut sse_json_parses : Int
+  mut parts : Option[StreamParts]
+}
+
+/// What a stream's chunk took on the core's thread, said to its host as it is read (`sse_fed`), its events parsed and
+/// put together (`sse_parsed`) and written (`sse_applied`): the host's clock (µs) and where each part is noted
+/// (`core_runtime`'s `sse:feed`, `sse:parse`, `sse:apply` steps). None: no clock read, nothing said.
+pub struct StreamParts {
+  now : () -> Int64
+  note : (String, Int64, Int64) -> Unit
+  // (each event of `sse:apply` by its kind, `sse_apply_kind_label`: what of a chunk's writing each kind took)
+  note_apply_kind : Option[(String, Int64, Int64) -> Unit]
+}
+
+pub fn StreamParts::new(now : () -> Int64, note : (String, Int64, Int64) -> Unit, note_apply_kind : Option[(String, Int64, Int64) -> Unit] = None) -> StreamParts {
+  StreamParts::{ now, note, note_apply_kind }
+}
+
+/// The kind an event of a station's stream is timed as inside `sse:apply`: a few fixed names, never a station's,
+/// chat's or person's, so a turn's steps stay within the names it keeps.
+pub fn sse_apply_kind_label(ev_name : String) -> String {
+  match ev_name {
+    "overview" => "overview"
+    "overview-patch" => "overview_patch"
+    "chat-changed" | "chat-shared" | "chat-shared-removed" => "chat"
+    "chat-mark" | "pin" | "read" | "hidden" | "muted" | "kept" | "dismiss" | "said" => "mark"
+    "thread" | "thread-removed" => "thread"
+    "session" | "session-pending" | "session-removed" => "session"
+    "job" | "job-removed" => "job"
+    _ => "other"
+  }
+}
+
+/// `apply_one_sse_event_untimed`, each event timed by its kind where a host listens (`StreamParts.note_apply_kind`).
+fn StationEvents::apply_one_sse_event(
+  self : StationEvents,
+  b : sql::Burst,
+  ev_name : String,
+  payload : base_codec::Json,
+  changed_chats : Array[String],
+  pending_events : Array[CoreEvent],
+  missed_flag : Array[Bool],
+  marks_dirty : Array[(String, base_codec::Json)],
+  newly_dirty : Array[Int],
+  lock_payloads : Array[base_codec::Json],
+  staged_job_ops : Array[StagedJobOp],
+  live_moves : Option[Array[Bool]] = None,
+  replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
+  sub_ends : Array[Int] = [],
+  held_marks : Option[HeldMarksCache] = None,
+  raw : String = "",
+) -> sql::SqlResult[Int] {
+  let (now, note) = match self.woke.parts {
+    Some(p) => match p.note_apply_kind {
+      Some(note) => (p.now, note)
+      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
+    }
+    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
+  }
+  let from = now()
+  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, sub_ends~, held_marks~, raw~)
+  note(sse_apply_kind_label(ev_name), from, now())
+  applied
 }
 
 /// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
@@ -153,7 +230,7 @@ struct StreamWoke {
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0 }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_slice_gen: 0L, shared_slice_touched: None, shared_slice_applying: false, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -167,8 +244,14 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
 fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event) -> Option[ParsedSseEvent] {
   if ev.name == "workload" { return Some(ParsedSseEvent::{ ev, payload: None }) }
   if ev.data.length() == 0 { return None }
+  // Count frames decoded, including an overview assembled from kept values and parsed slices.
   self.woke.sse_json_parses += 1
-  match base_codec::json_parse(ev.data) {
+  let sliced = if ev.name == "overview" { self.ots_read(ev.data) } else if ev.name == "chat-shared" { chat_shared_read(self.rd.hot_chats.texts, ev.data) } else { None }
+  let parsed = match sliced {
+    Some(j) => base_codec::JsonParseResult::Ok(j)
+    None => base_codec::json_parse(ev.data)
+  }
+  match parsed {
     base_codec::JsonParseResult::Err(_) => None
     base_codec::JsonParseResult::Ok(j) => {
       if ev.name == "session" { return Some(ParsedSseEvent::{ ev, payload: Some(j) }) }
@@ -185,19 +268,102 @@ fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event)
   self.parse_sse_event_for_ws(ev).is_some()
 }
 
+/// Whether events of this name are made one with others of a chunk (`coalesce_between_parsed`), so read before.
+fn is_coalesced_sse_event_name(name : String) -> Bool {
+  name == "overview" || name == "overview-patch" || is_whole_coalesced_event(name)
+}
+
+/// The most of an event's text a slice of a chunk takes beyond its first (`drain_sse_burst_k`).
+pub let SSE_SLICE_MAX_BYTES : Int = 32768
+
+/// An event whose writing alone may take most of a turn: told in a slice of its own.
+fn sse_event_heavy(pe : ParsedSseEvent) -> Bool {
+  pe.ev.name == "overview"
+}
+
+/// Whether a chunk is told a slice at a time rather than at once: more events than a slice takes, or more than one
+/// told (an id alone, made nothing of, costs nothing) where its text is more than a slice's or one of them is heavy.
+fn sse_chunk_needs_slicing(evs : Array[ParsedSseEvent], limit : Int) -> Bool {
+  if evs.length() > limit { return true }
+  let mut told = 0
+  let mut heavy = false
+  let mut bytes = 0
+  for pe in evs {
+    if pe.ev.name.length() > 0 { told += 1 }
+    heavy = heavy || sse_event_heavy(pe)
+    bytes += pe.ev.data.length()
+  }
+  told > 1 && (heavy || bytes > SSE_SLICE_MAX_BYTES)
+}
+
+fn sse_whole_slot(name : String) -> Int {
+  if name == "screens" { 0 } else if name == "terminals" { 1 } else if name == "move" { 2 } else { -1 }
+}
+
+/// The `screens`, `terminals` or `move` events of one run between `missed`s (`at`), read as making them one needs
+/// (`coalesce_between_parsed`): the latest that reads from the end, then from the start up to the first that reads.
+/// Where the latest says an id, those between are left unread: made nothing of, as any but the first and latest
+/// are, their ids heard all the same.
+fn StationEvents::sse_whole_run_read(self : StationEvents, seg : Array[wire::Event], at : Array[Int], read : Array[Option[ParsedSseEvent]]) -> Unit {
+  let mut last = at.length() - 1
+  while last >= 0 {
+    let pe = self.parse_sse_event_for_ws(seg[at[last]])
+    read[at[last]] = pe
+    if pe.is_some() { break }
+    last -= 1
+  }
+  let skips = last >= 0 && match seg[at[last]].id { Some(eid) => eid.length() > 0; None => false }
+  let mut first = 0
+  while first < last {
+    let pe = self.parse_sse_event_for_ws(seg[at[first]])
+    read[at[first]] = pe
+    first += 1
+    if skips && pe.is_some() { break }
+  }
+  at.clear()
+}
+
+/// Each event of a run with no `lock` read before its events are made one (`None`: not to be told). With `defer`,
+/// an event made one with none (`is_coalesced_sse_event_name`) that says an id is left to be read in its own slice
+/// (`apply_sse_batch_parsed`), counted as heard there just as here; one with no id is read now, as a stream that
+/// cannot take it decides by what was read (`process_sse_chunk_with_cap_parsed`).
+fn StationEvents::sse_seg_read(self : StationEvents, seg : Array[wire::Event], defer : Bool) -> Array[Option[ParsedSseEvent]] {
+  let read : Array[Option[ParsedSseEvent]] = []
+  let wholes : Array[Array[Int]] = [[], [], []]
+  for ev in seg {
+    let slot = if defer { sse_whole_slot(ev.name) } else { -1 }
+    if slot >= 0 {
+      wholes[slot].push(read.length())
+      read.push(None)
+    } else if defer && ev.id.is_some() && ev.name != "missed" && !is_coalesced_sse_event_name(ev.name) {
+      read.push(Some(ParsedSseEvent::{ ev, payload: None }))
+    } else {
+      let pe = self.parse_sse_event_for_ws(ev)
+      // (nothing is made one across a `missed` that reads)
+      if ev.name == "missed" && pe.is_some() {
+        for w in wholes { self.sse_whole_run_read(seg, w, read) }
+      }
+      read.push(pe)
+    }
+  }
+  for w in wholes { self.sse_whole_run_read(seg, w, read) }
+  read
+}
+
 /// Parse & validate JSON + workspace once before coalescing each non-`lock` run of an incoming SSE chunk
 /// (`link.ts:1132-1155`). Preserves exact per-index cursor `id` ordering so cross-slice yields never advance
 /// `last_event_id` past events still queued in later slices, and invalid/cross-workspace events never clobber
-/// valid events.
-fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[ParsedSseEvent] {
+/// valid events. With `defer_non_coalesced`, only what coalescing needs is read now (`sse_seg_read`).
+fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array[wire::Event], defer_non_coalesced : Bool = false) -> Array[ParsedSseEvent] {
   let evs : Array[ParsedSseEvent] = []
   let seg : Array[wire::Event] = []
   let flush_seg = fn() -> Unit {
     if seg.length() == 0 { return }
+    let read = self.sse_seg_read(seg, defer_non_coalesced)
     let valid_seg : Array[ParsedSseEvent] = []
     let valid_idx : Array[Int] = []
     for ci in 0..<seg.length() {
-      match self.parse_sse_event_for_ws(seg[ci]) {
+      match read[ci] {
         Some(pe) => {
           valid_seg.push(pe)
           valid_idx.push(ci)
@@ -237,6 +403,46 @@ fn StationEvents::prepare_sse_chunk_parsed(self : StationEvents, raw_evs : Array
   }
   flush_seg()
   evs
+}
+
+/// A stream's chunk read (`Sse::feed`), timed as `sse:feed` where a host listens (`StreamParts`).
+fn StationEvents::sse_fed(self : StationEvents, parser : wire::Sse, chunk : Bytes) -> wire::FeedResult {
+  match self.woke.parts {
+    None => parser.feed(chunk)
+    Some(p) => {
+      let from = (p.now)()
+      let fed = parser.feed(chunk)
+      (p.note)("feed", from, (p.now)())
+      fed
+    }
+  }
+}
+
+/// `prepare_sse_chunk_parsed`, timed as `sse:parse` where a host listens.
+fn StationEvents::sse_parsed(self : StationEvents, raw_evs : Array[wire::Event], defer_non_coalesced : Bool = false) -> Array[ParsedSseEvent] {
+  match self.woke.parts {
+    None => self.prepare_sse_chunk_parsed(raw_evs, defer_non_coalesced~)
+    Some(p) => {
+      let from = (p.now)()
+      let evs = self.prepare_sse_chunk_parsed(raw_evs, defer_non_coalesced~)
+      (p.note)("parse", from, (p.now)())
+      evs
+    }
+  }
+}
+
+/// A chunk's events written as they came (`process_sse_chunk_with_cap_parsed`), timed as `sse:apply` where a host
+/// listens.
+fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int) -> Result[Bool, String] {
+  match self.woke.parts {
+    None => self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+    Some(p) => {
+      let from = (p.now)()
+      let applied = self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true)
+      (p.note)("apply", from, (p.now)())
+      applied
+    }
+  }
 }
 
 /// Wire-level compatibility wrapper over `prepare_sse_chunk_parsed` for tests inspecting `Array[wire::Event]`.
@@ -297,6 +503,7 @@ pub fn StationEvents::set_page_waiting_hook(self : StationEvents, f : () -> Bool
 
 /// Clear staged `POST /changed/shared` delta state.
 fn StationEvents::clear_staged_delta(self : StationEvents) -> Unit {
+  self.woke.staged_archive_epoch = None
   self.woke.staged_delta_changed = None
   self.woke.staged_delta_gone = []
   self.woke.staged_delta_fence = ""
@@ -389,10 +596,20 @@ pub fn StationEvents::stream_no(self : StationEvents) -> Int {
   self.woke.stream
 }
 
+/// Logical connection epoch that survives quiet stream handovers (`probe_opened`)
+/// and advances whenever the connection ends or opens anew.
+pub fn StationEvents::live_epoch(self : StationEvents) -> Int64 {
+  self.handoff.live_epoch
+}
+
 /// A stream opened, a seamless handover too: numbered (`link.stream = ++streamsOpened`).
-fn StationEvents::stream_numbered(self : StationEvents) -> Unit {
+/// Only a non-handover stream opens a new logical connection (`live_epoch`).
+fn StationEvents::stream_numbered(self : StationEvents, handover : Bool = false) -> Unit {
   g_streams_opened[0] = g_streams_opened[0] + 1
   self.woke.stream = g_streams_opened[0]
+  if !handover {
+    self.handoff.live_epoch += 1L
+  }
 }
 
 /// Whether the event handed on now (`on_memory_event`) was told again as the stream resumed: what came while the device
@@ -450,8 +667,12 @@ fn StationEvents::races(self : StationEvents) -> Bool {
 }
 
 /// A wake (`client.wake`), the `id`-th the runtime heard (`#noteWake`): one that checks or suspects connections
-/// (`counts`) is noted once, whichever way it is told; any takes a reconnect out of its wait (`#followBacks`' `woken`).
-pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id : Int, counts : Bool) -> Unit {
+/// (`counts`) is noted once, whichever way it is told; any takes a reconnect out of its wait (`#followBacks`' `woken`),
+/// but one taken for offline (`OFFLINE_RETRY_MS`) only where `wake_offline`: the UI merely back (no network change, no
+/// retry, not this station's own wake, away less than `OFFLINE_RETRY_MS`) leaves it to its time or the cloud's, the
+/// Hub's or an answer's word that it is back (`wake_back_wait`), so a window's focus does not dial every offline
+/// station again.
+pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id : Int, counts : Bool, wake_offline : Bool = true) -> Unit {
   if counts && self.woke.last != id {
     self.woke.last = id
     self.woke.gen += 1
@@ -461,9 +682,13 @@ pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id :
   self.woke.brief_streak = 0
   self.woke.costly_streak = 0
   self.woke.auth_rotate_streak = 0
+  if self.woke.waiting_offline && !wake_offline {
+    return
+  }
   match self.woke.waiting {
     Some(d) => {
       self.woke.waiting = None
+      self.woke.waiting_offline = false
       let _ = d.succeed(())
     }
     None => ()
@@ -521,20 +746,37 @@ fn StationEvents::again_at_once(
   true
 }
 
-/// Waits for the stream (begun on the runtime's clock at `began`, the wall clock's at `began_wall`) to go silent
-/// `STREAM_IDLE_MS` (`idle`): answered `true` where it was let go after a freeze's grace, `false` where after its plain
-/// silence. On a racing wire a wait that overshot by `STREAM_FREEZE_SLACK_MS` (the process frozen) waits
-/// `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is left of `POST_FREEZE_IDLE_MS` since it; anything heard
-/// meanwhile starts the wait over.
+/// Pre-head idle anchor for one `/events` open attempt: advanced when a pre-head Hub attempt falls
+/// back to P2P (bounded by `HUB_REGAIN_MOST`), so P2P always receives a full `STREAM_IDLE_MS`
+/// budget without touching `heard_at` or `opened_box`.
+struct IdleAnchor {
+  mut mono : Int64
+  mut wall : Int64
+}
+
+fn IdleAnchor::new(mono : Int64, wall : Int64) -> IdleAnchor {
+  IdleAnchor::{ mono, wall }
+}
+
+fn IdleAnchor::on_fallback(self : IdleAnchor, now : Int64, wall : Int64) -> Unit {
+  if now > self.mono {
+    self.mono = now
+    self.wall = wall
+  }
+}
+
+/// Waits for the stream (anchored at `anchor`) to go silent `STREAM_IDLE_MS` (`idle`): answered `true` where it was let
+/// go after a freeze's grace, `false` where after its plain silence. On a racing wire a wait that overshot by
+/// `STREAM_FREEZE_SLACK_MS` (the process frozen) waits `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is
+/// left of `POST_FREEZE_IDLE_MS` since it; anything heard meanwhile starts the wait over.
 fn StationEvents::idle_wait_k(
   self : StationEvents,
   rt : effect::Runtime,
-  began : Int64,
-  began_wall : Int64,
+  anchor : IdleAnchor,
   k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
-  let last = if self.heard_at > began { self.heard_at } else { began }
-  let last_wall = if self.heard_wall_at > began_wall { self.heard_wall_at } else { began_wall }
+  let last = if self.heard_at > anchor.mono { self.heard_at } else { anchor.mono }
+  let last_wall = if self.heard_wall_at > anchor.wall { self.heard_wall_at } else { anchor.wall }
   let due = last + STREAM_IDLE_MS.to_int64()
   let now = rt.now()
   if now < due {
@@ -542,7 +784,7 @@ fn StationEvents::idle_wait_k(
     effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        _ => self.idle_wait_k(rt, began, began_wall, k)
+        _ => self.idle_wait_k(rt, anchor, k)
       }
     })
     return
@@ -581,9 +823,9 @@ fn StationEvents::idle_wait_k(
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       _ =>
-      if self.heard_at > last {
-        // (it spoke in the grace: the connection under it lives, its silence counted anew)
-        self.idle_wait_k(rt, began, began_wall, k)
+      if self.heard_at > last || anchor.mono > last {
+        // (it spoke or fell back to P2P in the grace: the connection under it lives, its silence counted anew)
+        self.idle_wait_k(rt, anchor, k)
       } else {
         k(effect::Exit::Succeeded(true))
       }
@@ -594,6 +836,7 @@ fn StationEvents::idle_wait_k(
 /// A reconnect's wait let go of (a stop, a pause, a reset): its own end, when it comes, lets go of nothing after it.
 fn StationEvents::drop_wait(self : StationEvents) -> Unit {
   self.woke.waiting = None
+  self.woke.waiting_offline = false
   self.woke.back_waiting = None
   self.woke.wait_gen += 1
 }
@@ -642,8 +885,7 @@ fn StationEvents::run_health_watch_k(
           return
         }
         if next_up && self.link.state == "reconnecting" {
-          self.link.opened()
-          self.set_state(ConnectionState::Connected)
+          self.restore_connected()
           // (its link come back: what it was wanted for meanwhile asked now)
           self.reconcile_wants(rt)
         } else if !next_up && self.link.state == "online" {
@@ -657,18 +899,21 @@ fn StationEvents::run_health_watch_k(
 }
 
 /// A reconnect's wait (`delay` ms), cut short by a UI wake (`(true, false)`) or a station/cloud/health recovery
-/// signal (`(false, true)`, `link.ts:1256-1274`).
+/// signal (`(false, true)`, `link.ts:1256-1274`); `offline`: `OFFLINE_RETRY_MS`'s, cut short only by a wake that
+/// says so (`note_wake`'s `wake_offline`) or a recovery signal.
 fn StationEvents::wait_or_wake_k(
   self : StationEvents,
   rt : effect::Runtime,
   delay : Int,
   k : (effect::Exit[(Bool, Bool)]) -> Unit,
+  offline : Bool = false,
 ) -> Unit {
   let woken : effect::Deferred[Unit] = effect::Deferred::new()
   let back : effect::Deferred[Unit] = effect::Deferred::new()
   self.woke.wait_gen += 1
   let mine = self.woke.wait_gen
   self.woke.waiting = Some(woken)
+  self.woke.waiting_offline = offline
   self.woke.back_waiting = Some(back)
   let wait_health_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
   if !self.woke.hub_watched_last && self.woke.costly_streak <= 1 {
@@ -725,6 +970,7 @@ fn StationEvents::wait_or_wake_k(
       // (its own wait alone: one interrupted late, a stream started anew meanwhile, never lets go of the next's)
       if self.woke.wait_gen == mine {
         self.woke.waiting = None
+        self.woke.waiting_offline = false
         self.woke.back_waiting = None
       }
       k(ex)
@@ -859,6 +1105,7 @@ fn StationEvents::drain_sse_burst_k(
   on_abort : () -> Unit,
   on_drained : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
+  on_slice : () -> Unit = fn() -> Unit {},
 ) -> Unit {
   if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
     pending_evs.clear()
@@ -880,6 +1127,7 @@ fn StationEvents::drain_sse_burst_k(
   let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
   let mut processed = 0
   let mut yielded_early = false
+  let mut cut = false
   match self.woke.is_page_waiting {
     Some(is_waiting) => {
       while processed < limit && pending_head[0] < pending_evs.length() {
@@ -889,6 +1137,7 @@ fn StationEvents::drain_sse_burst_k(
           Ok(true) => {
             processed += 1
             burst_told[0] += 1
+            on_slice()
             if pending_head[0] < pending_evs.length() && is_waiting() {
               yielded_early = true
               break
@@ -906,17 +1155,30 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
     None => {
-      let take = if rem < limit { rem } else { limit }
+      // (at least one, then while the slice's text stays within `SSE_SLICE_MAX_BYTES` and no heavy event is in it; an
+      // id alone goes with any)
       let slice : Array[ParsedSseEvent] = []
       let start = pending_head[0]
-      for i in start..<(start + take) {
-        slice.push(pending_evs[i])
+      let mut bytes = 0
+      let mut heavy = false
+      while slice.length() < limit && start + slice.length() < pending_evs.length() {
+        let pe = pending_evs[start + slice.length()]
+        let n = pe.ev.data.length()
+        if slice.length() > 0 && pe.ev.name.length() > 0 && (heavy || sse_event_heavy(pe) || bytes + n > SSE_SLICE_MAX_BYTES) {
+          cut = true
+          break
+        }
+        heavy = heavy || sse_event_heavy(pe)
+        bytes += n
+        slice.push(pe)
       }
+      let take = slice.length()
       pending_head[0] = start + take
       match self.process_sse_chunk_with_cap_parsed(slice, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) {
         Ok(true) => {
           processed = take
           burst_told[0] += take
+          on_slice()
         }
         Ok(false) | Err(_) => {
           pending_evs.clear()
@@ -929,7 +1191,7 @@ fn StationEvents::drain_sse_burst_k(
       }
     }
   }
-  if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit) {
+  if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit || cut) {
     // Amortized O(1) prefix compaction: keep backing array memory strictly O(current backlog) under sustained streams.
     if pending_head[0] >= 64 && pending_head[0] * 2 >= pending_evs.length() {
       let tail : Array[ParsedSseEvent] = []
@@ -959,7 +1221,7 @@ fn StationEvents::drain_sse_burst_k(
         }
         _ => self.drain_sse_burst_k(
           pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
-          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k,
+          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k, on_slice=on_slice,
         )
       }
     })
@@ -996,6 +1258,9 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.stream_epoch += 1L
+  self.end_live_stream()
+  self.handoff.restored_shared_pending = false
+  self.clear_overview_fetch()
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
   self.move_read_after = None
@@ -1056,11 +1321,13 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   }
   self.clear_shared_reconciliation()
   self.stopped = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stop_idle_watch()
   self.stop_health_watch()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {

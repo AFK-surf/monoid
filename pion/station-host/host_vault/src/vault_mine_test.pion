@@ -181,9 +181,9 @@ fn vm_approved(w : VmWorld, session : String = "s1", timeout : String = "idle", 
 }
 
 fn vm_lease(w : VmWorld, id : String) -> Option[(Lease, Int64)] {
-  let entries = w.actor.held.lock()
-  let out = match entries.get(held_key(VM_WS, id)) { Some(Granted(l, until, _)) => Some((l, until)); _ => None }
-  w.actor.held.unlock()
+  let out = w.actor.held.with_lock(fn(entries) {
+    match entries.get(held_key(VM_WS, id)) { Some(Granted(l, until, _)) => Some((l, until)); _ => None }
+  })
   out
 }
 
@@ -372,13 +372,13 @@ fn vm_archive(w : VmWorld, session : String) -> Unit {
 
 // How many shared grants the station keeps.
 fn vm_pooled(w : VmWorld) -> Int {
-  let _ = w.actor.held.lock()
-  let pool = w.actor.handover.pool.lock()
-  let mut n = 0
-  for _ in pool.keys() { n = n + 1 }
-  w.actor.handover.pool.unlock()
-  w.actor.held.unlock()
-  n
+  w.actor.held.with_lock(fn(_) {
+    w.actor.handover.pool.with_lock(fn(pool) {
+      let mut n = 0
+      for _ in pool.keys() { n = n + 1 }
+      n
+    })
+  })
 }
 
 test "parity(vault-mine): the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them" {
@@ -656,8 +656,7 @@ test "parity(vault-mine): a handover carries a reused grant as it carries every 
     Ok(g) => debug_assert(g.secret == VM_TOKEN, "carried with its value")
     Err(e) => panic(grant_error(e))
   }
-  let carried_lease = next.held.lock().get(held_key(VM_WS, second))
-  next.held.unlock()
+  let carried_lease = next.held.with_lock(fn(entries) { entries.get(held_key(VM_WS, second)) })
   debug_assert(match carried_lease { Some(Granted(l, _, _)) => l.mine && l.reused == source && l.idle_sec == 3600L; _ => false }, "carried as one reused, for all the owner's chats")
   // And is a source there too.
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])

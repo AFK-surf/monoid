@@ -22,14 +22,15 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-// The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time (see lock-e2e.ts).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };
   ClientAuthTracker: new () => CoreAuth;
 };
-const { apply } = (await import("../../client/core-ts/src/delta.ts")) as { apply: (value: unknown, ops: unknown) => unknown };
+const { applyKeyed: apply } = (await import("../../client/delta-apply.ts")) as { applyKeyed: (value: unknown, ops: unknown) => unknown };
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const PORT = Number(process.env.PORT ?? 8917);
@@ -438,7 +439,7 @@ rl.on("close", () => child.stdin.end());
     return probes(A).length > 1 && q?.state === "ok" && q.seenAt === undefined ? q : null;
   }, "A's quota after the new token", 100).catch(() => null);
   const newProbe = probes(A).at(-1);
-  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
+  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; check: ${JSON.stringify(profileOn(overviewA, id)?.check)?.slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
     anew !== null && used(anew) === "5 小时=3,每周=12" && newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT);
   const mark = told(A).length;
   await owner.call("chat.send", { station: addr(A), session: String(warm.key), text: "expired" });

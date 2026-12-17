@@ -26,7 +26,7 @@ fn st_db(dir : String) -> sql_db::Db {
 }
 
 fn st_viewer(ws : String) -> Viewer {
-  Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
+  Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
 }
 
 fn st_ask(inbox : PlaneInbox, token : Int64, path : String, key : String, ws : String = "w1") -> MemberAsk {
@@ -75,11 +75,7 @@ fn st_count(db : sql_db::Db, sql : String) -> Int64 {
 }
 
 fn st_work(book : OnceBook) -> Int64 {
-  let _ = book.slots.lock()
-  let a = book.ages.lock()
-  let n = a.work
-  book.ages.unlock()
-  book.slots.unlock()
+  let n = book.slots.with_lock(fn(_) { book.ages.with_lock(fn(a) { a.work }) })
   n
 }
 
@@ -235,17 +231,15 @@ test "a key past its ten minutes goes as it is looked for, an old one of no work
   let book = OnceBook::new()
   let now = clock_now_ms_host()
   let legacy = once_slot_of("lin@example.com", "", "POST", "{\"idempotency-key\":\"kl\"}", "/threads/7/messages")
-  let m = book.slots.lock()
-  m.set(legacy, KeptWrite::{ at: now - 11L * 60000L, status: 200, kind: "application/json", body: "{\"n\":1}", body_hash: "" })
-  book.slots.unlock()
+  book.slots.with_lock(fn(m) {
+    m.set(legacy, KeptWrite::{ at: now - 11L * 60000L, status: 200, kind: "application/json", body: "{\"n\":1}", body_hash: "" })
+  })
   let inbox = PlaneInbox::new()
   match book.take(st_ask(inbox, 1L, "/threads/7/messages", "kl"), "/threads/7/messages") {
     Some(a) => debug_assert(a.send_receipt().is_some(), "a new write under the workspace's key")
     None => panic("an old key past its time is none")
   }
-  let m2 = book.slots.lock()
-  let gone = !m2.contains(legacy)
-  book.slots.unlock()
+  let gone = book.slots.with_lock(fn(m2) { !m2.contains(legacy) })
   debug_assert(gone, "and goes")
   let once = MemberOnce::new()
   let t0 = 1000L
@@ -335,9 +329,7 @@ test "63 simultaneous expiries drain both DB (64/step) and memory (32/step) in b
   debug_assert(w1 == 0L, "first sweep returns 0L for remaining 31 in memory, got " + w1.to_string())
   let w2 = book.sweep(db, t0 + ONCE_KEEP_MS)
   debug_assert(w2 == -1L, "second sweep drains remaining 31 and returns -1L, got " + w2.to_string())
-  let m = book.slots.lock()
-  let left = m.length()
-  book.slots.unlock()
+  let left = book.slots.with_lock(fn(m) { m.length() })
   debug_assert(left == 0, "no expired stragglers left in memory, got " + left.to_string())
   db.close()
 }

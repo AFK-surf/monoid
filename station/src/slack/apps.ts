@@ -442,7 +442,7 @@ export interface SlackService {
   setIcon(by: string, appId: string, picture: Uint8Array, mime: string): Promise<void>;
   /// An install's code, for its bot token and its workspace's name.
   exchangeInstallCode(clientId: string, clientSecret: string, code: string, redirectUri: string): Promise<[string, string | null]>;
-  verifyTokens(appToken: string, botToken: string, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang): Promise<[SlackIdentity | null, string[]]>;
 }
 
 /// A JSON value's shape, for the log: its keys, and of each string only its kind (an xapp-/xoxb-/… token, or text).
@@ -541,7 +541,7 @@ export class SlackApps implements SlackService {
     return exchangeInstallCode(this.client, clientId, clientSecret, code, redirectUri);
   }
 
-  verifyTokens(appToken: string, botToken: string, lang: Lang) {
+  verifyTokens(appToken: string, botToken: string | null, lang: Lang) {
     return verifySlackTokens(this.client, appToken, botToken, lang);
   }
 

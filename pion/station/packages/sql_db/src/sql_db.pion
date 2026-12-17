@@ -17,6 +17,16 @@ pub let KEPT_MOST : Int = 256
 /// lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a station's memory may reach.
 pub let READ_CONN_PRAGMAS : String = "PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY;"
 
+/// What the station's one resident writer (the sessions actor's connection) runs as it opens, as store.ts `open` does:
+/// a page cache of 32 MiB (`CACHE_KIB`), temporary b-trees in memory, the log written into the database by that
+/// connection only past 10,000 pages (`WAL_PAGES`: SQLite's 1,000 held one commit 6 s on a station, the checkpoint
+/// worker writing it off that thread every 30 s), and the log's file cut back to 64 MiB once written (`WAL_KEEP_BYTES`).
+pub let WRITER_CONN_PRAGMAS : String = "PRAGMA cache_size = -32768; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 10000; PRAGMA journal_size_limit = 67108864;"
+
+/// What any other connection that writes runs as it opens (`WRITER_CONN_PRAGMAS` without the cache): a commit of its
+/// own never writes the log into the database before the resident writer would.
+pub let WRITER_WAL_PRAGMAS : String = "PRAGMA wal_autocheckpoint = 10000; PRAGMA journal_size_limit = 67108864;"
+
 pub fn safe_most() -> Int64 {
   // 2^53 - 1 = 9007199254740991
   (1.to_int64() << 53.to_int64()) - 1.to_int64()
@@ -76,6 +86,17 @@ struct KeptStmt {
   /// after each take of the meter (`meter_done`).
   print : sqlite_ffi::Print
   mut entry : Int
+}
+
+/// A cached SELECT * may acquire new column names when its first step recompiles it after a schema change.
+fn refresh_kept_names(kept : KeptStmt) -> Int {
+  let re = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, true)
+  let count = kept.stmt.column_count()
+  if re > 0 || count != kept.names.length() {
+    kept.names.clear()
+    for i in 0..<count { kept.names.push(decode_utf8_lossy_bytes(kept.stmt.column_name_bytes(i))) }
+  }
+  kept.names.length()
 }
 
 /// A connection's prepared statements, least recently used let go first, one at a time (`Db::prepared`): a connection
@@ -183,6 +204,9 @@ fn Kept::drop_all(self : Kept) -> Unit {
 
 pub struct Db {
   raw : sqlite_ffi::Db
+  /// What it was opened by (`""` for a mock): with the file's identity, what `sqlite_master` is shared under
+  /// between connections (schema.pion's `schema_file_key`).
+  path : String
   kept : Kept
   /// How many statements this connection prepared (each a miss of `kept`).
   mut prepares : Int
@@ -218,6 +242,16 @@ pub struct Db {
   /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
   /// transaction), and SQLite gives up the one running at its next look.
   mut stop_word : Option[Ptr]
+  /// What every table's write generation counts beside its own (table_gen.pion): a write whose table is not known, a
+  /// rollback, a backup or a close.
+  mut any_table_gen : Int64
+  mut pending_outflow_chats_write : Bool
+  mut pending_mesh_announcements_write : Bool
+  mut pending_thread_ws_write : Bool
+  mut pending_job_ws_write : Bool
+  mut pending_projects_live_write : Bool
+  /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
+  table_gens : Map[String, Int64]
 }
 
 pub fn Db::set_query_observer(
@@ -632,6 +666,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   }
   let db = Db::{
     raw: raw,
+    path: path,
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
@@ -653,14 +688,30 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    any_table_gen: 0L,
+    pending_outflow_chats_write: false,
+    pending_mesh_announcements_write: false,
+    pending_thread_ws_write: false,
+    pending_job_ws_write: false,
+    pending_projects_live_write: false,
+    table_gens: Map::new(),
   }
-  match db.exec("PRAGMA synchronous = NORMAL;") {
+  // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
+  // every shared generation on each attach because it treats an unknown write target conservatively.
+  match db.raw.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
     Err(e) => {
       db.close()
-      Err(e)
+      Err(sql_error(e.code, e.message))
     }
   }
+}
+
+/// The log written into the database as far as no reader's snapshot holds it, waiting for no one
+/// (`SQLITE_CHECKPOINT_PASSIVE`): `(rc, log_frames, checkpointed_frames)` as `sqlite3_wal_checkpoint_v2` says them.
+pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
+  let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_PASSIVE)
+  (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).
@@ -669,8 +720,12 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 }
 
 /// Open or create a SQLite database (with OPEN_CREATE; supports `:memory:`).
+/// What other connections knew of a file once at `path` is let go (a file made again there may take its inode).
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
-  open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)
+  let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
+  shared_schema_forget_path(path)
+  bump_all_shared_writes()
+  Ok(db)
 }
 
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
@@ -678,6 +733,7 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 pub fn Db::mock_for_test(handle : Int64) -> Db {
   Db::{
     raw: sqlite_ffi::Db::{ handle: handle },
+    path: "",
     kept: Kept::new(),
     prepares: 0,
     changed: 0,
@@ -699,7 +755,24 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    any_table_gen: 0L,
+    pending_outflow_chats_write: false,
+    pending_mesh_announcements_write: false,
+    pending_thread_ws_write: false,
+    pending_job_ws_write: false,
+    pending_projects_live_write: false,
+    table_gens: Map::new(),
   }
+}
+
+/// What the connection was opened by (`""` for a mock, `":memory:"` for a store of its own).
+pub fn Db::path(self : Db) -> String {
+  self.path
+}
+
+/// This connection's handle: never another's of the process, as sqlite_ffi's slot generations only grow.
+pub fn Db::handle_id(self : Db) -> Int64 {
+  self.raw.handle
 }
 
 pub fn Db::is_closed(self : Db) -> Bool {
@@ -711,10 +784,13 @@ pub fn Db::close(self : Db) -> Unit {
     return
   }
   self.closed = true
+  self.any_table_gen = self.any_table_gen + 1L
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
   let _ = self.raw.close()
+  // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
+  self.publish_shared_writes()
 }
 
 /// Keeps at most `most` prepared statements on this connection (1 at least, `KEPT_MOST` at most): a connection that
@@ -759,6 +835,23 @@ pub fn Db::id(self : Db) -> Int64 {
 /// `sqlite_ffi::table_use`: connections now, most at once, statements now, most at once.
 pub fn table_use() -> (Int64, Int64, Int64, Int64) {
   sqlite_ffi::table_use()
+}
+
+/// `sqlite_ffi::memory_used`: the bytes SQLite's allocator holds now, the whole process's.
+pub fn memory_used() -> Int64 {
+  sqlite_ffi::memory_used()
+}
+
+/// `sqlite_ffi::memory_highwater`: the most it has held, set to now when `reset`.
+pub fn memory_highwater(reset~ : Bool = false) -> Int64 {
+  sqlite_ffi::memory_highwater(reset=reset)
+}
+
+/// Lets go of the clean pages this connection's caches keep (`sqlite_ffi::Db::release_memory`), on its thread while
+/// it is idle: what it reads next comes from the OS's cache again. Nothing for a connection closed; never throws.
+pub fn Db::release_memory(self : Db) -> Unit {
+  if self.closed { return }
+  let _ = self.raw.release_memory()
 }
 
 /// What `has_column` kept let go (a backup replacing the schema whole, or the connection closing).
@@ -813,15 +906,44 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
   if self.closed || src.closed {
     return Err(sql_error(21, "backup over a closed connection"))
   }
+  self.backup_from_raw(src.raw)
+}
+
+/// A private in-memory database used only as a backup source. The pool serializes copies and eviction.
+/// Keep only the SQLite handle here. A Db's observers and prepared statements belong to its creating thread.
+pub struct BackupTemplate {
+  raw : sqlite_ffi::Db
+}
+
+pub fn Db::into_backup_template(self : Db) -> Option[BackupTemplate] {
+  if self.closed || self.path != ":memory:" || self.iter_depth > 0 { return None }
+  self.kept.drop_all()
+  self.closed = true
+  Some(BackupTemplate::{ raw: self.raw })
+}
+
+pub fn BackupTemplate::close(self : BackupTemplate) -> Unit {
+  let _ = self.raw.close()
+}
+
+pub fn Db::backup_from_template(self : Db, src : BackupTemplate) -> Result[Unit, SqlError] {
+  if self.closed { return Err(sql_error(21, "backup over a closed connection")) }
+  self.backup_from_raw(src.raw)
+}
+
+fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError] {
   if self.iter_depth > 0 {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
   self.changed = self.changed + 1
-  let done = self.raw.backup_from(src.raw)
+  self.any_table_gen = self.any_table_gen + 1L
+  let done = self.raw.backup_from(src)
   self.schema.forget()
   self.forget_cols()
   match done {
     Ok(_) => {
+      shared_schema_forget_path(self.path)
+      bump_all_shared_writes()
       self.kept.drop_all()
       Ok(())
     }
@@ -1048,6 +1170,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
     Ok(self.raw.changes())
   }
   reset_stmt(kept.stmt)
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
@@ -1093,10 +1216,11 @@ fn Db::all_timed(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Map[String, base_codec::Json] = Map::new()
       for i in 0..<ncols {
         row.set(kept.names[i], read_column_value(kept.stmt, i, len_buf))
@@ -1109,6 +1233,7 @@ fn Db::all_timed(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.flush_shared_writes()
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1116,6 +1241,7 @@ fn Db::all_timed(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -1288,10 +1414,11 @@ pub fn Db::all_rows(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[base_codec::Json] = []
       for i in 0..<ncols {
         row.push(read_column_value(kept.stmt, i, len_buf))
@@ -1304,6 +1431,7 @@ pub fn Db::all_rows(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.flush_shared_writes()
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1311,6 +1439,7 @@ pub fn Db::all_rows(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -1346,10 +1475,11 @@ pub fn Db::all_ordered(
   self.schema_note(sql, kept.reads_only)
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
-  let ncols = kept.names.length()
+  let mut ncols = -1
   while true {
     let rc = kept.stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
+      if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[(String, base_codec::Json)] = []
       for i in 0..<ncols {
         let name = kept.names[i]
@@ -1374,6 +1504,7 @@ pub fn Db::all_ordered(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.flush_shared_writes()
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1381,6 +1512,7 @@ pub fn Db::all_ordered(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()

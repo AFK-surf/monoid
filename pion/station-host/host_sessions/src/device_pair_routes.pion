@@ -27,15 +27,17 @@ fn Remoting::device_pair_route(self : Remoting, s : Scope, stop : host_runtime::
 
 fn Remoting::ready_device_pair(self : Remoting, workspace : String, id : String, kind : String) -> Option[ReadyDevicePair] {
   let desk = match self.device_pairs { Some(desk) => desk; None => return None }
-  let pair = desk.completed.lock().get(id)
-  desk.completed.unlock()
+  let pair = desk.completed.with_lock(fn(items) {
+    items.get(id)
+  })
   match pair { Some(p) if p.workspace == workspace && p.kind == kind && p.expires > pair_time() => Some(p); _ => None }
 }
 
 fn Remoting::forget_completed_pair(self : Remoting, id : String) -> Unit {
   if self.device_pairs is Some(desk) {
-    let _ = desk.completed.lock().remove(id)
-    desk.completed.unlock()
+    desk.completed.with_lock(fn(items) {
+      let _ = items.remove(id)
+    })
   }
 }
 

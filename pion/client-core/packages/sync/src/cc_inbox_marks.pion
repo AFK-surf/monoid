@@ -105,8 +105,22 @@ fn inbox_item_with_fields(item : base_codec::Json, extra : Array[(String, base_c
   base_codec::json_obj(out)
 }
 
-/// `{ ...item, dismissKey }` for an item that says none (or an empty one): its fields once, `dismissKey` last.
-fn inbox_item_with_dismiss_key(item : base_codec::Json, dk : String) -> base_codec::Json {
+/// `item` listed at `at`, its fields in their order.
+fn inbox_item_at(item : base_codec::Json, at : Int64) -> base_codec::Json {
+  match item {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 == "at" { out.push(("at", base_codec::json_int64(at))) } else { out.push(kv) }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => item
+  }
+}
+
+/// Add the chat read position independently of the card's seq or the failure's dismiss key.
+fn ClientCore::inbox_item_with_dismiss_key(self : ClientCore, item : base_codec::Json, dk : String, inbox_on : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match item {
     base_codec::Json::Obj(fs) => {
@@ -119,6 +133,13 @@ fn inbox_item_with_dismiss_key(item : base_codec::Json, dk : String) -> base_cod
     _ => ()
   }
   out.push(("dismissKey", base_codec::json_str(dk)))
+  let kind = im_str(item, "kind")
+  if inbox_on && (kind == "wait" || kind == "alert") {
+    match self.workspace_marks.inbox_last_seq(im_str(item, "station"), im_str(item, "session")) {
+      Some(seq) if seq >= 0 => out.push(("lastSeq", base_codec::json_int(seq)))
+      _ => ()
+    }
+  }
   base_codec::json_obj(out)
 }
 
@@ -217,7 +238,7 @@ fn inbox_urgency_of(item : base_codec::Json) -> Int {
 
 /// `kept.sort((a, b) => urgencyOf(a) - urgencyOf(b) || b.at - a.at)`: each item's urgency and time read once, then
 /// `views::sort_marks_items`' stable merge sort (`O(N log N)`).
-fn inbox_sort_items(items : Array[base_codec::Json]) -> Unit {
+fn inbox_sort_items(items : Array[base_codec::Json], rank? : (String) -> Int) -> Unit {
   let n = items.length()
   if n <= 1 { return }
   let keyed : Array[(Int, Int64, base_codec::Json)] = []
@@ -229,6 +250,41 @@ fn inbox_sort_items(items : Array[base_codec::Json]) -> Unit {
   for i in 0..<n {
     items[i] = keyed[i].2
   }
+  // (two read or unread of one time in the order 待处理 lists them, by their station's place then their chat: a chat
+  // kept read stays where it was unread: `inbox-marks.ts` `doneTie`)
+  match rank {
+    Some(r) => {
+      let mut i = 0
+      while i < n {
+        let mut j = i + 1
+        while j < n && keyed[i].0 == 2 && keyed[j].0 == 2 && keyed[j].1 == keyed[i].1 {
+          j += 1
+        }
+        let mut a = i + 1
+        while a < j {
+          let cur = items[a]
+          let mut b = a
+          while b > i && inbox_done_tie(r, cur, items[b - 1]) < 0 {
+            items[b] = items[b - 1]
+            b -= 1
+          }
+          items[b] = cur
+          a += 1
+        }
+        i = j
+      }
+    }
+    None => ()
+  }
+}
+
+fn inbox_done_tie(rank : (String) -> Int, a : base_codec::Json, b : base_codec::Json) -> Int {
+  let ra = rank(im_str(a, "station"))
+  let rb = rank(im_str(b, "station"))
+  if ra != rb { return if ra < rb { -1 } else { 1 } }
+  let sa = im_str(a, "session")
+  let sb = im_str(b, "session")
+  if sa < sb { -1 } else if sa > sb { 1 } else { 0 }
 }
 
 fn inbox_mk_system_item(
@@ -266,6 +322,20 @@ fn inbox_mk_system_item(
   ])
 }
 
+struct InboxSystemInputs {
+  pairing : Array[base_codec::Json]
+  pending : Array[base_codec::Json]
+  asks : Array[base_codec::Json]
+}
+
+fn ClientCore::inbox_system_inputs(self : ClientCore, now : Int64) -> InboxSystemInputs {
+  let (prompts, asks) = self.own_lock_prompts()
+  let pairing = if prompts.length() > 0 {
+    present::cj_arr(views::project_lock_prompts(prompts, [], now), "pairing")
+  } else { [] }
+  InboxSystemInputs::{ pairing, pending: self.pending_approvals_of_all(), asks }
+}
+
 /// Collects the system items answered in place for `ws`: device pairing, pending approvals and vault key asks (no
 /// station, account or notice read).
 fn ClientCore::inbox_system_items(
@@ -274,46 +344,45 @@ fn ClientCore::inbox_system_items(
   now : Int64,
   joined : Map[String, Bool],
   is_primary : Bool,
+  shared : Option[InboxSystemInputs] = None,
 ) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   // 1 & 2. Device pairing (`pairing[]`), pending approvals (`pendingApprovals[]`), and vault key asks (`asks[]`)
   // matching `LockPromptsView` in `shapes/lock.ts` and `VaultKeyAsk` in `shapes/vault.ts`.
-  let (prompts, asks) = self.own_lock_prompts()
-  if prompts.length() > 0 {
-    let lp = views::project_lock_prompts(prompts, [], now)
-    for pairing in present::cj_arr(lp, "pairing") {
-      if !inbox_prompt_targets_ws(pairing, ws, joined, is_primary) { continue }
-      let pid = {
-        let a = im_str(pairing, "device")
-        if a.length() > 0 { a } else {
-          let b = im_str(pairing, "code")
-          if b.length() > 0 { b } else { "pair" }
-        }
+  let inputs = match shared { Some(v) => v; None => self.inbox_system_inputs(now) }
+  for pairing in inputs.pairing {
+    if !inbox_prompt_targets_ws(pairing, ws, joined, is_primary) { continue }
+    let pid = {
+      let a = im_str(pairing, "device")
+      if a.length() > 0 { a } else {
+        let b = im_str(pairing, "code")
+        if b.length() > 0 { b } else { "pair" }
       }
-      let title = {
-        let a = im_str(pairing, "deviceText")
-        if a.length() > 0 { a } else {
-          let b = im_str(pairing, "label")
-          if b.length() > 0 { b } else {
-            let c = im_str(pairing, "name")
-            if c.length() > 0 { c } else { "Device pairing" }
-          }
-        }
-      }
-      let code = {
-        let a = im_str(pairing, "code")
-        if a.length() > 0 { a } else { im_str(pairing, "deviceCode") }
-      }
-      let what = if code.length() > 0 { "Code " + code } else { im_str(pairing, "email") }
-      let at = inbox_to_ms(pairing, "created_at", now)
-      out.push(inbox_mk_system_item(
-        "wait", "lock_pair", ws, "", "", title, what,
-        "lock_pair:" + ws + ":" + pid,
-        "security", "", pid, at,
-      ))
     }
+    let title = {
+      let a = im_str(pairing, "deviceText")
+      if a.length() > 0 { a } else {
+        let b = im_str(pairing, "label")
+        if b.length() > 0 { b } else {
+          let c = im_str(pairing, "name")
+          if c.length() > 0 { c } else { "Device pairing" }
+        }
+      }
+    }
+    let code = {
+      let a = im_str(pairing, "code")
+      if a.length() > 0 { a } else { im_str(pairing, "deviceCode") }
+    }
+    let what = if code.length() > 0 { "Code " + code } else { im_str(pairing, "email") }
+    let at = inbox_to_ms(pairing, "created_at", now)
+    self.inbox_sys_until_note("lock_pair:" + ws + ":" + pid, pairing)
+    out.push(inbox_mk_system_item(
+      "wait", "lock_pair", ws, "", "", title, what,
+      "lock_pair:" + ws + ":" + pid,
+      "security", "", pid, at,
+    ))
   }
-  for pa in self.pending_approvals_of_all() {
+  for pa in inputs.pending {
     if !inbox_prompt_targets_ws(pa, ws, joined, is_primary) { continue }
     let pid = {
       let a = im_str(pa, "id")
@@ -337,13 +406,14 @@ fn ClientCore::inbox_system_items(
       if a.length() > 0 { a } else { im_str(pa, "deviceCode") }
     }
     let at = inbox_to_ms(pa, "created_at", now)
+    self.inbox_sys_until_note("lock_pending:" + ws + ":" + pid, pa)
     out.push(inbox_mk_system_item(
       "wait", "lock_pending", ws, "", "", title, what,
       "lock_pending:" + ws + ":" + pid,
       "security", "", pid, at,
     ))
   }
-  for ask in asks {
+  for ask in inputs.asks {
     let aws = im_str(ask, "workspace")
     if aws.length() > 0 && aws != ws {
       if joined.contains(aws) || !is_primary { continue }
@@ -382,6 +452,7 @@ fn ClientCore::apply_inbox_phase2_marks(
   view_json : base_codec::Json,
   prefs_opt : Option[base_codec::Json],
   summary : Bool,
+  sparse~ : Bool = false,
 ) -> base_codec::Json {
   let inbox_on = inbox_feature_on(prefs_opt)
   let bk = base_codec::json_get(view_json, "badgeKinds")
@@ -405,15 +476,36 @@ fn ClientCore::apply_inbox_phase2_marks(
     }
     if primary_ws.length() == 0 { primary_ws = first_ws }
   }
-  let mode = if summary { "\u{1}s" } else { "\u{1}f" }
+  let mode = if summary { "\u{1}s" } else if inbox_on { "\u{1}f" } else { "\u{1}o" }
   let mut any_changed = false
   let next_ws : Array[(String, base_codec::Json)] = []
   let mut total_badge = 0
-  for kv in ws_obj {
+  // (each workspace's system items as listed now: those gone since are kept handled and listed so in this same view,
+  // `inbox_sys_note`)
+  let sys_lists : Array[(String, Array[base_codec::Json], InboxState)] = []
+  if inbox_on {
+    let wss : Array[String] = []
+    let shared = if ws_obj.length() > 0 { Some(self.inbox_system_inputs(now)) } else { None }
+    for kv in ws_obj {
+      let ws = kv.0
+      wss.push(ws)
+      sys_lists.push((ws, self.inbox_system_items(ws, now, joined, ws == primary_ws, shared=shared), self.inbox_state_shown(ws)))
+    }
+    self.inbox_memo.sys_joined = wss
+    self.inbox_memo.sys_primary = primary_ws
+    self.inbox_sys_note(sys_lists)
+  } else {
+    self.inbox_sys_forget()
+  }
+  for i, kv in ws_obj {
     let (ws, mark) = kv
     let state = self.inbox_state_shown(ws)
     let has_state = inbox_state_nonempty(state)
-    let sys_items = if inbox_on { self.inbox_system_items(ws, now, joined, ws == primary_ws) } else { [] }
+    let sys_items = if inbox_on { sys_lists[i].1 } else { [] }
+    // (the chats kept read, listed in full with the inbox on alone: never read for a summary)
+    let kept_items = if !summary && inbox_on { self.inbox_kept_items(ws, state) } else { INBOX_NO_ITEMS }
+    // (the system items handled, listed read as those chats are)
+    let handled = if !summary && inbox_on { self.inbox_handled_items(ws, sys_items, state) } else { INBOX_NO_ITEMS }
     // (a summary's items, made only for this overlay to take from: `summary_need_items`)
     let items_to_drop = if !summary {
       false
@@ -424,7 +516,9 @@ fn ClientCore::apply_inbox_phase2_marks(
       }
     }
     let muted = match base_codec::json_get(mark, "muted") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    if !has_state && sys_items.length() == 0 && !items_to_drop {
+    // Even before the first inbox write, failures and cards need the chat read position.
+    let read_positions = inbox_on && !summary && (cj_num_opt(mark, "alert").unwrap_or(0) > 0 || cj_num_opt(mark, "wait").unwrap_or(0) > 0)
+    if !read_positions && !has_state && sys_items.length() == 0 && !items_to_drop && kept_items.length() == 0 && handled.length() == 0 {
       self.inbox_memo.marks.remove(ws + mode)
       next_ws.push((ws, mark))
       if !muted {
@@ -433,22 +527,79 @@ fn ClientCore::apply_inbox_phase2_marks(
       continue
     }
     any_changed = true
-    match self.inbox_memo.marks.get(ws + mode) {
-      Some(h) if physical_equal(h.in_mark, mark) && physical_equal(h.state, state) && h.lang == self.lang &&
+    let held = self.inbox_memo.marks.get(ws + mode)
+    match held {
+      Some(h) if physical_equal(h.state, state) && h.lang == self.lang &&
       now >= h.made_at && (match h.next_until { Some(u) => now < u; None => true }) &&
-      inbox_opt_json_eq(h.bk, bk) && inbox_jsons_eq(h.sys, sys_items) => {
-        next_ws.push((ws, h.out))
-        if !h.muted { total_badge += h.badge }
-        continue
+      inbox_opt_json_eq(h.bk, bk) && inbox_jsons_eq(h.sys, sys_items) && inbox_jsons_eq(h.kept_items, kept_items) &&
+      inbox_jsons_eq(h.handled, handled) => {
+        if physical_equal(h.in_mark, mark) {
+          next_ws.push((ws, h.out))
+          if !h.muted { total_badge += h.badge }
+          continue
+        }
+        if !summary {
+          match inbox_update_others(h.in_mark, mark, h.out) {
+            Some(out) => {
+              self.inbox_memo.marks.set(ws + mode, InboxMarkHeld::{ ..h, in_mark: mark, out })
+              next_ws.push((ws, out))
+              if !h.muted { total_badge += h.badge }
+              continue
+            }
+            None => ()
+          }
+        }
       }
       _ => ()
     }
-    let (out, badge) = self.inbox_overlay_mark(mark, state, sys_items, bk, now, summary)
+    // (a summary made of counts alone: the items its dismissed and snoozed keys name, found by them, none where none is
+    // kept running; else the items the mark lists)
+    let summary_items : Option[Array[views::MarksSummaryItem]] = if summary && sparse && !items_to_drop {
+      let dismiss_keys : Array[String] = []
+      for k in state.dismissed.keys() {
+        match state.dismissed.get(k) {
+          Some(e) if !e.deleted => dismiss_keys.push(k)
+          _ => ()
+        }
+      }
+      let snooze_keys : Array[String] = []
+      for k in state.snoozed.keys() {
+        match state.snoozed.get(k) {
+          Some(e) if e.until > now => snooze_keys.push(k)
+          _ => ()
+        }
+      }
+      if dismiss_keys.length() == 0 && snooze_keys.length() == 0 {
+        Some([])
+      } else {
+        Some(self.workspace_marks.summary_inbox_items(ws, prefs_opt, dismiss_keys, snooze_keys))
+      }
+    } else {
+      None
+    }
+    // (the full list's items given their keys as last made, taken again while each is the same: none for a summary)
+    let keyed : Option[InboxKeyed] = if summary {
+      None
+    } else {
+      Some(InboxKeyed::{
+        was_in: match held { Some(h) => h.keyed_in; None => self.inbox_memo.no_items },
+        was_out: match held { Some(h) => h.keyed_out; None => self.inbox_memo.no_items },
+        made_in: [],
+        made_out: [],
+        at: 0,
+      })
+    }
+    let (out, badge) = self.inbox_overlay_mark(
+      mark, state, sys_items, bk, now, summary, kept_items=kept_items, handled=handled, ws=ws, summary_items=summary_items,
+      keyed=keyed, inbox_on=inbox_on,
+    )
     if !muted {
       total_badge += badge
     }
     self.inbox_memo.marks.set(ws + mode, InboxMarkHeld::{
-      in_mark: mark, state, bk, lang: self.lang, sys: sys_items, made_at: now, next_until: out.1, out: out.0, badge, muted,
+      in_mark: mark, state, bk, lang: self.lang, sys: sys_items, kept_items, handled, made_at: now, next_until: out.1, out: out.0, badge, muted,
+      keyed_in: match keyed { Some(k) => k.made_in; None => self.inbox_memo.no_items },
+      keyed_out: match keyed { Some(k) => k.made_out; None => self.inbox_memo.no_items },
     })
     next_ws.push((ws, out.0))
   }
@@ -481,6 +632,16 @@ fn ClientCore::apply_inbox_phase2_marks(
   })
 }
 
+/// The full list's items given their keys as last made (`was_in` made into `was_out`, place by place), where the walk
+/// over them is (`at`), and those given them now.
+struct InboxKeyed {
+  was_in : Array[base_codec::Json]
+  was_out : Array[base_codec::Json]
+  made_in : Array[base_codec::Json]
+  made_out : Array[base_codec::Json]
+  mut at : Int
+}
+
 fn joined_has(ws_obj : Array[(String, base_codec::Json)], ws : String) -> Bool {
   for kv in ws_obj {
     if kv.0 == ws { return true }
@@ -498,15 +659,49 @@ fn ClientCore::inbox_overlay_mark(
   bk : Option[base_codec::Json],
   now : Int64,
   summary : Bool,
+  kept_items~ : Array[base_codec::Json] = INBOX_NO_ITEMS,
+  handled~ : Array[base_codec::Json] = INBOX_NO_ITEMS,
+  ws~ : String = "",
+  summary_items~ : Option[Array[views::MarksSummaryItem]] = None,
+  keyed~ : Option[InboxKeyed] = None,
+  inbox_on~ : Bool,
 ) -> ((base_codec::Json, Option[Int64]), Int) {
   let base_items = present::cj_arr(mark, "items")
+  // (the chats listed for something else, or snoozed: a chat kept read is not listed again beside them; none made
+  // where nothing is kept)
+  let seen_chats : Option[Map[String, Bool]] = if kept_items.length() > 0 { Some(Map::new()) } else { None }
   let kept : Array[base_codec::Json] = []
   let snoozed : Array[base_codec::Json] = []
+  // (snoozed items a summary counts without making them: it lists none)
+  let mut snoozed_n = 0
   let mut next_until : Option[Int64] = None
   let mut d_alert = 0
   let mut d_wait = 0
   let mut d_unread = 0
   let mut d_badge = 0
+  // (a summary's items found by the keys alone: each taken out as the full list's would be, by the same rules)
+  match summary_items {
+    Some(found) => {
+      for si in found {
+        let kind = si.kind
+        if inbox_is_dismissed(state, si.dismiss_key, si.failure) {
+          if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
+          if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
+          continue
+        }
+        match inbox_active_snooze(state, si.dismiss_key, now, si.seq) {
+          Some(until) => {
+            next_until = inbox_sooner(next_until, until)
+            if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
+            if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
+            snoozed_n += 1
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
   for it in base_items {
     let dk = inbox_chat_dismiss_key(it)
     let leg = im_str(it, "failure")
@@ -516,6 +711,15 @@ fn ClientCore::inbox_overlay_mark(
       if kind == "alert" { d_alert -= 1 } else if kind == "wait" { d_wait -= 1 } else { d_unread -= 1 }
       if inbox_badge_counts_kind(bk, kind) { d_badge -= 1 }
       continue
+    }
+    // (a row let go of by its own key (a failure's `fail:`) leaves its chat to be listed kept read where it is kept:
+    // only what is listed, or snoozed, stands for its chat)
+    match seen_chats {
+      Some(seen) => {
+        seen.set(dk, true)
+        seen.set(inbox_chat_identity_key(it), true)
+      }
+      None => ()
     }
     match inbox_active_snooze(state, dk, now, seq) {
       Some(until) => {
@@ -528,7 +732,48 @@ fn ClientCore::inbox_overlay_mark(
       None => ()
     }
     if !summary {
-      kept.push(if im_str(it, "dismissKey").length() == 0 { inbox_item_with_dismiss_key(it, dk) } else { it })
+      if im_str(it, "dismissKey").length() == 0 {
+        // (the item given its key as it was made last, while the item is the same object)
+        match keyed {
+          Some(k) => {
+            let made = match views::marks_reuse_at(k.was_in, k.was_out, k.at, it) {
+              Some((next_at, was)) => {
+                k.at = next_at
+                was
+              }
+              None => self.inbox_item_with_dismiss_key(it, dk, inbox_on)
+            }
+            k.made_in.push(it)
+            k.made_out.push(made)
+            kept.push(made)
+          }
+          None => kept.push(self.inbox_item_with_dismiss_key(it, dk, inbox_on))
+        }
+      } else {
+        kept.push(it)
+      }
+    }
+  }
+  // (a chat waiting or unread since a later notice than its row's last activity (a failure, a card, a login told
+  // anew): listed at that notice's time, as it is kept, so the newest notice is the first and stays where it is read)
+  let mut raised = false
+  if !summary && state.kept.length() > 0 {
+    for i in 0..<kept.length() {
+      let it = kept[i]
+      let k = match state.kept.get(im_str(it, "dismissKey")) {
+        Some(k) => Some(k)
+        None => state.kept.get(inbox_chat_identity_key(it))
+      }
+      match k {
+        Some(k) => {
+          let at = match base_codec::json_get(it, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+          if k.at > at {
+            kept[i] = inbox_item_at(it, k.at)
+            raised = true
+          }
+        }
+        None => ()
+      }
     }
   }
   for sys in sys_items {
@@ -549,8 +794,38 @@ fn ClientCore::inbox_overlay_mark(
     if inbox_badge_counts_kind(bk, kind) { d_badge += 1 }
     if !summary { kept.push(sys) }
   }
-  if !summary && sys_items.length() > 0 && kept.length() > 1 {
-    inbox_sort_items(kept)
+  let mut added_kept = 0
+  match seen_chats {
+    Some(seen) => {
+      for item in kept_items {
+        let key = inbox_chat_identity_key(item)
+        if seen.contains(key) || inbox_is_dismissed(state, key, "") || inbox_is_dismissed(state, im_str(item, "dismissKey"), "") {
+          continue
+        }
+        seen.set(key, true)
+        let seq = match base_codec::json_get(item, "seq") { Some(base_codec::Json::Num(v, _)) => Some(v.to_int64()); _ => None }
+        match inbox_active_snooze(state, key, now, seq) {
+          Some(until) => {
+            next_until = inbox_sooner(next_until, until)
+            snoozed.push(inbox_item_with_fields(item, [("snoozedUntil", base_codec::json_int64(until))]))
+            continue
+          }
+          None => ()
+        }
+        kept.push(item)
+        added_kept += 1
+      }
+    }
+    None => ()
+  }
+  // (the system items handled: listed read, counted nowhere)
+  if !summary {
+    for item in handled {
+      kept.push(item)
+    }
+  }
+  if !summary && (sys_items.length() > 0 || added_kept > 0 || handled.length() > 0 || raised) && kept.length() > 1 {
+    inbox_sort_items(kept, rank=fn(st : String) -> Int { self.workspace_marks.kept_station_rank(ws, st) })
   }
   let old_alert = match base_codec::json_get(mark, "alert") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
   let old_wait = match base_codec::json_get(mark, "wait") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => 0 }
@@ -566,7 +841,7 @@ fn ClientCore::inbox_overlay_mark(
     base_codec::Json::Obj(fs) => {
       for f in fs {
         let k = f.0
-        if k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems" {
+        if inbox_overlay_field(k) {
           continue
         }
         fields.push(f)
@@ -596,8 +871,8 @@ fn ClientCore::inbox_overlay_mark(
       fields.push(("itemTone", base_codec::json_str(tone)))
     }
   }
-  if snoozed.length() > 0 {
-    fields.push(("snoozedCount", base_codec::json_int(snoozed.length())))
+  if snoozed.length() + snoozed_n > 0 {
+    fields.push(("snoozedCount", base_codec::json_int(snoozed.length() + snoozed_n)))
     if !summary {
       fields.push(("snoozedItems", base_codec::json_arr(snoozed)))
     }
@@ -605,9 +880,181 @@ fn ClientCore::inbox_overlay_mark(
   ((base_codec::json_obj(fields), next_until), badge)
 }
 
+/// The chats kept read in `ws`'s inbox, each once by the chat it is now, the latest entry naming it ruling whatever key
+/// it is under (`inbox-marks.ts` `keptItems`, `inbox_newer_kept`); each as 待处理 lists it (`marks.ts` `keptReadItem`,
+/// `views::marks_kept_read_items`), read together by their keys and held while nothing they are read of moved
+/// (`cc_inbox_memo.pion`). None read where nothing is kept.
+fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxState) -> Array[base_codec::Json] {
+  if state.kept.length() == 0 {
+    self.inbox_memo.kept.remove(ws)
+    return INBOX_NO_ITEMS
+  }
+  let db = self.db
+  // (held while what they are read of is as it was: `cc_inbox_memo.pion`)
+  let keep = !db.is_read_only()
+  let chat_gen = db.table_generation("chat")
+  let moved_gen = db.table_generation("moved")
+  let changing_gen = db.table_generation("changing")
+  let st_names = self.workspace_marks.kept_station_names_ref(ws)
+  // (held of the same reads: the items of keys whose entry is as it was are taken again, only the rest read)
+  let base : Option[InboxKeptHeld] = if keep {
+    match self.inbox_memo.kept.get(ws) {
+      Some(h) if h.db_id == db.id && h.lang == self.lang && h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
+      h.changing_gen == changing_gen && inbox_opt_map_same(h.station_names, st_names) => Some(h)
+      _ => None
+    }
+  } else {
+    None
+  }
+  match base {
+    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
+    _ => ()
+  }
+  let keys = state.kept.keys()
+  keys.sort()
+  let entries : Array[(String, Int64, Option[Int64])] = []
+  for key in keys {
+    match state.kept.get(key) {
+      Some(e) => {
+        let had = match base {
+          Some(h) => match h.per_key.get(key) {
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq
+            None => false
+          }
+          None => false
+        }
+        if !had { entries.push((key, e.at, e.seq)) }
+      }
+      None => ()
+    }
+  }
+  let resolved = match views::marks_kept_read_items(db, self.workspace_marks, ws, entries, self.lang) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => {
+      // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
+      self.inbox_memo.kept.remove(ws)
+      return self.inbox_kept_items_each(ws, state, keys)
+    }
+  }
+  let read : Map[String, base_codec::Json] = Map::new()
+  for r in resolved { read.set(r.0, r.1) }
+  let per_key : Map[String, InboxKeptOne] = Map::new()
+  for e in entries { per_key.set(e.0, InboxKeptOne::{ moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
+  let found : Array[(String, InboxKept, base_codec::Json)] = []
+  for key in keys {
+    match state.kept.get(key) {
+      Some(e) => {
+        let one = match per_key.get(key) {
+          Some(o) => o
+          None => {
+            // (as it was read before: `entries` left it out only where it is held)
+            let o = match base {
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None })
+              None => InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None }
+            }
+            per_key.set(key, o)
+            o
+          }
+        }
+        match one.item {
+          Some(item) => found.push((key, e, item))
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let out = inbox_kept_won(found)
+  if keep {
+    let h = InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+      dirty_keys: Map::new(), deps: None }
+    if h.remember_moves(db, ws, entries) {
+      self.inbox_memo.kept.set(ws, h)
+    } else {
+      self.inbox_memo.kept.remove(ws)
+    }
+  } else {
+    self.inbox_memo.kept.remove(ws)
+  }
+  out
+}
+
+/// `inbox_kept_items` read a chat at a time (`marks_kept_read_item`), where reading them together failed.
+fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : InboxState, keys : Array[String]) -> Array[base_codec::Json] {
+  let found : Array[(String, InboxKept, base_codec::Json)] = []
+  for key in keys {
+    match state.kept.get(key) {
+      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang) {
+        sql::SqlResult::Ok(Some(item)) => found.push((key, e, item))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  inbox_kept_won(found)
+}
+
+/// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.
+fn inbox_kept_won(found : Array[(String, InboxKept, base_codec::Json)]) -> Array[base_codec::Json] {
+  let won : Map[String, (InboxKept, base_codec::Json)] = Map::new()
+  let order : Array[String] = []
+  for f in found {
+    let (_, e, item) = f
+    let canon = inbox_chat_identity_key(item)
+    match won.get(canon) {
+      None => {
+        won.set(canon, (e, item))
+        order.push(canon)
+      }
+      Some(w) => {
+        let n = inbox_newer_kept(w.0, e)
+        if base_codec::json_stringify(inbox_kept_json(n)) != base_codec::json_stringify(inbox_kept_json(w.0)) { won.set(canon, (e, item)) }
+      }
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for canon in order {
+    match won.get(canon) {
+      Some(w) => out.push(w.1)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// No chat kept read: shared, never written (a mark made with none allocates nothing more for them).
+let INBOX_NO_ITEMS : Array[base_codec::Json] = []
+
+/// The chat an item is of, whatever key it is dismissed by (`inbox-marks.ts` `chatIdentityKey`).
+fn inbox_chat_identity_key(item : base_codec::Json) -> String {
+  let station = im_str(item, "station")
+  let session = im_str(item, "session")
+  if session.length() > 0 {
+    return "chat:" + station + "/" + session
+  }
+  let thread = match base_codec::json_get(item, "thread") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64().to_string()
+    _ => ""
+  }
+  "chat:" + station + "/thread:" + thread
+}
+
 fn inbox_sooner(cur : Option[Int64], until : Int64) -> Option[Int64] {
   match cur {
     Some(c) if c <= until => Some(c)
     _ => Some(until)
+  }
+}
+
+/// When system item `key` runs out of its time, as its prompt says (`until`, `expiresAt`), held for `inbox_sys_note`.
+fn ClientCore::inbox_sys_until_note(self : ClientCore, key : String, prompt : base_codec::Json) -> Unit {
+  let until = inbox_to_ms(prompt, "until", inbox_to_ms(prompt, "expiresAt", 0L))
+  if until > 0L {
+    self.inbox_handled_bind()
+    // (held of the prompts seen lately alone: those of long ago are listed no more)
+    if self.inbox_memo.sys_until.length() >= 512 && !self.inbox_memo.sys_until.contains(key) {
+      self.inbox_memo.sys_until.clear()
+    }
+    self.inbox_memo.sys_until.set(key, until)
   }
 }

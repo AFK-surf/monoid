@@ -532,21 +532,22 @@ fn slack_api_ok_or_error(raw : String) -> Result[Unit, String] {
   }
 }
 
-let SLACK_STATUS_UPGRADE_HOOK : Mutex[Array[(World, String, String, host_runtime::CancelToken) -> Result[Bool, String]]] = Mutex::new([])
-
-/// Registers the `host_sessions` callback invoked when `agents.sessions.setStatus` returns
-/// `not_authorized` or Slack reconcile checks for manifest upgrades.
-pub fn register_slack_status_upgrade_hook(cb : (World, String, String, host_runtime::CancelToken) -> Result[Bool, String]) -> Unit {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  slot.clear(); slot.push(cb)
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
-}
-
+// Asked of host_sessions (`SlackHooksTo`) when `agents.sessions.setStatus` returns `not_authorized` or Slack
+// reconcile checks for manifest upgrades; a stop ends the wait.
 fn invoke_slack_status_upgrade_hook(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken) -> Result[Bool, String] {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
-  match cb_opt { Some(cb) => cb(w, data, connect_id, stop); None => Err("no upgrade hook") }
+  let _ = w
+  let to = match slack_hooks() { Some(t) => t; None => return Err("no upgrade hook") }
+  let reply : Channel[Result[Bool, String]] = Channel::new(1)
+  if !to.upgrades.try_send(SlackUpgradeAsk::{ data, connect_id, stop, reply }) { return Err("upgrade hook busy") }
+  slack_hooks_wake(to)
+  while !host_runtime::cancelled(stop) {
+    match reply.recv_timeout(50L) {
+      Ok(Some(res)) => return res
+      Ok(None) => return Err("no upgrade hook")
+      Err(_) => ()
+    }
+  }
+  Err("cancelled")
 }
 
 fn slack_call_working_with(

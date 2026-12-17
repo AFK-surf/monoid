@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "sffixture"
 import "signals"
 
@@ -250,6 +251,8 @@ test "大屏: the chat's window opened under one account shows nothing of it onc
   if cw_finds(t, wid, "做完了：") { panic("the old account's chat still shown") }
   if !cw_finds(t, wid, sf::t("web-pages.chatWindow.denied")) { panic("not said: \{cw_listed(cw_words(t, wid))}") }
   if sfbase::chat_window_of(cw_chat.station, cw_chat.session) is Some(_) { panic("found the previous account's window") }
+  enable_notice_window(src)
+  t.run_for(ui::move_most_ms)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
   guard sfbase::window_showing(.Chat(cw_chat)) is Some(now) && now != wid else { panic("notification reused the previous account's window") }
   if t.window_ids_fronted() != [now] { panic("wrong account fronted") }
@@ -414,7 +417,7 @@ test "大屏 on Windows: a chat's window has one 移回主窗口, first of the w
     got.v = (docks.length(), before_min, t.audit(), t.window_keys_faults())
   })
   if got.v.0 != 1 { panic("\{got.v.0} 移回主窗口") }
-  if got.v.1 != sf::bar_key_side + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
+  if got.v.1 != sf::bar_key_side() + 2.0 { panic("移回主窗口 not first of the window's own buttons (\{got.v.1})") }
   if got.v.3 != [] { panic("window keys \{cw_listed(got.v.3)}") }
   if !cw_press(t, wid, sf::t("web-pages.window.backToMain")) { panic("移回主窗口 not pressed") }
   t.run_for(ui::move_most_ms)
@@ -500,7 +503,7 @@ test "composer window handoff follows the single-window flight with either windo
     let single : Array[(Double, (Double, Double, Double, Double))] = []
     for mode in ["single", "notice first", "main first"] {
       new_run()
-      let t = wsw_tester(sffixture::fixture("home"), fps, platform=3)
+      let t = wsw_tester(notice_window_on(sffixture::fixture("home")), fps, platform=3)
       let chat = sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2"))
       let open = fn() {
         sfbase::open_page(chat)
@@ -560,7 +563,7 @@ test "composer window handoff follows the single-window flight with either windo
 test "composer window handoff forgets closed notices and a new run reusing the same window ids" {
   for settings in [false, true] {
     new_run()
-    let t = wsw_tester(sffixture::fixture("home"), 60.0, platform=3)
+    let t = wsw_tester(notice_window_on(sffixture::fixture("home")), 60.0, platform=3)
     if settings {
       sfbase::open_page(.Settings)
       t.run_for(ui::move_most_ms)
@@ -639,7 +642,7 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
         // Windows / Linux: dock belongs to the window's own control cluster ([dock | - | [] | x]), never duplicated in toolbar pill
         let min_btn = collections::opt_unwrap(t.query(.Button, label=sf::t("desktop.menu.minimize")))
         let before_min = min_btn.rect.0 - docks[0].rect.0
-        if before_min != sf::bar_key_side + 2.0 { panic("\{platform}: backToMain not first of window controls (\{before_min})") }
+        if before_min != sf::bar_key_side() + 2.0 { panic("\{platform}: backToMain not first of window controls (\{before_min})") }
         if t.window_keys_faults() != [] { panic("\{platform}: window keys \{cw_listed(t.window_keys_faults())}") }
       }
       for forbid in [
@@ -668,4 +671,314 @@ test "wide chat bar scheme A: standalone window has minimal [pin, more, dock] (m
     if !standalone_open.v { panic("\{platform}: standalone chat info popover did not open") }
     if first_open.v { panic("\{platform}: main window chat info popover opened unexpectedly") }
   }
+}
+
+///|
+/// The button in window `wid` whose label starts with `start`: its rect.
+fn cw_button_at(t : ui::Tester, wid : Int, start : String) -> Option[(Double, Double, Double, Double)] {
+  let found : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    for b in t.all(.Button) {
+      if b.label.starts_with(start) {
+        found.v = Some(b.rect)
+        break
+      }
+    }
+  })
+  found.v
+}
+
+///|
+test "大屏: in a chat's window of its own, narrow (520×740) and wide (960×780), its 请求中 row opens the agent's history in that window's own panel, the first window's untouched; closed by its close and by Escape" {
+  for size in [(520.0, 740.0), (960.0, 780.0)] {
+    let (ww, wh) = size
+    let at = "\{ww}×\{wh}"
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, before=fn(s) { made.v = Some(s) }, windows_beside=true)
+    t.set_window_beside_size(1, ww, wh)
+    t.run_for(ui::move_most_ms)
+    let src = collections::opt_unwrap(made.v)
+    sfbase::chat_window_open(src, cw_chat) |> ignore
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    let close_label = sf::t("web-pages.chat.closePanel")
+    let nav_before = sfbase::app.nav.depth()
+    // (its row of what the agent does now, then its mark over the composer: each opens its history there)
+    // (its row of what the agent does now, twice: closed by its close, then by Escape; its mark over the composer pins
+    // the agent's card, which opens the history through the same way, sfbase's open_detail)
+    for item in [("请求中 row", "Claude：", false), ("请求中 row again", "Claude：", false)] {
+      let (how, press, _) = item
+      match cw_button_at(t, wid, press) {
+        Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+        Option::None => panic("\{at} \{how}: no \{press} in the window")
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Option::None {
+        panic("\{at} \{how}: no panel in the window: \{cw_listed(cw_words(t, wid))}")
+      }
+      if !cw_finds(t, wid, "只看收发") || !cw_finds(t, wid, "详情") {
+        panic("\{at} \{how}: the panel shows no history of the agent: \{cw_listed(cw_words(t, wid))}")
+      }
+      // (the first window as it was: no tab in the chat's panel there, no page pushed)
+      if signals::untracked(fn() { sfdesk::side_now(src, cw_chat).0.length() }) != 0 {
+        panic("\{at} \{how}: a tab opened in the first window's panel")
+      }
+      if sfbase::app.nav.depth() != nav_before {
+        panic("\{at} \{how}: a page pushed in the first window")
+      }
+      // (its close clear of a Mac's three buttons, the window's tree whole)
+      match cw_button_at(t, wid, close_label) {
+        Some((x, _, w, _)) => if x < 72.0 || x + w > ww { panic("\{at} \{how}: its close under the window's buttons or past its end: x=\{x} w=\{w}") }
+        Option::None => panic("\{at} \{how}: no close")
+      }
+      t.in_window(wid, fn() {
+        let faults = t.corner_faults()
+        if !faults.is_empty() { panic("\{at} \{how}: corner faults: \{cw_listed(faults)}") }
+      })
+      // (closed: by its close, then by Escape)
+      if how == "请求中 row" {
+        if !cw_press(t, wid, close_label) { panic("\{at}: no close to press") }
+      } else {
+        t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Some(_) || cw_finds(t, wid, "只看收发") {
+        panic("\{at} \{how}: the panel not closed")
+      }
+    }
+  }
+}
+
+///|
+test "大屏 in Comma's look: a narrow chat window's panel a drawer in the look's corner, its close concentric in it, no corner fault" {
+  let calls : Array[Made] = []
+  let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, window_inset=true, env=[("STILLFAIL_LOOK", "comma")], before=fn(s) { made.v = Some(s) }, windows_beside=true)
+  t.set_window_beside_size(1, 520.0, 740.0)
+  t.run_for(ui::move_most_ms)
+  let src = collections::opt_unwrap(made.v)
+  sfbase::chat_window_open(src, cw_chat) |> ignore
+  t.run_for(ui::move_most_ms)
+  let (wid, _) = t.windows_beside()[0]
+  match cw_button_at(t, wid, "Claude：") {
+    Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+    Option::None => panic("no 请求中 row in the window")
+  }
+  t.run_for(ui::move_most_ms)
+  let want = sf::look_corner(sf::pane_corner)
+  let drawer : signals::Ref[Option[Array[Double]]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    for d in t.drawn_instances() {
+      if d[5] == 6.0 && d[2] > 300.0 && d[3] > 600.0 {
+        drawer.v = Some(d)
+      }
+    }
+    let faults = t.corner_faults()
+    if !faults.is_empty() { panic("corner faults: \{cw_listed(faults)}") }
+  })
+  let d = match drawer.v {
+    Some(d) => d
+    Option::None => panic("no drawer's glass in the window")
+  }
+  for c in [d[36], d[37], d[38], d[39]] {
+    if (c - want).abs() > 0.5 { panic("the drawer cornered \{c}, not the look's \{want}") }
+  }
+  // (its close as far in from the drawer's top as from its end)
+  match cw_button_at(t, wid, sf::t("web-pages.chat.closePanel")) {
+    Some((x, y, w, _)) => {
+      let top = y - d[1]
+      let end = d[0] + d[2] - (x + w)
+      if (top - end).abs() > 1.0 { panic("its close \{top} from the drawer's top, \{end} from its end") }
+    }
+    Option::None => panic("no close")
+  }
+}
+
+///|
+/// The window's own keys in window `wid` (移回主窗口, −, □, ×): their rects.
+fn cw_window_keys(t : ui::Tester, wid : Int) -> Array[(Double, Double, Double, Double)] {
+  let out : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  t.in_window(wid, fn() {
+    for label in [sf::t("web-pages.window.backToMain"), sf::t("desktop.menu.minimize"), sf::t("desktop.menu.zoom"), "最大化", sf::t("desktop.menu.close")] {
+      for b in t.all(.Button, label=label) {
+        out.v.push(b.rect)
+      }
+    }
+  })
+  out.v
+}
+
+///|
+test "大屏 on a Mac and on Windows, narrow and wide: a chat window's panel's close clear of the window's own keys; Escape closes the panel first, the window kept, then the window; its close closes the panel alone" {
+  for item in [(0, 520.0, 740.0), (0, 960.0, 780.0), (3, 520.0, 740.0), (3, 960.0, 780.0)] {
+    let (platform, ww, wh) = item
+    let at = "platform \{platform} \{ww}×\{wh}"
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let t = wide_tester(calls, mode="chat-working", w=1440.0, h=900.0, platform=platform, window_inset=true, window_corner=if platform == 3 { 8.0 } else { 0.0 }, before=fn(s) { made.v = Some(s) }, windows_beside=true)
+    t.set_window_beside_size(1, ww, wh)
+    t.run_for(ui::move_most_ms)
+    let src = collections::opt_unwrap(made.v)
+    sfbase::chat_window_open(src, cw_chat) |> ignore
+    t.run_for(ui::move_most_ms)
+    let wid = t.windows_beside()[0].0
+    t.set_window_inset_of(wid, true)
+    t.run_for(ui::move_most_ms)
+    let close_label = sf::t("web-pages.chat.closePanel")
+    let open_panel = fn() {
+      match cw_button_at(t, wid, "Claude：") {
+        Some((x, y, w, h)) => t.in_window(wid, fn() { t.tap(x + w / 2.0, y + h / 2.0) })
+        Option::None => panic("\{at}: no 请求中 row")
+      }
+      t.run_for(ui::move_most_ms)
+      if cw_button_at(t, wid, close_label) is Option::None { panic("\{at}: no panel") }
+    }
+    let window_whole = fn(what : String) {
+      if t.windows_beside().length() != 1 { panic("\{at} \{what}: the chat's window closed") }
+      if !cw_finds(t, wid, "做完了：") { panic("\{at} \{what}: the chat's messages gone") }
+    }
+    // (its close and the window's keys apart)
+    open_panel()
+    let close = collections::opt_unwrap(cw_button_at(t, wid, close_label))
+    let keys = cw_window_keys(t, wid)
+    if platform == 3 && keys.length() < 4 { panic("\{at}: the window's own keys not found (\{keys.length()})") }
+    for k in keys {
+      let apart = close.0 + close.2 <= k.0 || k.0 + k.2 <= close.0 || close.1 + close.3 <= k.1 || k.1 + k.3 <= close.1
+      if !apart { panic("\{at}: the panel's close at \{close.0},\{close.1} \{close.2}×\{close.3} over a window key at \{k.0},\{k.1} \{k.2}×\{k.3}") }
+    }
+    let faults : signals::Ref[Array[String]] = signals::ref_new([])
+    t.in_window(wid, fn() { faults.v = t.window_keys_faults() })
+    if !faults.v.is_empty() { panic("\{at}: window keys \{cw_listed(faults.v)}") }
+    // (its close: the panel alone)
+    if !cw_press(t, wid, close_label) { panic("\{at}: close not pressed") }
+    t.run_for(ui::move_most_ms)
+    if cw_button_at(t, wid, close_label) is Some(_) { panic("\{at}: the panel not closed by its close") }
+    window_whole("its close")
+    // (Escape: the panel first, then the window)
+    open_panel()
+    t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+    t.run_for(ui::move_most_ms)
+    if cw_button_at(t, wid, close_label) is Some(_) { panic("\{at}: the panel not closed by Escape") }
+    window_whole("Escape")
+    t.in_window(wid, fn() { t.key_named("esc") |> ignore })
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 0 { panic("\{at}: the window not closed by a second Escape") }
+  }
+}
+
+///|
+/// The rects of window `wid`'s buttons labelled `label` (none, or the first).
+fn cw_rect_of(t : ui::Tester, wid : Int, label : String) -> Option[(Double, Double, Double, Double)] {
+  let found : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    match t.query(.Button, label=label) {
+      Some(b) => found.v = Some(b.rect)
+      Option::None => ()
+    }
+  })
+  found.v
+}
+
+///|
+test "大屏, 待处理 on and rows waiting but the chat's: a chat window's bar [下一条 N | 在收件箱查看] as high as its [置顶 | 更多] beside it, every key the bar's side and on one line, in Comma's look and still.fail's" {
+  for comma in [true, false] {
+    // (待处理 on, and Comma's look where said, as the prefs say them)
+    new_run()
+    let base = sffixture::fixture("triage-place")
+    let src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "prefs" {
+          let orig = (base.topic_read)(name, params)
+          let m : collections::OrderedMap[String, codec::Json] = match orig.value {
+            Some(codec::Json::Object(o)) => o.copy()
+            _ => collections::ordered_map_new()
+          }
+          m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", codec::Json::True), ("commaLook", if comma { codec::Json::True } else { codec::Json::False })])))
+          return sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: Option::None, version: orig.version }
+        }
+        (base.topic_read)(name, params)
+      },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, window_inset=true, windows_beside=true, corners_held=!comma, loc="src/sfapp/window_chat_wbtest_test.pion:inbox@stillfail")
+    t.host_says_finger(Some(false))
+    t.set_window_level_supported(true)
+    t.set_window_beside_size(1, 560.0, 640.0)
+    t.run_for(ui::move_most_ms)
+    if !sfbase::chat_window_open(src, cw_chat) { panic("comma=\{comma}: no chat window") }
+    t.run_for(ui::move_most_ms)
+    let (wid, _) = t.windows_beside()[0]
+    let at = "comma=\{comma}"
+    // (triage-place's 待处理 holds 4 rows but this chat's)
+    let next = cw_rect_of(t, wid, sf::t("web-pages.chatWindow.next", args=[("n", "4")]))
+    let keys = [
+      ("next", next),
+      ("inbox", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.inInbox"))),
+      ("pin", cw_rect_of(t, wid, sf::t("web-pages.chatWindow.pin"))),
+      ("more", cw_rect_of(t, wid, sf::t("common.more"))),
+    ]
+    let side = if comma { 28.0 } else { 32.0 }
+    let group_h = if comma { 32.0 } else { 36.0 }
+    let tokens : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
+    t.in_window(wid, fn() { tokens.v = (sf::bar_key_side(), sf::bar_group_h()) })
+    if !(tokens.v == (side, group_h)) { panic("\{at}: tokens \{tokens.v.0}/\{tokens.v.1}") }
+    let rects : Array[(Double, Double, Double, Double)] = []
+    for k in keys {
+      match k.1 {
+        Some(r) => rects.push(r)
+        Option::None => panic("\{at}: no \{k.0} in the window's bar")
+      }
+    }
+    let mid = rects[0].1 + rects[0].3 / 2.0
+    for i in 0..<rects.length() {
+      let (_, y, _, h) = rects[i]
+      if !(h == side) { panic("\{at}: \{keys[i].0} \{h} high, not \{side}") }
+      if !((y + h / 2.0 - mid).abs() < 0.01) { panic("\{at}: \{keys[i].0}'s middle at \{y + h / 2.0}, not \{mid}") }
+    }
+    // (each group's ground: from its first key's start, its keys' pad in, the bar's group high)
+    let grounds : signals::Ref[Array[Array[Double]]] = signals::ref_new([])
+    t.in_window(wid, fn() { grounds.v = t.drawn_instances() })
+    for first in [rects[0], rects[2]] {
+      let (fx, fy, _, _) = first
+      let g = collections::arr_filter(grounds.v, fn(a) {
+        a.length() > 4 && (a[0] - (fx - sf::bar_group_pad)).abs() < 0.5 && (a[1] - (fy - sf::bar_group_pad)).abs() < 0.5 && (a[3] - group_h).abs() < 0.01
+      })
+      if g.length() == 0 { panic("\{at}: no group \{group_h} high round the key at \{fx},\{fy}") }
+    }
+    // (none in its bar; in Comma's look, faults of the chat's own page below it are another change's)
+    let bar_foot = mid + group_h / 2.0 + 4.0
+    t.in_window(wid, fn() {
+      let in_bar = fn(f : String) {
+        // (fail-closed: a fault whose places are not read out is the bar's too)
+        let tops = cw_fault_tops(f)
+        comma == false || tops.is_empty() || collections::arr_iter(tops).any(fn(y) { y < bar_foot })
+      }
+      let faults = collections::arr_filter(t.corner_faults(), in_bar)
+      if !faults.is_empty() { panic("\{at}: corner faults: \{cw_listed(faults)}") }
+      let audits = collections::arr_filter(t.audit(), in_bar)
+      if !audits.is_empty() { panic("\{at}: audit: \{cw_listed(audits)}") }
+    })
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// The tops of the nodes a fault names (each `(at x,y w×h`).
+fn cw_fault_tops(f : String) -> Array[Double] {
+  let out : Array[Double] = []
+  // (each place said `(at x,y w×h` or ` at x,y`)
+  for sep in ["(at ", " at "] {
+    let parts = f.split(sep)
+    for i in 1..<parts.length() {
+      let xy = parts[i].split(",")
+      if xy.length() > 1 {
+        match dmath::parse_double_result(xy[1].split(" ")[0].split(")")[0]) {
+          Ok(y) => out.push(y)
+          Err(_) => ()
+        }
+      }
+    }
+  }
+  out
 }

@@ -32,7 +32,7 @@ fn last_kind_at(t : ui::Tester, x : Double, y : Double) -> Int {
 }
 
 ///|
-/// The chat's 演示录屏.mp4 (a long reply after it: MBUI_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
+/// The chat's 演示录屏.mp4 (a long reply after it: STILLFAIL_FIXTURE=chat-download-on) in a window `w` wide (`platform`'s), a
 /// row up at a time from the chat's end until it is drawn; where it is. `answer`: what the host does for the app (Tester's
 /// `finish`) done by it instead, at each frame's start.
 fn film_in_chat(platform? : Int, w? : Double, answer? : Option[(ui::Tester) -> Unit]) -> (ui::Tester, Double, Double) {
@@ -503,7 +503,8 @@ fn high_lift_faults(film : Bool) -> Array[String] {
   if fade < 0.99 {
     faults.push("open: its ground and bars at \{dmath::format_double_shortest(fade)}")
   }
-  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words)
+  // (the viewer's ground: a fill over all the window, whole, drawn over the page's words; or, once a frame drew it whole
+  // and opaque, nothing of the page under it drawn at all, invar's overlay occlusion)
   let inst = t.drawn_instances()
   let mut first_words = inst.length()
   for k, d in inst {
@@ -512,9 +513,10 @@ fn high_lift_faults(film : Bool) -> Array[String] {
       break
     }
   }
+  let page_drawn = first_words < inst.length()
   let mut ground = false
   for k, d in inst {
-    if k > first_words && d[5] == 0.0 && d[0] <= 0.0 && d[1] <= 0.0 && d[2] >= 389.0 && d[3] >= 843.0 && d[11] >= 0.99 {
+    if (k > first_words || !page_drawn) && d[5] == 0.0 && d[0] <= 0.0 && d[1] <= 0.0 && d[2] >= 389.0 && d[3] >= 843.0 && d[11] >= 0.99 {
       ground = true
     }
   }

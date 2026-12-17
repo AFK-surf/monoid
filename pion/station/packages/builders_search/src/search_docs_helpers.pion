@@ -9,7 +9,7 @@ import "sql_db"
 
 let SEARCH_BATCH : Int = 256
 
-let BUILTIN_SKILLS : Array[String] = [
+let BUILTIN_SKILLS : ImmArray[String] = [
   "stillfail-chats",
   "stillfail-jobs",
   "stillfail-show",
@@ -136,42 +136,43 @@ fn is_blank_js(s : String) -> Bool {
   true
 }
 
-fn needs_first_text(row : Map[String, base_codec::Json]) -> Bool {
-  let non_blank = fn(k : String) -> Bool {
-    match row.get(k) {
-      Some(base_codec::Json::Str(s)) => jscase::trim_white(s) != ""
-      _ => false
-    }
+struct ThreadRow {
+  id : base_codec::Json
+  surface : base_codec::Json
+  channel : base_codec::Json
+  title : Option[String]
+  auto_title : Option[String]
+  created_at : Option[Double]
+  home : base_codec::Json
+  hidden_at_is_null : Bool
+}
+
+fn trimmed_title(value : Option[String]) -> String {
+  match value {
+    Some(s) => jscase::trim_white(s)
+    None => ""
   }
-  if non_blank("title") || non_blank("auto_title") {
-    return false
-  }
-  match row.get("surface") {
-    Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => false
+}
+
+fn uses_first_text(row : ThreadRow) -> Bool {
+  match row.surface {
+    base_codec::Json::Str("chat") | base_codec::Json::Str("ember") | base_codec::Json::Str("stillfail") => false
     _ => true
   }
 }
 
-fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) -> String {
-  let given = fn(k : String) -> String {
-    match row.get(k) {
-      Some(base_codec::Json::Str(s)) => jscase::trim_white(s)
-      _ => ""
-    }
-  }
-  let t = given("title")
+fn needs_first_text(row : ThreadRow) -> Bool {
+  uses_first_text(row) && trimmed_title(row.title) == "" && trimmed_title(row.auto_title) == ""
+}
+
+fn title_of(row : ThreadRow, first_text : Option[String]) -> String {
+  let t = trimmed_title(row.title)
   if t != "" {
     return t
   }
-  let at = given("auto_title")
-  if at != "" {
+  let at = trimmed_title(row.auto_title)
+  if at != "" || !uses_first_text(row) {
     return at
-  }
-  match row.get("surface") {
-    Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => {
-      return "新对话"
-    }
-    _ => ()
   }
   let first = js_json::without_mentions(match first_text {
     Some(s) => s
@@ -191,10 +192,9 @@ fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) ->
       return joined
     }
   }
-  if (given("channel")).starts_with("D") {
-    return "私信"
-  }
-  "新对话"
+  // An untitled chat or a Slack DM with no first line has no title of its own: the client shows its
+  // placeholder ("新对话"/"New chat", "私信"/"DM") in the viewer's language from `surface` and `channel`.
+  ""
 }
 
 fn parsed_jval(v : base_codec::Json) -> Option[js_json::JValue] {
@@ -287,7 +287,7 @@ fn js_string(v : base_codec::Json) -> String {
 fn job_doc(
   r : Map[String, base_codec::Json],
   key : base_codec::Json,
-  session : Map[String, base_codec::Json],
+  session : JobSessionRow,
   thread : Option[base_codec::Json],
 ) -> Doc {
   let port = row_field(r, "port")
@@ -305,7 +305,7 @@ fn job_doc(
       None => filtered.push("")
     }
   }
-  let chat_key = match json_text_of(row_field(session, "conv")) {
+  let chat_key = match json_text_of(session.conv) {
     Some(c) => if c != "" { base_codec::json_str(c) } else { key }
     None => key
   }
@@ -325,7 +325,7 @@ fn job_doc(
   Doc::{
     key: "j:" + js_string(row_field(r, "id")),
     kind: "job",
-    ws: json_text_of(row_field(session, "ws")),
+    ws: session.ws,
     doc_scope: None,
     title: js_string(row_field(r, "name")),
     body: host_shim::join_strings(filtered, "\n"),
@@ -524,7 +524,7 @@ fn memory_docs(
       Some(d) => d
       None => ""
     }
-    let builtin = host_shim::str_arr_contains(BUILTIN_SKILLS, name)
+    let builtin = base_codec::string_in(BUILTIN_SKILLS, name)
     let sub_entries = match shell_readdir(client, rust_join(sep, dir, name)) {
       Some(es) => es
       None => []
@@ -682,14 +682,47 @@ fn profile_docs(raw : js_json::JValue) -> Array[Doc] {
   docs
 }
 
+/// A thread's read error skipped as that thread missing (a dropped table, an archived store), never a missing index:
+/// skipping on one (`entries_edits` dropped mid-search) would leave a whole window's threads out unseen.
 fn is_swallowed_thread_err(msg : String) -> Bool {
-  msg.contains("no such") || msg.contains("archive") || msg.contains("ENOENT")
+  !msg.contains("no such index") && (msg.contains("no such") || msg.contains("archive") || msg.contains("ENOENT"))
+}
+
+struct JobSessionRow {
+  ws : Option[String]
+  conv : base_codec::Json
+}
+
+fn session_columns_present(db : sql_db::Db) -> Result[(Bool, Bool), String] {
+  let ws = match db.has_column("sessions", "ws") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let conv = match db.has_column("sessions", "conv") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  Ok((ws, conv))
+}
+
+fn read_job_session(db : sql_db::Db, key : base_codec::Json) -> Result[Option[JobSessionRow], String] {
+  let (ws, conv) = session_columns_present(db)?
+  let mut row : Option[JobSessionRow] = None
+  match db.each_row(job_session_sql(ws, conv), [key], fn(c : sql_db::RowCursor) -> Unit {
+    match row {
+      None => row = Some(JobSessionRow::{ ws: c.opt_str(0), conv: c.json(1) })
+      Some(_) => ()
+    }
+  }) {
+    Ok(_) => Ok(row)
+    Err(e) => Err(e.message)
+  }
 }
 
 fn init_session_jobs(
   db : sql_db::Db,
   key : base_codec::Json,
-  session : Map[String, base_codec::Json],
+  session : JobSessionRow,
 ) -> Result[Option[SessionJobsState], String] {
   let end = match db_one(
     db,
@@ -761,12 +794,87 @@ enum ThreadPrep {
   Broken(String)
 }
 
+struct ThreadMember {
+  joined_at : base_codec::Json
+  rowid : Int64
+  key : base_codec::Json
+  ws : Option[String]
+  archived_at_is_null : Bool
+  title : Option[String]
+  model : Option[String]
+  conv : base_codec::Json
+  runtime : Option[String]
+}
+
+struct LatestChat {
+  id : base_codec::Json
+  joined_at : base_codec::Json
+  rowid : Int64
+}
+
+// SQLite accepts infinities. The JSON decoder normally maps them to null.
+fn join_value(c : sql_db::RowCursor, index : Int) -> base_codec::Json {
+  let v = c.json(index)
+  if json_is_null(v) && !c.is_null(index) { base_codec::Json::Num(c.double(index), "") } else { v }
+}
+
+fn join_rank(v : base_codec::Json) -> Int {
+  match v {
+    base_codec::Json::Null => 0
+    base_codec::Json::Num(_, _) => 1
+    base_codec::Json::Str(_) => 2
+    _ => 3
+  }
+}
+
+fn compare_i64(a : Int64, b : Int64) -> Int {
+  if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+// sql_db keeps the exact decimal form of an integer outside the safe range.
+// Only a tie after rounding can need it. A tied REAL there is integral.
+fn compare_join_number(x : Double, a : String, y : Double, b : String) -> Int {
+  if x < y { return -1 }
+  if x > y { return 1 }
+  if a == b { return 0 }
+  if x == 9223372036854775808.0 {
+    if a == "" { return 1 }
+    if b == "" { return -1 }
+  }
+  let left = match sql_db::parse_int64_strict(a) { Some(i) => i; None => x.to_int64() }
+  let right = match sql_db::parse_int64_strict(b) { Some(i) => i; None => y.to_int64() }
+  compare_i64(left, right)
+}
+
+// Match SQLite ORDER BY joined_at, rowid, including the BINARY order of text and blobs.
+fn compare_join(a : base_codec::Json, aid : Int64, b : base_codec::Json, bid : Int64) -> Int {
+  let d = match (a, b) {
+    (base_codec::Json::Num(x, ax), base_codec::Json::Num(y, by)) => compare_join_number(x, ax, y, by)
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => compare_bytes_str(x, y)
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      let n = if xs.length() < ys.length() { xs.length() } else { ys.length() }
+      for i in 0..<n {
+        match (xs[i], ys[i]) {
+          (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => {
+            if x < y { return -1 }
+            if x > y { return 1 }
+          }
+          _ => ()
+        }
+      }
+      xs.length() - ys.length()
+    }
+    _ => join_rank(a) - join_rank(b)
+  }
+  if d != 0 { d } else { compare_i64(aid, bid) }
+}
+
 /// A thread read so far in a window: seen by the asker and of the archive asked for.
 struct ThreadSeen {
   id : base_codec::Json
   key : String
-  row : Map[String, base_codec::Json]
-  sessions : Array[Map[String, base_codec::Json]]
+  row : ThreadRow
+  sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
 }
@@ -782,7 +890,7 @@ fn window_broken(win : Map[String, ThreadPrep], keys : Array[String], msg : Stri
   Ok(())
 }
 
-/// Read threads `ids[start..end]` (one P2 window, at most 128) in five statements at most: their rows, their
+/// Read threads `ids[start..end]` (one P2 window, at most 128) with four metadata statements: their rows, their
 /// members' sessions, and only for those the asker sees, the first person message where the title needs it, and only
 /// for those searched further, their last entry. Each thread comes out as reading it alone would have made it.
 fn ReadingStepper::read_thread_window(
@@ -804,34 +912,61 @@ fn ReadingStepper::read_thread_window(
     }
   }
   let (marks, params) = in_list(wids)
-  let rows : Map[String, Map[String, base_codec::Json]] = Map::new()
-  match db.all(threads_in_sql(marks), params) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        let k = thread_key(row_field(rs[i], "id"))
-        if !rows.contains(k) {
-          rows.set(k, rs[i])
-        }
+  let rows : Map[String, ThreadRow] = Map::new()
+  let read_rows = fn() -> Result[Unit, sql_db::SqlError] {
+    let auto_title = db.has_column("threads", "auto_title")?
+    let hidden_at = db.has_column("threads", "hidden_at")?
+    let home = db.has_column("threads", "home")?
+    db.each_row(threads_in_sql(marks, auto_title, hidden_at, home), params, fn(c : sql_db::RowCursor) -> Unit {
+      let row = ThreadRow::{
+        id: c.json(0),
+        surface: c.json(1),
+        channel: c.json(2),
+        title: c.opt_str(3),
+        auto_title: c.opt_str(4),
+        created_at: json_num_of(c.json(5)),
+        home: c.json(6),
+        // The old JSON reader also maps infinite REAL values to null.
+        hidden_at_is_null: c.is_null(7) || json_is_null(c.json(7)),
       }
-    }
+      let k = thread_key(row.id)
+      if !rows.contains(k) { rows.set(k, row) }
+    })
+  }
+  match read_rows() {
+    Ok(_) => ()
     Err(e) => {
       window_broken(win, wkeys, e.message)?
       return Ok(win)
     }
   }
-  let members : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
-  match db.all(thread_members_sql(marks), params) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        let s = rs[i]
-        let k = thread_key(row_field(s, "_tid"))
-        s.remove("_tid")
-        match members.get(k) {
-          Some(xs) => xs.push(s)
-          None => members.set(k, [s])
-        }
-      }
+  let members : Map[String, Array[ThreadMember]] = Map::new()
+  let (has_ws, has_conv) = match session_columns_present(db) {
+    Ok(fields) => fields
+    Err(e) => {
+      window_broken(win, wkeys, e)?
+      return Ok(win)
     }
+  }
+  match db.each_row(thread_members_sql(marks, has_ws, has_conv), params, fn(c : sql_db::RowCursor) -> Unit {
+    let k = thread_key(c.json(0))
+    let member = ThreadMember::{
+      joined_at: join_value(c, 1),
+      rowid: c.raw_i64(2),
+      key: c.json(3),
+      ws: c.opt_str(4),
+      archived_at_is_null: c.is_null(5),
+      title: c.opt_str(6),
+      model: c.opt_str(7),
+      conv: c.json(8),
+      runtime: c.opt_str(9),
+    }
+    match members.get(k) {
+      Some(xs) => xs.push(member)
+      None => members.set(k, [member])
+    }
+  }) {
+    Ok(_) => ()
     Err(e) => {
       window_broken(win, wkeys, e.message)?
       return Ok(win)
@@ -848,10 +983,15 @@ fn ReadingStepper::read_thread_window(
       Some(xs) => xs
       None => []
     }
-    let home_key = row_field(row, "home")
-    let mut home : Option[Map[String, base_codec::Json]] = None
+    if sessions.length() > 1 {
+      sort_by(sessions, fn(a : ThreadMember, b : ThreadMember) -> Int {
+        compare_join(a.joined_at, a.rowid, b.joined_at, b.rowid)
+      })
+    }
+    let home_key = row.home
+    let mut home : Option[ThreadMember] = None
     for j in 0..<sessions.length() {
-      if json_val_eq(row_field(sessions[j], "key"), home_key) {
+      if json_val_eq(sessions[j].key, home_key) {
         home = Some(sessions[j])
         break
       }
@@ -861,7 +1001,7 @@ fn ReadingStepper::read_thread_window(
       Some(_) => ()
     }
     let ws = match home {
-      Some(h) => json_text_of(row_field(h, "ws"))
+      Some(h) => h.ws
       None => None
     }
     if !sees(ws, None, self.asker) {
@@ -869,12 +1009,12 @@ fn ReadingStepper::read_thread_window(
     }
     let mut all_sess_archived = sessions.length() > 0
     for j in 0..<sessions.length() {
-      if json_is_null(row_field(sessions[j], "archived_at")) {
+      if sessions[j].archived_at_is_null {
         all_sess_archived = false
         break
       }
     }
-    let archived = !json_is_null(row_field(row, "hidden_at")) || all_sess_archived
+    let archived = !row.hidden_at_is_null || all_sess_archived
     if self.archived && !archived {
       continue
     }
@@ -891,15 +1031,11 @@ fn ReadingStepper::read_thread_window(
   }
   if text_ids.length() > 0 {
     let (tmarks, tparams) = in_list(text_ids)
-    match db.all(thread_first_texts_sql(tmarks), tparams) {
-      Ok(rs) => {
-        for i in 0..<rs.length() {
-          let k = thread_key(row_field(rs[i], "_tid"))
-          if !texts.contains(k) {
-            texts.set(k, json_text_of(row_field(rs[i], "text")))
-          }
-        }
-      }
+    match db.each_row(thread_first_texts_sql(tmarks), tparams, fn(c : sql_db::RowCursor) -> Unit {
+      let k = thread_key(c.json(0))
+      if !texts.contains(k) { texts.set(k, c.opt_str(1)) }
+    }) {
+      Ok(_) => ()
       Err(e) => window_broken(win, text_keys, e.message)?
     }
   }
@@ -920,13 +1056,13 @@ fn ReadingStepper::read_thread_window(
     let body = if wants_chat {
       let parts : Array[String] = []
       for j in 0..<t.sessions.length() {
-        match json_text_of(row_field(t.sessions[j], "title")) {
+        match t.sessions[j].title {
           Some(s) => if s != "" { parts.push(s) }
           None => ()
         }
       }
       for j in 0..<t.sessions.length() {
-        match json_text_of(row_field(t.sessions[j], "model")) {
+        match t.sessions[j].model {
           Some(m) => if m != "" { parts.push(m) }
           None => ()
         }
@@ -935,7 +1071,8 @@ fn ReadingStepper::read_thread_window(
     } else {
       ""
     }
-    if !wants_messages && !has(title + "\n" + body, self.words) {
+    let chat_hit = wants_chat && title_body_match(title, body, self.words).is_some()
+    if !wants_messages && !chat_hit {
       continue
     }
     // `sessions[0]` is its row as read, so its `conv` is what `sql_db::conversation_of` would read again.
@@ -943,9 +1080,9 @@ fn ReadingStepper::read_thread_window(
       if t.sessions.length() == 0 {
         return base_codec::json_null()
       }
-      match row_field(t.sessions[0], "key") {
+      match t.sessions[0].key {
         base_codec::Json::Str(k) => {
-          match row_field(t.sessions[0], "conv") {
+          match t.sessions[0].conv {
             base_codec::Json::Str(c) => if c != "" { base_codec::json_str(c) } else { base_codec::json_str(k) }
             _ => base_codec::json_str(k)
           }
@@ -953,11 +1090,11 @@ fn ReadingStepper::read_thread_window(
         other => other
       }
     }
-    let chat = match json_text_of(row_field(t.row, "home")) {
+    let chat = match json_text_of(t.row.home) {
       Some(h) => if h != "" { base_codec::json_str(h) } else { first_chat() }
       None => first_chat()
     }
-    let surface = if json_val_eq(row_field(t.row, "surface"), base_codec::json_str("chat")) {
+    let surface = if json_val_eq(t.row.surface, base_codec::json_str("chat")) {
       "stillfail"
     } else {
       "slack"
@@ -968,7 +1105,7 @@ fn ReadingStepper::read_thread_window(
       ("surface", base_codec::json_str(surface)),
       ("archived", base_codec::json_bool(t.archived)),
     ]
-    match row_field(t.row, "channel") {
+    match t.row.channel {
       base_codec::Json::Str(c) => if c != "" { refs.push(("channel", base_codec::json_str(c))) }
       base_codec::Json::Num(n, _) => if n != 0.0 && n == n { refs.push(("channel", sql_db::double_to_json(n))) }
       _ => ()
@@ -983,7 +1120,9 @@ fn ReadingStepper::read_thread_window(
         surface: surface,
         title: title,
         wants_messages: wants_messages,
-        wants_chat: wants_chat,
+        wants_chat: chat_hit,
+        has_edits: None,
+        prefetched: None,
         body: body,
         chat: chat,
         refs: refs,
@@ -1004,27 +1143,52 @@ fn ReadingStepper::read_thread_window(
     end_ids.push(searched[i].id)
     end_keys.push(thread_key(searched[i].id))
   }
-  let ends : Map[String, base_codec::Json] = Map::new()
-  let (emarks, eparams) = in_list(end_ids)
-  match db.all(thread_ends_sql(emarks), eparams) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        ends.set(thread_key(row_field(rs[i], "_tid")), row_field(rs[i], "n"))
+  let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
+    self.window_revision = None
+    let (marks, params) = in_list(end_ids)
+    let plain : Array[base_codec::Json] = []
+    let edited : Array[base_codec::Json] = []
+    let mut max_end : Option[Int64] = None
+    for st in searched { win.set(thread_key(st.id), ThreadPrep::Ready(st)) }
+    match tx.each_row(thread_ends_sql(marks, self.batch_messages), params, fn(c : sql_db::RowCursor) -> Unit {
+      let st = match win.get(thread_key(c.json(0))) {
+        Some(ThreadPrep::Ready(t)) => t
+        _ => return
+      }
+      st.end = c.json(1)
+      if !self.batch_messages || c.is_null(1) { return }
+      let has_edits = c.is_one(3)
+      st.has_edits = Some(has_edits)
+      // Read long threads in separate pages. Negative n is legal.
+      if c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
+      if has_edits { edited.push(st.id) } else { plain.push(st.id) }
+      let n = c.raw_i64(1)
+      max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
+    }) {
+      Ok(_) => ()
+      Err(e) => return window_broken(win, end_keys, e.message)
+    }
+    // A window of only long threads also needs a revision for the per-thread scan.
+    if self.batch_messages {
+      self.window_revision = match tx.data_version() {
+        Ok(v) => Some((v, tx.total_changes()))
+        Err(_) => return Ok(())
       }
     }
-    Err(e) => {
-      window_broken(win, end_keys, e.message)?
-      return Ok(win)
+    match max_end {
+      Some(n) => {
+        self.read_candidates(tx, win, plain, false, n)?
+        self.read_candidates(tx, win, edited, true, n)?
+      }
+      None => ()
     }
+    Ok(())
   }
-  for i in 0..<searched.length() {
-    let st = searched[i]
-    let end_n = match ends.get(end_keys[i]) {
-      Some(n) => n
-      None => base_codec::json_null()
-    }
-    st.end = end_n
-    win.set(end_keys[i], ThreadPrep::Ready(st))
+  // A later P2 window can see new edits. Probe the partial index in the same snapshot as the body read.
+  if self.batch_messages {
+    db.savepoint_swallow_err("search_messages", read, fn(e : sql_db::SqlError) -> String { e.message })?
+  } else {
+    read(db)?
   }
   Ok(win)
 }
@@ -1046,15 +1210,13 @@ fn ReadingStepper::read_jobs_window(
   }
   let (marks, params) = in_list(kids)
   let lasts : Map[String, base_codec::Json] = Map::new()
-  match db.all(jobs_window_ends_sql(marks), params) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        match row_field(rs[i], "session_key") {
-          base_codec::Json::Str(k) => lasts.set(k, row_field(rs[i], "n"))
-          _ => ()
-        }
-      }
+  match db.each_row(jobs_window_ends_sql(marks), params, fn(c : sql_db::RowCursor) -> Unit {
+    match c.opt_str(0) {
+      Some(k) => lasts.set(k, c.json(1))
+      None => ()
     }
+  }) {
+    Ok(_) => ()
     Err(e) => return Err(e.message)
   }
   let with_jobs : Array[base_codec::Json] = []
@@ -1068,16 +1230,15 @@ fn ReadingStepper::read_jobs_window(
     return Ok(out)
   }
   let (smarks, sparams) = in_list(with_jobs)
-  let rows : Map[String, Map[String, base_codec::Json]] = Map::new()
-  match db.all("SELECT * FROM sessions WHERE key IN (" + smarks + ")", sparams) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        match row_field(rs[i], "key") {
-          base_codec::Json::Str(k) => if !rows.contains(k) { rows.set(k, rs[i]) }
-          _ => ()
-        }
-      }
+  let rows : Map[String, JobSessionRow] = Map::new()
+  let (ws, conv) = session_columns_present(db)?
+  match db.each_row(jobs_window_sessions_sql(smarks, ws, conv), sparams, fn(c : sql_db::RowCursor) -> Unit {
+    let k = match c.opt_str(0) { Some(k) => k; None => return }
+    if !rows.contains(k) {
+      rows.set(k, JobSessionRow::{ ws: c.opt_str(1), conv: c.json(2) })
     }
+  }) {
+    Ok(_) => ()
     Err(e) => return Err(e.message)
   }
   let seen : Array[base_codec::Json] = []
@@ -1085,7 +1246,7 @@ fn ReadingStepper::read_jobs_window(
     match with_jobs[i] {
       base_codec::Json::Str(k) => {
         match rows.get(k) {
-          Some(s) => if sees(json_text_of(row_field(s, "ws")), None, self.asker) { seen.push(with_jobs[i]) }
+          Some(s) => if sees(s.ws, None, self.asker) { seen.push(with_jobs[i]) }
           None => ()
         }
       }
@@ -1096,16 +1257,18 @@ fn ReadingStepper::read_jobs_window(
     return Ok(out)
   }
   let (cmarks, cparams) = in_list(seen)
-  let chats : Map[String, base_codec::Json] = Map::new()
-  match db.all(jobs_window_chats_sql(cmarks), cparams) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        match row_field(rs[i], "_sk") {
-          base_codec::Json::Str(k) => if !chats.contains(k) { chats.set(k, row_field(rs[i], "id")) }
-          _ => ()
-        }
-      }
+  let chats : Map[String, LatestChat] = Map::new()
+  match db.each_row(jobs_window_chats_sql(cmarks), cparams, fn(c : sql_db::RowCursor) -> Unit {
+    let k = match c.opt_str(0) { Some(k) => k; None => return }
+    let at = join_value(c, 2)
+    let rowid = c.raw_i64(3)
+    match chats.get(k) {
+      Some(prev) => if compare_join(at, rowid, prev.joined_at, prev.rowid) <= 0 { return }
+      None => ()
     }
+    chats.set(k, LatestChat::{ id: c.json(1), joined_at: at, rowid: rowid })
+  }) {
+    Ok(_) => ()
     Err(e) => return Err(e.message)
   }
   for i in 0..<seen.length() {
@@ -1118,7 +1281,7 @@ fn ReadingStepper::read_jobs_window(
               SessionJobsState::{
                 key: seen[i],
                 end: last,
-                thread: chats.get(k),
+                thread: match chats.get(k) { Some(chat) => Some(chat.id); None => None },
                 current: session,
                 after: base_codec::json_null(),
                 last_rows_len: SEARCH_BATCH,
@@ -1132,4 +1295,73 @@ fn ReadingStepper::read_jobs_window(
     }
   }
   Ok(out)
+}
+
+/// Whether thread id `a` sorts strictly before `b` in SQLite's order, known only for two numbers (rounding to a double
+/// keeps a strict order strict); anything else is not known to, and its thread is read again on its own.
+fn sqlite_thread_lt(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x < y
+    _ => false
+  }
+}
+
+/// Keep at most one batch per scan. Rows come in thread order, so where a scan stops past one batch every thread
+/// before the first row left over was read whole and keeps what it found; that thread and those after it take the
+/// ordinary P1 path instead of buffering more.
+fn ReadingStepper::read_candidates(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  win : Map[String, ThreadPrep],
+  ids : Array[base_codec::Json],
+  edited : Bool,
+  end : Int64,
+) -> Result[Unit, String] {
+  if ids.length() == 0 { return Ok(()) }
+  let (marks, params) = in_list(ids)
+  let scan = message_scan(self.words, marks, params.length(), edited)
+  params.push(sql_db::int64_to_json(end))
+  for arg in scan.args { params.push(arg) }
+  let hits : Map[String, Array[MatchedMessage]] = Map::new()
+  for id in ids { hits.set(thread_key(id), []) }
+  let mut count = 0
+  let mut overflow : Option[base_codec::Json] = None
+  match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    count = count + 1
+    if count > SEARCH_BATCH {
+      match overflow {
+        None => overflow = Some(c.json(7))
+        Some(_) => ()
+      }
+      return
+    }
+    let k = thread_key(c.json(7))
+    match (win.get(k), hits.get(k)) {
+      (Some(ThreadPrep::Ready(st)), Some(ms)) => {
+        match json_num_of(st.end) {
+          Some(n) if c.double(0) <= n => match_message(c, self.words, ms)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  for id in ids {
+    let whole = match overflow {
+      None => true
+      Some(ov) => sqlite_thread_lt(id, ov)
+    }
+    if !whole { continue }
+    let k = thread_key(id)
+    match win.get(k) {
+      Some(ThreadPrep::Ready(st)) => {
+        st.prefetched = hits.get(k)
+      }
+      _ => ()
+    }
+  }
+  Ok(())
 }

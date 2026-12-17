@@ -1,0 +1,137 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+// A notice's chat in a window of its own, 待处理 on (sfbase's inbox_on), with more waiting there: its bar says how
+// many (下一条 N) and goes on to the next in place, the window kept as it is (its size, where it is, on top or not):
+// the chat it shows read first where it waited only to be read, the next chat shown here instead of a window more; a
+// row of the system's (a device asking, a bill, a station's trouble) opened in the first window, 待处理 there. 在收件箱查看
+// gives the chat back to the first window, open beside 待处理 at its row. What the window counts is 待处理 whole, never
+// as the first window's tab or space filters it.
+
+///|
+/// 待处理's rows whole, whatever the first window's tab or space shows of it (`attention_groups` of every workspace
+/// heard, those let go of here left out), each with its workspace: by urgency (alert, wait, done), the newest first.
+/// A chat read and kept in it is none of them: nothing to go on to.
+fn window_inbox_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = []
+  for g in attention_groups(src, w, true) {
+    for i in g.2 {
+      if !attention_read_kept(i) {
+        out.push((g.0, i))
+      }
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) {
+    let ra = attention_urgency_rank(settings::text(Some(a.1), "kind"))
+    let rb = attention_urgency_rank(settings::text(Some(b.1), "kind"))
+    if ra != rb {
+      return ra - rb
+    }
+    let ta = settings::number(Some(a.1), "at")
+    let tb = settings::number(Some(b.1), "at")
+    if tb > ta { 1 } else if tb < ta { -1 } else { 0 }
+  })
+  out
+}
+
+///|
+/// 待处理's rows now but chat `r`'s (window_inbox_all: never as the first window's tab or space filters them).
+fn window_inbox_others(src : sfbase::Source, r : sfbase::ChatRef) -> Array[codec::Json] {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return [] }
+  let out : Array[codec::Json] = []
+  for it in window_inbox_all(src, w) {
+    if !attention_is(it.1, r) {
+      out.push(it.1)
+    }
+  }
+  out
+}
+
+///|
+/// Chat `r`'s row in 待处理 whole, with its workspace (window_inbox_all).
+fn window_inbox_row(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Option[(String, codec::Json)] {
+  for it in signals::untracked(fn() { window_inbox_all(src, w) }) {
+    if attention_is(it.1, r) {
+      return Some(it)
+    }
+  }
+  None
+}
+
+///|
+/// On from chat `r` in window `wid` to 待处理's next row (window_inbox_others' first): `r` read first where it waited
+/// only for that; a chat shown in this window in its place, a row of the system's opened in the first window.
+fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
+  let others = signals::untracked(fn() { window_inbox_others(src, r) })
+  guard others.length() > 0 else { return }
+  match window_inbox_row(src, w, r) {
+    Some((_, it)) if settings::text(Some(it), "kind") == "done" =>
+    match attention_read_one(src, it) {
+      Some(read) => read()
+      None => ()
+    }
+    _ => ()
+  }
+  let next = others[0]
+  if attention_is_system(next) {
+    let ws = settings::text(Some(next), "workspace")
+    sfbase::in_shell(0, fn() {
+      hostapi::window_front_id(0) |> ignore
+      sfbase::go_place("attention", kept=true) |> ignore
+      attention_open_system(src, w, ws, next)
+    })
+    return
+  }
+  sfbase::window_here_replace(.Chat(attention_chat(next))) |> ignore
+}
+
+///|
+/// Chat `r` back to the first window, beside 待处理 at its row (else 待处理 alone): a tab or space there that would hide
+/// the row put back to 全部 (and every space) first.
+fn window_inbox_view(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  let row = match sfbase::workspace_in_view(src).0 {
+    Some(w) => window_inbox_row(src, w, r)
+    None => None
+  }
+  sfbase::chat_window_take_back(src, r) |> ignore
+  sfbase::in_shell(0, fn() {
+    match row {
+      Some((ws, it)) => {
+        let space = wide.attention_ws.untracked()
+        if space != "" && space != ws {
+          wide.attention_ws.set("")
+        }
+        if !attention_in_tab(wide.attention_tab.untracked(), it) {
+          wide.attention_tab.set("all")
+        }
+        attention_open_beside(it, src=src)
+      }
+      None => sfbase::go_place("attention", kept=true) |> ignore
+    }
+  })
+}
+
+///|
+/// The window's 待处理 group in `slot` (its bar's keys): 下一条 N and 在收件箱查看, one glass group, while 待处理 is on
+/// and holds a row but this chat's; nothing otherwise (no work for a window of a chat while 待处理 is off).
+fn window_inbox_node(slot : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer) -> Unit {
+  slot.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(on) {
+    let count = signals::computed(fn(_) { window_inbox_others(src, r).length() }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_inbox.pion@stillfail")
+    on.show(at_once=true, fn() { count.get() > 0 }, fn(holder) {
+      sf::bar_pill_group_node(holder, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
+        let next = fn() { sf::t("web-pages.chatWindow.next", args=[("n", count.get().to_string())]) }
+        sf::capsule_words_button_node(p, next, next, fn() { window_inbox_next(src, r) }, fn() { att_rest_words }, room=8.0, tips=tips, quiet=true, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
+        // (在收件箱查看 as the group's icon key, beside the window's own: its words its name and tip)
+        sf::icon_button_node(p, "bell", fn() { sf::t("web-pages.chatWindow.inInbox") }, fn() { window_inbox_view(src, r) }, tips=tips, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/window_inbox.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/window_inbox.pion@stillfail")
+  }, loc="src/sfdesk/window_inbox.pion@stillfail")
+}

@@ -573,12 +573,16 @@ test "lock write: an observed web removal can win Cloud CAS without losing a con
       ("exp", form::Json::Num(100.0)), ("own", form::Json::Bool(true)),
     ]))
     lw_must(core.apply_lock_chain([genesis, add], root) is Ok(_), "both web pages are on the chain")
-    let fence = core.lock_fence(LW_WS, "u-alice")
-    let result : Array[Bool] = []
-    core.lock_append_k(fence, "device.remove", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] {
-      Ok(form::Json::Obj([("id", lw_s(k.web_id))]))
-    }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { result.push(r is Ok(_)) })
-    lw_must(cloud.asked.length() == 1, "the first removal has been sent")
+    let prompts : Array[String] = []
+    core.set_lock_ask_person(fn(reason : String, accept : (Result[Unit, String]) -> Unit) -> Unit {
+      prompts.push(reason)
+      accept(Ok(()))
+    })
+    let _ = lw_call(core, 1, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
+    lw_must(cloud.asked.length() == 1 && cloud.asked[0].1 == "POST" && cloud.asked[0].2 == workspace_lock_path(LW_WS),
+      "the first removal has been sent to the workspace CAS")
+    lw_must(cloud.asked[0].3.contains("\"kind\":\"device.remove\""), "a workspace removal")
+    let asked_before = prompts.length()
     let won = lw_entry(k.a2_sign, LW_WS, 2, Some(lw_hash(add)), 0.0, "device.remove", form::Json::Obj([("id", lw_s(other_web))]))
     lw_must(core.apply_lock_chain([genesis, add, won], root) is Ok(_), "the winner is observed before the Cloud reply")
     if unrelated_boundary {
@@ -586,14 +590,15 @@ test "lock write: an observed web removal can win Cloud CAS without losing a con
     }
     cloud.reply(409, lw_conflict("lock_does_not_follow", [genesis, add, won]))
     if unrelated_boundary {
-      lw_must(result == [false] && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
+      lw_must(!lw_ok(lw_frame(lw_frames(core), 1)) && cloud.asked.length() == 1, "an unrelated authorization boundary still ends the write")
     } else {
       lw_must(cloud.asked.length() == 2, "the losing removal is signed again")
       let retried = lw_posted_entries(cloud.asked[1].3)
       lw_must(retried.length() == 1 && lock_entry_prev(retried[0]) == Some(lw_hash(won)), "the retry follows the verified winner")
       cloud.reply(200, base_codec::json_obj([]))
       rt.advance(LOCK_ASKED_MS)
-      lw_must(result == [true] && lw_seq(core) == 3, "the chain keeps both removals")
+      lw_must(lw_ok(lw_frame(lw_frames(core), 1)) && lw_seq(core) == 3, "the chain keeps both removals")
+      lw_must(prompts.length() == asked_before, "re-signing never asks the person again")
     }
     core.stop()
   }

@@ -6,9 +6,10 @@
 // outcome as one taken back by reference/replica-restore.ts, from either's copy.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
+import { zstdCompressSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
@@ -17,7 +18,7 @@ import { PeerPlace, serve } from "../src/replica/peers.ts";
 import { FolderPlace, type Known, level } from "../src/replica/places.ts";
 import { cloudRows } from "../src/store/cloud-archive.ts";
 import { tell } from "../src/replica/copies.ts";
-import { Exporter, type Told, genDir, nothingTold, ownDir } from "./reference/replica-export.ts";
+import { COMPACT_AFTER_MS, Exporter, type Told, genDir, nothingTold, ownDir } from "./reference/replica-export.ts";
 import { type Head, decodeBatch } from "./reference/replica-format.ts";
 import { readCopy, takeBack, takeBackSoon } from "./reference/replica-restore.ts";
 import { ProgramRunner, exportThread } from "../src/replica/runner.ts";
@@ -26,188 +27,8 @@ import { Store } from "../src/store/store.ts";
 import { HOME, ORIGIN, OTHER, attach, chat, dataDir, station } from "./replica-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
 
-type Json = any;
-const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
-const places = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }, { workspace: OTHER, name: "laptop there" }] };
-const NOW = 1_700_000_000_000;
-/// The programs started, ended after the tests whatever came of them (one a failed assertion left running would keep
-/// the test's process waiting).
-const started = new Set<MbProcess>();
-after(() => Promise.all([...started].map((p) => p.terminate())));
-
-/// The program's export, asked as the runner asks it, the time said with each ask (the test's).
-class MbExport {
-  readonly #p: MbProcess;
-  readonly #waiting = new Map<number, { resolve: (v: Json) => void; reject: (e: Error) => void }>();
-  #next = 0;
-  now = NOW;
-
-  constructor(db: string, replica: string, data: string, options: { batchBytes?: number; fold?: boolean }) {
-    const args = ["--builder", "replica-export", "--db", db, "--replica", replica, "--data-dir", data, "--origin", ORIGIN, "--sep", sep];
-    if (options.batchBytes !== undefined) args.push("--batch-bytes", String(options.batchBytes));
-    if (options.fold === false) args.push("--no-fold");
-    this.#p = new MbProcess(binary!, args);
-    started.add(this.#p);
-    this.#p.on("message", (m: Json) => {
-      const w = this.#waiting.get(m.id);
-      this.#waiting.delete(m.id);
-      if (m.error !== undefined) w?.reject(new Error(m.error));
-      else w?.resolve(m.answer);
-    });
-    this.#p.on("exit", () => {
-      for (const w of this.#waiting.values()) w.reject(new Error("the program ended"));
-      this.#waiting.clear();
-    });
-  }
-
-  ask(m: Json): Promise<Json> {
-    const id = ++this.#next;
-    return new Promise((resolve, reject) => {
-      this.#waiting.set(id, { resolve, reject });
-      this.#p.postMessage({ ...m, id, now: this.now });
-    });
-  }
-}
-
-/// Both exporters on one station's database, each its own replica directory, asked the same in turn.
-class Both {
-  ts: Exporter;
-  mb: MbExport;
-  readonly made: ReturnType<typeof station>;
-  readonly options: { batchBytes?: number; fold?: boolean };
-  now = NOW;
-  told: Told = nothingTold();
-  passes = 0;
-
-  constructor(made: ReturnType<typeof station>, options: { batchBytes?: number; fold?: boolean } = {}) {
-    this.made = made;
-    this.options = options;
-    made.store.subscribe((c) => void tell(this.told, c));
-    this.ts = this.#ts();
-    this.mb = new MbExport(made.db, this.replica("mb"), made.data, options);
-  }
-
-  replica(which: "ts" | "mb") {
-    return join(this.made.data, `replica-${which}`);
-  }
-
-  #ts() {
-    const e = new Exporter({ db: this.made.db, replica: this.replica("ts"), dataDir: this.made.data, origin: ORIGIN, now: () => this.now, ...this.options });
-    e.setPlaces(places);
-    return e;
-  }
-
-  async start() {
-    this.mb.now = this.now;
-    await this.mb.ask({ type: "places", places });
-  }
-
-  /// Both started again after they were closed (as a station does): their first pass reads the small tables whole.
-  async reopen() {
-    this.ts = this.#ts();
-    this.mb = new MbExport(this.made.db, this.replica("mb"), this.made.data, this.options);
-    await this.start();
-  }
-
-  /// A pass of each, told what the store said since the last; the answers compared, then what each wrote.
-  async pass(told = this.take()): Promise<Json> {
-    this.mb.now = this.now;
-    const ts = { ...this.ts.pass(told), empty: this.ts.empty() };
-    const mb = await this.mb.ask({ type: "pass", told });
-    this.passes++;
-    assert.deepEqual(normal(mb), normal(ts), `pass ${this.passes}: the answers`);
-    this.same(`pass ${this.passes}`);
-    return ts;
-  }
-
-  /// Passes until neither has more.
-  async drain(told = this.take()) {
-    let p = await this.pass(told);
-    while (p.more) p = await this.pass(nothingTold());
-    return p;
-  }
-
-  take(): Told {
-    const t = this.told;
-    this.told = nothingTold();
-    return t;
-  }
-
-  /// What each wrote: its state, its generations' heads and batches, line for line.
-  same(when: string) {
-    assert.deepEqual(state(this.replica("mb")), state(this.replica("ts")), `${when}: export.db`);
-    assert.deepEqual(written(this.replica("mb")), written(this.replica("ts")), `${when}: the generations`);
-  }
-
-  async close() {
-    this.ts.close();
-    await this.mb.ask({ type: "close" });
-  }
-}
-
-/// A generation's name with its random part left out (its time kept).
-const genOf = (g: string) => g.replace(/-[0-9a-f]{8}$/, "-*");
-/// A batch's name with its bytes' hash left out: zstd's frame of the same lines differs between Node's and the shell's.
-const batchOf = (b: string) => b.replace(/-[0-9a-f]{8}\.ndjson\.zst$/, "-*.ndjson.zst");
-
-/// What a head says, its random parts (the generation's, each run's) left out.
-function headOf(h: Head | Json): Json {
-  return { ...h, gen: genOf(h.gen), batches: h.batches.map(batchOf), runs: h.runs.map((r: Json) => ({ ...r, run: "*" })), bytes: "(compressed)" };
-}
-
-function normal(passed: Json): Json {
-  return { ...passed, heads: Object.fromEntries(Object.entries(passed.heads).map(([ws, h]) => [ws, headOf(h)])) };
-}
-
-/// The exporter's state: every row of export.db, generations' names and batch hashes without their random/zstd parts.
-function headStateOf(v: string): string {
-  const s = JSON.parse(v) as { gen: string; to: number; batches: string[] };
-  return JSON.stringify({ gen: genOf(s.gen), to: s.to, batches: s.batches.map(batchOf) });
-}
-
-function state(replica: string): Json {
-  const d = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
-  const out: Json = {};
-  for (const t of ["meta", "digests", "threads", "files", "sent", "entering", "replaying"]) {
-    out[t] = d.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map((r: Json) => {
-      if (t === "meta" && String(r.k).startsWith("gen:")) return { ...r, v: genOf(r.v) };
-      if (t === "meta" && String(r.k).startsWith("head_state:")) return { ...r, v: headStateOf(r.v) };
-      return { ...r };
-    });
-  }
-  d.close();
-  return out;
-}
-
-/// Each workspace's generations under own/: the head (its text, as it is written, and what it says) and each batch's
-/// header and lines; nothing else there.
-function written(replica: string): Json {
-  const own = ownDir(replica);
-  const out: Json = {};
-  if (!existsSync(own)) return out;
-  for (const ws of readdirSync(own).sort()) {
-    for (const gen of readdirSync(join(own, ws)).sort()) {
-      const dir = join(own, ws, gen);
-      const text = readFileSync(join(dir, "head.json"), "utf8");
-      const head = JSON.parse(text) as Head;
-      const log = existsSync(join(dir, "log")) ? readdirSync(join(dir, "log")).sort() : [];
-      // (two generations of one time would be one key here: each test names them apart)
-      assert.equal(out[`${ws}/${genOf(gen)}`], undefined, `two generations of ${ws} at one time`);
-      out[`${ws}/${genOf(gen)}`] = {
-        head: headOf(head),
-        // (written by JSON.stringify(head, null, 1): the same text, its random parts and size aside)
-        text: text.replaceAll(head.gen, genOf(head.gen)).replace(/"run": "[0-9a-f]{8}"/g, '"run": "*"').replace(/"bytes": \d+/, '"bytes": 0').replace(/-[0-9a-f]{8}\.ndjson\.zst/g, "-*.ndjson.zst"),
-        log: log.map(batchOf),
-        batches: head.batches.map((b) => {
-          const { header, lines } = decodeBatch(readFileSync(join(dir, "log", b)));
-          return { header: { ...header, gen: genOf(header.gen) }, lines: [...lines] };
-        }),
-      };
-    }
-  }
-  return out;
-}
+import { withoutCpuMs } from "./builder-cpu.ts";
+import { Both, type ExportOptions, type Json, MbExport, NOW, batchOf, binary, genOf, headOf, keeper, metaOf, normal, places, skip, started, state, waiting, written } from "./_mb-replica-helpers.ts";
 
 /// What a station did after its copies were first made: messages, edits, turns, marks, a chat archived and back, a file
 /// attached and another changed, then a chat deleted.
@@ -448,30 +269,7 @@ function leftBy(to: string): Json {
   }).replaceAll(to, "<to>"));
 }
 
-/// Send successive heads to the same keeper. It drops batches and files that the new head no longer needs.
-function keeper(both: Both) {
-  const folder = new FolderPlace(join(both.made.data, "keeper"));
-  const serveCopy = serve({ place: folder, inWorkspace: () => true, hello: () => [] });
-  const peer = new PeerPlace("b".repeat(64), async (_, req) => serveCopy(ORIGIN, req, HOME));
-  const replica = both.replica("mb");
-  let known: Known | null = null;
-  return async () => {
-    const dir = genDir(ownDir(replica), HOME, readdirSync(join(ownDir(replica), HOME))[0]!);
-    const head = JSON.parse(readFileSync(join(dir, "head.json"), "utf8")) as Head;
-    const result = await level(peer, HOME, {
-      head,
-      batch: async (name) => readFileSync(join(dir, "log", name)),
-      sources: async (hashes) => new Map(Object.entries(await both.mb.ask({ type: "sources", hashes }))),
-    }, known, { includeTranscripts: false });
-    assert.equal(result.behind, false);
-    assert.equal(result.missing, 0);
-    known = result.known;
-    const held = await folder.held(HOME, ORIGIN);
-    const gen = held.gens.find((g) => g.gen === head.gen)!;
-    assert.deepEqual(gen.batches, [...head.batches].sort());
-    return { dir: join(folder.dir(HOME, ORIGIN), head.gen), head: gen.head!, files: held.files };
-  };
-}
+
 
 test("a cloud archive returns its files to the next copy and counts each message once", { skip }, async () => {
   for (const separate of [true, false]) {
@@ -486,7 +284,8 @@ test("a cloud archive returns its files to the next copy and counts each message
     const conv = s.cloudConversation(key);
     assert.equal(conv.blocked, null);
     const archive = [...cloudRows(s.db, conv)].flat();
-    const both = new Both(made);
+    // (each eviction or return folded whole as its pass ends: one waiting is due)
+    const both = new Both(made, { compactPendingMax: 1 });
     await both.start();
     const sync = keeper(both);
     const first = await both.drain();
@@ -555,7 +354,8 @@ test("an old export resumes below its cursor after a restart and checks the curr
   const saved = [...cloudRows(s.db, conv)].flat();
   const rows = s.db.prepare("SELECT rowid, n FROM entries WHERE thread = ?").all(thread) as { rowid: number; n: number }[];
   assert.ok(s.cloudEvict({ ...conv, members: [key], targets: [] }));
-  const both = new Both(made, { batchBytes: 2048 });
+  // (the replay's end folded whole as it ends, recounting its messages: one waiting is due)
+  const both = new Both(made, { batchBytes: 2048, compactPendingMax: 1 });
   await both.start();
   const cold = await both.drain();
   await both.close();
@@ -586,7 +386,7 @@ test("an old export resumes below its cursor after a restart and checks the curr
   s.close();
 });
 
-test("a transcript sweep removes the old path and chunk from the keeper's batches", { skip }, async () => {
+test("a transcript gone from the disk leaves the head and the copy at once, the keeper's batches once its whole fold is due", { skip }, async () => {
   const made = station();
   const key = "chat:a";
   const id = "gone-transcript";
@@ -608,6 +408,22 @@ test("a transcript sweep removes the old path and chunk from the keeper's batche
   rmSync(path);
   const end = await sweep();
   assert.equal(end.heads[HOME].transcriptFiles, undefined);
+  assert.deepEqual(first.heads[HOME].batches[0], end.heads[HOME].batches[0], "the history kept");
+  assert.deepEqual(waiting(both, HOME), { pending: 1, since: both.now });
+  const unfolded = readCopy(genDir(ownDir(both.replica("ts")), HOME, end.heads[HOME].gen));
+  assert.ok(![...unfolded.folded.records()].join("\n").includes(path), "a copy taken back holds no transcript");
+  // 500 waiting fold at once, however soon.
+  for (const which of ["ts", "mb"] as const) {
+    const d = new DatabaseSync(join(both.replica(which), "export.db"));
+    d.prepare("UPDATE meta SET v = '499' WHERE k = ?").run(`compact_pending:${HOME}`);
+    d.close();
+  }
+  writeFileSync(path, '{"text":"again"}\n');
+  assert.equal((await sweep()).wrote, 1);
+  rmSync(path);
+  const folded = await sweep();
+  assert.notEqual(folded.heads[HOME].batches[0], end.heads[HOME].batches[0], "500 waiting: folded whole");
+  assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
   const kept = await sync();
   for (const name of kept.head.batches) {
     const lines = [...decodeBatch(readFileSync(join(kept.dir, "log", name))).lines].join("\n");
@@ -1044,3 +860,5 @@ test("a deletion keeps its generation when a surviving thread reuses log rowids 
     s.close();
   }
 });
+
+/// `meta(k)` of the exports (the TypeScript's: `Both.same` holds the reader's to it), null where there is none.

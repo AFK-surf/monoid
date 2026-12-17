@@ -182,7 +182,7 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
   if item.updating is Some(_) { return Err((400, words.tr("station.updates.alreadyUpdating", [("name", "Codex")]), None)) }
   if self.items.get("station").unwrap_or(empty_item()).updating is Some(_) { return Err((400, words.tr("station.updates.stationBusyUpdate", [("name", "Codex")]), None)) }
   if !item.repairable { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
-  let path = path_with_own_nodes(host_upkeep::MachineLogins::new().command_path(w, "codex"), self.data)
+  let path = path_with_own_nodes(self.logins.command_path(w, "codex"), self.data)
   let found = match find_command(path, "codex") { Some(f) => f; None => return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   if !can_switch_codex(w, found) || !codex_needs_repair(w, self.stop, found) { return Err((400, words.tr("station.updates.codexRepairUnavailable", []), None)) }
   let prefix = self.data + "/runtimes/codex/npm-" + station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())

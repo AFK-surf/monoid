@@ -57,6 +57,8 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["owner", "String", { doc: "Its person: the account that added it." }],
     ["ownerEmail", "String"],
     ["ownerName", "String", { said: true }],
+    ["managed", opt("String"), { doc: "org for a station managed by its organization." }],
+    ["caps", opt(vec("String")), { doc: "Capabilities granted to this workspace by the organization." }],
     ["mine", "bool", { doc: "Whether it is the viewer's own: they alone grant it, change it and take it out." }],
     ["code", "String", { doc: "Its security code, as the machine printed it when it joined (`rig.vouch`)." }],
     ["vouched", "bool", { doc: "Taken into the workspace: always outside security mode; there, once its person signed for it." }],
@@ -65,6 +67,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["open", "bool", { doc: "免批准: every chat of the workspace uses it with no grant (`rig.setOpen`)." }],
     ["grants", vec("RigGrant")],
     ["requests", vec("RigRequestRow")],
+    ["host", opt("HostRow"), { doc: "Its machine and meters as it last said them to the station that heard it last; absent while none has\nsaid them or it was not reached since." }],
   ], { doc: "A rig of a workspace (the `rigs` topic's `rigs`)." }),
   DeviceGrant: struct([
     ["request", "String"],
@@ -238,10 +241,15 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["agent", "bool", { default: true, doc: "An agent's: not ended from here." }],
     ["may", "bool", { default: true, doc: "The viewer may end it or make it only look (a member who may drive the screen; a person's view)." }],
   ], { doc: "One view of a screen, for a person to see where it is open and let it go ( \"Who is on a screen\")." }),
+  ScreenDisplay: struct([
+    ["id", "u32"],
+    ["name", "String"],
+  ], { doc: "One display this view can show. Its id is independent of window ids." }),
   ScreenWindow: struct([
     ["id", "u32", { doc: "The system's id of it (a CGWindowID)." }],
     ["app", "String", { doc: "Its app's name." }],
     ["title", "String", { doc: "Its title, empty where it has none." }],
+    ["displayId", opt("u32"), { doc: "The display that contains most of this window, when the station reports it." }],
   ], { doc: "One of a desktop's windows, which a view may show alone (`ScreenViewState.window`)." }),
   ScreenPanel: struct([
     ["width", "f64", { doc: "As wide as its mask, whose height says which panel a picture is of." }],
@@ -451,5 +459,7 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["curtainRefused", opt("u32"), { doc: "How many times this view asked the Mac's curtain up and its helper would not put it up: a rise is said\nonce." }],
     ["login", opt("ScreenLogin"), { doc: "While driving it: the login field in focus (a tab of the browser), for this device's password manager to\nfill with `screen.input` `{t: \"fill\", host, username?, password?}`; none when the focus is in none." }],
     ["passkey", opt("ScreenPasskey"), { doc: "While driving it: a page's sign-in with a passkey (a tab of the browser), for this device to sign and\nanswer with `screen.input` `{t: \"passkey\", id, credential, authenticatorData, signature, userHandle?}` (base64url) or\n`{t: \"passkey\", id, error}`; none when none is asked." }],
+    ["displays", opt(vec("ScreenDisplay")), { doc: "Displays available to this desktop view, in primary-first order." }],
+    ["displayId", opt("u32"), { doc: "The selected display. Selecting one with screen.input clears the window selection." }],
   ], { doc: "A screen view as its page draws it (`screen.view`'s `{state}` values): each one whole, the latest is how it is." }),
 };

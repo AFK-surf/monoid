@@ -60,14 +60,24 @@ pub fn is_lock_ended_error(e : effect::EffectError) -> Bool {
   text == "lock_unconfirmed" || text.starts_with("lock_unconfirmed:")
 }
 
+/// Whether the reconnect after a failed open or closed stream tried at `tried_at` waits `OFFLINE_RETRY_MS`: nothing
+/// answered since, and `LONG_MISSES` missed or the cloud saying it offline (unless the link was just reached).
+fn StationEvents::waits_offline(self : StationEvents, tried_at : Int64) -> Bool {
+  let answered = match self.woke.answered_at {
+    Some(at) => at >= tried_at
+    None => false
+  }
+  let coming_back = self.link.reached && self.attempts < LINK_MISSES
+  !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+}
+
 /// Compute the reconnect wait in ms after a failed open or closed stream (`link.ts:1245-1250`).
 pub fn StationEvents::compute_reconnect_delay_ms(self : StationEvents, tried_at : Int64) -> Int {
   let answered = match self.woke.answered_at {
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -124,6 +134,22 @@ pub fn StationEvents::set_cloud_online(self : StationEvents, online : Bool) -> U
 /// Whether the cloud currently reports this station offline.
 pub fn StationEvents::is_cloud_offline(self : StationEvents) -> Bool {
   self.woke.cloud_offline
+}
+
+/// The device on the network again, for a link found down only while it was off it (`ClientCore`'s `net_only`): no
+/// word of the station's own that it is down, so its tries are a grace of their own, as a link never found down has
+/// (`LINK_MISSES`), at the short backoff from its first (`attempts` from none, not `OFFLINE_RETRY_MS` the misses while
+/// off it came to) and at once (its wait woken). None where its stream is let go of or held for admission, refused for
+/// a lock, answered no, up, has said nothing, is said offline by the cloud or is costly to open again: `false`, and
+/// nothing changed.
+pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
+  if self.stopped || self.paused_for_admission || self.link.lock || self.link.state == "error" || self.link.state == "online" || !self.link.said || self.woke.cloud_offline || self.woke.costly_streak > 1 {
+    return false
+  }
+  self.link.network_back()
+  self.attempts = 0
+  self.wake_back_wait()
+  true
 }
 
 /// Notify that the cloud `/v1/events` socket reconnected (`link.ts` `noteCloudBack`).
@@ -241,8 +267,7 @@ fn StationEvents::reconnect_wait_reason(self : StationEvents, tried_at : Int64) 
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -292,6 +317,7 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.missed_in_stream = false
+  self.woke.replay_ended_head = None
   self.link.forget()
   let persisted = store::heard_read(self.db, self.workspace, self.heard_address())
   let c = store::EventCursor::new(persisted)
@@ -299,6 +325,10 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
     self.last_event_id = c.since()
   }
   self.cursor = c
+  if let Some(box) = self.woke.archive_outbox {
+    box.committed_cursors.remove(self.station)
+    if let Some(id) = c.since() { box.seed_committed_cursor(self.station, id) }
+  }
   match self.woke.on_sql_replay {
     Some(cb) => cb()
     None => ()
@@ -579,6 +609,7 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
   self.cancel_marks_retry()
   self.handoff_drop()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {
@@ -649,22 +680,24 @@ fn StationEvents::write_thread_one(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
-      match store::clear_thread_chat_unread(b, self.station, thread, kept) {
+      match store::clear_thread_chat_unread_split(b, self.station, thread, kept) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(count) if count > 0 => {
-          match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-            base_codec::json_str(self.station), base_codec::json_int(thread),
-          ]) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(rows) => {
-              for row in rows {
-                let key = sql::col_text(row, 0)
-                if !affected.contains(key) { affected.push(key) }
+        sql::SqlResult::Ok(c) => {
+          self.note_unread_cleared(c, thread)
+          if c.changed + c.legacy > 0 {
+            match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
+              base_codec::json_str(self.station), base_codec::json_int(thread),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rows) => {
+                for row in rows {
+                  let key = sql::col_text(row, 0)
+                  if !affected.contains(key) { affected.push(key) }
+                }
               }
             }
           }
         }
-        _ => ()
       }
       return sql::SqlResult::Ok(Some(kept))
     }
@@ -724,6 +757,7 @@ pub fn StationEvents::set_transport(
     self.stop()
   }
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.serving_link_getter = None
   self.transport = transport
   self.attempts = 0
@@ -773,6 +807,8 @@ fn StationEvents::schedule_reconnect_k(
     return
   }
   self.set_state(ConnectionState::Reconnecting(delay))
+  // (a station taken for offline sleeps out its `OFFLINE_RETRY_MS` through a plain wake of the UI: `note_wake`)
+  let offline = retry_at.is_none() && self.waits_offline(tried_at)
   self.wait_or_wake_k(rt, delay, fn(sex : effect::Exit[(Bool, Bool)]) -> Unit {
     if self.stopped || effect::is_interrupted() {
       self.mark_stopped_if_not_paused()
@@ -814,5 +850,5 @@ fn StationEvents::schedule_reconnect_k(
       }
       _ => self.stream_loop_k(rt, k)
     }
-  })
+  }, offline=offline)
 }

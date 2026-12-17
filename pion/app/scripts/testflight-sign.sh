@@ -24,3 +24,30 @@ testflight_sign_bundles() {
   done
   codesign --verify --deep --strict "$APPDIR"
 }
+
+testflight_save_symbols() {
+  local binary=$1 uuid
+  uuid=$(otool -l "$binary" | awk '$1 == "uuid" { print $2 }')
+  [[ "$uuid" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || {
+    echo "testflight: expected one Mach-O UUID for $binary" >&2
+    return 1
+  }
+  nm -n "$binary" | gzip -c > "$TESTFLIGHT_SYMBOLS_DIR/${binary##*/}-$uuid.syms.gz"
+}
+
+testflight_package() {
+  local APPDIR=$1
+  if [ -n "${TESTFLIGHT_SYMBOLS_DIR:-}" ]; then
+    mkdir -p "$TESTFLIGHT_SYMBOLS_DIR"
+    testflight_save_symbols "$APPDIR/mbui"
+    testflight_save_symbols "$APPDIR/PlugIns/Share.appex/Share"
+  fi
+  APPDIR="$T/Payload/MBUI.app"
+  local SHARE="$APPDIR/PlugIns/Share.appex"
+  mkdir "$T/Payload"
+  cp -R "$1" "$APPDIR"
+  # Keep the build's symbols for diagnostics. Strip only the upload copies, preserving dynamic exports.
+  strip -S -x "$APPDIR/mbui" "$SHARE/Share"
+  testflight_sign_bundles
+  (cd "$T" && zip -qry app.ipa Payload)
+}

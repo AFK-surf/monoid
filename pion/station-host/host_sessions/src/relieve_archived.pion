@@ -302,23 +302,25 @@ struct EmptyWorkspaceJob {
 }
 
 fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSweep], step : ArchiveStep) -> Unit {
-  let p = self.progress.lock()
-  p.scan = scan
-  p.step = Some(step)
-  self.progress.unlock()
+  self.progress.with_lock(fn(p) {
+    p.scan = scan
+    p.step = Some(step)
+  })
   self.finished.store(1)
   self.inflight.store(0)
   wake()
 }
 
 fn EmptyWorkspaceJob::run(self : EmptyWorkspaceJob, w : World) -> Unit {
-  let p = self.progress.lock()
-  let scan = match p.scan {
+  let mut saved : Option[ArchiveSweep] = None
+  self.progress.with_lock(fn(p) {
+    saved = p.scan
+    p.scan = None
+  })
+  let scan = match saved {
     Some(cur) if cur.age == self.age => cur
     _ => ArchiveSweep::new(self.now, self.age)
   }
-  p.scan = None
-  self.progress.unlock()
   let db = match sql_db::Db::attach(self.data + "/stillfail.db") {
     Ok(d) => d
     Err(_) => { self.finish(Some(scan), ArchiveStep::Retry); return }

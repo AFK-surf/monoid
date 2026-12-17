@@ -7,7 +7,7 @@ import "nodepath"
 import "station_ops"
 import "station_sys"
 
-let BUILTIN_SKILL_NAMES : Array[String] = [
+let BUILTIN_SKILL_NAMES : ImmArray[String] = [
   "stillfail-chats",
   "stillfail-jobs",
   "stillfail-show",
@@ -24,8 +24,8 @@ let BUILTIN_SKILL_NAMES : Array[String] = [
 
 let FEEDBACK_SKILL_NAME : String = "stillfail-feedback"
 let MOVE_SKILL_NAME : String = "stillfail-move"
-let RETIRED_SKILL_NAMES : Array[String] = ["stillfail-retire"]
-let SESSION_SKILL_HOMES : Array[String] = [".claude/skills", ".agents/skills"]
+let RETIRED_SKILL_NAMES : ImmArray[String] = ["stillfail-retire"]
+let SESSION_SKILL_HOMES : ImmArray[String] = [".claude/skills", ".agents/skills"]
 
 fn is_symlink_path(path : String) -> Bool {
   match station_sys::lstat_raw(path) {
@@ -384,40 +384,43 @@ fn AgentSkillsSyncer::new() -> AgentSkillsSyncer {
 
 fn AgentSkillsSyncer::maybe_sync(self : AgentSkillsSyncer, waits : WaitPool, data : String, assets : String) -> Bool {
   let g = host_upkeep::config_generation()
-  let st = self.state.lock()
-  if g > st.desired_gen { st.desired_gen = g }
-  let should_dispatch = st.desired_gen > st.done_gen && !st.inflight
-  if should_dispatch { st.inflight = true }
-  self.state.unlock()
+  let should_dispatch = self.state.with_lock(fn(st) {
+    if g > st.desired_gen { st.desired_gen = g }
+    let should_dispatch = st.desired_gen > st.done_gen && !st.inflight
+    if should_dispatch { st.inflight = true }
+    should_dispatch
+  })
   if !should_dispatch { return false }
   let job = AgentSkillsSyncJob::{ syncer: self, data: data, assets: assets }
   if waits.submit(Job::SyncAgentSkills(job)) {
     true
   } else {
-    let st2 = self.state.lock()
-    st2.inflight = false
-    self.state.unlock()
+    self.state.with_lock(fn(st2) {
+      st2.inflight = false
+    })
     false
   }
 }
 
 fn AgentSkillsSyncer::cancel_inflight(self : AgentSkillsSyncer) -> Unit {
-  let st = self.state.lock()
-  st.inflight = false
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.inflight = false
+  })
 }
 
 fn AgentSkillsSyncJob::run(self : AgentSkillsSyncJob, w : World) -> Unit {
   while true {
-    let st = self.syncer.state.lock()
-    let target = st.desired_gen
-    self.syncer.state.unlock()
+    let target = self.syncer.state.with_lock(fn(st) {
+      let target = st.desired_gen
+      target
+    })
     sync_agent_home_skills(w, self.data, self.assets)
-    let st2 = self.syncer.state.lock()
-    if target > st2.done_gen { st2.done_gen = target }
-    let finished = st2.desired_gen <= st2.done_gen
-    if finished { st2.inflight = false }
-    self.syncer.state.unlock()
+    let finished = self.syncer.state.with_lock(fn(st2) {
+      if target > st2.done_gen { st2.done_gen = target }
+      let finished = st2.desired_gen <= st2.done_gen
+      if finished { st2.inflight = false }
+      finished
+    })
     if finished { break }
   }
 }

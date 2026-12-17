@@ -9,7 +9,7 @@ fn acp_run_for(runtime : String, home : String, asked : String, effort : String,
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {
-  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env,cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false,no_local_tools:false, codex_turn_tier: None }
+  station_drivers::DriverLaunchSpec::{runtime:kind,program:"x",args:[],env:env.to_imm(),cwd:"/w",bridge_script:None,mcp_config_json:None,settings_json:None,setup_json:None,patch_yaml:None,opening_meta_json:None,rules_dir:None,silent_subagents_enabled:false,pty_mode:false,no_local_tools:false, codex_turn_tier: None }
 }
 
 fn usage_of(update : String) -> base_codec::Json { json_of("{\"sessionId\":\"devin-sid-1\",\"update\":" + update + "}") }
@@ -374,13 +374,13 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     fn() -> String { let v = ids1[id1_i]; id1_i = id1_i + 1; v },
     fn(ms : Int) -> Bool { waits1.push(ms); true },
     fn(_a : Int, _e : String, _w : Int, s : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit {
-      let d = station_drivers::env_get(s.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      let d = s.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
       cleaned_dirs1.push(d)
       remove_agy_state_dir(data, key, Some(d))
     },
     fn(attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
       debug_assert(turn.input.turn == "turn-cold" && !turn.warm_only, "cold turn preserved")
-      let d = station_drivers::env_get(attempt_spec.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+      let d = attempt_spec.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
       let l = agy_log_file_from_args(attempt_spec.args).unwrap_or("")
       seen_dirs1.push(d)
       seen_logs1.push(l)
@@ -411,7 +411,7 @@ test "Antigravity warm retry loop handles cold retries, pre-warmed warm_only tur
     args: ["acp", "--log-file", "C:\\data\\run\\agy-state\\agy-k\\" + id0 + "\\acp.log"],
   }
   let win_spec1 = agy_spec_for_attempt(win_spec0, "C:\\data", key, 1, fn() -> String { ids1[0] }, sep="\\")
-  let win_dir1 = station_drivers::env_get(win_spec1.env, "STILLFAIL_AGY_STATE_DIR").unwrap_or("")
+  let win_dir1 = win_spec1.env_var("STILLFAIL_AGY_STATE_DIR").unwrap_or("")
   let win_log1 = agy_log_file_from_args(win_spec1.args).unwrap_or("")
   debug_assert(win_dir1.ends_with("\\" + ids1[0]) && win_log1 == win_dir1 + "\\acp.log", "Windows retry uses backslash separator: " + win_log1)
 

@@ -43,16 +43,16 @@ fn heard_of(t : PluginTools, op : Int) -> Array[proto::Json] {
   let out : Array[proto::Json] = []
   match t.heard {
     Some(h) => {
-      let xs = h.lock()
-      for x in xs {
-        if x.0 == op {
-          match proto::parse_json(x.1) {
-            Ok(j) => out.push(j)
-            Err(e) => panic(e)
+      h.with_lock(fn(xs) {
+        for x in xs {
+          if x.0 == op {
+            match proto::parse_json(x.1) {
+              Ok(j) => out.push(j)
+              Err(e) => panic(e)
+            }
           }
         }
-      }
-      h.unlock()
+      })
     }
     None => panic("not listening")
   }
@@ -206,20 +206,19 @@ test "mixed plugin: two connect traps, a tool's clean call, one more connect tra
   let c = TestClock::{ now: 0L }
   let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   let d = ConnectDriver::new(tools, WS, id, m, sha, Bytes::new(8), f.wire(), env, fn(_m) { () })
-  let kept_now = fn() -> reg::LocalPlugin {
-    let held = LOCAL_TRAPS.lock()
-    let p = match held.get(kept_key(data, WS, id, sha)) {
-      Some(k) => k.plugin
-      None => reg::LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: sha }
-    }
-    LOCAL_TRAPS.unlock()
-    p
+  let kept_now = fn() -> (Int, Bool) {
+    LOCAL_TRAPS.with_lock(fn(held) {
+      match held.get(kept_key(data, WS, id, sha)) {
+        Some(k) => (k.plugin.traps.length(), k.plugin.quarantined.is_none())
+        None => (0, true)
+      }
+    })
   }
   for _ in 0..<2 {
     ck(d.start() is Err(_), "the connect traps")
     c.now = d.next_due()
   }
-  ck(!d.quarantined && kept_now().traps.length() == 2, "two traps kept: " + kept_now().traps.length().to_string())
+  ck(!d.quarantined && kept_now().0 == 2, "two traps kept: " + kept_now().0.to_string())
   // (a clean call of its tool clears them: every surface's runs are one state)
   let fake = FakeNet::new()
   fake.serve = fn(_r) { ok_json("{\"title\":\"Fix login\",\"state\":\"In Progress\"}") }
@@ -227,11 +226,11 @@ test "mixed plugin: two connect traps, a tool's clean call, one more connect tra
   secrets.set("api_token", TOKEN)
   let a = call(tools, locked(), tool_name(id, "linear_get_issue"), "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
   ck(!a.is_error && a.text.contains("Fix login"), "the tool answered: " + a.text)
-  ck(kept_now().traps.length() == 0, "cleared")
+  ck(kept_now().0 == 0, "cleared")
   ck(d.start() is Err(_), "the connect traps again")
   c.now = d.next_due()
   ck(!d.quarantined && !is_quarantined_here(data, WS, id, sha), "the connect runs on: one trap is not three")
-  ck(kept_now().traps.length() == 1 && kept_now().quarantined.is_none(), "one trap in memory")
+  ck(kept_now().0 == 1 && kept_now().1, "one trap in memory")
   ck(flush_traps(data, WS), "written")
   let disk = reg::local_of(must(load_local(data, WS), "local"), id)
   ck(disk.traps.length() == 1 && disk.quarantined.is_none(), "one trap on disk: " + disk.traps.length().to_string())

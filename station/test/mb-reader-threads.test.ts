@@ -450,3 +450,100 @@ test("unread cap 100 boundary parity (threads + thread) and O(1) 1x/3x/10x scale
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+// GET /threads?archived=0&page=: the live chats' threads a page at a time, by their id below the cursor, at most 200 a
+// page and cut before the bytes of its rows pass 512 KiB (one at least), `{ rows, next }`; without `page`, or with a
+// `session`, the list whole as before.
+const MAX_ROWS = 200;
+const TARGET_BYTES = 512 * 1024;
+
+type Page = { rows: { id: number }[]; next: string | null };
+
+test("the reader pages the live threads by id as the worker does, every thread once", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-threads-page-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [] }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  let ts = 0;
+  const session = (key: string, ws: string) =>
+    store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, ws, createdBy: "p@x" } as Parameters<Store["insertSession"]>[0]);
+  session("live", "w");
+  session("gone", "w");
+  session("far", "x");
+  const open = (key: string, title: string) => {
+    const t = store.openThread("ember", "CHAT", `c${++ts}`, title, "p@x").id;
+    store.joinThread(t, key, "ember");
+    store.insertMessage({ ...newMessage(t, String(++ts), "person", "p@x", `hello ${t}`), at: 1000 + ts } as ReturnType<typeof newMessage>);
+    return t;
+  };
+  // 450 live chats: the first 300 with long titles (a page of them passes 512 KiB well before 200 rows), the rest short;
+  // archived and other workspaces' chats between them, which no page names.
+  const live: number[] = [];
+  for (let i = 0; i < 450; i++) {
+    live.push(open("live", i < 300 ? `${i} ` + "长".repeat(3_000) : `short ${i}`));
+    if (i % 50 === 0) open("gone", "archived");
+    if (i % 70 === 0) open("far", "elsewhere");
+  }
+  db.prepare("UPDATE sessions SET archived_at = 60 WHERE key = 'gone'").run();
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  const pat = { email: "p@x", workspace: "w", home: true };
+  const read = (r: Readers, args: Record<string, unknown>) =>
+    r.read("threads", { viewer: pat, session: null, lang: "en", ...args }, "en").then((t) => JSON.parse(t), (e: Error & { status?: number }) => ({ error: e.message, status: e.status }));
+  const pages = async (r: Readers, archived: Record<string, unknown>) => {
+    const out: Page[] = [];
+    let page = "";
+    for (;;) {
+      const got = await read(r, { ...archived, page }) as Page;
+      out.push(got);
+      if (got.next === null) return out;
+      assert.ok(out.length < 50, "pages end");
+      page = got.next;
+    }
+  };
+  try {
+    for (const archived of [{ archived: false }, {}]) {
+      const paged = await pages(program, archived);
+      assert.deepEqual(paged, await pages(worker, archived));
+      const whole = await read(program, archived) as { id: number }[];
+      assert.ok(Array.isArray(whole), "without a page the list is whole");
+      assert.deepEqual(whole, await read(worker, archived));
+      const ids = paged.flatMap((p) => p.rows.map((t) => t.id));
+      assert.equal(new Set(ids).size, ids.length, "no thread twice");
+      assert.deepEqual(ids.slice().sort((a, b) => a - b), whole.map((t) => t.id).sort((a, b) => a - b), "every thread once");
+      for (const [i, p] of paged.entries()) {
+        const bytes = p.rows.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t)), 0);
+        assert.ok(p.rows.length <= MAX_ROWS && (p.rows.length === 1 || bytes <= TARGET_BYTES), `page ${i}: ${p.rows.length} rows ${bytes} bytes`);
+        assert.ok(p.rows.every((t, j) => j === 0 || t.id < p.rows[j - 1]!.id), "by id, the newest first");
+        if (p.next !== null) assert.equal(p.next, String(p.rows.at(-1)!.id));
+      }
+      // the long titles' pages cut by bytes, the short ones' by rows
+      assert.ok(paged.some((p) => p.rows.length < MAX_ROWS && p.next !== null), "a page cut by its bytes");
+    }
+    assert.deepEqual((await pages(program, { archived: false })).flatMap((p) => p.rows.map((t) => t.id)).sort((a, b) => a - b), live);
+    // a cursor that is no id reads from the newest; one past the oldest reads none
+    const first = await read(program, { archived: false, page: "" });
+    for (const page of ["abc", "-1", "0", "1.5", "99999999999999999999"]) {
+      assert.deepEqual(await read(program, { archived: false, page }), first, page);
+      assert.deepEqual(await read(worker, { archived: false, page }), first, page);
+    }
+    assert.deepEqual(await read(program, { archived: false, page: String(live[0]) }), { rows: [], next: null });
+    assert.deepEqual(await read(worker, { archived: false, page: String(live[0]) }), { rows: [], next: null });
+    // one session's threads are whole whatever the page
+    const ofSession = await read(program, { archived: false, session: "live", page: "" });
+    assert.ok(Array.isArray(ofSession) && ofSession.length === 450);
+    assert.deepEqual(ofSession, await read(worker, { archived: false, session: "live", page: "" }));
+    // asked at once, the whole list, the first page and a later one are never one read (pool.ts `threadsRead`)
+    const [all, one, two] = await Promise.all([{}, { page: "" }, { page: String(live[400]) }].map((a) => read(program, { archived: false, ...a })));
+    assert.ok(Array.isArray(all) && all.length === 450);
+    assert.deepEqual(one, first);
+    assert.deepEqual((two as Page).rows.map((t) => t.id), live.filter((id) => id < live[400]!).reverse().slice(0, (two as Page).rows.length));
+    // POST /changed/threads stays the whole list's
+    const changed = JSON.parse(await program.read("changed", { op: "threads", args: { viewer: pat, session: null, lang: "en", archived: false }, id: "id", held: {} }, "en")) as { order: number[] };
+    assert.equal(changed.order.length, 450);
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

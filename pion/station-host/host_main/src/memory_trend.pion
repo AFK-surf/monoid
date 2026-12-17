@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_shim"
 import "os"
+import "sqlite_ffi"
 import "station_sys"
 
 // The station's own memory over time, across its hand-overs and updates: one line a self-memory sample (30 s,
@@ -8,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// 24 h at 30 s, or 768 KiB: past either, the newest 12 h are kept (at most 640 KiB of them, so a cut always leaves
-// room before the next).
+// At 30 s per sample, cut the log from 24 h to the newest 12 h when it exceeds 2880 lines or 4 MiB.
+// Both limits (4 MiB before the cut, 2 MiB after it) allow 1456 bytes per line including the newline.
 let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 786432L
+let TREND_MOST_BYTES : Int64 = 4194304L
 let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 655360L
+let TREND_KEEP_BYTES : Int64 = 2097152L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -44,6 +46,31 @@ fn parse_proc_status_memory(text : String) -> (Int64, Int64, Int) {
   (vm_data, rss_anon, threads)
 }
 
+/// What SQLite holds in this process (sqlite_ffi): its allocator's bytes now and the most, and the handle tables'
+/// connections and statements now and the most at once. Read from any thread, no connection's.
+struct SqliteMemory {
+  used : Int64
+  highwater : Int64
+  conns : Int64
+  conns_most : Int64
+  stmts : Int64
+  stmts_most : Int64
+}
+
+fn sqlite_memory_now() -> SqliteMemory {
+  let (conns, conns_most, stmts, stmts_most) = sqlite_ffi::table_use()
+  SqliteMemory::{ used: sqlite_ffi::memory_used(), highwater: sqlite_ffi::memory_highwater(), conns, conns_most, stmts, stmts_most }
+}
+
+fn zero_sqlite_memory() -> SqliteMemory {
+  SqliteMemory::{ used: 0L, highwater: 0L, conns: 0L, conns_most: 0L, stmts: 0L, stmts_most: 0L }
+}
+
+/// None of the C heap said (no glibc `mallinfo2` here, or nothing sampled).
+fn zero_malloc_stats() -> host_shim::MallocStats {
+  host_shim::MallocStats::{ ok: false, arena: 0L, used: 0L, free: 0L, mmap: 0L }
+}
+
 /// One sample as its line holds it.
 struct TrendSample {
   ts_ms : Int64
@@ -54,10 +81,25 @@ struct TrendSample {
   rss : Int64
   vm_data : Int64
   rss_anon : Int64
+  // What the system charges this process where RSS says less (macOS' physical footprint, Windows' private bytes); 0
+  // on Linux, where `rss_anon` says it.
+  phys_footprint : Int64
   threads : Int
   open_fds : Int
   alloc : os::AllocatorStats
   pressure : String
+  // SQLite's part of the heap (`SqliteMemory`): its allocator's bytes now and the most, and its connections open.
+  sqlite_used : Int64
+  sqlite_highwater : Int64
+  sqlite_conns : Int64
+  // The C heap as glibc counts it (`host_shim::malloc_stats`): its arenas, in use, free in them, mmap'd; zeros where
+  // it says none. What of `vm_data` is C's rather than Pion's slabs, and how much of it is freed but kept.
+  c_heap : host_shim::MallocStats
+  // What the station holds at once as it is sampled (host_runtime `Live`): turns under way, runners kept warm, jobs
+  // kept in memory, so a slope can be read against the load it came with.
+  turns_active : Int
+  runners_warm : Int
+  jobs_in_memory : Int
 }
 
 fn trend_line(s : TrendSample) -> String {
@@ -67,11 +109,20 @@ fn trend_line(s : TrendSample) -> String {
     ("tsMs", i(s.ts_ms)), ("pid", i(s.pid.to_int64())), ("bootMs", i(s.boot_ms)), ("uptimeMs", i(if up < 0L { 0L } else { up })),
     ("version", base_codec::json_str(s.version)), ("commit", base_codec::json_str(s.commit)),
     ("rssBytes", i(s.rss)), ("vmDataBytes", i(s.vm_data)), ("rssAnonBytes", i(s.rss_anon)),
-    ("threads", i(s.threads.to_int64())), ("openFds", i(s.open_fds.to_int64())),
+    ("physFootprintBytes", i(s.phys_footprint)), ("threads", i(s.threads.to_int64())), ("openFds", i(s.open_fds.to_int64())),
     ("slabMappedPages", i(s.alloc.slab_mapped_pages)), ("slabChunkBytes", i(s.alloc.slab_chunk_bytes)),
     ("slabSharedPartialPages", i(s.alloc.slab_shared_partial_pages)), ("slabSharedRemoteLists", i(s.alloc.slab_shared_remote_lists)),
     ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
-    ("trimEpoch", i(s.alloc.trim_epoch)), ("pressure", base_codec::json_str(s.pressure)),
+    ("trimEpoch", i(s.alloc.trim_epoch)), ("slabAdvisedBytes", i(s.alloc.slab_advised_bytes)),
+    ("slabLiveBytes", i(s.alloc.slab_live_bytes)), ("slabLiveObjects", i(s.alloc.slab_live_objects)),
+    ("medLiveBytes", i(s.alloc.med_live_bytes)), ("largeLiveBytes", i(s.alloc.large_live_bytes)),
+    ("largeCachedBytes", i(s.alloc.large_cached_bytes)),
+    ("pressure", base_codec::json_str(s.pressure)),
+    ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
+    ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
+    ("cHeapMmapBytes", i(s.c_heap.mmap)),
+    ("turnsActive", i(s.turns_active.to_int64())), ("runnersWarm", i(s.runners_warm.to_int64())),
+    ("jobsInMemory", i(s.jobs_in_memory.to_int64())),
   ]))
 }
 
@@ -161,9 +212,20 @@ struct TrendPoint {
   rss : Int64
   vm_data : Int64
   rss_anon : Int64
+  phys_footprint : Int64
   slab_pages : Int64
   // The runtime's slab chunk (`slabChunkBytes`: 64 KiB on most targets, 256 KiB on some): one mapped page is one chunk.
   slab_chunk : Int64
+  // The slab granules handed back to the kernel, and the live slab objects and their bytes as the last trim counted
+  // them (`slabAdvisedBytes`, `slabLiveBytes`, `slabLiveObjects`; 0 on lines from before they were said).
+  slab_advised : Int64
+  slab_live : Int64
+  slab_live_objects : Int64
+  // Medium blocks allocated and not freed, large (over 256 KiB) blocks mapped and live, and freed large blocks kept
+  // for reuse (`medLiveBytes`, `largeLiveBytes`, `largeCachedBytes`; 0 on lines from before they were said).
+  med_live : Int64
+  large_live : Int64
+  large_cached : Int64
 }
 
 fn trend_num(j : base_codec::Json, key : String) -> Option[Int64] {
@@ -180,8 +242,15 @@ fn trend_point(line : String) -> Option[TrendPoint] {
     ts: trend_num(j, "tsMs")?, pid: trend_num(j, "pid")?, up: trend_num(j, "uptimeMs").unwrap_or(0L),
     version: str("version"), commit: str("commit"), rss: trend_num(j, "rssBytes").unwrap_or(0L),
     vm_data: trend_num(j, "vmDataBytes").unwrap_or(0L), rss_anon: trend_num(j, "rssAnonBytes").unwrap_or(0L),
+    phys_footprint: trend_num(j, "physFootprintBytes").unwrap_or(0L),
     slab_pages: trend_num(j, "slabMappedPages").unwrap_or(0L),
     slab_chunk: match trend_num(j, "slabChunkBytes") { Some(n) if n > 0L => n; _ => 65536L },
+    slab_advised: trend_num(j, "slabAdvisedBytes").unwrap_or(0L),
+    slab_live: trend_num(j, "slabLiveBytes").unwrap_or(0L),
+    slab_live_objects: trend_num(j, "slabLiveObjects").unwrap_or(0L),
+    med_live: trend_num(j, "medLiveBytes").unwrap_or(0L),
+    large_live: trend_num(j, "largeLiveBytes").unwrap_or(0L),
+    large_cached: trend_num(j, "largeCachedBytes").unwrap_or(0L),
   })
 }
 
@@ -239,8 +308,15 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     ("spanHours", if mine.length() > 0 { trend_hours(mine[0].ts, mine[mine.length() - 1].ts) } else { base_codec::json_null() }),
     ("vmDataMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.vm_data })),
     ("rssAnonMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss_anon })),
+    ("physFootprintMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.phys_footprint })),
     ("rssMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss })),
     ("slabMappedMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_pages * p.slab_chunk })),
+    // (mapped less what was handed back to the kernel; a line saying more advised than mapped holds none)
+    ("slabResidentMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 {
+      let mapped = p.slab_pages * p.slab_chunk
+      if p.slab_advised >= mapped { 0L } else { mapped - p.slab_advised }
+    })),
+    ("slabLiveMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_live })),
   ]
   if mine.length() > 0 {
     let last = mine[mine.length() - 1]
@@ -248,7 +324,14 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     fields.push(("lastTsMs", base_codec::json_int64(last.ts)))
     fields.push(("latestVmDataBytes", base_codec::json_int64(last.vm_data)))
     fields.push(("latestRssAnonBytes", base_codec::json_int64(last.rss_anon)))
+    fields.push(("latestPhysFootprintBytes", base_codec::json_int64(last.phys_footprint)))
     fields.push(("latestSlabMappedPages", base_codec::json_int64(last.slab_pages)))
+    fields.push(("latestSlabAdvisedBytes", base_codec::json_int64(last.slab_advised)))
+    fields.push(("latestSlabLiveBytes", base_codec::json_int64(last.slab_live)))
+    fields.push(("latestSlabLiveObjects", base_codec::json_int64(last.slab_live_objects)))
+    fields.push(("latestMedLiveBytes", base_codec::json_int64(last.med_live)))
+    fields.push(("latestLargeLiveBytes", base_codec::json_int64(last.large_live)))
+    fields.push(("latestLargeCachedBytes", base_codec::json_int64(last.large_cached)))
   }
   base_codec::json_obj(fields)
 }

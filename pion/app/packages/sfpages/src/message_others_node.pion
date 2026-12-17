@@ -223,8 +223,8 @@ fn msg_space(s : ui::Space) -> Double {
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, s : () -> sfbase::Elsewhere) -> MessageRowNode {
-  message_row_frame_node(v, fn() { key }, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s) })
+fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, s : () -> sfbase::Elsewhere) -> MessageRowNode {
+  message_row_frame_node(v, key, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s) })
 }
 
 ///|
@@ -232,7 +232,8 @@ fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// Entry::id). Its words, where it has any, are what is read in it and picked of it (of its key, as an agent's are);
 /// a link in them held (or right clicked) its menu. No link's card nor a chat's title for a bare link: what was said
 /// elsewhere comes with neither (Elsewhere has no `links`), as the old row had none.
-fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, s : () -> sfbase::Elsewhere) -> Unit {
+fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, s : () -> sfbase::Elsewhere) -> Unit {
+  let agent_of = here_agent_of(v, here)
   let surface = fn() {
     match s().place {
       Some(p) => p.surface
@@ -241,7 +242,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
   }
   let agent = fn() {
     let e = s()
-    if e.received { "" } else { message_agent_of(here, e.by.agent) }
+    if e.received { "" } else { agent_of(e.by.agent) }
   }
   message_others_node(v, here, fn() { s().time }, fn(av) {
     av.pick(fn() { s().received }, fn(a, received) {
@@ -258,17 +259,22 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
         message_agent_card_node(pic, src, here, agent, pointed=true)
       }
     }, loc="src/sfpages/message_others_node.pion@stillfail")
-  }, fn(h) { message_name_node(h, src, here, fn() { s().by.name }, agent, fn() { "" }) }, Some(fn(r) { elsewhere_route_node(r, s) }), fn(b) {
+  }, fn(h) {
+    // (one come from there is a person's, never one of the chat's agents: its block taken only for another such
+    // (chat_body_shape), no card watched for)
+    message_name_node(h, src, here, fn() { s().by.name }, agent, fn() { "" }, may_be_agent=!signals::untracked(s).received)
+  }, Some(fn(r) { elsewhere_route_node(r, s) }), fn(b) {
     // (its words in its body itself, as they are (none: nothing of them laid out); what is read in it starts there,
     // under its head line; what is picked of it of its key, its words alone)
-    let w = sf::markdown_node(b, fn() { s().text }, size=fn() { body_size }, typography=fn() {
+    let w = sf::markdown_node(b, fn() { s().text }, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, size=fn() { body_size }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
     }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
-      let to = collections::ordered_map_get_mapkey(sf::md_links_to(signals::untracked(fn() { s().text }), Option::None), href).unwrap_or(sf::no_link_to)
-      message_link_held_for(href, rect, to, src=src)
+      let text = signals::untracked(fn() { s().text })
+      let to = collections::ordered_map_get_mapkey(sf::md_links_to(text, Option::None), href).unwrap_or(sf::no_link_to)
+      message_link_held_for(href, rect, to, src=src, chat_title=chat_link_title_in(text, href))
     }), loc="src/sfpages/message_others_node.pion@stillfail")
     w.read_from() |> ignore
-    ui::picked_of(w, key, whole=true) |> ignore
+    picked_of_by(w, key)
     // (its files, where it came with some: one from elsewhere is said whole as it comes, never given more after; none
     // made for the many that come with none)
     if signals::untracked(fn() { s().attachments.length() > 0 }) {

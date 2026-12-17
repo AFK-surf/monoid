@@ -560,12 +560,6 @@ let history_placed : collections::OrderedMap[String, Bool] = collections::ordere
 // origin: history.mbt:64:1:41:60
 let history_short : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
-// origin: history.mbt:223:1:32:32
-let note_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger)
-
-// origin: history.mbt:227:1:34:34
-let note_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk)
-
 // origin: history.mbt:232:1:32:32
 let details_label_w : Double = 76.0
 
@@ -655,7 +649,8 @@ fn review_bar_at() -> ui::Style {
 
 // origin: review_bar_node.pion (on to the next: its words and a chevron, on the pointer's ground pressed)
 fn review_bar_key() -> ui::Style {
-  css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  let base = css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  if sf::comma_look_now() { base.then(ui::style(radius=.Exact(sf::comma_control_corner - review_bar_pad))) } else { base }
 }
 
 // origin: review_bar_node.pion
@@ -1058,7 +1053,7 @@ let info_title : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color
 
 // origin: sheets.mbt:830:1:31:31
 fn info_rename() -> ui::Style {
-  css_kept("w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept("info_rename", fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: sheets.mbt:833:1:33:33
@@ -1116,7 +1111,7 @@ let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold,
 
 // origin: sheets.mbt:1350:1:30:30
 fn agent_stop() -> ui::Style {
-  css_kept("row min_h=S8 px=S3_5 py=S1 gap=S1_5 radius=Full align=ACenter")
+  style_kept("agent_stop", fn() { ui::css("row min_h=S8 px=S3_5 py=S1 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:1353:1:29:29
@@ -1350,7 +1345,7 @@ let job_stop_h : Double = 46.0
 
 // origin: sheets.mbt:2857:1:28:28
 fn job_stop() -> ui::Style {
-  style_kept("job_stop", fn() { ui::css("row w=Full radius=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h))) })
+  style_kept("job_stop", fn() { ui::css("row w=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h), radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:2860:1:29:29
@@ -1447,7 +1442,7 @@ let init_app : Unit = {
     if sf::layout(w) is sf::Layout::Small {
       open_chat_jobs(src, r)
     } else {
-      sfdesk::open_jobs_pop()
+      sfdesk::side_tab_open(src, r, "jobs")
     }
   }
   // the library's run begun by the app's own reset where one was said by hand since a Tester last began (new_run): that

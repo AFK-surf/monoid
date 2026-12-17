@@ -64,6 +64,11 @@ fn tg_stopped_error() -> String {
   "Telegram connect stopped; cannot send"
 }
 
+/// Before any request goes out: a stop given asks Telegram nothing and is said as stopped.
+fn tg_stop_gate(stop : host_runtime::CancelToken) -> Result[Unit, String] {
+  if host_runtime::cancelled(stop) { Err(tg_stopped_error()) } else { Ok(()) }
+}
+
 fn tg_chat_json(chat : String) -> base_codec::Json {
   match base_codec::parse_int64_str(chat) {
     Some(n) => base_codec::json_int64(n)
@@ -136,9 +141,12 @@ fn tg_sending(
   call : () -> Result[base_codec::Json, TgApiError],
   waited : Bool,
 ) -> Result[base_codec::Json, TgFail] {
+  // (a stop given asks Telegram nothing, and one given while a request was out is no refusal of Telegram's)
+  if tg_stop_gate(stop) is Err(e) { return Err(TgFail::Said(e)) }
   match call() {
     Ok(v) => Ok(v)
     Err(e) => {
+      if host_runtime::cancelled(stop) { return Err(TgFail::Said(tg_stopped_error())) }
       match station_connects::tg_send_action(e.status, e.description, e.retry_after, e.migrate_to, waited, false, false, false, "") {
         WaitOnce(r) => {
           // timer: Telegram's retry_after, a short wait it asks once; its Bot API has no push to an outbound client
@@ -177,8 +185,12 @@ fn tg_attempt(
   has_keyboard : Bool,
   numbered : Bool,
 ) -> Result[(String, String, String), TgPostError] {
-  let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params)) }
-  match tg_sending(w, stop, words, call, false) {
+  if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
+  let cancel_fd = host_runtime::subscribe(stop)
+  let call = fn() -> Result[base_codec::Json, TgApiError] { tg_api(token, "sendMessage", base_codec::json_obj(params), cancel_fd=cancel_fd) }
+  let sent_res = tg_sending(w, stop, words, call, false)
+  if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+  match sent_res {
     Ok(sent) => Ok((tg_message_id(sent), chat, tg_how_of(!tg_has(params, "parse_mode"), numbered)))
     Err(Said(s)) => Err(tg_post_said(s))
     Err(Never(s)) => Err(TgPostError::{ text: s, never: true })
@@ -403,8 +415,12 @@ pub fn telegram_post_typed(
       Err(e) => return Err(tg_post_said(e))
     }
     let kind = if station_connects::tg_is_photo(f.name, sizes[k]) { "photo" } else { "document" }
-    let call = fn() -> Result[base_codec::Json, TgApiError] { tg_send_file(token, kind, chat, topic, f.name, bytes) }
-    match tg_sending(w, stop, words, call, false) {
+    if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
+    let cancel_fd = host_runtime::subscribe(stop)
+    let call = fn() -> Result[base_codec::Json, TgApiError] { tg_send_file(token, kind, chat, topic, f.name, bytes, cancel_fd=cancel_fd) }
+    let file_res = tg_sending(w, stop, words, call, false)
+    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+    match file_res {
       Ok(sent) => {
         if first.is_none() { first = Some(tg_message_id(sent)) }
       }
@@ -421,16 +437,27 @@ pub fn telegram_post_typed(
   }
 }
 
-/// A plain text to a chat (a pairing's answer): no markup, no keyboard.
-pub fn telegram_say(token : String, chat : String, text : String) -> Result[Unit, String] {
-  match tg_api(token, "sendMessage", base_codec::json_obj([("chat_id", tg_chat_json(chat)), ("text", base_codec::json_str(text))])) {
+/// One Bot API call a stop ends: a stop given asks Telegram nothing, one given during the call makes it stopped.
+pub fn tg_api_stop(w : World, stop : host_runtime::CancelToken, token : String, method : String, params : base_codec::Json) -> Result[base_codec::Json, TgApiError] {
+  let stopped = TgApiError::{ method: method, status: 0, description: tg_stopped_error(), retry_after: None, migrate_to: None }
+  if tg_stop_gate(stop) is Err(_) { return Err(stopped) }
+  let cancel_fd = host_runtime::subscribe(stop)
+  let res = tg_api(token, method, params, cancel_fd=cancel_fd)
+  if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
+  if res is Err(_) && host_runtime::cancelled(stop) { return Err(stopped) }
+  res
+}
+
+/// A plain text to a chat (a pairing's answer): no markup, no keyboard. A stop ends it.
+pub fn telegram_say(w : World, stop : host_runtime::CancelToken, token : String, chat : String, text : String) -> Result[Unit, String] {
+  match tg_api_stop(w, stop, token, "sendMessage", base_codec::json_obj([("chat_id", tg_chat_json(chat)), ("text", base_codec::json_str(text))])) {
     Ok(_) => Ok(())
     Err(e) => Err(e.text())
   }
 }
 
-/// "typing" once, as the agent starts working; nothing more (best effort).
-pub fn telegram_working(token : String, channel : String, thread_ts : String, status : String) -> Unit {
+/// "typing" once, as the agent starts working; nothing more (best effort). A stop ends it.
+pub fn telegram_working(w : World, stop : host_runtime::CancelToken, token : String, channel : String, thread_ts : String, status : String) -> Unit {
   if status.trim() == "" { return }
   match station_connects::tg_address_of(channel, thread_ts) {
     Some((chat, topic)) => {
@@ -439,43 +466,49 @@ pub fn telegram_working(token : String, channel : String, thread_ts : String, st
         Some(t) => fields.push(("message_thread_id", tg_id_json(t)))
         None => ()
       }
-      let _ = tg_api(token, "sendChatAction", base_codec::json_obj(fields))
+      let _ = tg_api_stop(w, stop, token, "sendChatAction", base_codec::json_obj(fields))
     }
     None => ()
   }
 }
 
-/// A button pressed: told to Telegram (best effort), with `text` shown to the person when given.
-pub fn telegram_answer_callback(token : String, id : String, text : String) -> Unit {
+/// A button pressed: told to Telegram (best effort), with `text` shown to the person when given. A stop ends it.
+pub fn telegram_answer_callback(w : World, stop : host_runtime::CancelToken, token : String, id : String, text : String) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [("callback_query_id", base_codec::json_str(id))]
   if text != "" { fields.push(("text", base_codec::json_str(text))) }
-  let _ = tg_api(token, "answerCallbackQuery", base_codec::json_obj(fields))
+  let _ = tg_api_stop(w, stop, token, "answerCallbackQuery", base_codec::json_obj(fields))
 }
 
-/// A card's keyboard taken away (best effort).
-pub fn telegram_clear_keyboard(token : String, chat : String, message : String) -> Unit {
-  let _ = tg_api(token, "editMessageReplyMarkup", base_codec::json_obj([
+/// A card's keyboard taken away (best effort). A stop ends it.
+pub fn telegram_clear_keyboard(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String) -> Unit {
+  let _ = tg_api_stop(w, stop, token, "editMessageReplyMarkup", base_codec::json_obj([
     ("chat_id", tg_chat_json(chat)),
     ("message_id", tg_id_json(message)),
     ("reply_markup", base_codec::json_obj([("inline_keyboard", base_codec::json_arr([]))])),
   ]))
 }
 
-/// A card's words changed (best effort); `v2`: `text` is MarkdownV2.
-pub fn telegram_edit_text(token : String, chat : String, message : String, text : String, v2 : Bool) -> Unit {
+fn tg_edit_params(chat : String, message : String, text : String, v2 : Bool) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("chat_id", tg_chat_json(chat)),
     ("message_id", tg_id_json(message)),
     ("text", base_codec::json_str(text)),
   ]
   if v2 { fields.push(("parse_mode", base_codec::json_str("MarkdownV2"))) }
-  let _ = tg_api(token, "editMessageText", base_codec::json_obj(fields))
+  base_codec::json_obj(fields)
+}
+
+/// A card's words changed (best effort); `v2`: `text` is MarkdownV2. A stop ends it.
+pub fn telegram_edit_text_stop(w : World, stop : host_runtime::CancelToken, token : String, chat : String, message : String, text : String, v2 : Bool) -> Unit {
+  let _ = tg_api_stop(w, stop, token, "editMessageText", tg_edit_params(chat, message, text, v2))
 }
 
 /// A question that stopped waiting other than by its buttons: its buttons taken away, and why said under its words
 /// (`ended` is the words of the end, `endedWords`, which the caller made). A card answered or ended before is left as it
 /// is, and one changed here is kept as answered (`telegram_answered.pion`), so a later press of it is refused.
 pub fn telegram_card_ended(
+  w : World,
+  stop : host_runtime::CancelToken,
   words : host_upkeep::Words,
   data : String,
   connect : String,
@@ -496,6 +529,8 @@ pub fn telegram_card_ended(
     Some(a) => a
     None => return
   }
+  // (a stopped connect leaves its card as it is: the answered set is process-wide and would say it was ended)
+  if host_runtime::cancelled(stop) { return }
   if telegram_was_answered(connect, chat, ts) { return }
   telegram_answered(connect, chat, ts)
   // How its message was sent, which only the station knows (Telegram gives no message's text)
@@ -504,13 +539,15 @@ pub fn telegram_card_ended(
   // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified", and a
   // keyboard it will not take off does not keep the words from being said)
   if plan.clear_keyboard {
-    let _ = tg_api(token, "editMessageReplyMarkup", base_codec::json_obj([
+    let _ = tg_api_stop(w, stop, token, "editMessageReplyMarkup", base_codec::json_obj([
       ("chat_id", tg_chat_json(chat)),
       ("message_id", tg_id_json(ts)),
       ("reply_markup", base_codec::json_obj([("inline_keyboard", base_codec::json_arr([]))])),
     ]))
   }
-  if plan.body != "" { telegram_edit_text(token, chat, ts, plan.body, plan.v2) }
+  // (a stop given while the keyboard was taken off ends the card's change there)
+  if host_runtime::cancelled(stop) { return }
+  if plan.body != "" { telegram_edit_text_stop(w, stop, token, chat, ts, plan.body, plan.v2) }
 }
 
 /// What ends a card (`telegram_card_ended`): whether its keyboard is taken off, and the words its last message is changed
@@ -559,6 +596,7 @@ pub fn telegram_session_link(url : String, label : String) -> String {
 
 /// A file a person sent, by its `tg-file:<file_id>` url (the connect's download limit). A stop ends it, as it ends a send.
 pub fn telegram_download(w : World, words : host_upkeep::Words, token : String, name : String, url : String, stop : host_runtime::CancelToken) -> Result[Bytes, String] {
+  if host_runtime::cancelled(stop) { return Err(tg_stopped_error()) }
   let cancel_fd = host_runtime::subscribe(stop)
   let res = telegram_download_with(words, token, name, url, stop, cancel_fd)
   if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }

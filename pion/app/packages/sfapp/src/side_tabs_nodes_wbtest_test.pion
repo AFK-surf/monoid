@@ -69,7 +69,17 @@ test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the 
     t.tap_text("通知")
     t.run_for(ui::move_most_ms)
     if !(t.find("第 3 步通过：单元测试全部通过") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:59: \{win.0}: its notices again") }
+    // pressed: over the whole window alone, the panel's tabs as they were
     t.tap_text("web")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::tab_full_lone() && (match sfbase::tab_full.get() { Some(f) => f.tab, None => "" }) == "service:j-web") { panic("assertion failed: \{win.0}: over the whole window alone") }
+    if side_now(side_tab_chat).0.contains("service:j-web") { panic("assertion failed: \{win.0}: never put in the panel") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    // with ⌘ held: its own tab
+    t.hold_mods(ui::mod_cmd)
+    t.tap_text("web")
+    t.hold_mods(0)
     t.run_for(ui::move_most_ms)
     if !(side_now(side_tab_chat).0.contains("service:j-web")) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:62: \{win.0}: \{{ let tup = side_now(side_tab_chat); repr_tuple([repr_array(collections::arr_map(tup.0, fn(x) { utf16::debug_quote(x) })), utf16::debug_quote(tup.1)]) }}") }
   }
@@ -80,17 +90,17 @@ test "中屏, 大屏: agent 往来 beside the chat, nodes: the chats written wit
   for win in side_tab_windows {
     let t = side_tab_at("chat-letters-side", win)
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:70: " + win.0) }
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
     if !(t.find("3 条 · 5 分钟前") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:72: " + win.0) }
     t.tap_text("BFT 备份尺寸分析")
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
+    if !(t.find("接手监督 Pion") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
     if !(t.find("BFT 备份尺寸分析") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:76: \{win.0}: its title") }
     if !(t.find("补充一点：系统自带的 tar 能直接解 zstd") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:77: \{win.0}: its letters") }
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:78: \{win.0}: opened") }
     t.click(.Button, label=sf::t("web-main.letters.back"))
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
   }
 }
 
@@ -340,7 +350,7 @@ fn side_kept_tester(mode? : String, a11y? : Bool, live_ready? : signals::Signal[
   new_run()
   let src = with_local_side_tabs(sffixture::fixture(mode), (["s-c1", "jobs"], "jobs"), live_ready?=live_ready)
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest.mbt:342:11-342:130@stillfail")
   if a11y {
     t.set_a11y(true)
   }
@@ -376,7 +386,7 @@ test "大屏: side_panel_node parks passive tabs (history/jobs/files/letters/thi
   if !(t.at_rest()) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:373: at rest after cold opens") }
   if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:374: 0 parked timers after cold opens") }
   // Hot-switch across all 5 passive tabs via side_front_pressed: body builds 0 nodes (at most tab_strip × toggle <= 6 nodes).
-  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 mbui", "整个文件夹"), ("things", "build.log", "接手监督 mbui"), ("jobs", "后台任务", "build.log")]
+  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 Pion", "整个文件夹"), ("things", "build.log", "接手监督 Pion"), ("jobs", "后台任务", "build.log")]
   for entry in checks {
     let (tab, visible_word, parked_word) = entry
     let (made, let_go) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, tab) })
@@ -671,7 +681,7 @@ test "大屏: side-tab image load failure shows Retry button and recovers cleanl
     }
   } }
   sfbase::open_chat(side_tab_chat)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp/side_tabs_nodes_wbtest_test.pion@stillfail")
   nav_rested(t)
   t.run_for(ui::move_most_ms)
   let a = sfbase::Attachment::{

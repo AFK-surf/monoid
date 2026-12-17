@@ -113,7 +113,7 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
   debug_assert(match q_out { Str(s) => s == "> release pending\n\nplease review"; _ => false }, "quotes-only projection")
 
   // 8. P1-2: `SERVED` registers all 3 cross-station Comma peer methods
-  debug_assert(SERVED.contains("outflow.read") && SERVED.contains("comma.say") && SERVED.contains("comma.read_file"), "SERVED includes peer comma methods")
+  debug_assert(base_codec::string_in(SERVED, "outflow.read") && base_codec::string_in(SERVED, "comma.say") && base_codec::string_in(SERVED, "comma.read_file"), "SERVED includes peer comma methods")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)

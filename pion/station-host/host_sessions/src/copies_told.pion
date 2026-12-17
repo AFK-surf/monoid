@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_upkeep"
 import "sql_db"
 
@@ -29,6 +30,15 @@ fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle
   self.seen = now
   match copies { Some(c) => c.poke(); None => () }
   true
+}
+
+// SQLite counts writes to every table. Only named changes move chats. The counter
+// publishes its own completed batch, including usage written off the actor.
+fn StoreWatch::drain(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle], counter : UsageCounter, bridge : host_connects::CommaBridge) -> Array[String] {
+  if self.look(copies) && self.legacy_said { enqueue_legacy_said() }
+  let counted = counter.take_counted()
+  if counted.length() > 0 { bridge.nudge_index(false) }
+  counted
 }
 
 // A chat's confirmed workspace (`None` = unknown/query failed; `Some("")` = confirmed home; `Some(ws)` = joined)
@@ -135,6 +145,16 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
   match owner.copies { Some(c) => c.session(key); None => () }
   match owner.told {
     Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])])
+    None => ()
+  }
+}
+
+// What a session has yet to take, told as its messages are taken (store.ts `markDelivered`: `{ type: "session", key,
+// pending }`, a `session-pending` on members' streams): its copies are not told, a session's row is not changed by it
+// (move/station.ts `#usesMayEnd` skips it too).
+fn told_session_pending(owner : TurnOwner, key : String, pending : Int64) -> Unit {
+  match owner.told {
+    Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))])])
     None => ()
   }
 }

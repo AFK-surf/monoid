@@ -9,6 +9,7 @@ import "group_proto"
 import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
+import "station_sys"
 
 extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
@@ -18,7 +19,7 @@ extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn close(fd : Int) -> Int
 
 fn make_temp_dir(tag : String) -> String {
-  let path = "/tmp/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/host_connects_unit_" + getpid().to_string() + "_" + tag + "_" + clock_monotonic_us().to_string()
   debug_assert(hc_mkdir_p(path.as_cstr()) == 0, "mkdir temp dir")
   path
 }

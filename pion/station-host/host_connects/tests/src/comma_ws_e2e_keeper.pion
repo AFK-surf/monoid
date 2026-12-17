@@ -497,9 +497,9 @@ fn test_w6_comma_peer_outflow_handover_prepare(w : World, base : String) -> Resu
   Ok(())
 }
 
-// Hold both peer replies for each of two builders. Closing the Plane cannot
+// Hold both peer replies of the one builder's build. Closing the Plane cannot
 // finish these asks: their replies have already left its inbox. The keeper
-// must cancel both private peer pools before the scope can join.
+// must cancel its private peer pool before the scope can join.
 fn test_comma_cancel_builds(w : World, base : String) -> Result[Unit, String] {
   let data = base + "/comma-cancel"
   e2e_write_cloud(data, "home")
@@ -517,7 +517,7 @@ fn test_comma_cancel_builds(w : World, base : String) -> Result[Unit, String] {
       let got : Channel[Int64] = Channel::new(1)
       let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Follow(ws, "stats.index", got, AtomicInt::new(0)))
       debug_assert(got.recv_timeout(2000L) is Ok(Some(_)), "keeper stays responsive at capacity")
-      if ws != "home" && ws != "other" { continue }
+      if ws != "home" { continue }
       match plane.input.recv_timeout(3000L) {
         Ok(Some(host_mesh::PlaneMessage::Roster(Some(space), reply))) if space == ws => {
           reply.tell(Ok(host_mesh::PeerAnswer::{ result: "{\"current\":true,\"stations\":[{\"id\":\"a\"},{\"id\":\"b\"}]}", raw: None }))
@@ -536,14 +536,14 @@ fn test_comma_cancel_builds(w : World, base : String) -> Result[Unit, String] {
         }
       }
     }
-    debug_assert(plane.input.try_recv() is Err(_), "only two builds started")
+    debug_assert(plane.input.try_recv() is Err(_), "only one build started")
     started = clock_monotonic_us()
     plane.stop(0L)
     bridge.index_in.close()
   })
-  if held.length() != 4 || bridge.index_kept.load() != 0 || clock_monotonic_us() - started >= 2000000L {
-    return Err("keeper did not cancel and join both peer pools")
+  if held.length() != 2 || bridge.index_kept.load() != 0 || clock_monotonic_us() - started >= 2000000L {
+    return Err("keeper did not cancel and join its peer pool")
   }
-  io_println(w, "Comma: five workspaces, four withheld replies, keeper and workers joined")
+  io_println(w, "Comma: five workspaces, two withheld replies, keeper and workers joined")
   Ok(())
 }

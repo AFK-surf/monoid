@@ -414,6 +414,7 @@ pub fn ClientCore::effective_read_position(
   station : String,
   thread : Int,
   thread_read : Option[Option[Int]] = None,
+  held : Option[ChatOpenHeld] = None,
 ) -> Option[Int] {
   // (its summary's `read` as the caller read it just now, else read here)
   let db_read : Option[Int] = match thread_read {
@@ -428,7 +429,13 @@ pub fn ClientCore::effective_read_position(
   let has_confirmed = self.read_recovery.confirmed_reads.get(mk).is_some()
   // (whether it is shared asked only where it decides: its marks loaded and no read of it confirmed)
   let marks_loaded = self.read_recovery.marks_loaded.get(station) == Some(true)
-  let has_shared = marks_loaded && !has_confirmed && (store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_)))
+  let has_shared = marks_loaded && !has_confirmed && match held {
+    Some(h) if !self.db.is_closed() && store::row_cache_trusted(self.db) => match store::open_chat_record(self.db, station, thread, h.active) {
+      sql::SqlResult::Ok(row) => row.is_some()
+      _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+    }
+    _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+  }
   if marks_loaded && (has_shared || has_confirmed) {
     let confirmed = match self.read_recovery.confirmed_reads.get(mk) {
       Some(c) => c
@@ -513,7 +520,9 @@ pub fn ClientCore::read_thread_reconciled(
   read_seq : Int,
   unread_count : Int = 0,
   from_attend : Bool = false,
+  keep : Bool = true,
   on_settled : Option[(Result[Int, protocol::CoreError]) -> Unit] = None,
+  read_unchanged : Option[() -> Unit] = None,
 ) -> sql::SqlResult[Unit] {
   let st = if station.length() > 0 { station } else { self.station }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
@@ -533,6 +542,7 @@ pub fn ClientCore::read_thread_reconciled(
   }
   match self.effective_read_position(st, thread) {
     Some(pos) if pos >= read_seq && !held_covers && !offline_or_unmounted => {
+      if read_unchanged is Some(note) { note() }
       match on_settled {
         Some(cb) => cb(Ok(pos))
         None => ()
@@ -550,6 +560,9 @@ pub fn ClientCore::read_thread_reconciled(
     match on_settled {
       Some(cb) => {
         if !from_attend {
+          if keep {
+            self.inbox_auto_keep_chat(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true)
+          }
           self.park_read(st, ws, thread, read_seq)
         }
         let off_err = protocol::CoreError::{
@@ -563,7 +576,7 @@ pub fn ClientCore::read_thread_reconciled(
         if from_attend || is_bound {
           return sql::SqlResult::Ok(())
         }
-        match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+        match self.commit_thread_read(st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((eff_read, eff_unread, _)) => {
             self.mark_thread_rows_dirty(st, thread)
@@ -580,7 +593,10 @@ pub fn ClientCore::read_thread_reconciled(
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      let (eff_read, eff_unread, _) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      if keep {
+        self.inbox_auto_keep_chat(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true, from_attend=from_attend)
+      }
+      let (eff_read, eff_unread, _) = match self.commit_thread_read(st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(pair) => pair
       }
@@ -600,6 +616,8 @@ pub fn ClientCore::read_thread_reconciled(
     None => false
   }
 
+  // Only the waiter changes. Report this to this call alone, before any later settlement.
+  if already_covered_in_flight && read_unchanged is Some(note) { note() }
   if !already_covered_in_flight {
     // Shown read as it is asked, not once the station answers (`sync.ts` `read` → `putRead` → `readRows`): the rows'
     // `chat.unread` is written now (`show_read_asked`), so every page showing the chat shows it read however long the
@@ -623,6 +641,10 @@ pub fn ClientCore::read_thread_reconciled(
     match self.station_events(st) {
       Some(ev) => ev.woke.marks_dirty_gen += 1
       None => ()
+    }
+    // Auto-keep in inbox BEFORE clearing `chat.unread` so `workspaceMarks` transitions seamlessly from unread to kept read.
+    if keep {
+      self.inbox_auto_keep_chat(st, thread, seq=Some(read_seq.to_int64()), only_if_marked=true, from_attend=from_attend)
     }
     // (where this cannot be written, the read still goes: it shows as the station answers it)
     match self.show_read_asked(st, thread, read_seq) {
@@ -853,7 +875,7 @@ fn ClientCore::pump_read_thread_k(
           // Atomically reconcile monotonic `thread.read`/`thread.unread`, boolean `chat.unread` (`0/1` per `last.seq`),
           // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
           // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
-          match store::update_thread_read(self.db, st, thread, target_conf, 0) {
+          match self.commit_thread_read(st, thread, target_conf, 0) {
             sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
               if needs_summary { self.schedule_read_summary(st, thread, my_gen) }
               let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
@@ -1013,4 +1035,16 @@ pub fn ClientCore::attend_check_due_read(
     return
   }
   let _ = self.read_thread_reconciled(station, thread, up_to, unread_count=0, from_attend=true)
+}
+
+fn ClientCore::commit_thread_read(self : ClientCore, st : String, thread : Int, n : Int, unread : Int) -> sql::SqlResult[(Int, Int, Bool)] {
+  self.ensure_search_chat_observer()
+  let before = self.chat_gen_now()
+  match store::update_thread_read_detailed(self.db, st, thread, n, unread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((result, cleared)) => {
+      self.opened_over_unread(st, cleared, before, thread=Some(thread))
+      sql::SqlResult::Ok(result)
+    }
+  }
 }

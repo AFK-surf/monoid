@@ -24,7 +24,7 @@ pub let MAX_TRANSCRIPT_SEGMENT : Int64 = 1000000L
 pub let MAX_STT_BATCH_AUDIO : Int = 655360
 
 /// Address prefixes of the host's own conversations, which no external channel may resemble.
-pub let RESERVED_THREAD_PREFIXES : Array[String] = [
+pub let RESERVED_THREAD_PREFIXES : ImmArray[String] = [
   "CHAT/", "EMBER/", "SLACK/", "FEISHU/", "GROUP/", "WEIXIN/", "COMMA/", "PLUGIN:", "MEMBER:", "STATION:",
 ]
 
@@ -251,8 +251,63 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
         Ok(())
       }
     }
+    Effect::UiEmbed(ek, station, target, root) => check_ui_embed(m, ek, station, target, root)
     _ => Ok(())
   }
+}
+
+fn has_main_page_view(m : Manifest) -> Bool {
+  for v in m.contributes.views {
+    if v.slot == "main_page" {
+      return true
+    }
+  }
+  false
+}
+
+fn check_ui_embed(
+  m : Manifest,
+  ek : String,
+  station : String,
+  target : String,
+  root : String,
+) -> Result[Unit, PolicyError] {
+  if !has_main_page_view(m) {
+    return Err(policy_err("ui_embed", "ui_embed is only allowed for `views.main_page` views"))
+  }
+  if ek == "service" {
+    if station.length() == 0 || target.length() == 0 {
+      return Err(policy_err("ui_embed", "ui_embed service requires non-empty station and jobName"))
+    }
+    for s in m.capabilities.ui_services {
+      if s.station == station && s.job_name == target {
+        return Ok(())
+      }
+    }
+    return Err(
+      policy_err(
+        "capability_missing",
+        "ui_embed service `" + station + "/" + target + "` is not declared in `capabilities.uiServices`",
+      ),
+    )
+  }
+  if ek == "file" {
+    if station.length() == 0 || !is_valid_ui_root(root) || !is_valid_ui_file_path(target) {
+      return Err(policy_err("ui_embed", "ui_embed file target is invalid: `" + root + "/" + target + "`"))
+    }
+    for f in m.capabilities.ui_files {
+      if f.station == station && f.root == root && f.path == target {
+        return Ok(())
+      }
+    }
+    return Err(
+      policy_err(
+        "capability_missing",
+        "ui_embed file `" + station + "/" + root + "/" + target + "` is not declared in `capabilities.uiFiles`",
+      ),
+    )
+  }
+  Err(policy_err("ui_embed", "unknown ui_embed kind `" + ek + "`"))
 }
 
 // ---- secrets never cross into the plugin ----

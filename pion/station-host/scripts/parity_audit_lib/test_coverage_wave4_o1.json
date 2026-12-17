@@ -527,7 +527,7 @@
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave3-many-threads-bounded): 10x extra threads invariance across cleared prompt, need_human, refused, archiveFacts, and kept auto-archive"
         },
-        {"file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion", "test": "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, undecided, facts, and autoArchive"}
+        {"file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion", "test": "parity(many-threads-bounded): 10x thread count invariance across release, turn, state, need, refused, cleared, resumeLost, longChat, facts, and autoArchive"}
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/post.pion: bounded chat_state `about` lookup via home-first `threads_told_of` (capped at RECENT_THREADS) so `about` on both recent and home threads stays O(1) across 10x thread counts."

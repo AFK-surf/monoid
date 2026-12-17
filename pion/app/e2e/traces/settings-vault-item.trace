@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794099503}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/03-settings_vault_item/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794099503}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/03-settings_vault_item/downloads"}}
 {"host":{"localStation":null}}
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794099233202.234}
@@ -12,7 +12,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794099233299.948}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794099233308.467}
 {"step":"timeout 90000","w":1794099233308.481}
-{"step":"#env MBUI_PLATFORM=android","w":1794099233308.492}
+{"step":"#env INVAR_PLATFORM=android","w":1794099233308.492}
 {"step":"answered client.device","w":1794099233308.497}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WAAH2DP72DPMV55PP3WSST","name":"Dev","role":"owner","created_at":1794099201,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794099201000,"ago":"刚刚","full":"11/8 08:53:21","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794099233308.716}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794099233308.747}
@@ -66,13 +66,15 @@
 {"out":{"id":13,"unsubscribe":true},"w":1794099233730.988}
 {"step":"now tap 密钥","w":1794099233763.787}
 {"step":"now tap 密钥","acted":true,"w":1794099233764.383}
+{"out":{"id":27,"subscribe":{"topic":"vaultGrants","workspace":"01M6WAAH2DP72DPMV55PP3WSST"},"keyed":true},"w":1794099233764.683}
+{"in":{"id":27,"value":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","loading":false,"canSign":false,"count":0,"countText":"无生效授权","offlineStations":[],"items":[]}},"w":1794099233769.383}
 {"step":"wait 350","w":1794099233783.261}
 {"step":"now until 未加锁","w":1794099234146.932}
 {"step":"tap 全部密钥","w":1794099234146.964}
 {"step":"tap 全部密钥","acted":true,"w":1794099234147.151}
-{"out":{"id":27,"subscribe":{"topic":"vaultItems","workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain"},"keyed":true},"w":1794099234163.903}
+{"out":{"id":28,"subscribe":{"topic":"vaultItems","workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain"},"keyed":true},"w":1794099234163.903}
 {"step":"wait 350","w":1794099234166.184}
-{"in":{"id":27,"value":{"vault":"plain","name":"个人","open":true,"items":[]}},"w":1794099234166.245}
+{"in":{"id":28,"value":{"vault":"plain","name":"个人","open":true,"items":[]}},"w":1794099234166.245}
 {"step":"now tap icon:plus","w":1794099234530.303}
 {"step":"now tap icon:plus","acted":true,"w":1794099234530.476}
 {"step":"wait 350","w":1794099234552.478}
@@ -98,23 +100,25 @@
 {"step":"type api.example.test","acted":true,"w":1794099235380.557}
 {"step":"tap =保存","w":1794099235397.428}
 {"step":"tap =保存","acted":true,"w":1794099235397.51}
-{"out":{"id":28,"call":"vault.putItem","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","plain":{"kind":"token","name":"e2e-080726","fields":{"value":"ghp_madeup_080726_value"},"domains":[],"notes":""},"listing":{"name":"e2e-080726","kind":"token","modes":["proxy"],"hosts":["api.example.test"]}}},"w":1794099235413.342}
+{"out":{"id":29,"call":"vault.putItem","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","plain":{"kind":"token","name":"e2e-080726","fields":{"value":"ghp_madeup_080726_value"},"domains":[],"notes":""},"listing":{"name":"e2e-080726","kind":"token","modes":["proxy"],"hosts":["api.example.test"]}}},"w":1794099235413.342}
 {"step":"answered vault.putItem","w":1794099235414.517}
-{"in":{"id":28,"ok":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0}},"w":1794099235429.678}
+{"in":{"id":29,"ok":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0}},"w":1794099235429.678}
 {"step":"wait 400","w":1794099235447.383}
 {"in":{"id":24,"delta":[{"path":["statusText"],"set":"1 条"},{"path":["vaults"],"key":["id"],"patch":"plain","ops":[{"path":["items"],"set":1}]}]},"w":1794099235614.158}
-{"in":{"id":27,"delta":[{"path":["items"],"key":["id"],"put":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0,"at":1794099235,"name":"e2e-080726","kind":"token","listed":true,"modes":["proxy"],"hosts":["api.example.test"],"kindText":"Token","agentText":"允许 agent 申请 · 代理 · api.example.test","lineText":"代理 · api.example.test","howText":"代理 · 限 api.example.test","lastsText":"跟随默认 · 直到对话归档","shut":[{"key":"value","label":"值","value":"••••••••••••••••••••","secret":true,"mono":true}]},"before":null}]},"w":1794099235614.472}
+{"in":{"id":28,"delta":[{"path":["items"],"key":["id"],"put":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0,"at":1794099235,"name":"e2e-080726","kind":"token","listed":true,"modes":["proxy"],"hosts":["api.example.test"],"kindText":"Token","agentText":"允许 agent 申请 · 代理 · api.example.test","lineText":"代理 · api.example.test","howText":"代理 · 限 api.example.test","lastsText":"跟随默认 · 直到对话归档","shut":[{"key":"value","label":"值","value":"••••••••••••••••••••","secret":true,"mono":true}]},"before":null}]},"w":1794099235614.472}
 {"step":"now until =e2e-080726","w":1794099235863.375}
 {"step":"tap =e2e-080726","w":1794099235863.411}
 {"step":"tap =e2e-080726","acted":true,"w":1794099235863.534}
-{"out":{"id":29,"subscribe":{"topic":"vaultUses","workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"},"keyed":true},"w":1794099235880.445}
+{"out":{"id":30,"subscribe":{"topic":"vaultGrants","workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"},"keyed":true},"w":1794099235880.435}
+{"out":{"id":31,"subscribe":{"topic":"vaultUses","workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"},"keyed":true},"w":1794099235880.445}
 {"step":"wait 350","w":1794099235892.638}
-{"in":{"id":29,"value":{"item":"i_01M6WABJJN7S9K72WWRQSDZWJM","uses":[]}},"w":1794099235892.735}
+{"in":{"id":30,"value":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","loading":false,"canSign":false,"count":0,"countText":"无生效授权","offlineStations":[],"items":[],"vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"}},"w":1794099235892.725}
+{"in":{"id":31,"value":{"item":"i_01M6WABJJN7S9K72WWRQSDZWJM","uses":[]}},"w":1794099235892.735}
 {"step":"now tap icon:edit","w":1794099236247.299}
 {"step":"now tap icon:edit","acted":true,"w":1794099236247.431}
-{"out":{"id":30,"call":"vault.open","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"}},"w":1794099236263.204}
+{"out":{"id":32,"call":"vault.open","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"}},"w":1794099236263.204}
 {"step":"answered vault.open","w":1794099236264.197}
-{"in":{"id":30,"ok":{"vault":"plain","id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0,"plain":{"kind":"token","name":"e2e-080726","fields":{"value":"ghp_madeup_080726_value"},"domains":[],"notes":""},"shown":[{"key":"value","label":"值","value":"ghp_madeup_080726_value","secret":true,"mono":true}],"kindText":"Token"}},"w":1794099236279.701}
+{"in":{"id":32,"ok":{"vault":"plain","id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":0,"plain":{"kind":"token","name":"e2e-080726","fields":{"value":"ghp_madeup_080726_value"},"domains":[],"notes":""},"shown":[{"key":"value","label":"值","value":"ghp_madeup_080726_value","secret":true,"mono":true}],"kindText":"Token"}},"w":1794099236279.701}
 {"step":"wait 400","w":1794099236297.631}
 {"step":"now until 限定域名","w":1794099236714.488}
 {"step":"tap =删除","w":1794099236714.529}
@@ -123,13 +127,14 @@
 {"step":"now until 删除密钥","w":1794099237047.52}
 {"step":"tap =删除","w":1794099237047.556}
 {"step":"tap =删除","acted":true,"w":1794099237047.934}
-{"out":{"id":31,"call":"vault.deleteItem","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"}},"w":1794099237063.74}
+{"out":{"id":33,"call":"vault.deleteItem","params":{"workspace":"01M6WAAH2DP72DPMV55PP3WSST","vault":"plain","item":"i_01M6WABJJN7S9K72WWRQSDZWJM"}},"w":1794099237063.74}
 {"step":"answered vault.deleteItem","w":1794099237064.21}
-{"in":{"id":31,"ok":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":1}},"w":1794099237079.676}
+{"in":{"id":33,"ok":{"id":"i_01M6WABJJN7S9K72WWRQSDZWJM","version":1}},"w":1794099237079.676}
 {"step":"wait 350","w":1794099237097.984}
 {"in":{"id":24,"delta":[{"path":["statusText"],"set":"0 条"},{"path":["vaults"],"key":["id"],"patch":"plain","ops":[{"path":["items"],"set":0}]}]},"w":1794099237232.182}
-{"in":{"id":27,"delta":[{"path":["items"],"key":["id"],"drop":"i_01M6WABJJN7S9K72WWRQSDZWJM"}]},"w":1794099237232.477}
-{"out":{"id":29,"unsubscribe":true},"w":1794099237447.641}
+{"in":{"id":28,"delta":[{"path":["items"],"key":["id"],"drop":"i_01M6WABJJN7S9K72WWRQSDZWJM"}]},"w":1794099237232.477}
+{"out":{"id":30,"unsubscribe":true},"w":1794099237447.631}
+{"out":{"id":31,"unsubscribe":true},"w":1794099237447.641}
 {"step":"now gone =e2e-080726","w":1794099237463.831}
 {"step":"wait 100","w":1794099237463.861}
 {"step":"# flow complete","w":1794099237579.935}

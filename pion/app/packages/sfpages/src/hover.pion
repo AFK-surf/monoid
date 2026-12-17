@@ -86,7 +86,8 @@ pub fn confirm_afresh_context(src : sfbase::Source, r : sfbase::ChatRef, key : S
 
 ///|
 /// What can be done to agent `key`'s context on `station` (useContextActions; `s` its session as its chat's view has
-/// it), a menu beside `from`: 压缩上下文 at once, 换新上下文 (readBack=true) and 清空上下文 (in red) asked first; neither while one is under way.
+/// it), a menu beside `from`: 压缩上下文 at once, 换新上下文 (readBack=true, `canAfresh`: its work goes on, so a turn at work
+/// too) and 清空上下文 (in red, `canClear`) asked first; neither while one is under way.
 pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : String, s : Option[codec::Json], from : sf::Beside) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let station = r.station
@@ -99,10 +100,12 @@ pub fn open_context_actions(src : sfbase::Source, r : sfbase::ChatRef, key : Str
   if settings::flag(s, "canCompact") {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.compact"), fn() { run(sf::t("web-pages.chat.compact"), "session.compact", params) }, icon="shrink", disabled=busy),))
   }
-  if settings::flag(s, "canClear") {
+  if settings::flag(s, "canAfresh") {
     items.push(Some(sf::menu_item_of(sf::t("web-main.chat.afresh"), fn() {
       confirm_afresh_context(src, r, key)
     }, icon="refresh", danger=false, disabled=busy),))
+  }
+  if settings::flag(s, "canClear") {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.clear"), fn() {
       // asked as the web asks it
       sf::confirm(sf::t("web-pages.chat.clearConfirm"), sf::t("web-pages.chat.clearBody"), sf::t("web-pages.chat.clear"), danger=true, fn() { run(sf::t("web-pages.chat.clear"), "session.clear", params) })
@@ -210,18 +213,6 @@ pub struct ContextEntry {
 // moved to 00_init_order.pion: agent_card_now
 
 ///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_action
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_red
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_amber
-
-///|
 /// The figures, side by side, 6 apart; each 7 by 9 in, 8 round, on the hover's ground: the figure 16 in 600 over its
 /// name (11, muted).
 // kept across runs: a value (no field of it changes)
@@ -287,11 +278,6 @@ pub struct ContextEntry {
 /// Its account's name on a line of its own: cut at its end only where the card itself is narrower than it.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: agent_card_line_cut
-
-///|
-/// Words that lead somewhere: their whole line.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: agent_card_link_box
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -491,40 +477,6 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
         }, loc="src/sfpages/hover.pion@stillfail")
       }
     }, loc="src/sfpages/hover.pion@stillfail")
-  }, loc="src/sfpages/hover.pion@stillfail")
-}
-
-///|
-/// Compact compaction-tension pill shown inside a chat bar agent capsule only when `level` is `"amber"` or `"red"`.
-/// Hidden with zero layout footprint in normal state.
-pub fn compaction_pill_node(parent : view::View, level : () -> String, badge : () -> String) -> Unit {
-  parent.show(at_once=true, fn() {
-    let lvl = level()
-    (lvl == "amber" || lvl == "red") && badge() != ""
-  }, fn(pill) {
-    pill
-    .row(.Is(true), loc="src/sfpages/hover.pion@stillfail")
-    .shrink(.Is(0.0), loc="src/sfpages/hover.pion@stillfail")
-    .gap(.Is(3.0), loc="src/sfpages/hover.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/hover.pion@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
-    pill.box(fn(dot) {
-      dot
-      .width(.Is(Some(5.0)), loc="src/sfpages/hover.pion@stillfail")
-      .height(.Is(Some(5.0)), loc="src/sfpages/hover.pion@stillfail")
-      .radius(.Is(2.5), loc="src/sfpages/hover.pion@stillfail")
-      .ground(.By(fn() {
-        let p = sf::theme().p
-        if level() == "red" { p.red } else { p.warn_ink }
-      }), loc="src/sfpages/hover.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
-    sf::words_node(pill, badge, fn() {
-      if level() == "red" { compaction_pill_red } else { compaction_pill_amber }
-    }, loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
   }, loc="src/sfpages/hover.pion@stillfail")
 }
 

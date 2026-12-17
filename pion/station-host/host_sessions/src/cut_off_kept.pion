@@ -6,7 +6,7 @@
 let CUT_OFF_KEPT_MS : Int64 = 604800000L
 let CUT_OFF_KEPT_MOST : Int = 200
 
-let CUT_OFF_KEPT_SQL : String = "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
+let CUT_OFF_KEPT_SQL : String = "SELECT s.key AS session_key FROM sessions s INDEXED BY sessions_live JOIN turns t ON t.rowid = (SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = s.key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
 let CUT_OFF_AT_SQL : String = "SELECT ended_at FROM turns WHERE session_key = ?1 AND detail = 'other: cut off by restart' ORDER BY started_at DESC LIMIT 1"
 let CUT_OFF_LAST_SQL : String = "SELECT trim(replace(replace(substr(text, 1, 140), char(13), ' '), char(10), ' ')) AS text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'agent' AND author = ?2 AND at <= ?3 AND text IS NOT NULL ORDER BY n DESC LIMIT 1"
 let CRASH_RESUMABLE_SQL : String = "SELECT kind, detail, declared, about_n, ended_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 2"

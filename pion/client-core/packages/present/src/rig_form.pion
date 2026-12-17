@@ -222,9 +222,8 @@ pub fn rig_js_number(text : String) -> Option[Double] {
 
 /// Whether `s` holds a control character (`/[\x00-\x1f\x7f]/`).
 fn rf_control(s : String) -> Bool {
-  let bs = s.to_bytes()
-  for i in 0..<bs.length() {
-    let b = bs[i].to_int()
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
     if b < 32 || b == 127 {
       return true
     }

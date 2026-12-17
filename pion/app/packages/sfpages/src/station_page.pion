@@ -113,7 +113,8 @@ fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[c
   // (what is done with it, those it offers now; a line; then what takes it away)
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))]
   if settings::flag(s, "online") {
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", fn() {
+    // (not again while one is on its way: its ring by the ⋯, station_node.pion's)
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", disabled=settings::is_doing(core, ["station.restart"], [("station", address)]), fn() {
       settings::act(core, sf::t("web-pages.settings.stations.restartWhat"), "station.restart", settings::obj([("station", settings::str(address))]), done=sf::t("web-pages.settings.stations.restarting"))
     })))
   }

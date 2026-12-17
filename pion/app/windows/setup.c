@@ -274,7 +274,7 @@ static int payload_read(size_t *stub) {
 
 // A payload written whole after a program (STUB, its SN bytes) into TO, as payload_read reads it: MAGIC_ at both ends,
 // COUNT files, each its name, its size (SIZES), its stored size (STORED) and its stored bytes (BYTES: packed, or as
-// they are). One writer for the packed installer, its raw form made by --pack (MBUI_SETUP_RAW) and by --raw, so the
+// they are). One writer for the packed installer, its raw form made by --pack (STILLFAIL_SETUP_RAW) and by --raw, so the
 // two raw forms are the same bytes. Each piece in as many WriteFile calls as it takes, every one checked: 1 written,
 // else TO taken away.
 static int put_all(HANDLE out, const void *p, size_t n) {
@@ -341,7 +341,7 @@ static DWORD WINAPI pack_thread(void *arg) {
 }
 
 // --pack [--stub PROGRAM] OUT ENV FILE…: this program with ENV (as setup.env) and the FILEs (by their own names) after
-// it, in that order; with MBUI_SETUP_RAW (a path) its raw form written there too, as --raw would write it, from the
+// it, in that order; with STILLFAIL_SETUP_RAW (a path) its raw form written there too, as --raw would write it, from the
 // files as read (the release's: --raw after it unpacked them all again, 2026-11-17). --stub: PROGRAM in this one's
 // place, the same source built for another machine (scripts/win.sh setup for Windows on ARM64, cross-built on x64,
 // where that program cannot run): what it carries is the same whichever machine packs it.
@@ -421,7 +421,7 @@ static int pack(int argc, wchar_t **argv) {
     goto done;
   }
   wchar_t raw_to[MAX_PATH * 2];
-  DWORD rl = GetEnvironmentVariableW(L"MBUI_SETUP_RAW", raw_to, MAX_PATH * 2);
+  DWORD rl = GetEnvironmentVariableW(L"STILLFAIL_SETUP_RAW", raw_to, MAX_PATH * 2);
   if (rl > 0 && rl < MAX_PATH * 2) {
     for (int i = 0; i < count; i++) stored[i] = items[i].n, bytes[i] = items[i].b;
     if (!write_payload(raw_to, me, sn, MAGIC_RAW, (uint32_t)count, names, sizes, stored, bytes)) {
@@ -430,7 +430,7 @@ static int pack(int argc, wchar_t **argv) {
     }
     say(L"%ls: %d files stored", raw_to, count);
   } else if (rl >= MAX_PATH * 2) {
-    say(L"MBUI_SETUP_RAW is too long");
+    say(L"STILLFAIL_SETUP_RAW is too long");
     goto done;
   }
   rc = 0;
@@ -1103,7 +1103,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     goto done;
   }
 
-  // First-time migration from ANY legacy flat install (pre-slot mbui OR Electron `resources\`): COPY (never move!)
+  // First-time migration from ANY legacy flat install (pre-slot MoonBit app OR Electron `resources\`): COPY (never move!)
   // the existing working install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <lb>` so
   // (1) if `stage-slot` fails, the original root install stays 100% untouched and runnable, and (2) if the first
   // slot build crashes on launch, `launch-slot` automatically rolls back and relaunches the preserved legacy app.
@@ -1174,7 +1174,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   if (!file_matches_bytes(stage_updater, updater_entry->data, updater_entry->size)) {
     wchar_t tmp_dir[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp_dir);
-    _snwprintf(stage_updater, MAX_PATH * 2, L"%lsmbui-stage-updater-%lu.exe", tmp_dir, GetCurrentProcessId());
+    _snwprintf(stage_updater, MAX_PATH * 2, L"%lsstillfail-stage-updater-%lu.exe", tmp_dir, GetCurrentProcessId());
     if (!write_all(stage_updater, updater_entry->data, updater_entry->size)) {
       say(L"failed to write temporary updater helper %ls (%lu)", stage_updater, GetLastError());
       if (!slot_identical) remove_tree(slot_stage);
@@ -1228,7 +1228,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     goto done;
   }
 
-  // Seamless migration from legacy flat installs (Electron or pre-slot mbui): stop old processes and move
+  // Seamless migration from legacy flat installs (Electron or pre-slot MoonBit app): stop old processes and move
   // flat files aside into `.legacy-<pid>\` while keeping `releases\` untouched. If placing root files fails,
   // restore the legacy flat files back into `install_dir` so the installation stays runnable.
   wchar_t legacy_dir[MAX_PATH * 2] = L"";

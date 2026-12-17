@@ -183,8 +183,8 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
   }
   debug_assert(tid_a > 0L && tid_b > 0L && tid_a != tid_b, "ws A and ws B MUST get separate threads")
 
-  let viewer_a = host_mesh::Viewer::{ sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
-  let viewer_b = host_mesh::Viewer::{ sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
+  let viewer_a = host_mesh::Viewer::{ managed_by_org: false, sub: "alice", email: "alice@a.test", name: "Alice", role: "owner", workspace: "ws_a", device: "da", home: true, lock_base: None, lock_proof: None }
+  let viewer_b = host_mesh::Viewer::{ managed_by_org: false, sub: "bob", email: "bob@b.test", name: "Bob", role: "owner", workspace: "ws_b", device: "db", home: false, lock_base: None, lock_proof: None }
   debug_assert(thread_in_workspace(db, viewer_a, tid_a.to_string()), "ws A sees its own thread")
   debug_assert(!thread_in_workspace(db, viewer_a, tid_b.to_string()), "ws A MUST NOT see ws B thread")
   debug_assert(thread_in_workspace(db, viewer_b, tid_b.to_string()), "ws B sees its own thread")
@@ -242,7 +242,7 @@ test "encode_uri_component encodes quotes and PlaneSaidLatch coalesces non-block
 }
 
 test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" {
-  let data_dir = "/tmp/sf-sess-chat-" + host_shim::wall_ms().to_string()
+  let data_dir = station_sys::tmpdir() + "/sf-sess-chat-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(
@@ -314,7 +314,7 @@ extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 
 test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed" {
   let person = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let d1 = "/tmp/sf-rig-mixed-" + host_shim::wall_ms().to_string()
+  let d1 = station_sys::tmpdir() + "/sf-rig-mixed-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(d1 + "/mesh")
   let _ = station_sys::mkdir_p(d1 + "/rig")
   let runners_dir = station_drivers::runners_dir(d1, "/")
@@ -340,8 +340,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let in1 = match in1_r { Ok(m) => m; Err(e) => panic(e) }
   let in2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let in2 = match in2_r { Ok(m) => m; Err(e) => panic(e) }
-  active.set("s-home", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0})
-  active.set("s-b", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0})
+  active.set("s-home", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false})
+  active.set("s-b", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false})
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
@@ -399,7 +399,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: warm_map, left: left_map,
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: active, box: req_box, data: d1, port: 0, nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -703,7 +703,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 }
 
 test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" {
-  let dir = "/tmp/sf-move-vault-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-move-vault-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")

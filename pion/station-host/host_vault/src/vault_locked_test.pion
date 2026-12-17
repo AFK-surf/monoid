@@ -6,6 +6,7 @@ import "lock"
 import "sql_db"
 import "station_cloud"
 import "station_common"
+import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
 
@@ -221,6 +222,35 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   let desc_j = match base_codec::json_parse(desc_raw) { Ok(j) => j; Err(_) => panic("desc json") }
   let was_j = base_codec::json_get(base_codec::json_get(desc_j, "describe").unwrap_or(base_codec::json_null()), "was").unwrap_or(base_codec::json_null())
   debug_assert(field(was_j, "name") == "Encrypted Key" && field(was_j, "about") == "Old desc", "describe.was preserves original name and about")
+
+  // The cards say their words in the station's language as they are posted, the agent's reply stays English.
+  let said_in = fn(l : station_ops::Lang) -> ((String, Array[(String, String)]) -> String) {
+    fn(key : String, args : Array[(String, String)]) -> String { station_ops::tr_with_product(l, station_ops::stillfail_product(), key, args) }
+  }
+  let said_en = Some(said_in(station_ops::Lang::En))
+  let said_ja = Some(said_in(station_ops::Lang::Ja))
+  debug_assert(desc_card.text.contains("申请修改密钥") && desc_card.text.contains("Encrypted Key"), "describe card text in the default language: " + desc_card.text)
+  debug_assert(desc_card.reply_text.starts_with("Asked "), "describe reply to the agent stays English")
+  let desc_en = match request_describe_in_db(db, alice_caller, "w1", desc_args, now_ms + 21L, is_plain=false, lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("describe en failed: " + grant_error(e))
+  }
+  debug_assert(desc_en.text.contains("Request to change the name and description of secret “Encrypted Key”: Update") && desc_en.text.contains("New name: New Name") && desc_en.text.contains("New description: New desc"), "describe card text in en: " + desc_en.text)
+  debug_assert(desc_en.card_json.contains("\"Confirm the change\"") && desc_en.card_json.contains("\"Leave unchanged\""), "describe card options in en: " + desc_en.card_json)
+  debug_assert(desc_en.reply_text.starts_with("Asked "), "describe reply to the agent stays English in en")
+  let del_ja = match request_delete_in_db(db, alice_caller, "w1", del_args, now_ms + 30L, is_plain=false, lock_state=Some(lock_st), said=said_ja) {
+    Ok(c) => c
+    Err(e) => panic("delete ja failed: " + grant_error(e))
+  }
+  debug_assert(del_ja.text == station_ops::tr_with_product(station_ops::Lang::Ja, station_ops::stillfail_product(), "station.vault.card.removeTitle", [("name", "Encrypted Key"), ("reason", "Retire")]), "delete card text in ja: " + del_ja.text)
+  debug_assert(del_ja.reply_text.starts_with("Asked ") && del_ja.reply_text.contains("(request "), "delete reply to the agent stays English in ja")
+  let save_en = match request_save_in_db(db, alice_caller, "w1", staged_args, now_ms + 40L, false, Some(unsaved), lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("save en failed: " + grant_error(e))
+  }
+  debug_assert(save_en.text.contains("Request to save “Prod Token” (Token) to the vault: Keep") && save_en.text.contains("Description: Prod key"), "save card text in en: " + save_en.text)
+  debug_assert(save_en.card_json.contains("\"Save to the vault\"") && save_en.card_json.contains("\"Refuse\""), "save card options in en: " + save_en.card_json)
+  debug_assert(save_en.reply_text.starts_with("Asked "), "save reply to the agent stays English")
   db.close()
 }
 
@@ -422,14 +452,10 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     Ok(listed2) => debug_assert(listed2.contains("\"grant\":\"" + save_card2.request_id + "\""), "list_locked includes second immediate grant")
     Err(e) => panic("list_locked 2 failed: " + grant_error(e))
   }
-  let held_before = actor.held.lock()
-  let present_before = held_before.contains(held_key("w1", save_card2.request_id))
-  actor.held.unlock()
+  let present_before = actor.held.with_lock(fn(held_before) { held_before.contains(held_key("w1", save_card2.request_id)) })
   debug_assert(present_before, "immediate grant present in held before end_session")
   actor.end_session("s1")
-  let held_after = actor.held.lock()
-  let present_after = held_after.contains(held_key("w1", save_card2.request_id))
-  actor.held.unlock()
+  let present_after = actor.held.with_lock(fn(held_after) { held_after.contains(held_key("w1", save_card2.request_id)) })
   debug_assert(!present_after, "end_session evicted immediate grant from held")
 
   // Verify all 3 requests settled as granted and all 3 cards closed!
@@ -600,9 +626,7 @@ test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards an
 
   // Verify in-memory unsaved and Held::Pending cleaned up, all 3 DB rows status='denied', all 3 cards closed + outcome='denied'!
   debug_assert(unsaved_get(Some(actor.unsaved), "w1", save_card.request_id).is_none(), "unsaved dropped on save denial")
-  let hm = actor.held.lock()
-  let still_held = hm.contains(held_key("w1", save_card.request_id))
-  actor.held.unlock()
+  let still_held = actor.held.with_lock(fn(hm) { hm.contains(held_key("w1", save_card.request_id)) })
   debug_assert(!still_held, "Held::Pending box dropped on save denial")
 
   let d2 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -774,9 +798,7 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   let actor = VaultActor::{ reads: reads, path: db_path, stop: stop, held: Mutex::new(Map::new()), unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), handover: VaultHandover::new() }
-  let hm = actor.held.lock()
-  hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L))
-  actor.held.unlock()
+  actor.held.with_lock(fn(hm) { hm.set(held_key("w1", "r1"), Held::Pending(box_priv.to_string(), now_sec + 600L)) })
 
   let lv = station_vault::lock_view_of(lock_st)
   // Separate non-member, unadmitted device, and invalid signature refusal texts + errorCodes
@@ -799,12 +821,12 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
     Ok(_) => ()
     Err(e) => panic("approve_locked for sub_bob failed: " + grant_error(e))
   }
-  let hm2 = actor.held.lock()
-  let (lease_signer, lease_dev, lease_key) = match hm2.get(held_key("w1", "r1")) {
-    Some(Held::Granted(l, _, _)) => (l.signer, l.device, l.sign_key)
-    _ => panic("expected Held::Granted")
-  }
-  actor.held.unlock()
+  let (lease_signer, lease_dev, lease_key) = actor.held.with_lock(fn(hm2) {
+    match hm2.get(held_key("w1", "r1")) {
+      Some(Held::Granted(l, _, _)) => (l.signer, l.device, l.sign_key)
+      _ => panic("expected Held::Granted")
+    }
+  })
   debug_assert(lease_signer == "sub_bob", "lease MUST be attributed to authenticated viewer sub_bob, never first-listed sub_alice")
   debug_assert(lease_dev == bob_dev && lease_key == shared_key, "lease MUST record sub_bob's device and sign_key")
 

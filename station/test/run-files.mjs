@@ -1,20 +1,45 @@
 // Node's --test CLI sorts positional files; run() keeps the slice's longest-first order.
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { testPreload } from "../../scripts/share-stripped-tests.mjs";
 
-const preload = testPreload("station");
+function makeTestTmp() {
+  if (process.env.STILLFAIL_TEST_TMP_BASE) return mkdtempSync(join(process.env.STILLFAIL_TEST_TMP_BASE, "sft-"));
+  if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
+  // On Linux, prefer /dev/shm (tmpfs) when >= 1.5 GiB is free and executable to avoid ext4 fsync stalls in SQLite/git tests.
+  if (process.platform === "linux") {
+    try {
+      const st = statfsSync("/dev/shm");
+      if (Number(st.bavail) * Number(st.bsize) >= 1.5 * 1024 ** 3) {
+        const dir = mkdtempSync("/dev/shm/sft-");
+        const probe = join(dir, "exec-probe");
+        try {
+          writeFileSync(probe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+          const r = spawnSync(probe, [], { stdio: "ignore" });
+          rmSync(probe, { force: true });
+          if (!r.error && r.status === 0) return dir;
+        } catch {}
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } catch {}
+  }
+  return mkdtempSync("/tmp/sft-");
+}
 
 for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]) delete process.env[key];
 if (!process.env.STILLFAIL_TEST_TMP) {
-  const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
+  const own = makeTestTmp();
   process.env.STILLFAIL_TEST_TMP = own;
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
   process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
 }
+
+// Create the stripped-module cache after TMPDIR points at /dev/shm so its ~1000 files stay in tmpfs.
+const preload = testPreload("station");
 
 const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
   ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)

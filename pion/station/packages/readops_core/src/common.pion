@@ -666,7 +666,16 @@ pub fn thread_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     }
     None => ()
   }
+  put_project_rev(out, col(r, "project_rev"))
   base_codec::json_obj(out)
+}
+
+/// `projectRev` (rows.ts `toThread`): how often its project was written, said only where it was.
+pub fn put_project_rev(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
+  match v {
+    Some(base_codec::Json::Num(n, _)) => if n > 0.0 { out.push(("projectRev", base_codec::json_int(n.to_int()))) }
+    _ => ()
+  }
 }
 
 // ── Shared internal helpers for L0/L1/L2 ──

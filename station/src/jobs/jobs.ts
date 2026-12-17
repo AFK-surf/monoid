@@ -90,6 +90,8 @@ export type JobsOptions = {
   store: Store;
   /// The data directory: jobs live in its jobs/ (logs/, bin/, exit/).
   data: string;
+  /// Mesh tasks can arrive before the agents' door opens during handover.
+  waitForNotifyUrl?: boolean;
   notify: Notify;
   link: Link;
   /// The clock its timers run on (a TestClock in tests).
@@ -213,6 +215,9 @@ export class Jobs {
   private link: Link;
   /// Where `stillfail-job notify` posts (the MCP endpoint's /jobs/notify).
   private notifyUrl = "";
+  private notifyWait: PromiseWithResolvers<void> | null;
+  // The actor must record failed starts before shutdown closes its program.
+  private earlyStarts = new Set<Promise<Json>>();
   /// This station's sandboxes, by name and optional workspace (config.json's + default Colab sandboxes): where a sandbox's task runs.
   private sandboxes: (name: string, workspace?: string) => Sandbox | null = () => null;
   /// Usable Google Colab accounts for a workspace (profiles with `colab-auth.json` on disk).
@@ -250,6 +255,7 @@ export class Jobs {
   }
 
   constructor(options: JobsOptions) {
+    this.notifyWait = options.waitForNotifyUrl === true ? Promise.withResolvers<void>() : null;
     this.store = options.store;
     // (looked up on each call, not bound once: a test may replace the store's)
     this.readJobsEnds = options.jobsEnds ?? (async (ids) => this.store.jobsEnds(ids));
@@ -293,6 +299,12 @@ export class Jobs {
   /// Where `stillfail-job notify` posts, once the endpoint listens.
   setNotifyUrl(url: string): void {
     this.notifyUrl = url;
+    this.releaseNotifyWait();
+  }
+
+  releaseNotifyWait(): void {
+    this.notifyWait?.resolve();
+    this.notifyWait = null;
   }
 
   /// Who hears that a remote task's job changed (it ended, or said something): Remote, which tells the station that
@@ -430,9 +442,16 @@ export class Jobs {
     session: string, name: string, command: string, cwd: string, port: number | null, watch: boolean, id: string | null, checked = false,
     queue: { screen: boolean; small?: boolean } | null = null, sandbox: SandboxPlace | null = null,
   ): Promise<JobRow> {
-    const job = await this.call("startId", [session, name, command, cwd, port, watch, id, checked, queue, sandbox]);
-    if (job === null) throw new Error("the station is stopping");
-    return job as JobRow;
+    if (this.closing) throw new Error("the station is stopping");
+    const start = this.call("startId", [session, name, command, cwd, port, watch, id, checked, queue, sandbox]);
+    if (this.notifyWait !== null) this.earlyStarts.add(start);
+    try {
+      const job = await start;
+      if (job === null) throw new Error("the station is stopping");
+      return job as JobRow;
+    } finally {
+      this.earlyStarts.delete(start);
+    }
   }
 
   /// A job's record, made and kept (what the program checked it may be).
@@ -592,6 +611,8 @@ export class Jobs {
     for (const sub of ["logs", "exit"] as const) {
       const dir = join(this.dir, sub);
       const names = await readdir(dir).catch(() => [] as string[]);
+      // Visit nearby job_ends keys together, even across batch boundaries.
+      names.sort();
       for (let offset = 0; offset < names.length; offset += COLLECT_BATCH_SIZE) {
         const end = Math.min(offset + COLLECT_BATCH_SIZE, names.length);
         if (offset > 0) {
@@ -645,6 +666,8 @@ export class Jobs {
   /// Runs a job's command, and follows it to its end: its group. `extra`: variables it is given besides (the queue's
   /// CPUs).
   private async spawn(job: JobRow, restarted: boolean, extra: Record<string, string> = {}): Promise<number> {
+    if (this.notifyWait !== null) await this.notifyWait.promise;
+    if (this.closing) throw new Error("the station is stopping");
     // Made (or found) here, so a log that cannot be written is said now; the shell opens it itself (below).
     await (await open(job.log, "a")).close();
     const exit = this.exitFile(job.id);
@@ -873,9 +896,11 @@ export class Jobs {
   async shutdown(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
+    this.releaseNotifyWait();
     // (what is let go of let go of even where the program could not be asked: a program of its own left running else)
     try {
       await this.call("shutdown", []);
+      await Promise.allSettled(this.earlyStarts);
     } finally {
       this.exitWatch?.close();
       this.exitWatch = null;

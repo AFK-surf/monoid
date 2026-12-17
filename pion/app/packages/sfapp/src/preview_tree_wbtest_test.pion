@@ -1753,7 +1753,7 @@ test "viewer on the tree, a wide window, a mouse: its bars hidden, the bar acros
   let drawn = wide_bar_after_click(true, half)
   let none = wide_bar_after_click(false, half)
   match drawn {
-    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
+    Some(y) => { if !(y < -1.0 && y > -sf::viewer_bar_h()) { panic("assertion failed at preview_tree_wbtest.mbt:1794: under way: \{dmath::format_double_shortest(y)}") } }
     Option::None => { panic("abort: fail at preview_tree_wbtest.mbt:1795: frames: the bar gone half its way") }
   }
   if !(none == drawn) { panic("assert_eq failed at preview_tree_wbtest.mbt:1797: no frame between: as far up as with them") }
@@ -1788,7 +1788,7 @@ fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platfo
 
 ///|
 /// The bar across the top of a wide window, the window told it has none of the system's title bar or has (`inset`),
-/// a frame drawn: where its way back starts (-1: none), whether a press on its blank (between the way back and the name) moved
+/// a frame drawn: where its way back starts (-1: none), whether a press on its blank near the center moved
 /// the window, whether the bars still show after it, the viewer open; how far in from the window's side its last tool (download) ends,
 /// where it has one (-1 none: a picture coming has none).
 fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double, Bool, Bool), Double) {
@@ -1806,7 +1806,7 @@ fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double,
     _ => panic("unreachable")
   }
   let before = t.window_drags()
-  let (x, y) = (sf::dmax(back.0, 0.0) + back.2 + 100.0, sf::viewer_bar_h / 2.0)
+  let (x, y) = (if back.0 > 640.0 { 640.0 } else { sf::dmax(back.0, 0.0) + back.2 + 100.0 }, sf::viewer_bar_h() / 2.0)
   t.touch(0, x, y)
   t.touch(2, x, y)
   t.draw()
@@ -1844,6 +1844,10 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
       } else {
         sf::window_corner_past(sf::viewer_bar_in) + 2.0
       }
+      let want = if platform == 0 && inset {
+        if (1280.0 - n.0 - 36.0 - (want - 2.0)).abs() > 0.001 { panic("close must sit at the right inset") }
+        want + 36.0 + ui::Space::px(.S2)
+      } else { want }
       if !((l - want).abs() < 0.001) { panic("assertion failed at preview_tree_wbtest.mbt:1887: \{platform}, inset \{inset}: its last tool \{dmath::format_double_shortest(l)} in, want \{dmath::format_double_shortest(want)}") }
     }
     if !(collections::opt_map(sfbase::viewer.get(), fn(now) { physical_equal(now, v) }).unwrap_or(false)) { panic("assertion failed at preview_tree_wbtest.mbt:1889: \{platform}: the same viewer") }
@@ -1862,7 +1866,7 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
 fn wide_bar_out(t : ui::Tester) -> Bool {
   match wide_bar_top(t) {
     Option::None => true
-    Some(y) => y <= -sf::viewer_bar_h
+    Some(y) => y <= -sf::viewer_bar_h()
   }
 }
 
@@ -2075,6 +2079,7 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
           } else {
             sf::window_corner_past(sf::viewer_bar_in) + 2.0
           }
+          let end_in = if platform == 0 { end_in + 36.0 + ui::Space::px(.S2) } else { end_in }
           let at = "platform \{platform}, words \{dmath::format_double_shortest(fs)}, \{dmath::format_double_shortest(w)} wide, \{if hold { "coming" } else { "whole" }}"
           let get = fn(m : collections::OrderedMap[String, (Double, Double)], k : String) { collections::ordered_map_get_mapkey(m, k).unwrap_or((-1.0, 0.0)) }
           if get(short, "nodes").0 != 1.0 || get(long, "nodes").0 != 1.0 {
@@ -2107,7 +2112,11 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
             if (w - (dx + dw) - end_in).abs() > 0.001 {
               panic("abort: fail at preview_tree_wbtest.mbt:2152: \{at}: its last not at full-capsule pill inset (\{dmath::format_double_shortest(end_in)}): \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
-            if kx + kw > mx + 0.001 || kx != get(short, "back").0 {
+            let overlaps = if platform == 0 {
+              if kw != 36.0 || (w - kx - kw - sf::window_corner_past(sf::viewer_bar_in)).abs() > 0.001 { panic("close must sit at the right inset") }
+              dx + dw > kx + 0.001
+            } else { kx + kw > mx + 0.001 }
+            if overlaps || kx != get(short, "back").0 {
               panic("abort: fail at preview_tree_wbtest.mbt:2155: \{at}: the way back over the tools or moved: \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
           }
@@ -4046,14 +4055,15 @@ fn chat_glass(t : ui::Tester) -> Int {
 }
 
 ///|
-test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, under the viewer's own bar; the chat's bar under that ground" {
+test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, its own bar not drawn over the flight till its ground is nearly whole, then over it; the chat's bar under that ground" {
   let t = (match opening() { Ok(x) => x, Err(err) => panic((err).to_string()) })
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let main = "mem:preview/" + v.id()
   let src = preview_src.v.unwrap_or(sffixture::fixture("chat-preview-named"))
   let start = t.time()
   let end = pic_flight_end(t, v)
-  for share in [0.4, 0.6] {
+  let mut barred = false
+  for share in [0.4, 0.6, 0.99] {
     t.frame_at(start + (end - start) * share)
     if !(pic_flies(t, v)) { panic("assertion failed at preview_tree_wbtest.mbt:4059: \{dmath::format_double_shortest(share)}: growing") }
     let thumb = v.stand_in(src)
@@ -4071,6 +4081,17 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     }
     let head = viewer_glass(t)
     let chat = chat_glass(t)
+    // (its bars as its ground is whole, as the player's: none of their glass over the flight before, sfbase::bars_share)
+    let bars = v.fade.value_at(t.time()) >= sfbase::bars_from
+    if !bars {
+      // (the chat's own way back, under the ground, may be what is found of a chevron's glass: none over the ground)
+      if !(pic >= 0 && ground >= 0 && chat >= 0) { panic("\{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, the chat's \{chat}") }
+      if !(head < ground) { panic("\{dmath::format_double_shortest(share)}: its bar's glass drawn over the flight at \{head} (ground \{ground}) before its ground is nearly whole") }
+      if !(ground < pic) { panic("\{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
+      if !(chat < ground) { panic("\{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
+      continue
+    }
+    barred = true
     if !(pic >= 0 && ground >= 0 && head >= 0 && chat >= 0) { panic("assertion failed at preview_tree_wbtest.mbt:4075: \{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, its bar \{head}, the chat's \{chat}") }
     if !(ground < pic) { panic("assertion failed at preview_tree_wbtest.mbt:4076: \{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
     let titles = collections::arr_filter(t.words(), fn(w) { w.0 == "compare.png" })
@@ -4078,6 +4099,7 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     if !(pic < head) { panic("assertion failed at preview_tree_wbtest.mbt:4079: \{dmath::format_double_shortest(share)}: under its bar: \{pic} \{head}; titles \{repr_array(collections::arr_map(titles, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}; glass \{""}") }
     if !(chat < ground) { panic("assertion failed at preview_tree_wbtest.mbt:4080: \{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
   }
+  if !barred { panic("its bar never over the flight") }
 }
 
 ///|

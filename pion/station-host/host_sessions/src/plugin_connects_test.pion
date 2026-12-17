@@ -105,7 +105,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
     "secret_list", "secret_use", "secret_run", "secret_save", "password_use", "password_run", "device_use", "device_control",
     "device_list", "phone_send", "station_use", "station_task", "station_move", "station_rescue", "sign_in", "login", "browser",
     "computer", "permissions", "screen", "slack_api", "git_identity", "chat_create", "session_send", "search", "chat_read",
-    "chat_list", "session_history", "chat_configure", "chat_archive", "project_manage", "archive_policy", "workspace_limit",
+    "chat_list", "session_history", "chat_configure", "chat_archive", "project_manage", "workspace_limit",
     "job_start", "job_list", "job_log", "job_stop", "skill_read",
   ]
   for n in refused {
@@ -116,7 +116,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
   }
   // (every tool of the catalog but those of its own threads, a third-party server's or a plugin's too)
   for n in catalog {
-    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !PLUGIN_EXTERNAL_TOOLS.contains(n), n + ": the allow list alone decides")
+    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !base_codec::string_in(PLUGIN_EXTERNAL_TOOLS, n), n + ": the allow list alone decides")
   }
   for n in ["acme__do", "p_0a1b2c3d_tool"] {
     pcx_ck(mcp_tool_hidden_for_session(false, n, external=true), n + ": not listed")
@@ -224,7 +224,7 @@ test "connect plugin (R3 P0): an external user's chat is launched on Claude Code
   }
   match launch(station_drivers::RuntimeKind::Claude, "claude") {
     Ok(s) => {
-      pcx_ck(!s.args.contains("--dangerously-skip-permissions") && s.args.contains("--tools") && s.args.contains("--allowedTools"), "no shell or file tool: " + s.args.join(" "))
+      pcx_ck(!s.args.to_array().contains("--dangerously-skip-permissions") && s.args.to_array().contains("--tools") && s.args.to_array().contains("--allowedTools"), "no shell or file tool: " + s.args.to_array().join(" "))
     }
     Err(e) => panic("claude: " + e)
   }

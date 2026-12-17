@@ -352,6 +352,14 @@ const opening = () => {
   const seen = existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
   writeFileSync(counter, String(seen + 1));
   offline = seen < most;
+  if (offline && logFile) {
+    if (process.env.FAKE_AGY_OFFLINE_LOG === 'unreached') {
+      writeUnreachedLog();
+    } else if (process.env.FAKE_AGY_OFFLINE_LOG === 'error') {
+      mkdirSync(dirname(logFile), { recursive: true });
+      appendFileSync(logFile, 'E1210 17:16:40.437252     176 errorreport.go:282] failed to get load code assist response: HTTP 503 Service Unavailable\n');
+    }
+  }
   return offline ? null : models;
 };
 for await (const line of createInterface({ input: process.stdin })) {

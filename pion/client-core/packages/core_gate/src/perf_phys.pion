@@ -1,0 +1,313 @@
+// `core_gate perf`'s physical gate: what a real file-backed SQLite database writes to its pages and commits as the
+// core applies a station's events (`phys_sqlite.pion`, `native/sql_phys_meter.c`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+fn perf_repeat_char(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn perf_meter_obj(ps : PhysSql) -> base_codec::Json {
+  base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+  ])
+}
+
+/// On a real file-backed WAL database (`db_path`), its physical dirty pages (`SQLITE_DBSTATUS_CACHE_WRITE`) and real
+/// commits (`sqlite3_commit_hook`) across identical sync replays (`replay_n` entries, letters, jobs and threads), a
+/// session's summary updated `summary_updates` times beside a `detail_bytes` detail kept apart, and `burst_entries`
+/// entries come in one burst.
+fn perf_physical_write_gate(
+  db_path : String,
+  ws : String,
+  station : String,
+  replay_n : Int,
+  summary_updates : Int,
+  detail_bytes : Int,
+  burst_entries : Int,
+) -> Result[base_codec::Json, String] {
+  let ps = PhysSql::open(db_path)?
+  let rt = effect::Runtime::new()
+  let sh = make_phys_sqlite_shell(rt, ps)
+  let db = match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("open_account_db: " + e.to_string())
+    }
+  }
+  let core = sync::ClientCore::new(ws, station, rt, db, noop_transport(), fn() -> Unit {})
+  let ev = core.events
+  ev.set_viewer_email("lin@example.com")
+
+  // ── A. Identical replay zero-dirty-pages gate (entry, letter, job, thread) ──
+  let entry_objs : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    entry_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(7)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("person")),
+      ("author", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("identical entry payload #" + n.to_string())),
+      ("at", base_codec::json_int(10000 + n)),
+    ]))
+  }
+  let entry_data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("entries", base_codec::json_arr(entry_objs)),
+  ]))
+  let entry_batch = [wire::Event::{ id: None, name: "thread", data: entry_data }]
+
+  let letter_objs : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    letter_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("from", base_codec::json_str("peer")),
+      ("text", base_codec::json_str("identical letter payload #" + n.to_string())),
+      ("at", base_codec::json_int(20000 + n)),
+    ]))
+  }
+  let letter_payload = base_codec::json_obj([
+    ("id", base_codec::json_int(7)),
+    ("letters", base_codec::json_arr(letter_objs)),
+  ])
+
+  let job_batch : Array[wire::Event] = []
+  for n in 1..=replay_n {
+    let jdata = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("job-" + n.to_string())),
+      ("session", base_codec::json_str("s-replay")),
+      ("state", base_codec::json_str("running")),
+      ("name", base_codec::json_str("build-" + n.to_string())),
+    ]))
+    job_batch.push(wire::Event::{ id: None, name: "job", data: jdata })
+  }
+
+  let thread_rows : Array[base_codec::Json] = []
+  for n in 1..=replay_n {
+    thread_rows.push(base_codec::json_obj([
+      ("id", base_codec::json_int(100 + n)),
+      ("last", base_codec::json_int(10)),
+      ("read", base_codec::json_int(9)),
+      ("unread", base_codec::json_int(1)),
+    ]))
+  }
+
+  // Seed initial state and commit to disk.
+  match ev.apply_sse_batch(entry_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed entry: " + e.to_string())
+    }
+  }
+  core.letters_told(station, letter_payload)
+  match ev.apply_sse_batch(job_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed job: " + e.to_string())
+    }
+  }
+  let _ = ev.put_threads_listed(thread_rows)
+  match core.db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed flush: " + e.to_string())
+    }
+  }
+
+  // Measure identical replay for each entity type independently.
+  ps.reset_meter()
+  match ev.apply_sse_batch(entry_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("replay entry: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let replay_entry = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  core.letters_told(station, letter_payload)
+  let _ = core.db.flush_soon()
+  let replay_letter = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  match ev.apply_sse_batch(job_batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("replay job: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let replay_job = perf_meter_obj(ps)
+
+  ps.reset_meter()
+  let _ = ev.put_threads_listed(thread_rows)
+  let _ = core.db.flush_soon()
+  let replay_thread = perf_meter_obj(ps)
+
+  // ── B. session_detail split-table physical write amplification (120 KB detail + 20 summary updates) ──
+  let big_pad = perf_repeat_char("x", detail_bytes)
+  let big_detail = base_codec::json_obj([
+    ("session", base_codec::json_obj([("key", base_codec::json_str("s-big"))])),
+    ("turns", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("agent")), ("text", base_codec::json_str(big_pad))])])),
+    ("jobs", base_codec::json_arr([])),
+    ("threadIds", base_codec::json_arr([])),
+  ])
+  let _ = store::session_detail_put(db, station, "s-big", big_detail)
+  let init_summary = base_codec::json_stringify(base_codec::json_obj([
+    ("key", base_codec::json_str("s-big")),
+    ("process", base_codec::json_str("running")),
+    ("turns", base_codec::json_int(1)),
+    ("pending", base_codec::json_int(0)),
+    ("workMs", base_codec::json_int(100)),
+    ("lastActiveAt", base_codec::json_int(50000)),
+  ]))
+  match ev.apply_sse_batch([wire::Event::{ id: None, name: "session", data: init_summary }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("seed session summary: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let detail_len = match db.all("SELECT length(detail) FROM session_detail WHERE station = ? AND key = 's-big'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+    sql::SqlResult::Err(_) => 0
+  }
+  let inline_is_null = match db.all("SELECT detail IS NULL FROM session WHERE station = ? AND key = 's-big'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) == 1 } else { false }
+    sql::SqlResult::Err(_) => false
+  }
+
+  ps.reset_meter()
+  for i in 1..=summary_updates {
+    let sdata = base_codec::json_stringify(base_codec::json_obj([
+      ("key", base_codec::json_str("s-big")),
+      ("process", base_codec::json_str("running")),
+      ("turns", base_codec::json_int(1 + i)),
+      ("pending", base_codec::json_int(0)),
+      ("workMs", base_codec::json_int(100 + i * 50)),
+      ("lastActiveAt", base_codec::json_int(50000 + i * 1000)),
+    ]))
+    match ev.apply_sse_batch([wire::Event::{ id: None, name: "session", data: sdata }]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => {
+        ps.close()
+        return Err("session summary update: " + e.to_string())
+      }
+    }
+    let _ = core.db.flush_soon()
+  }
+  let split_summary = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(ps.dirty_pages())),
+    ("commits", base_codec::json_int64(ps.commits())),
+    ("detailLen", base_codec::json_int(detail_len)),
+    ("inlineIsNull", base_codec::json_bool(inline_is_null)),
+    ("updates", base_codec::json_int(summary_updates)),
+  ])
+
+  // Job changes must leave the snapshot and its overflow pages alone.
+  // Evict clean pages so a hidden read of the snapshot costs at least
+  // its overflow chain, even if no statement writes to that table.
+  let _ = db.exec("PRAGMA shrink_memory")
+  let before_jobs = db.table_generation("session_detail")
+  ps.reset_meter()
+  for i in 1..=summary_updates {
+    let data = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("busy")),
+      ("session", base_codec::json_str("s-big")),
+      ("state", base_codec::json_str("running")),
+      ("name", base_codec::json_str(i.to_string())),
+    ]))
+    match ev.apply_sse_batch([wire::Event::{ id: None, name: "job", data }]) {
+      sql::SqlResult::Err(e) => { ps.close(); return Err(e.to_string()) }
+      _ => ()
+    }
+    let _ = db.flush_soon()
+  }
+  let jobs_meter = base_codec::json_obj([
+    ("writes", perf_meter_obj(ps)),
+    ("misses", base_codec::json_int64(ps.cache_misses())),
+  ])
+  if before_jobs != db.table_generation("session_detail") || ps.dirty_pages() > 5L * summary_updates.to_int64() ||
+  ps.cache_misses() > 24L || ps.commits() != summary_updates.to_int64() || store::session_jobs(db, station, "s-big").unwrap_or([]).length() != 1 {
+    ps.close()
+    return Err("session job writes exceeded their budget or lost a job " + base_codec::json_stringify(jobs_meter))
+  }
+
+  // ── C. Batch sync real COMMIT coalescing (50 entries in one burst) ──
+  let _ = ev.put_threads_listed([base_codec::json_obj([
+    ("id", base_codec::json_int(88)),
+    ("last", base_codec::json_int(0)),
+    ("read", base_codec::json_int(0)),
+    ("unread", base_codec::json_int(0)),
+  ])])
+  let _ = core.db.flush_soon()
+
+  let burst_objs : Array[base_codec::Json] = []
+  for n in 1..=burst_entries {
+    burst_objs.push(base_codec::json_obj([
+      ("n", base_codec::json_int(n)),
+      ("thread", base_codec::json_int(88)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("s-big")),
+      ("text", base_codec::json_str("burst entry #" + n.to_string() + " payload text")),
+      ("at", base_codec::json_int(80000 + n)),
+    ]))
+  }
+  let burst_data = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_int(88)),
+    ("entries", base_codec::json_arr(burst_objs)),
+  ]))
+  ps.reset_meter()
+  match ev.apply_sse_batch([wire::Event::{ id: Some("ev.burst.50"), name: "thread", data: burst_data }]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      ps.close()
+      return Err("burst apply: " + e.to_string())
+    }
+  }
+  let _ = core.db.flush_soon()
+  let burst_dirty = ps.dirty_pages()
+  let burst_commits = ps.commits()
+  let burst_stored = match db.all("SELECT count(*) FROM entry WHERE station = ? AND thread = 88", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Ok(rs) => if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }
+    sql::SqlResult::Err(_) => 0
+  }
+  let burst = base_codec::json_obj([
+    ("dirtyPages", base_codec::json_int64(burst_dirty)),
+    ("commits", base_codec::json_int64(burst_commits)),
+    ("entriesStored", base_codec::json_int(burst_stored)),
+  ])
+
+  ps.close()
+  Ok(base_codec::json_obj([
+    ("replay", base_codec::json_obj([
+      ("entry", replay_entry),
+      ("letter", replay_letter),
+      ("job", replay_job),
+      ("thread", replay_thread),
+    ])),
+    ("sessionDetailSplit", split_summary),
+    ("sessionJobUpdates", jobs_meter),
+    ("burstCommit", burst),
+  ]))
+}

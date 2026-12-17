@@ -5,6 +5,7 @@ rename to still.fail, as do their Durable Objects, bucket and secrets: renaming 
   relay     stillfail-relay     the relay and its container (wrangler.relay.jsonc)
   web       stillfail-web       the web app, static (wrangler.web.jsonc): app.still.fail, the stable one
   web-beta  stillfail-web-beta  the same build on app.youdid.wtf, the test channel (wrangler.web-beta.jsonc)
+  org       stillfail-org       the organization console (wrangler.org.jsonc)
   admin     stillfail-admin     the admin's console: its files and src/admin-web.ts (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
@@ -19,7 +20,7 @@ The web app goes to the test channel first: a deploy without parts deploys web-b
 deployed in <deploy>/builds/<commit>/cloud-web (the newest ten). Once tried there, that very build (not a new one) goes
 to app.still.fail with promote-web. `web` named deploys a new build to app.still.fail straight away.
 
-    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, admin, preview, status, site
+    python3 deploy.py                   # all but web and site-beta: relay, api, then web-beta, admin, org, preview, status, site
     python3 deploy.py api web-beta      # only these (the static ones are built first)
     python3 deploy.py web               # a new build to app.still.fail, without the test channel
     python3 deploy.py promote-web <dir> # a build already made (a directory, or a commit kept in <deploy>/builds) to app.still.fail
@@ -41,6 +42,7 @@ else ~/stillfail-deploy:
   apple     <deploy>/apple.json, {"services_id", "team_id", "key_id", "private_key"}: Sign in with Apple
             (cloud/src/apple.ts). The Services ID's return URL is <origin>/v1/auth/apple/callback; private_key
             is the PEM of the team's Sign in with Apple key (.p8). Without it, no Apple sign-in.
+  afk       <deploy>/afk-oidc.json, {"issuer", "client_id", "client_secret", optional "name"} for AFK sign-in.
   l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
             (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up.
   feedback  <deploy>/feedback-token: the token that reads the console's bug reports and marks their status, and
@@ -98,6 +100,7 @@ APNS = DEPLOY / "apns.json"
 FCM_MORE = DEPLOY / "fcm-service-account-more.json"
 APNS_MORE = DEPLOY / "apns-more.json"
 REVIEW = DEPLOY / "review-accounts.json"
+AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
 L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
 FEEDBACK = DEPLOY / "feedback-token"
@@ -144,7 +147,7 @@ def write_private(path: Path, value) -> None:
     os.replace(tmp, path)
 
 
-PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
+PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "org": "wrangler.org.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
 # What a deploy without parts deploys: the web app only to the test channel (promote-web takes it on); not youdid.wtf's
 # site.
 DEFAULT_PARTS = [p for p in PARTS if p not in ("web", "site-beta")]
@@ -184,7 +187,7 @@ CLOUDS = {
         },
         # Answered as still.fail too once still.fail's accounts moved in (src/guests.ts, src/move.ts; the user,
         # 2026-11-12): still.fail's hosts stay in its account, its API Worker forwarding here.
-        "guests": [{"origin": "https://app.still.fail", "beta": "https://app.youdid.wtf"}],
+        "guests": [{"origin": "https://app.still.fail", "org": "https://org.still.fail", "beta": "https://app.youdid.wtf"}],
     },
 }
 CLOUD = env_var("CLOUD") or ""
@@ -203,14 +206,37 @@ def rehost(text: str, cloud: str = CLOUD) -> str:
 STILLFAIL_NAME = re.compile(r"(?<![\w./@-])still\.fail(?![\w-]|\.\w)")
 
 
-def rebrand_static(cloud: str = CLOUD) -> None:
+STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-org", "cloud-preview")
+
+
+def static_build_commands(parts) -> list[tuple[str, list[str]]]:
+    """What builds the static sites `parts` take, each a site of dist/ and the command that builds it, in order: the
+    web app (the browser's iroh, vite's cloud build, its boot files packed), the operator's console (vite's
+    cloud-admin build) and the preview host, each only for its own part. An admin or preview deploy builds no web app,
+    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all four, for selfhost)."""
+    commands: list[tuple[str, list[str]]] = []
+    if {"web", "web-beta"} & set(parts):
+        commands += [
+            ("cloud-web", ["node", "scripts/native.ts", "iroh-pkg"]),
+            ("cloud-web", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud"]),
+            ("cloud-web", ["node", "cloud/build-static.ts", "--pack-web"]),
+        ]
+    if "admin" in parts:
+        commands.append(("cloud-admin", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]))
+    if "preview" in parts:
+        commands.append(("cloud-preview", ["node", "cloud/build-static.ts", "--preview"]))
+    return commands
+
+
+def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
     """The static sites' pages and manifests built in dist/ as `cloud` has them: its hosts, and its name for still.fail's
     (the title, the description, the link previews'). Their scripts are left as they are: the app says its cloud's name
-    itself (its core's, client/i18n/brand.ts). The status page too (status_site)."""
+    itself (its core's, client/i18n/brand.ts). The status page too (status_site). Only `sites`, those just built: one
+    left in dist/ from before is not this deploy's."""
     if not cloud:
         return
     status_site(cloud)
-    for site in ("cloud-web", "cloud-admin", "cloud-preview"):
+    for site in sites:
         for path in (REPO / "dist" / site).rglob("*"):
             if path.suffix in (".html", ".webmanifest") and path.is_file():
                 text = path.read_text()
@@ -238,6 +264,8 @@ def status_site(cloud: str = CLOUD) -> Path:
     for path in (ROOT / "status").glob("*.html"):
         text = path.read_text().replace("still<i>.</i>fail", CLOUDS[cloud]["name"])
         (out / path.name).write_text(rehost(STILLFAIL_NAME.sub(CLOUDS[cloud]["name"], text), cloud))
+    # (its _headers as it is: it names no host)
+    (out / "_headers").write_text((ROOT / "status" / "_headers").read_text())
     return out
 
 
@@ -304,7 +332,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -463,6 +491,22 @@ def apple() -> dict:
         "APPLE_KEY_ID": data["key_id"].strip(),
         "APPLE_PRIVATE_KEY": data["private_key"],
     }
+
+
+def afk() -> dict:
+    if not AFK_OIDC.exists():
+        print(f"note: {AFK_OIDC} is missing; no AFK sign-in")
+        return {}
+    try:
+        data = json.loads(AFK_OIDC.read_text())
+    except json.JSONDecodeError:
+        sys.exit(f"{AFK_OIDC}: expected a JSON object")
+    fields = ["issuer", "client_id", "client_secret"]
+    if isinstance(data, dict) and "name" in data:
+        fields.append("name")
+    if not isinstance(data, dict) or any(not isinstance(data.get(k), str) or not data[k].strip() for k in fields):
+        sys.exit(f"{AFK_OIDC}: expected non-empty issuer, client_id, client_secret and optional name")
+    return {"AFK_OIDC_" + k.upper(): data[k].strip() for k in fields}
 
 
 def l4es() -> dict:
@@ -668,6 +712,7 @@ def main() -> None:
         print("vapid", "present" if VAPID.exists() else f"missing: no Web Push without {VAPID}")
         print("fcm", "present" if FCM.exists() else f"missing: no pushes to Android without {FCM}")
         print("apns", "present" if APNS.exists() else f"missing: no pushes to iOS without {APNS}")
+        print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
         print("beta zone", beta_zone(), "active" if beta_ready(account_id()) else "not active: web-beta and site-beta will be skipped")
@@ -686,27 +731,46 @@ def main() -> None:
         if not args.parts and "web-beta" in skipped:
             parts.insert(parts.index("admin"), "web")
             print("note: deploying web (app.still.fail) instead of web-beta", flush=True)
-    if not args.skip_build and {"web", "web-beta", "admin", "preview"} & set(parts):
+    if not args.skip_build and {"web", "web-beta", "admin", "org", "preview"} & set(parts):
         env = dict(os.environ)
         if CLOUD:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
             # (web/vite.config.ts).
             env |= {"STILLFAIL_PREVIEW_ORIGIN": rehost("https://preview.still.fail")}
         # still.fail's app for the browser (pion/app/scripts/web-app.sh into web/public/mbui), the page of every one of
-        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from mbui-web), else
-        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw.
-        if (REPO / "web" / "public" / "mbui" / "app.js").exists():
+        # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from app-web), else
+        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw. Only
+        # for the web app: the console and the preview host carry no app.
+        if not {"web", "web-beta"} & set(parts):
+            pass
+        elif (REPO / "web" / "public" / "mbui" / "app.js").exists():
             print("note: the app's page as web/public/mbui has it", flush=True)
         elif os.environ.get("PIONC") or shutil.which("pionc"):
             subprocess.run(["bash", "pion/app/scripts/web-app.sh"], cwd=REPO, check=True)
-        elif {"web", "web-beta"} & set(parts) and not args.dry_run:
+        elif not args.dry_run:
             sys.exit("no pionc and no web/public/mbui/app.js: the web app's pages are the app's, built by "
                      "pion/app/scripts/web-app.sh where pionc is (PIONC)")
         else:
             # (a dry run's bundle, without the app: pion-ui.yml's pion-app-web-build builds it on every push)
             print("note: no pionc; building without the app (no web app deployed)", flush=True)
-        subprocess.run(["pnpm", "run", "build:cloud"], cwd=REPO, env=env, check=True)
-        rebrand_static()
+        if "org" in parts:
+            if (REPO / "dist/cloud-org/index.html").is_file():
+                print("note: reusing dist/cloud-org/index.html", flush=True)
+            elif os.environ.get("PIONC") or shutil.which("pionc"):
+                subprocess.run(["bash", "pion/org-console/scripts/build-web.sh"], cwd=REPO, env=env, check=True)
+            elif not args.dry_run:
+                sys.exit("no pionc and no dist/cloud-org/index.html: set PIONC to build the organization console")
+            else:
+                print("note: no pionc; skipping cloud-org in dry run", flush=True)
+                parts = [part for part in parts if part != "org"]
+        commands = static_build_commands(parts)
+        for _, command in commands:
+            subprocess.run(command, cwd=REPO, env=env, check=True)
+        sites = list(dict.fromkeys(site for site, _ in commands))
+        if "org" in parts:
+            sites.append("cloud-org")
+        if sites:
+            rebrand_static(sites=tuple(sites))
     # The official sites (website/build.mjs SITES): this cloud's (still.fail, monoid.build) into dist/site, its test
     # channel's (youdid.wtf, monoid.zone) into dist/site-beta.
     for part, site in (("site", rehost("still.fail")), ("site-beta", beta_zone())):
@@ -719,7 +783,7 @@ def main() -> None:
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},
@@ -789,6 +853,7 @@ def main() -> None:
         "relay": [f"{origin}/ping", f"{old}/ping"],
         "web": [f"{origin}/", f"{old}/"],
         "web-beta": [f"{template['vars'].get('BETA_ORIGIN', 'https://app.youdid.wtf')}/"],
+        "org": [template["vars"].get("ORG_ORIGIN", "https://org.still.fail") + "/"],
         "admin": [f"{admin}/", f"{old_admin}/"],
         "preview": ["https://preview.still.fail/_stillfail/frame", "https://preview.ember.3720.org/_stillfail/frame"],
         "status": ["https://still.fail/status"],

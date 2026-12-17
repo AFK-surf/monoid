@@ -822,7 +822,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
       of.revocations.push({ kind: body.kind, id: body.id, at: body.at });
     });
   } else if (body?.type === "lock" && Array.isArray(body.entries)) {
-    takeFromPlane(s, body.entries, send, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null);
+    takeFromPlane(s, body.entries, send, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, body.movedReturn);
   } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
     void applyPersonLockFrame(s, body, send, personOpts);
   } else if (body?.type === "person_lock_retry" && s.provider() === "stillfail") {
@@ -912,7 +912,10 @@ function syncLock(s: CloudState, head: any, send: (frame: unknown) => unknown, w
   // The plane's lock another than the one pinned here: turned off and on again while this station was not there to hear
   // it. Asked for the rest of its own (the plane keeps a chain turned off): its `disable` lets it go.
   const genesis = s.chain(ws)?.state?.genesis;
-  if (head !== null && typeof head === "object" && typeof head.genesis === "string" && genesis !== undefined && head.genesis !== genesis) send({ type: "lock.get", after: mine, genesis, ...which });
+  // A moved chain pinned here and the plane's another: a linear chain an owner said follows it, maybe (Cloud
+  // `acceptMovedReturn`), asked whole with what the plane says of its return, once a pair of heads.
+  if (head !== null && typeof head === "object" && typeof head.genesis === "string" && genesis !== undefined && head.genesis !== genesis && s.chain(ws)?.state?.moved !== undefined) askWholeLock(s, ws, send);
+  else if (head !== null && typeof head === "object" && typeof head.genesis === "string" && genesis !== undefined && head.genesis !== genesis) send({ type: "lock.get", after: mine, genesis, ...which });
   else if (theirs > mine) send({ type: "lock.get", after: mine, ...which });
   else if (theirs >= 0 && hashes.has(ws ?? "") && s.lockHashAt(theirs, ws) !== hashes.get(ws ?? "")) askWholeLock(s, ws, send);
   else if (theirs < mine && head !== undefined) sendLockSuffix(s, ws, theirs, send);
@@ -920,7 +923,7 @@ function syncLock(s: CloudState, head: any, send: (frame: unknown) => unknown, w
 
 /// Entries the control plane brought, of `ws`'s lock (the home workspace's when null): more of the pinned lock, or the
 /// lock `enroll --lock` (or joining) named (pinned only when its chain holds that entry).
-function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => unknown, ws: string | null = null) {
+function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => unknown, ws: string | null = null, movedReturn?: unknown) {
   const entries = raw.map(asEntry);
   if (entries.some((e) => e === null)) return log.warn("lock", "the control plane sent a malformed lock entry");
   try {
@@ -955,6 +958,12 @@ function takeFromPlane(s: CloudState, raw: unknown[], send: (frame: unknown) => 
     } else {
       const first = entries[0];
       if (!first) return;
+      // A whole chain from another genesis where the one pinned moved: taken only as one an owner said follows it.
+      const pinned = s.chain(ws)?.state;
+      if (pinned?.moved !== undefined && first.seq === 0 && first.kind === "genesis" && entryHash(first) !== pinned.genesis) {
+        s.acceptMovedReturn(entries as Entry[], ws, movedReturn);
+        return;
+      }
       try {
         s.takeLock(entries as Entry[], ws);
       } catch (error) {

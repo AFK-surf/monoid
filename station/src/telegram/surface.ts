@@ -14,7 +14,7 @@ import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
-import type { ChatEvent, Handler, InboundFile, ThreadRef } from "../sessions/chat.ts";
+import { type ChatEvent, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
 import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
 import type { TailHow, TelegramState } from "./state.ts";
@@ -64,6 +64,8 @@ export function pollAction(error: unknown): PollAction {
   if (error.status === 429) return { kind: "wait", ms: Math.min(Math.max(error.retryAfter ?? 1, 1) * 1000, MAX_RETRY_AFTER_MS) };
   return { kind: "backoff" };
 }
+
+export { PASS_AFTER_FAILURES, PASS_AFTER_MS, passDue, updateFailureTransient } from "../sessions/telegram-pass.ts";
 
 const nameOf = (from: Json): string => {
   const full = [from?.first_name, from?.last_name].filter((s) => typeof s === "string" && s !== "").join(" ");
@@ -118,7 +120,7 @@ export function parseUpdate(update: Json, bot: { id: string; username: string },
   const edited = update?.message === undefined && update?.edited_message !== undefined;
   const msg = update?.message ?? update?.edited_message;
   const from = msg?.from;
-  if (!msg || !from || from.is_bot === true || msg.chat?.type === "channel") return { type: "ignore" };
+  if (!msg || !from || from.is_bot === true || !msg.chat || msg.chat.type === "channel") return { type: "ignore" };
   const user = { id: String(from.id), name: nameOf(from) };
   const raw: string = typeof msg.text === "string" ? msg.text : typeof msg.caption === "string" ? msg.caption : "";
   const bound = users.has(user.id);
@@ -382,7 +384,7 @@ export class TelegramSurface implements Connection {
   async refreshIdentity(): Promise<void> {
     let me: Json;
     try {
-      me = await this.client.getMe();
+      me = await this.client.getMe(this.outboundAbort.signal);
     } catch (e) {
       if (e instanceof TelegramApiError && (e.status === 401 || e.status === 404)) this.halt("badToken");
       throw e;
@@ -478,7 +480,7 @@ export class TelegramSurface implements Connection {
           const action = pollAction(err);
           if (action.kind === "halt") {
             let url = "";
-            if (action.why === "webhook") url = (yield* Effect.promise(() => self.client.getWebhookInfo().then((i) => String(i?.url ?? ""), () => "")));
+            if (action.why === "webhook") url = (yield* Effect.promise(() => self.client.getWebhookInfo(self.outboundAbort.signal).then((i) => String(i?.url ?? ""), () => "")));
             if (self.stopped) return;
             self.halt(action.why, url);
             return;
@@ -560,24 +562,28 @@ export class TelegramSurface implements Connection {
     if (ok) this.misses.delete(p.user.id);
     else this.misses.set(p.user.id, (this.misses.get(p.user.id) ?? 0) + 1);
     const text = ok ? tr(lang, "station.telegram.paired", { station: this.station() }) : tr(lang, "station.telegram.pairInvalid");
-    await this.client.sendMessage({ chat_id: p.chat, text }).catch((e) => log.warn("telegram", "pairing answer not sent", { connect: this.connect, error: (e as Error).message }));
+    await this.client.sendMessage({ chat_id: p.chat, text }, this.outboundAbort.signal).catch((e) => log.warn("telegram", "pairing answer not sent", { connect: this.connect, error: (e as Error).message }));
   }
 
   /// A card's button: said in its thread as the person's message, and the card shows the answer.
   private async pressed(p: Extract<Parsed, { type: "callback" }>, handler: Handler): Promise<void> {
     const lang = stationLang();
-    const answer = (text?: string) => this.client.answerCallbackQuery(p.id, text).catch(() => {});
+    const answer = (text?: string) => this.client.answerCallbackQuery(p.id, text, this.outboundAbort.signal).catch(() => {});
     if (!p.admitted || p.label === null) return answer();
     const key = `${p.chat}:${p.message}`;
     if (this.answered.has(key)) return answer(tr(lang, "station.telegram.answeredBefore"));
     if (p.user.name !== "") this.names.set(p.user.id, p.user.name);
-    await handler({ type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: p.label, addressed: true } });
+    const press: ChatEvent = { type: "message", message: { channel: p.channel, threadTs: p.threadTs, ts: `cb-${p.id}`, user: p.user.id, text: p.label, addressed: true } };
+    await handler(press);
+    // (a press that was passed after it kept failing was not taken: its card is not marked answered, and keeps its keyboard)
+    if (passedEvents.has(press)) return answer();
     this.wasAnswered(key);
     this.book?.person(personKey(this.connect, p.user.id), async () => ({ name: p.user.name, email: "" }));
     await answer(tr(lang, "station.telegram.sent"));
     const who = this.knownPerson(p.user.id)?.name || p.user.name;
-    await this.client.editMessageReplyMarkup(p.chat, p.message, { inline_keyboard: [] }).catch(() => {});
-    await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: `${p.text}\n\n${tr(lang, "station.telegram.answeredBy", { name: who, answer: p.label })}` }).catch(() => {});
+    await this.client.editMessageReplyMarkup(p.chat, p.message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
+    if (this.outboundAbort.signal.aborted) return;
+    await this.client.editMessageText({ chat_id: p.chat, message_id: p.message, text: `${p.text}\n\n${tr(lang, "station.telegram.answeredBy", { name: who, answer: p.label })}` }, this.outboundAbort.signal).catch(() => {});
   }
 
   private wasAnswered(key: string) {
@@ -589,16 +595,32 @@ export class TelegramSurface implements Connection {
     if (this.stopped || this.outboundAbort.signal.aborted) throw new Error("Telegram connect stopped; cannot send");
   }
 
+  /// Waits `seconds` on the surface's clock, or until the connect stops (its outbound abort), whichever comes first.
+  private async sleepUnlessStopped(seconds: number): Promise<void> {
+    const signal = this.outboundAbort.signal;
+    if (signal.aborted) return;
+    let onAbort = () => {};
+    const stopped = Effect.callback<void>((resume) => {
+      onAbort = () => resume(Effect.void);
+      signal.addEventListener("abort", onAbort, { once: true });
+      return Effect.sync(() => signal.removeEventListener("abort", onAbort));
+    });
+    await Effect.runPromise(Effect.raceFirst(this.clock.sleep(Duration.seconds(seconds)), stopped));
+  }
+
   /// A send, as people are told of its refusals: a blocked bot, a limit that asks too long a wait; a short wait Telegram
   /// asks is waited once.
   private async sending<T>(f: () => Promise<T>, waited = false): Promise<T> {
+    this.assertActive();
     try {
       return await f();
     } catch (e) {
+      // (an answer that comes after a stop is nothing: no refusal, no second request, never undeliverable)
+      this.assertActive();
       if (!(e instanceof TelegramApiError)) throw e;
       if (!waited && e.status === 429 && e.retryAfter !== null && e.retryAfter <= MAX_SEND_WAIT_S) {
         // timer: Telegram's retry_after
-        await Effect.runPromise(this.clock.sleep(Duration.seconds(e.retryAfter)));
+        await this.sleepUnlessStopped(e.retryAfter);
         this.assertActive();
         return this.sending(f, true);
       }
@@ -630,10 +652,11 @@ export class TelegramSurface implements Connection {
     let numbered = false;
     const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number; how: TailHow | null }> => {
       try {
-        const sent = await this.sending(() => this.client.sendMessage(params));
+        const sent = await this.sending(() => this.client.sendMessage(params, this.outboundAbort.signal));
         const plain = params.parse_mode === undefined;
         return { id: String(sent.message_id), chat: params.chat_id, how: numbered ? (plain ? "fallback-plain" : "fallback") : plain ? "plain" : null };
       } catch (e) {
+        this.assertActive();
         if (!(e instanceof TelegramApiError)) throw e;
         if (e.status === 400 && /can't parse entities/i.test(e.description) && params.parse_mode !== undefined) {
           const { parse_mode: _, ...plain } = params;
@@ -692,7 +715,7 @@ export class TelegramSurface implements Connection {
     }
     for (const [i, f] of files.entries()) {
       this.assertActive();
-      const sent = await this.sending(() => this.client.sendFile(isPhoto(f.name, sizes[i]!) ? "photo" : "document", chat, address.topic, f));
+      const sent = await this.sending(() => this.client.sendFile(isPhoto(f.name, sizes[i]!) ? "photo" : "document", chat, address.topic, f, this.outboundAbort.signal));
       first ??= String(sent.message_id);
     }
     return asked ?? first!;
@@ -707,7 +730,7 @@ export class TelegramSurface implements Connection {
   working(thread: ThreadRef, _messageTs: string | null, status: string): void {
     const address = addressOf(thread.channel, thread.threadTs);
     if (address === null || status.trim() === "") return;
-    this.client.sendChatAction(address.chat, address.topic).catch(() => {});
+    this.client.sendChatAction(address.chat, address.topic, this.outboundAbort.signal).catch(() => {});
   }
 
   /// A question that stopped waiting other than by its buttons: its buttons taken away, and why said under its words.
@@ -727,13 +750,14 @@ export class TelegramSurface implements Connection {
     const plain = how === "plain" || how === "fallback-plain";
     const numbered = how === "fallback" || how === "fallback-plain";
     // (only an options card has a keyboard: Telegram refuses to change what has none, "message is not modified")
-    if (card.type === "options" && !numbered) await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }).catch(() => {});
+    if (card.type === "options" && !numbered) await this.client.editMessageReplyMarkup(address.chat, message, { inline_keyboard: [] }, this.outboundAbort.signal).catch(() => {});
+    if (this.outboundAbort.signal.aborted) return;
     const chunks = markdownChunks(formatCard(text, card, lang).text);
     const shown = (numbered && card.type === "options" ? fallbackChunks(chunks, numberedOptions(card)) : chunks).at(-1);
     if (shown === undefined) return;
     const ended = endedWords(card, end, who, lang);
     await this.client
-      .editMessageText(plain ? { chat_id: address.chat, message_id: message, text: `${shown.md}\n\n${ended}` } : { chat_id: address.chat, message_id: message, text: `${shown.v2}\n\n_${escapeV2(ended)}_`, parse_mode: "MarkdownV2" })
+      .editMessageText(plain ? { chat_id: address.chat, message_id: message, text: `${shown.md}\n\n${ended}` } : { chat_id: address.chat, message_id: message, text: `${shown.v2}\n\n_${escapeV2(ended)}_`, parse_mode: "MarkdownV2" }, this.outboundAbort.signal)
       .catch(() => {});
   }
 }

@@ -166,8 +166,17 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) {
     if manager {
       let on = fn() { [("station", id())] }
-      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-        settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+      // (a restart asked of the station itself, by its address)
+      let at = fn() { [("station", settings::text(s(), "station"))] }
+      doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+        match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+          Some(why) => Some(why)
+          Option::None =>
+          match settings::failed_of(core, ["station.restart"], at()) {
+            Some(why) => Some(why)
+            Option::None => station_serverless_failed(core, here(), id())
+          }
+        }
       }, tips=tips)
       sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
         sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s)), from=.Node(m), along=.End)
@@ -756,9 +765,18 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
   }, loc="src/sfpages/station_node.pion@stillfail")
   if manager {
     let on = fn() { [("station", id())] }
-    // (its mode changing too: asked of the station, then the cloud, a while in all)
-    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) }, fn() {
-      settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on())
+    // (its mode changing too: asked of the station, then the cloud, a while in all; a restart asked of the station
+    // itself, by its address)
+    let at = fn() { [("station", settings::text(s(), "station"))] }
+    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+      match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+        Some(why) => Some(why)
+        Option::None =>
+        match settings::failed_of(core, ["station.restart"], at()) {
+          Some(why) => Some(why)
+          Option::None => station_serverless_failed(core, here(), id())
+        }
+      }
     }, tips=tips)
     // its ⋯ (station_menu's), beside it
     sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
@@ -1479,7 +1497,8 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
           gr.show(fn() { env_open.get() }, fn(ed) {
             ed.pick(fn() { manager && online() }, fn(p, editable) {
               if editable {
-                station_env_editor_node(p, core, address, ui::Field::new())
+                p.padding(.Is((sf::text_in, 8.0, sf::text_in, 12.0)), loc="src/sfpages/station_node.pion@stillfail") |> ignore
+                station_env_editor_node(p, core, address, ui::Field::new(), in_row=true)
               } else {
                 p.each(fn() { collections::arr_mapi(env_list(), fn(i, e) { (i, e) }) }, fn(x) { x.0 }, fn(row, x) {
                   said_row_node(row, fn() { settings::text(Some(x.get().1), "key") }, note=fn() { settings::text(Some(x.get().1), "value") })
@@ -1730,7 +1749,7 @@ fn station_env_form(core : settings::Core, address : String) -> String {
     Some(f) => f
     Option::None => {
       env_forms_made.v += 1
-      let f = "mbui-env-" + env_forms_made.v.to_string()
+      let f = "env-form-" + env_forms_made.v.to_string()
       env_forms.set(address, f)
       settings::act(core, sf::t("web-pages.stations.agentEnvRead"), "agentEnv.form.open", settings::obj([("station", settings::str(address)), ("form", settings::str(f))]))
       f
@@ -1743,7 +1762,8 @@ fn station_env_form(core : settings::Core, address : String) -> String {
 /// draft every page of it shares, the latest edit kept while the core catches up), what is wrong under it (a line the
 /// core cannot take), 取消 while changed, 保存. What is typed told the core as it is typed; one typed while it saves,
 /// once it is done.
-fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field) -> Unit {
+fn station_env_editor_node(k : view::View, core : settings::Core, address : String, field_ : ui::Field, in_row? : Bool) -> Unit {
+  let in_row = in_row.unwrap_or(false)
   let form = station_env_form(core, address)
   let d = fn() { station_part_read(core, address, station_env_form_ask(address, form)).value }
   let draft = match collections::ordered_map_get_mapkey(env_drafts, address) {
@@ -1823,7 +1843,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     // (first in its card, a block in its corners: `corner_inset` in, a row's corner, its words on the card's line:
     // @sf.card_block_out)
     e.box(fn(f) {
-      sf::style_node(f, fn() { sf::card_block_out(top=true) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(f, fn() { if in_row { ui::style(w=.Full) } else { sf::card_block_out(top=true) } }, loc="src/sfpages/station_node.pion@stillfail")
       sf::textarea_node(f, field_, rows=6, placeholder=env_placeholder, corner=sf::row_corner, edited=typed) |> ignore
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
@@ -1852,7 +1872,7 @@ fn station_env_editor_node(k : view::View, core : settings::Core, address : Stri
     }, loc="src/sfpages/station_node.pion@stillfail")
     // (its buttons at its foot's end, reaching its foot corners: card_foot's at_end)
     e.box(fn(a) {
-      sf::style_node(a, fn() { st_env_foot().then(sf::foot_across(sf::button_height())) }, loc="src/sfpages/station_node.pion@stillfail")
+      sf::style_node(a, fn() { if in_row { st_env_foot() } else { st_env_foot().then(sf::foot_across(sf::button_height())) } }, loc="src/sfpages/station_node.pion@stillfail")
       a.show(fn() { settings::flag(d(), "dirty") }, fn(c) {
         sf::button_node(c, fn() { sf::t("common.cancel") }, fn() {
           signals::start_batch()
@@ -2324,7 +2344,9 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
       u.pick(fn() { (software_end(v()), online()) }, fn(e, state) {
         let (end, is_online) = state
         sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_node.pion@stillfail")
-        software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token)
+        software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token, doing=fn() {
+          settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+        })
       }, loc="src/sfpages/station_node.pion@stillfail")
       // what it says of an update under way or done: a sentence, on a line of its own under its version, never beside
       // its name, which it would squeeze there on a narrow page
@@ -2486,9 +2508,10 @@ fn software_said(v : Option[codec::Json]) -> String {
 ///|
 /// What software_end says is at its first line's end, made in `e`: its words, and the button that does it (where its
 /// managers may: updating it, or repairing it where that is what it needs; not again while that is under way).
-fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit) -> Unit {
+fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit, doing? : () -> Bool) -> Unit {
   let take_token = match take_token { Some(x) => x, None => fn() { 0 } }
   let call_for_token = match call_for_token { Some(x) => x, None => fn(_) { call } }
+  let doing = match doing { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let button = fn(label : () -> String) {
@@ -2500,12 +2523,12 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
         } else {
           call("software.update", [("id", settings::str(id))])
         }
-      }, busy)
+      }, busy, doing)
     }
   }
   let repair = fn(label : () -> String) {
     if manager && settings::flag(signals::untracked(v), "repairable") {
-      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)]) }, busy)
+      software_action_node(e, label, fn() { call("software.update", [("id", settings::str(id)), ("repair", codec::Json::True)]) }, busy, doing)
     }
   }
   let words = fn(said : () -> String, look : ui::TextStyle) { sf::words_node(e, said, fn() { look }, loc="src/sfpages/station_node.pion@stillfail") |> ignore }
@@ -2550,10 +2573,14 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
 
 ///|
 /// What a piece of software's line ends in to do (update, install, repair, try again, go back): words in the accent's
-/// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch.
-fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool) -> Unit {
+/// ink, as checking again under the list is, never a filled button that crowds the line's end beside its switch; a
+/// ring before its words while what it asked is on its way (`doing`), not pressed again while any of the station's
+/// software is (`busy`).
+fn software_action_node(e : view::View, label : () -> String, press : () -> Unit, busy : () -> Bool, doing : () -> Bool) -> Unit {
   // (no room of its own round its words, as checking again has: its words end where the switches under and beside it do)
   sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {
+    sf::style_node(k, fn() { sw_switch_line() }, loc="src/sfpages/station_node.pion@stillfail")
+    k.show(doing, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
     sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { sw_check_lit } else { sw_check_words } }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_node.pion@stillfail")
   |> ignore

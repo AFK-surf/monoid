@@ -290,7 +290,7 @@ test "parity(share): an allowlist requires the current policy fingerprint" {
   let current = base_codec::json_obj([("modelPolicy", base_codec::json_str("allowlist")),
     ("allowedModels", base_codec::json_arr([base_codec::json_str("OpenAI/GPT-OSS-120B")]))])
   let fingerprint = "0552d9506334fea312a75cffd28da7b1a7d11ba5cf12713ab99231eb2388da31"
-  let capable = base_codec::json_obj([("caps", MODEL_POLICY_CAPS), ("policyFingerprint", base_codec::json_str(fingerprint))])
+  let capable = base_codec::json_obj([("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(fingerprint))])
   if !policy_allows_request(current, capable) { panic("accept the same allowlist from either engine") }
   if policy_allows_request(current, base_codec::json_obj([])) { panic("refuse a legacy borrower") }
   let changed = base_codec::json_obj([("modelPolicy", base_codec::json_str("allowlist")), ("allowedModels", base_codec::json_arr([]))])

@@ -1,0 +1,77 @@
+import "base_codec"
+import "sql"
+import "store"
+
+let opened_flags : String = ",oi.found IS NOT NULL,os.found IS NOT NULL"
+let opened_joins : String = " LEFT JOIN chat_opened_named oi ON c.archived=0 AND oi.station=c.station AND oi.req_id=c.id AND oi.found=1 AND oi.archived=0 AND oi.id=c.id AND oi.json IS NOT NULL" +
+" LEFT JOIN chat_opened_named os ON c.archived=0 AND c.session IS NOT NULL AND c.session<>c.id AND os.station=c.station AND os.req_id=c.session AND os.found=1 AND os.archived=0 AND os.id=c.id AND os.json IS NOT NULL"
+/// `opened_flags` of one unarchived row of `?1` by its id (`?2`) and its session where that is not its id (`?3`, else
+/// NULL), read of `chat_opened_named` alone as `opened_joins` reads them.
+let opened_flags_one : String = "SELECT EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?2 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)," +
+"EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?3 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)"
+
+struct OpenedWrites {
+  before : Int64
+  statements : Int
+  rows : Array[(String, store::ChatNamed)]
+}
+
+fn write_opened_targets(b : sql::Burst, station : String, cid : String, r : ChatExistingRow, merged : base_codec::Json, clean : base_codec::Json, session : Option[String], thread : Option[Int64], mine : Int) -> sql::SqlResult[Option[OpenedWrites]] {
+  let by_session = r.opened_sess_kept.is_some() && r.opened_sess_kept == session && session != Some(cid)
+  if !r.opened_id_kept && !by_session { return sql::SqlResult::Ok(None) }
+  let before = b.db.table_generation(store::CHAT_OPENED_NAMED)
+  let slim = store::chat_opened_slim_from_json(clean)
+  let d = chat_made_cols(merged)
+  let mark = d.archived_mark.to_int()
+  let th = match thread { Some(t) if t >= 0L => Some(t.to_double().to_int()); _ => None }
+  let named = store::ChatNamed::{ id: cid, marked: mark != 0, json: Some(slim), title: d.title, thread: th, archived: false, mine: mine != 0, creator: None }
+  let rows : Array[(String, store::ChatNamed)] = []
+  let mut statements = 0
+  if r.opened_id_kept {
+    statements += 1
+    match store::rewrite_opened_named_id(b, station, cid, d.title, thread, mark, mine, slim) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => if n == 1 { rows.push((cid, named)) }
+    }
+  }
+  if by_session {
+    let key = session.unwrap_or("")
+    statements += 1
+    match store::rewrite_opened_named_session(b, station, key, cid, d.title, thread, mark, mine, slim) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => if n == 1 { rows.push((key, named)) }
+    }
+  }
+  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows }))
+}
+
+// Only consecutive writes known to this commit may advance the named generation.
+// A second row that names the same target may have dropped it again.
+fn committed_opened(rows : Array[RowTold], archived : ArchivedTold) -> (Int64, Int64, Array[(String, store::ChatNamed)]) {
+  let mut first = -1L
+  let mut next = -1L
+  let out : Array[(String, store::ChatNamed)] = []
+  for row in rows {
+    guard row.opened is Some(w) else { continue }
+    if first < 0L { first = w.before } else if next != w.before { return (-1L, -1L, []) }
+    next = w.before + w.statements.to_int64()
+    for pair in w.rows { out.push(pair) }
+  }
+  if out.length() == 0 { return (first, next, out) }
+  let owners : Map[String, String] = Map::new()
+  for pair in out { owners.set(pair.0, pair.1.id) }
+  for key in archived.keys { let _ = owners.remove(key) }
+  for row in rows {
+    for key in [Some(row.id), opened_session(row.before), opened_session(row.after)] {
+      guard key is Some(k) else { continue }
+      if owners.get(k) != Some(row.id) { let _ = owners.remove(k) }
+    }
+  }
+  let kept : Array[(String, store::ChatNamed)] = []
+  for pair in out { if owners.get(pair.0) == Some(pair.1.id) { kept.push(pair) } }
+  (first, next, kept)
+}
+
+fn opened_session(doc : Option[base_codec::Json]) -> Option[String] {
+  match doc { Some(j) => j_opt_str(j, "session"); None => None }
+}

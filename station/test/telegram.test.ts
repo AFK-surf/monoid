@@ -11,7 +11,7 @@ import { Duration } from "effect";
 import { API_ORIGIN, type FetchLike, MAX_DOWNLOAD_BYTES, TelegramApiError, TelegramClient } from "../src/telegram/client.ts";
 import { escapeV2, fallbackChunks, markdownChunks, toMarkdownV2 } from "../src/telegram/markdown.ts";
 import { TelegramState } from "../src/telegram/state.ts";
-import { MAX_USERS, TelegramSurface, addressOf, formatCard, parseUpdate, pollAction } from "../src/telegram/surface.ts";
+import { MAX_USERS, PASS_AFTER_FAILURES, PASS_AFTER_MS, TelegramSurface, addressOf, formatCard, parseUpdate, passDue, pollAction, updateFailureTransient } from "../src/telegram/surface.ts";
 import { type TelegramParts, makeTelegram, telegramStateKey } from "../src/telegram/index.ts";
 import { telegramEntry, telegramRoutes } from "../src/api/routes/telegram.ts";
 import { parseThreadAddress } from "../src/agents/instructions.ts";
@@ -19,10 +19,10 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { PrivateFile } from "../src/ops/files.ts";
 import { tr } from "../src/ops/i18n.ts";
 import type { ChatEvent, Handler } from "../src/sessions/chat.ts";
-import { Hub } from "../src/sessions/hub.ts";
+import { Hub, Retiring } from "../src/sessions/hub.ts";
 import { RemoteSurface, describe as describeConnect } from "../src/connects/remote.ts";
 import { hubConfig } from "../src/sessions/config.ts";
-import { Store } from "../src/store/store.ts";
+import { MessageWriteBusy, Store } from "../src/store/store.ts";
 import { FakeDriver, given, settle, testClock } from "./hub-fakes.ts";
 
 type Json = any;
@@ -383,6 +383,336 @@ describe("telegram polling", () => {
     // a 400 that is no such thing (the words are wrong) is not passed
     await run({ status: 400, description: "Bad Request: message is too long" }, async ({ state }) => {
       assert.equal(state.offset("k"), null);
+    });
+  });
+
+  it("classifies update failures and when one is passed as the vectors say (shared with the Pion station)", () => {
+    assert.equal(PASS_AFTER_FAILURES, vectors.updateFailures.afterFailures);
+    assert.equal(PASS_AFTER_MS, vectors.updateFailures.afterMs);
+    for (const v of vectors.updateFailures.errors) assert.equal(updateFailureTransient(new Error(v.error)), v.transient, v.error);
+    for (const v of vectors.updateFailures.due) assert.equal(passDue(v.failures, v.elapsedMs), v.due, `${v.failures} failures over ${v.elapsedMs} ms`);
+    // (a station's own error by its code, as Node gives it)
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { errcode: 5 })), true);
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { errcode: 10 | (2 << 8) })), true);
+    assert.equal(updateFailureTransient(Object.assign(new Error("x"), { code: "ENOSPC" })), true);
+  });
+
+  // An update the hub keeps failing on is held (as ever) until it has failed PASS_AFTER_FAILURES times over PASS_AFTER_MS,
+  // and then passed, so one message never holds back the bot's others: unless its error is the station's, the store takes
+  // no write, or the connect has passed its hour's share.
+  describe("an update that keeps failing", () => {
+    const POISON = "poison";
+    async function rig(accept: (message: { text: string; ts: string }) => void, opts: { dir?: string; store?: Store; state?: TelegramState; time?: ReturnType<typeof testClock>; probe?: () => void; runtime?: string; profile?: Json } = {}) {
+      const dir = opts.dir ?? makeTemp();
+      const time = opts.time ?? testClock();
+      const store = opts.store ?? Store.open(":memory:", null, time.clock);
+      const cfg = hubConfig({ profiles: [{ id: "cl", runtime: "claude", home: join(dir, "h"), ...(opts.profile ?? {}) }], connects: [{ id: "mybot", kind: "telegram", mode: "multi-session", bind: { runtime: opts.runtime ?? "claude" } }] }, dir);
+      const fake = makeFake();
+      const state = opts.state ?? new TelegramState(join(dir, "telegram-state.json"));
+      const surface = new TelegramSurface({ connect: "mybot", stateKey: "k", token: TOKEN, botId: "123456", username: "my_bot", state, users: () => new Set([String(ALICE.id)]), fetch: fake.fetch, clock: time.clock });
+      const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "mybot" ? surface : undefined), drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: null, clock: time.clock });
+      hub.actor = (() => ({ kick() {}, stop() {}, compact() {} })) as unknown as typeof hub.actor;
+      const real = hub.accept.bind(hub);
+      (hub as any).accept = async (connect: string, m: { text: string; ts: string }) => {
+        accept(m);
+        return real(connect, m as never);
+      };
+      if (opts.probe !== undefined) store.probeWrite = opts.probe;
+      const batch: Json[] = [];
+      // One more try of the held batch, a minute on (the backoff's longest).
+      const retry = async (ms = 60_000) => {
+        // (as Telegram answers: what is from the offset kept)
+        fake.push(batch.filter((u) => u.update_id >= (state.offset("k") ?? 0)).map((u) => ({ ...u })));
+        await time.adjust(ms);
+        await settle();
+      };
+      const elapsed = (from: number) => time.clock.currentTimeMillisUnsafe() - from;
+      const thread = () => store.openThread("telegram:mybot", "tg_987654321", "tg_987654321", null, null);
+      const told = () => fake.of("sendMessage").filter((c) => String(c.params.text).includes(tr("zh", "station.telegram.passed").split("{")[0]!.slice(0, 8)));
+      return {
+        dir, time, store, state, fake, surface, hub, batch, retry, elapsed, thread, told,
+        start: async () => {
+          fake.push(batch.map((u) => ({ ...u })));
+          await surface.start((ev) => hub.receive("mybot", ev));
+          await settle();
+        },
+        close: async () => {
+          await surface.stop();
+          await hub.shutdown();
+          store.close();
+        },
+      };
+    }
+    const poisoned = (m: { text: string }) => { if (m.text === POISON) throw new Error("constraint boom"); };
+
+    it("is passed once it failed enough times for long enough; the next update is taken, the thread told once", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 120_000) {
+          assert.equal(r.state.offset("k"), null, `held at ${r.elapsed(t0)} ms`);
+          assert.equal(r.told().length, 0);
+          await r.retry();
+        }
+        for (let i = 0; i < 6 && r.state.offset("k") === null; i++) await r.retry();
+        assert.equal(r.state.offset("k"), 43, "both updates passed over");
+        assert.equal(r.store.messageCount(r.thread().id), 1, "the fine message is in, the poison one is not");
+        assert.equal(r.told().length, 1, "the thread was told, once");
+        assert.ok(r.elapsed(t0) >= PASS_AFTER_MS);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is never passed while the error is the station's, however long (a busy store, a hand-over, a full disk)", async () => {
+      for (const make of [() => new MessageWriteBusy(), () => new Retiring(), () => Object.assign(new Error("SQLITE_IOERR"), { errcode: 10 }), () => Object.assign(new Error("full"), { errcode: 13 }), () => new Error("database or disk is full")]) {
+        let broken = true;
+        const r = await rig((m) => { if (broken) { if (m.text === POISON) throw make(); } });
+        try {
+          r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+          const t0 = r.time.clock.currentTimeMillisUnsafe();
+          await r.start();
+          while (r.elapsed(t0) < 2 * 3_600_000) {
+            await r.retry();
+            assert.equal(r.state.offset("k"), null);
+          }
+          assert.equal(r.told().length, 0, "nothing was said");
+          broken = false;
+          await r.retry();
+          await r.retry();
+          assert.equal(r.state.offset("k"), 43, "taken once it works again, in order");
+          assert.equal(r.store.messageCount(r.thread().id), 2);
+        } finally {
+          await r.close();
+        }
+      }
+    });
+
+    it("is not passed while the store takes no write, and is once it does", async () => {
+      let locked = true;
+      const r = await rig(poisoned, { probe: () => { if (locked) throw new MessageWriteBusy(); } });
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS + 300_000) await r.retry();
+        assert.equal(r.state.offset("k"), null, "due, but the store takes no write");
+        assert.equal(r.told().length, 0);
+        locked = false;
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 43);
+        assert.equal(r.told().length, 1);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("passes two in a row of one thread, each after its own time, and takes the one after", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, POISON)), update(43, message(12, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        let first: number | null = null;
+        while (r.state.offset("k") !== 44 && r.elapsed(t0) < 40 * 60_000) {
+          await r.retry();
+          if (first === null && r.state.offset("k") === 42) first = r.elapsed(t0);
+        }
+        assert.ok(first !== null && first >= PASS_AFTER_MS, "the first passed after its time");
+        assert.equal(r.state.offset("k"), 44, "the second passed after its own, and the third taken");
+        assert.ok(r.elapsed(t0) >= 2 * PASS_AFTER_MS, "its time ran from its first failure, not the first's");
+        assert.equal(r.store.messageCount(r.thread().id), 1);
+        assert.equal(r.told().length, 2);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is passed no more than five an hour for a connect: the sixth waits until the first is an hour old", async () => {
+      const r = await rig(poisoned);
+      try {
+        for (let i = 0; i < 6; i++) r.batch.push(update(41 + i, message(10 + i, POISON)));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 3_600_000 + 300_000) {
+          await r.retry();
+          if (r.elapsed(t0) < 3_600_000) assert.ok((r.state.offset("k") ?? 0) <= 46, "no more than five passed within the hour");
+        }
+        assert.equal(r.told().length, 5);
+        assert.equal(r.state.offset("k"), 46, "five passed, the sixth held");
+        for (let i = 0; i < 30 && r.state.offset("k") !== 47; i++) await r.retry();
+        assert.equal(r.state.offset("k"), 47, "passed once an hour went by since the first");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is not counted while the station stops, and a restarted station counts anew", async () => {
+      const r = await rig(poisoned);
+      let again: Awaited<ReturnType<typeof rig>> | null = null;
+      try {
+        r.batch.push(update(41, message(10, POISON)), update(42, message(11, "fine")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 180_000) await r.retry();
+        await r.surface.stop();
+        // (the stop ends what the hub was doing: nothing is passed, whatever time goes by)
+        await r.time.adjust(2 * PASS_AFTER_MS);
+        await settle();
+        assert.equal(r.state.offset("k"), null);
+        assert.equal(r.told().length, 0);
+        // a restart: a new hub knows no failure; the same time over again before it passes
+        again = await rig(poisoned, { dir: r.dir, store: r.store, state: r.state, time: r.time });
+        again.batch.push(...r.batch);
+        const t1 = again.time.clock.currentTimeMillisUnsafe();
+        await again.start();
+        while (again.elapsed(t1) < PASS_AFTER_MS - 180_000) {
+          await again.retry();
+          assert.equal(r.state.offset("k"), null, `counting anew, held at ${again.elapsed(t1)} ms`);
+        }
+        for (let i = 0; i < 8 && r.state.offset("k") === null; i++) await again.retry();
+        assert.equal(r.state.offset("k"), 43);
+      } finally {
+        await again?.surface.stop();
+        await again?.hub.shutdown();
+        await r.surface.stop();
+        await r.hub.shutdown();
+        r.store.close();
+      }
+    });
+
+    it("probes the store with a real write: a full or read-only file refuses it, as a locked one does", () => {
+      const time = testClock();
+      const dir = makeTemp();
+      const store = Store.open(join(dir, "probe.db"), null, time.clock);
+      try {
+        store.probeWrite();
+        // (the probe's own pages freed, else it finds room in them)
+        store.db.exec("VACUUM");
+        const pages = Number(store.db.prepare("PRAGMA page_count").get()!.page_count);
+        store.db.exec(`PRAGMA max_page_count=${pages}`);
+        assert.throws(() => store.probeWrite(), /full/i, "no page to take");
+        store.db.exec("PRAGMA max_page_count=1073741823");
+        store.db.exec("PRAGMA query_only=1");
+        assert.throws(() => store.probeWrite(), /readonly|read-only/i);
+        store.db.exec("PRAGMA query_only=0");
+        store.probeWrite();
+        // (one free page left over from a table dropped, and no room for more: a table made and dropped alone would pass)
+        store.db.exec("VACUUM");
+        store.db.exec("CREATE TABLE gone (x); DROP TABLE gone");
+        store.db.exec(`PRAGMA max_page_count=${Number(store.db.prepare("PRAGMA page_count").get()!.page_count)}`);
+        assert.throws(() => store.probeWrite(), /full/i, "one free page is not room for the probe");
+        store.db.exec("PRAGMA max_page_count=1073741823");
+        assert.equal(store.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'tg_pass_probe'").get()!.n, 0, "left no table");
+      } finally {
+        store.close();
+      }
+    });
+
+    it("holds an edit as it holds a message while its workspace is handed on, and never passes it for that", async () => {
+      const r = await rig(() => {});
+      try {
+        (r.hub as any).quieted.add("");
+        r.batch.push(update(41, message(10, "edited"), "edited_message"));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        assert.equal(r.told().length, 0);
+        (r.hub as any).quieted.delete("");
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 42);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("is not counted while the notice of a refused chat is refused by Telegram, however long", async () => {
+      const r = await rig(() => {}, { runtime: "acp" });
+      try {
+        r.fake.handlers.sendMessage = () => r.fake.fail(500, "Internal Server Error") as unknown as Json;
+        r.batch.push(update(41, message(10, "hello")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        r.fake.handlers.sendMessage = undefined as never;
+        await r.retry();
+        await r.retry();
+        assert.equal(r.state.offset("k"), 42, "told, and taken for what it is");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("never passes a failure of the station's accounts or model policy, which is its configuration's and not the message's", async () => {
+      const r = await rig(() => {}, { profile: { modelPolicy: "allowlist" } });
+      try {
+        r.batch.push(update(41, message(10, "hello")));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null);
+        }
+        assert.equal(r.told().length, 0);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("does not pass an update whose workspace is handed on while it was failing", async () => {
+      const r = await rig(poisoned);
+      try {
+        r.batch.push(update(41, message(10, POISON)));
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS - 120_000) await r.retry();
+        (r.hub as any).quieted.add("");
+        while (r.elapsed(t0) < 2 * PASS_AFTER_MS) {
+          await r.retry();
+          assert.equal(r.state.offset("k"), null, "due, but its workspace is handed on");
+        }
+        assert.equal(r.told().length, 0);
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("passes a button press that keeps failing without marking its card answered or taking its keyboard", async () => {
+      const r = await rig((m) => { if (m.text === "Yes") throw new Error("constraint boom"); });
+      try {
+        const press = { id: "q1", from: ALICE, data: "sf:0", message: { message_id: 30, date: 1, chat: PRIVATE, text: "Pick", reply_markup: { inline_keyboard: [[{ text: "Yes", callback_data: "sf:0" }]] } } };
+        r.batch.push({ update_id: 41, callback_query: press });
+        const t0 = r.time.clock.currentTimeMillisUnsafe();
+        await r.start();
+        while (r.elapsed(t0) < PASS_AFTER_MS + 300_000 && r.state.offset("k") === null) await r.retry();
+        assert.equal(r.state.offset("k"), 42, "passed");
+        assert.equal(r.fake.of("editMessageReplyMarkup").length, 0, "the keyboard is left");
+        assert.equal(r.fake.of("editMessageText").length, 0, "the card is not said answered");
+        assert.ok(r.fake.of("answerCallbackQuery").length >= 1, "the press is answered, so Telegram stops its spinner");
+      } finally {
+        await r.close();
+      }
+    });
+
+    it("takes a message that has no chat for nothing, not an error", async () => {
+      const r = await rig(() => {});
+      try {
+        r.batch.push({ update_id: 41, message: { message_id: 10, from: ALICE, text: "hi" } });
+        await r.start();
+        assert.equal(r.state.offset("k"), 42);
+      } finally {
+        await r.close();
+      }
     });
   });
 
@@ -795,6 +1125,43 @@ describe("telegram posting", () => {
       await w.surface().post({ channel: "tg_-42", threadTs: "tg_-42" }, "hi", []);
       assert.equal(w.fake.of("sendMessage").at(-1)!.params.chat_id, -1009);
     });
+  });
+
+  it("a stop ends the wait for Telegram's retry_after at once, and the send is never asked again", async () => {
+    await withWorld({}, async (w) => {
+      let tries = 0;
+      w.fake.handlers.sendMessage = () => {
+        tries++;
+        return w.fake.fail(429, "Too Many Requests", { retry_after: 30 }) as unknown as Json;
+      };
+      const sending = w.surface().post(thread, "hi", []);
+      const refused = assert.rejects(() => sending, /Telegram connect stopped; cannot send/);
+      await w.time.begun(1);
+      await w.surface().stop();
+      await refused;
+      assert.equal(tries, 1);
+    });
+  });
+
+  it("an answer that comes after a stop is nothing: no second request, never undeliverable", async () => {
+    for (const late of [() => [400, "Bad Request: can't parse entities: Unexpected end tag"] as const, () => [403, "Forbidden: bot was blocked by the user"] as const, () => [400, "Bad Request: chat not found"] as const]) {
+      await withWorld({}, async (w) => {
+        let release: (v: Json) => void = () => {};
+        w.fake.handlers.sendMessage = () => new Promise<Json>((resolve) => (release = resolve));
+        const sending = w.surface().post(thread, "hi", []);
+        let error: unknown = null;
+        const settled = sending.catch((e) => (error = e));
+        await settle();
+        assert.equal(w.fake.of("sendMessage").length, 1);
+        await w.surface().stop();
+        const [status, description] = late();
+        release(w.fake.fail(status, description) as unknown as Json);
+        await settled;
+        assert.match((error as Error).message, /Telegram connect stopped; cannot send/);
+        assert.equal(w.surface().undeliverable(error), false);
+        assert.equal(w.fake.of("sendMessage").length, 1);
+      });
+    }
   });
 
   it("downloads a file by its id, refuses one Telegram does not give", async () => {

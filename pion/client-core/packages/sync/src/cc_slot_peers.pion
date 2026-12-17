@@ -192,6 +192,11 @@ fn ClientCore::notices_of_all(self : ClientCore) -> Array[views::NoticeItemInput
 /// `notify` with every account's workspaces (`#workspaces`: each once, as the first account to list it lists it), the
 /// workspaces turned off and the notices shown now of all of them.
 fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
+  self.notify_with_rest(self.notify_of_all_cores(own))
+}
+
+/// `notify_of_all` before its rest is put in: every core's workspaces and notices shown.
+fn ClientCore::notify_of_all_cores(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own

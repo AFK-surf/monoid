@@ -2,7 +2,7 @@ import "codec"
 import "collections"
 import "utf16"
 
-// Made by apps/mbui/scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
+// Made by the MoonBit app's scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
 
 // moved to 00_init_order.pion: topic_policy_kept_per_client
 
@@ -117,6 +117,7 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "preset" => true
     "otherPresets" => true
     "boardDrafts" => true
+    "wsRecords" => true
     "shareIn" => true
     "pick" => true
     "chatJobs" => true
@@ -151,8 +152,6 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "previewLoad" => true
     "slackTokens" => true
     "connectFlow" => true
-    "decisionForm" => true
-    "policyForm" => true
     "agentEnvForm" => true
     "profileFlow" => true
     "changelog" => true
@@ -181,6 +180,8 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "filesTabs" => true
     "downloads" => true
     "vaultUses" => true
+    "vaultGrants" => true
+    "wsRecords" => true
     _ => false
   }
 }
@@ -198,7 +199,7 @@ pub fn topic_policy_device_global(name : String) -> Bool {
 /// Whether `(name, params)` is an unconditional `sensitive` topic (never kept, shown stale, or reused across auth boundaries).
 pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
   match name {
-    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "plugins" | "plugin" | "sttSession" | "vaultItems" | "vaultUses" => true
+    "accounts" | "machineLogins" | "machineLogin" | "machineLoginScreen" | "loginSessions" | "rigs" | "devices" | "slackTokens" | "lock" | "joinable" | "memberships" | "lockDraft" | "lockPrompts" | "vaults" | "passwords" | "plugins" | "plugin" | "sttSession" | "vaultItems" | "vaultUses" | "vaultGrants" => true
     "stationPart" =>
     match topic_policy_param_str(params, "part") {
       Some("machineLogins") | Some("logins") => true
@@ -209,7 +210,7 @@ pub fn topic_policy_sensitive(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// Whether `(name, params)` is a bar/rail opening list kept in `last_said` (`policy` = `MBUI_TOPIC_POLICY`).
+/// Whether `(name, params)` is a bar/rail opening list kept in `last_said` (`policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_lasting_by(name : String, params : codec::Json, policy : Bool) -> Bool {
   ignore(policy)
   if topic_policy_sensitive(name, params) || topic_policy_typed(params) {
@@ -228,7 +229,7 @@ pub fn topic_policy_lasting(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// Whether `(name, params)` is one of Home's own `lasting` lists (`MBUI_HOME_SAME`).
+/// Whether `(name, params)` is one of Home's own `lasting` lists (`STILLFAIL_HOME_SAME`).
 pub fn topic_policy_home_lasting(name : String, params : codec::Json) -> Bool {
   if topic_policy_sensitive(name, params) {
     return false
@@ -240,7 +241,7 @@ pub fn topic_policy_home_lasting(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
-/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `MBUI_SWR_VIEWS`, `policy` = `MBUI_TOPIC_POLICY`).
+/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `STILLFAIL_SWR_VIEWS`, `policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, policy : Bool) -> Int {
   if topic_policy_sensitive(name, params) {
     return 0
@@ -295,13 +296,13 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
 }
 
 ///|
-/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `MBUI_SWR_VIEWS`, `policy = true`).
+/// How many values of `(name, params)` the core's client keeps as they are let go of (`views` = `STILLFAIL_SWR_VIEWS`, `policy = true`).
 pub fn topic_policy_keep(name : String, params : codec::Json, views : Bool) -> Int {
   topic_policy_keep_by(name, params, views, true)
 }
 
 ///|
-/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `MBUI_SWR_VIEWS`, `policy` = `MBUI_TOPIC_POLICY`).
+/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `STILLFAIL_SWR_VIEWS`, `policy` = `STILLFAIL_TOPIC_POLICY`).
 pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bool, policy : Bool) -> Bool {
   if topic_policy_sensitive(name, params) || !views || topic_policy_typed(params) {
     return false
@@ -324,7 +325,7 @@ pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bo
 }
 
 ///|
-/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `MBUI_SWR_VIEWS`, `policy = true`).
+/// Whether `(name, params)` shows its kept value immediately before the core answers (`views` = `STILLFAIL_SWR_VIEWS`, `policy = true`).
 pub fn topic_policy_show_kept(name : String, params : codec::Json, views : Bool) -> Bool {
   topic_policy_show_kept_by(name, params, views, true)
 }

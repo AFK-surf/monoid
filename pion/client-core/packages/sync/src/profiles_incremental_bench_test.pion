@@ -1,0 +1,98 @@
+// What the accounts' lists cost made again as one station's account moves (`profile_rows_cached` of `profiles` and
+// of `profilesOverview`, and the overview's pools), against making them cold, at three sizes of a workspace (5
+// stations of 16 profiles, 40 of 25, 160 of 5) on real SQLite: each step's median and least µs of five rounds, printed only
+// where `PROFILES_INC_BENCH=1` (the wall clock moves between runs, so nothing here is held to it).
+
+import "base_codec"
+import "effect"
+import "present"
+
+fn pib_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("PROFILES_INC_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+fn pib_rows(core : ClientCore, overview_only : Bool) -> ProfileRowsKept {
+  let infos = match core.page_stations(21L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("profiles inc bench: no stations") }
+  let cache = if overview_only { core.profiles_overview_rows_memo } else { core.profile_rows_memo }
+  match core.profile_rows_cached(cache, OPS_WS, infos, overview_only) {
+    Ok(k) => k
+    Err(e) => panic("profiles inc bench: rows: " + e)
+  }
+}
+
+/// One step's µs, added to `into` by its name.
+fn pib_take(into : Map[String, Array[(Int64, Int)]], order : Array[String], name : String, us : Int64) -> Unit {
+  ppb_take(into, order, name, us, 0)
+}
+
+/// The overview's pools and both lists made again, each step timed: `rows.overview` and `rows.profiles` the lists
+/// (`profile_rows_cached`), `overview.topic` the topic whole after them (the rows kept: its pools alone).
+fn pib_round(core : ClientCore, got : Map[String, Array[(Int64, Int)]], order : Array[String], tag : String) -> Unit {
+  let t0 = clock_monotonic_us()
+  let _ = pib_rows(core, true)
+  let t1 = clock_monotonic_us()
+  let _ = pow_value(core)
+  let t2 = clock_monotonic_us()
+  let _ = pib_rows(core, false)
+  let t3 = clock_monotonic_us()
+  pib_take(got, order, tag + ".rows.overview", t1 - t0)
+  pib_take(got, order, tag + ".overview.topic", t2 - t1)
+  pib_take(got, order, tag + ".rows.profiles", t3 - t2)
+  pib_take(got, order, tag + ".total", t3 - t0)
+}
+
+fn pib_size(n : Int, per : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let (core, _) = pow_open(rt, n, per)
+  // (the rows kept, as a page that showed them before has them)
+  let _ = pow_shown(core)
+  let _ = pib_rows(core, false)
+  let got : Map[String, Array[(Int64, Int)]] = Map::new()
+  let order : Array[String] = []
+  for round in 0..<5 {
+    // (cold: what is kept in memory let go of, the database's rows kept)
+    core.profiles_overview.clear()
+    core.clear_profile_rows_memos()
+    pib_round(core, got, order, "cold")
+    // (warm: nothing moved)
+    pib_round(core, got, order, "warm")
+    // (one station's one account moved)
+    pow_write(core, 2, pow_overview(2, per, 0, k=1, used=40 + round))
+    pib_round(core, got, order, "update")
+    // (what is made of the stations alone, as the lists make it: `workspace_profiles` whole)
+    let stations = pib_rows(core, false).stations
+    for only in [true, false] {
+      let t = clock_monotonic_us()
+      let _ = present::workspace_profiles(stations, core.lang, core.cloud_origin, overview_only=only)
+      pib_take(got, order, "present.workspace_profiles" + (if only { ".overview_only" } else { "" }), clock_monotonic_us() - t)
+      let t4 = clock_monotonic_us()
+      let _ = present::workspace_profile_items(stations, core.lang, core.cloud_origin, overview_only=only)
+      pib_take(got, order, "present.items" + (if only { ".overview_only" } else { "" }), clock_monotonic_us() - t4)
+    }
+  }
+  let items = present::cj_arr(pib_rows(core, false).listed, "items").length()
+  for name in order {
+    match got.get(name) {
+      Some(xs) => {
+        let (us, _) = ppb_median(xs)
+        let mut least = us
+        for x in xs {
+          if x.0 < least { least = x.0 }
+        }
+        cw_say("profiles-inc-bench n=" + n.to_string() + " per=" + per.to_string() + " items=" + items.to_string() + " step=" + name + " median_us=" + us.to_string() + " min_us=" + least.to_string())
+      }
+      None => ()
+    }
+  }
+  core.stop()
+}
+
+test "profiles inc bench: one station's account moved, at 5x16, 40x25 and 160x5" {
+  if !pib_on() {
+    return
+  }
+  pib_size(5, 16)
+  pib_size(40, 25)
+  pib_size(160, 5)
+}

@@ -116,7 +116,7 @@ done
 });
 
 // The pair run for real (.github/release-desktop-both.sh and .github/release-desktop.sh) over a stand-in release.sh:
-// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own MBUI_MAC_OUT/MBUI_CACHE,
+// both made at once inside one keychain (no nested mac_signing.py), monoid's in its own STILLFAIL_MAC_OUT/STILLFAIL_CACHE,
 // monoid's failure never changing still.fail's exit, still.fail's failure still waiting for
 // monoid's (the keychain goes as the pair returns). Ordered by a FIFO, not by time.
 test("release-desktop-both.sh signs both in one keychain, isolates monoid's files and never lets monoid fail or outlast still.fail", { timeout: 90_000 }, (t) => {
@@ -139,10 +139,10 @@ if [ "$1" = --product ]; then product=$2; shift 2; fi
 [ "$1" = --beta ] && [ "$2" = desktop ]
 seen="$SEEN/$product"
 mkdir -p "$seen"
-printf '%s' "\${MBUI_MAC_OUT:-unset}" > "$seen/mac_out"
-printf '%s' "\${MBUI_CACHE:-unset}" > "$seen/cache"
+printf '%s' "\${STILLFAIL_MAC_OUT:-unset}" > "$seen/mac_out"
+printf '%s' "\${STILLFAIL_CACHE:-unset}" > "$seen/cache"
 # (the bundle, entitlements and DMG background mac-app.sh writes, where it would write them)
-mac=\${MBUI_MAC_OUT:-$FAKE_DEFAULT_MAC}
+mac=\${STILLFAIL_MAC_OUT:-$FAKE_DEFAULT_MAC}
 mkdir -p "$mac"
 [ ! -e "$mac/entitlements.plist" ] || { echo "release.sh: $mac/entitlements.plist written by another" >&2; exit 9; }
 printf '%s' "$product" > "$mac/entitlements.plist"
@@ -170,11 +170,11 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
       ...process.env as Record<string, string>, PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: temp,
       MAC_SIGN_IDENTITY: "Developer ID Application: test", STILLFAIL_SIGNING_KEYCHAIN: join(at, "signing.keychain-db"),
       FAKE_KEYCHAIN: join(at, "signing.keychain-db"), STILLFAIL_NOTARY_PROFILE: "notary",
-      MBUI_CACHE: join(at, "ci-release"), MBUI_MAC_CACHE: join(at, "ci-mac-cache"),
+      STILLFAIL_CACHE: join(at, "ci-release"), STILLFAIL_MAC_CACHE: join(at, "ci-mac-cache"),
       FAKE_DEFAULT_MAC: join(at, "pion-app-out-mac"), SEEN: join(at, "seen"), CALLS: join(at, "calls"),
       MONOID_CI: monoidCi, CLOUDFLARE_API_TOKEN: "", ...extra,
     };
-    for (const name of ["MBUI_MAC_OUT", "UNSIGNED"]) delete env[name];
+    for (const name of ["STILLFAIL_MAC_OUT", "UNSIGNED"]) delete env[name];
     const result = spawnSync("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
       { cwd: dir, encoding: "utf8", env, timeout: 30_000 });
     const seen = (product: string, what: string) => readFileSync(join(at, "seen", product, what), "utf8");
@@ -194,7 +194,7 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(both.seen("stillfail", "mac_out"), "unset", "still.fail's app at the default out/mac");
   assert.equal(both.seen("stillfail", "cache"), join(both.at, "ci-release"));
   assert.equal(both.seen("monoid", "mac_out"), both.out("mac-monoid"));
-  assert.equal(both.seen("monoid", "cache"), both.out("mbui-cache-monoid"));
+  assert.equal(both.seen("monoid", "cache"), both.out("app-cache-monoid"));
   assert.equal(readFileSync(join(both.at, "pion-app-out-mac/entitlements.plist"), "utf8"), "stillfail");
   assert.equal(readFileSync(both.out("mac-monoid/entitlements.plist"), "utf8"), "monoid");
   assert.match(both.result.stdout, /::group::monoid's beta Mac app/);
@@ -240,17 +240,17 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.equal(existsSync(alone.out("monoid-desktop.log")), false);
 });
 
-// mac-app.sh, beta.sh and release.sh keep out/mac unless MBUI_MAC_OUT says another directory; mac-dmg.sh verifies with
+// mac-app.sh, beta.sh and release.sh keep out/mac unless STILLFAIL_MAC_OUT says another directory; mac-dmg.sh verifies with
 // retries and writes its background under a name of its own until whole.
-test("MBUI_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.sh shares no temporary file", () => {
+test("STILLFAIL_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.sh shares no temporary file", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const macApp = readFileSync(join(root, "pion/app/scripts/mac-app.sh"), "utf8");
   const beta = readFileSync(join(root, "pion/app/scripts/beta.sh"), "utf8");
   const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
   const dmg = readFileSync(join(root, "pion/app/scripts/mac-dmg.sh"), "utf8");
-  const outLines = macApp.match(/^OUT=\$\{MBUI_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
-  const betaLines = beta.match(/^  local macout=\$\{MBUI_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
-  assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read MBUI_MAC_OUT");
+  const outLines = macApp.match(/^OUT=\$\{STILLFAIL_MAC_OUT:-\$A\/out\/mac\}\nOUT=\$\{OUT%\/\}\n/m)?.[0];
+  const betaLines = beta.match(/^  local macout=\$\{STILLFAIL_MAC_OUT:-\$WORK\/out\/mac\}\n.*\n/m)?.[0];
+  assert.ok(outLines && betaLines, "mac-app.sh's OUT and beta.sh's macout read STILLFAIL_MAC_OUT");
   const said = (script: string, env: Record<string, string>) => {
     const r = spawnSync("sh", ["-c", script], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env } });
     assert.equal(r.status, 0, r.stderr);
@@ -259,17 +259,17 @@ test("MBUI_MAC_OUT moves the Mac app's directory and nothing else, and mac-dmg.s
   // (one core, the Pion one's: its app in out/mac, no directory of its own beside it)
   for (const [core, suffix] of [["pion", ""]] as const) {
     assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core }), `/a/out/mac${suffix}`);
-    assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core, MBUI_MAC_OUT: "/t/mac-monoid/" }), `/t/mac-monoid${suffix}`);
+    assert.equal(said(`${outLines}echo "$OUT"`, { A: "/a", STILLFAIL_CORE: core, STILLFAIL_MAC_OUT: "/t/mac-monoid/" }), `/t/mac-monoid${suffix}`);
     const shell: string = `f() {\n${betaLines}echo "$macout"\n}\nf`;
     assert.equal(said(shell, { WORK: "/a", CORE: core }), `/a/out/mac${suffix}`);
-    assert.equal(said(shell, { WORK: "/a", CORE: core, MBUI_MAC_OUT: "/t/mac-monoid" }), `/t/mac-monoid${suffix}`);
+    assert.equal(said(shell, { WORK: "/a", CORE: core, STILLFAIL_MAC_OUT: "/t/mac-monoid" }), `/t/mac-monoid${suffix}`);
   }
-  assert.match(release, /macout=\$\{MBUI_MAC_OUT:-\$root\/pion\/app\/out\/mac\}/);
+  assert.match(release, /macout=\$\{STILLFAIL_MAC_OUT:-\$root\/pion\/app\/out\/mac\}/);
   assert.match(release, /for attempt in 1 2 3; do\n\s+if hdiutil verify "\$app_dmg" >\/dev\/null; then verified=1; break; fi\n\s+\[ "\$attempt" = 3 \] \|\| \{[^}]*sleep 2; \}/,
     "release.sh verifies the DMG with mac-dmg.sh's three tries");
   assert.equal(/^\s*hdiutil verify "\$app_dmg" >\/dev\/null \|\|/m.test(release), false, "no bare one-try hdiutil verify");
-  // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or MBUI_MAC_FROM's renaming)
-  assert.match(macApp, /^if \[ "\$\{1:-build\}" != sign \] && \[ -z "\$\{MBUI_MAC_FROM:-\}" \] && \[ "\$\(cat out\/\.macos-min/m);
+  // (out/.macos-min, shared by every variant, written only by a build of the app, never by `sign` or STILLFAIL_MAC_FROM's renaming)
+  assert.match(macApp, /^if \[ "\$\{1:-build\}" != sign \] && \[ -z "\$\{STILLFAIL_MAC_FROM:-\}" \] && \[ "\$\(cat out\/\.macos-min/m);
   assert.equal(macApp.match(/out\/\.macos-min/g)?.length, 2, "out/.macos-min read and written in that one place");
   assert.match(dmg, /retry_hdiutil verify "\$DMG_OUT"/);
   assert.equal(/^\s*hdiutil verify/m.test(dmg), false, "no bare hdiutil verify");
@@ -303,12 +303,12 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   }
 
   // Hosted branch release_smoke stays warm after main updates updater/toolchain: pion-updater.yml macos publishes the
-  // exact same mbui-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
+  // exact same app-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
   const pionUpdater = readFileSync(join(root, ".github/workflows/pion-updater.yml"), "utf8");
-  const updaterKeyInPipeline = desktopBuild.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  const updaterKeyInPionUpdater = pionUpdater.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "mbui-mac-updater-v2 cache key present in both workflows");
-  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact mbui-mac-updater-v2 key restored by hosted desktop-build");
+  const updaterKeyInPipeline = desktopBuild.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  const updaterKeyInPionUpdater = pionUpdater.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "app-mac-updater-v2 cache key present in both workflows");
+  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact app-mac-updater-v2 key restored by hosted desktop-build");
   assert.match(pionUpdater, /MACOSX_DEPLOYMENT_TARGET=12\.0 bash pion\/updater\/scripts\/build\.sh darwin-arm64/);
   assert.match(pionUpdater, /\[ "\$minos" = "12\.0" \]/);
   assert.match(pionUpdater, /pion\/app\/out\/mac\/stillfail-updater-darwin-arm64/);

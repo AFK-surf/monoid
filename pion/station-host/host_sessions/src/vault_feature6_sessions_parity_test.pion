@@ -58,9 +58,7 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
     debug_assert(incoming_capture_refusal(req).is_none(), "valid capture request admitted")
     let id = field(req, "id")
     let key = sent_key("ws1", "st-cedar", id)
-    let sm = recv_sent.lock()
-    sm.set(key, Sent::{ until: Mutex::new(9007199254740991L) })
-    recv_sent.unlock()
+    recv_sent.with_lock(fn(sm) { sm.set(key, Sent::{ until: Mutex::new(9007199254740991L) }) })
     // Wrong peer / wrong ws MUST NOT settle sender's away entry!
     debug_assert(taken_from(away, id, "st-other", "ws1", true).is_none(), "wrong peer rejected")
     debug_assert(taken_from(away, id, "st-orchard", "ws2", true).is_none(), "wrong ws rejected")
@@ -89,10 +87,11 @@ test "parity(vault-elsewhere): save_secret_non_browser remote capture RPC -> inc
   ])
   debug_assert(incoming_capture_refusal(bad_trav).is_some(), "capture traversal refused")
   let rk = sent_key("ws1", "st-cedar", "x_01HZZZZZZZZZZZZZZZZZZZZZZY")
-  let sm2 = recv_sent.lock()
-  let rev_until = Mutex::new(9007199254740991L)
-  sm2.set(rk, Sent::{ until: rev_until })
-  recv_sent.unlock()
+  let rev_until = recv_sent.with_lock(fn(sm2) {
+    let rev_until = Mutex::new(9007199254740991L)
+    sm2.set(rk, Sent::{ until: rev_until })
+    rev_until
+  })
   revoke(rev_until)
   debug_assert(!claim_capture_delivery(recv_sent, rk, 1000L), "revoked capture refuses delivery")
 

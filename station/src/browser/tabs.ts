@@ -61,6 +61,11 @@ export type TabsParts = {
   helper?: HelperApp | null;
   /// Tab `targetId` crashed (Chrome's `status`: `killed` when its renderer was killed, by the kernel for memory too).
   crashed?: (targetId: string, status: string) => void;
+  /// Put before a tab's target id in its screen's id (`browser:<prefix><targetId>`): an account's own Chrome's
+  /// (account-browsers.ts), whose target ids may be another Chrome's too.
+  screenPrefix?: string;
+  /// Whether a tab just come is among the screens (none: every one not of an isolated context).
+  publish?: (targetId: string) => boolean;
 };
 
 /// Chrome tells of a tab's new address, not of its title, which the page sets after (Chrome 155): the titles are read
@@ -87,7 +92,7 @@ class Tab implements ScreenSource {
   constructor(tabs: Tabs, info: Tab["info"]) {
     this.#tabs = tabs;
     this.info = info;
-    this.id = `browser:${info.targetId}`;
+    this.id = `browser:${tabs.screenPrefix}${info.targetId}`;
   }
 
   title(): string {
@@ -178,6 +183,10 @@ export class Tabs {
   constructor(p: TabsParts) {
     this.#p = p;
     this.#helper = p.helper ?? null;
+  }
+
+  get screenPrefix(): string {
+    return this.#p.screenPrefix ?? "";
   }
 
   useHelper(helper: HelperApp | null) {
@@ -483,7 +492,7 @@ export class Tabs {
             if (openerWs !== undefined) this.#inheritedWorkspaces.set(info.targetId, openerWs);
           }
           const tab = new Tab(this, { targetId: info.targetId, title: info.title ?? "", url: info.url ?? "", attached: Boolean(info.attached) });
-          const isolated = typeof info.browserContextId === "string" && this.#isolatedContexts.has(info.browserContextId);
+          const isolated = (typeof info.browserContextId === "string" && this.#isolatedContexts.has(info.browserContextId)) || this.#p.publish?.(info.targetId) === false;
           const remove = isolated ? (() => {}) : (this.#p.screens?.add(tab) ?? (() => {}));
           this.#tabs.set(info.targetId, { tab, remove, attached: !isolated });
           void this.measureTarget(info.targetId, (s) => tab.sized(s), () => tab.size().width);

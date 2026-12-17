@@ -361,7 +361,7 @@ test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single 
 }
 
 test "P2-5: overloaded WaitPool rejection settles local upload token once with zero leak and no double callback on stop" {
-  let tmp = "/tmp/sf-ds-p2-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let tmp = station_sys::tmpdir() + "/sf-ds-p2-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   ds_rm_rf(tmp)
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
   ds_must(host_native::acquire_shell(tmp), "acquire_shell")

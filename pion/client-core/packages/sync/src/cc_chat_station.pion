@@ -9,6 +9,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "protocol"
 import "sql"
 import "store"
@@ -103,10 +104,15 @@ fn ClientCore::chat_outbox_kept(self : ClientCore, station : String, thread : Op
 
 /// A chat's agents as its row keeps them (`#rowAgent`'s session records, by thread else by session), none where it
 /// has no row.
-fn ClientCore::chat_row_agents(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None) -> Array[base_codec::Json] {
+fn ClientCore::chat_row_agents(self : ClientCore, station : String, thread : Option[Int], session : Option[String], listed : Option[views::ListedChatRead] = None, held : Option[views::ThreadChatRead] = None) -> Array[base_codec::Json] {
   match views::projected_listed_chat(listed, self.db, station, thread) {
     Some((_, row)) => return present::cj_arr(row, "agents")
     None => ()
+  }
+  // (its row as the page's projection read it by its thread, where nothing wrote `chat` since)
+  match (held, thread) {
+    (Some(h), Some(th)) if views::thread_chat_holds(self.db, h, station, th) => return present::cj_arr(h.row, "agents")
+    _ => ()
   }
   let rec = match thread {
     Some(th) => store::get_chat_by_thread(self.db, station, th)
@@ -186,7 +192,10 @@ fn ClientCore::with_chat_station(
   let ws = choose_scope_of(station)
   // (its link as its stream said it last, `views.ts` `link`: its state, why in words, coming back or tried again, why
   // it is down; as the chat says it where no link of it is kept)
-  let link = match self.station_link_json(station) {
+  // (one being opened said as such, `connecting`: never up nor down before its stream says, `station_link_shown`)
+  let host_up = host_link_up(host, station)
+  let opening = self.station_link_told(station).is_none() && self.station_link_shown(station, host_up).state == "connecting"
+  let link = match self.station_link_json(station, untold=opening) {
     Some(l) => l
     None => {
       // (as the chat says it, with why it is down as its stream's state said: `link`'s `cause`)
@@ -229,7 +238,9 @@ fn ClientCore::with_chat_station(
   out = present::cj_with(out, "outbox", base_codec::json_arr(views::outbox_waits(views::outbox_shown(outbox, kept), update, kept, lang)))
   // (the screens of the machine it runs on, a press away from its bar, as the `screens` topic has them: its own
   // display first, each marked while an agent drives it)
+  // (shown down or not, `offline`; what is done over it only where it is reached, `station_link_usable`)
   let offline = present::cj_true(out, "offline")
+  let usable = !offline && self.station_link_usable(station, host_up)
   let screens_held = match self.evaluate_station_memory_topic(0L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(station))] }) {
     Some(protocol::CoreEvent::Value(_, j, _)) => j
     _ => base_codec::Json::Null
@@ -248,18 +259,18 @@ fn ClientCore::with_chat_station(
   if screens.length() > 0 {
     out = present::cj_with(out, "screens", base_codec::json_arr(screens))
   }
-  if !offline && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") {
+  if usable && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") {
     out = present::cj_with(out, "canBrowser", base_codec::json_bool(true))
   }
   let terminal = store::station_has_capability(overview, "terminal")
   let projects = store::station_has_capability(overview, "projects")
-  if !offline && terminal && role != "viewer" {
+  if usable && terminal && role != "viewer" {
     out = present::cj_with(out, "canTerminal", base_codec::json_bool(true))
   }
   if projects {
     out = present::cj_with(out, "projects", base_codec::json_bool(true))
   }
-  if !offline && projects && role != "viewer" {
+  if usable && projects && role != "viewer" {
     out = present::cj_with(out, "projectsWritable", base_codec::json_bool(true))
   }
   match base_codec::json_get(out, "thread") {
@@ -292,7 +303,7 @@ fn ClientCore::with_chat_station(
   // (or a move of it asked here its station took and has not said yet: cc_moving_gate.pion `moving_now`)
   match self.moving_now(station, mv, move_keys, if offline { "offline" } else { self.move_unconfirmed(station) }, false, lang) {
     Some(m) => out = present::cj_with(out, "moving", m)
-    None => {
+    None => if present::cj_arr(mv, "failed").length() > 0 {
       let gone = self.move_failed_dismissed(station)
       let failed = views::move_failed_of(present::cj_get(mv, "failed").unwrap_or(base_codec::Json::Null), move_keys, named, fn(k : String) -> Double {
         match gone.get(k) { Some(at) => at; None => 0.0 }
@@ -310,7 +321,7 @@ fn ClientCore::with_chat_station(
       Some(base_codec::Json::Num(n, _)) => Some(n)
       _ => None
     }
-    let (cold, cold_in) = present::cache_cold(base_codec::json_arr(cold_agents(present::cj_arr(out, "agents"), row_agents)), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
+    let (cold, cold_in) = present::cache_cold(cold_agents(views::shown_chat_agents_of_view(out), row_agents), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
     match cold {
       base_codec::Json::Obj(_) => out = present::cj_with(out, "cacheCold", cold)
       _ => ()
@@ -320,7 +331,8 @@ fn ClientCore::with_chat_station(
   out
 }
 
-/// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so.
+/// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so, `old` and why it
+/// is down (`cause`, the page's way to tell this device off the network from the station not reached) where said.
 fn link_shaped(link : base_codec::Json) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cj_string(link, "state").unwrap_or("connecting")))]
   match cj_string(link, "message") {
@@ -334,15 +346,19 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
     Some(o) => fs.push(("old", base_codec::json_str(o)))
     None => ()
   }
+  match cj_string(link, "cause") {
+    Some(c) => fs.push(("cause", base_codec::json_str(c)))
+    None => ()
+  }
   base_codec::json_obj(fs)
 }
 
 /// A chat's agents as `cacheCold` reads them (`#rowAgent`'s, before they are shaped): each one's status as shown, its
 /// session the record its row keeps (by its key, else in the same place).
-fn cold_agents(shown : Array[base_codec::Json], row : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn cold_agents(shown : Array[views::ShownChatAgent], row : Array[base_codec::Json]) -> Array[present::ColdAgent] {
+  let out : Array[present::ColdAgent] = []
   for i in 0..<shown.length() {
-    let key = cj_string(present::cj_get(shown[i], "session").unwrap_or(base_codec::Json::Null), "key")
+    let key = cj_string(present::cj_get(shown[i].as_json(), "session").unwrap_or(base_codec::Json::Null), "key")
     let mut session = base_codec::Json::Null
     for r in row {
       if key.is_some() && cj_string(r, "key") == key {
@@ -354,7 +370,7 @@ fn cold_agents(shown : Array[base_codec::Json], row : Array[base_codec::Json]) -
       base_codec::Json::Null => if key.is_none() && i < row.length() { session = row[i] }
       _ => ()
     }
-    out.push(base_codec::json_obj([("status", present::cj_get(shown[i], "status").unwrap_or(base_codec::Json::Null)), ("session", session)]))
+    out.push(present::ColdAgent::{ status: shown[i].status(), session: session_state::raw_session(session) })
   }
   out
 }
@@ -569,6 +585,7 @@ pub fn ClientCore::check_restores(
                   })
                   match tx_res {
                     sql::SqlResult::Ok(_) => {
+                      if let Some(ev) = self.station_events(st) { ev.touch_shared_slice(row_id) }
                       self.local_outbox.apply_restore_settled(st, cur_ov, kept_ovs)
                       self.forget_drawn_chats(st, [row_id])
                       self.rows_memo.row_told(st, row_id, None, None)
@@ -780,29 +797,38 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
     }
   }
   let role = self.ws_view_role(ws, true)
+  // (safe mode's stations, to say those it does not name with the others' trouble)
+  let safe_guard = self.choose_guard(ws)
   let mut projects = false
   let mut writable = false
   let interrupted : Array[base_codec::Json] = []
   let ins : Array[views::StationTroubleIn] = []
   let states = present::cj_arr(v, "stations").copy()
+  self.prefetch_list_marks("chats", brief_addresses(briefs))
   for i in 0..<briefs.length() {
     let b = briefs[i]
-    // (its link as its stream said it, else as the host's link has it: up, or being opened)
+    // (its link as its stream said it, else as the host's link has it: up, or being opened; shown as `station_link_shown`
+    // says it, what is done over it as `station_link_usable` does, the brief's `online`)
     let told = self.station_link_json(b.address)
     let read = self.chats_listed(b.address)
+    let seen = self.station_link_shown(b.address, b.online)
     // An attached stream with no result is still opening its first list.
     let opening = told.is_none() && !read && self.station_events(b.address).is_some() && !self.station_down(b.address)
     let link = told.unwrap_or(base_codec::json_obj([("state", base_codec::json_str(if b.online { "online" } else { "connecting" }))]))
-    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening, link, read }
+    let unprotected = match safe_guard {
+      Some((named, _, _)) => !rigs.contains(b.id) && !present::ch_has(named, b.id)
+      None => false
+    }
+    let shown = views::StationTroubleIn::{ address: b.address, name: b.name, online: b.online || opening || !seen.down, link, read, unprotected }
     ins.push(shown)
     let state = shown.list_state()
-    if opening && i < states.length() {
+    if (opening || !seen.down) && i < states.length() {
       states[i] = present::cj_without(states[i], "offline")
     }
     let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
     if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
       projects = true
-      writable = writable || (state == "online" && role != "viewer")
+      writable = writable || (state == "online" && b.online && role != "viewer")
     }
     let restart = present::cj_at(part, "interrupted")
     let count = present::pt_u64(base_codec::json_get(restart, "count")).unwrap_or(0.0)
@@ -942,6 +968,17 @@ fn rows_moved(parts : Array[base_codec::Json], moved : (base_codec::Json) -> bas
   out
 }
 
+/// A thread's refusals kept in memory whose write failed, as its page is drawn: written first where they can be, the
+/// page told which sends they hold where they still cannot (`refused_keys`), and whether its sends wait on them no more.
+/// A thread with none reads and writes nothing.
+fn ClientCore::chat_refusals(self : ClientCore, st : String, th : Option[Int]) -> (Option[Map[String, Bool]], Bool) {
+  match th {
+    Some(t) if self.local_outbox.has_dirty_refusal(st, t) =>
+    if self.local_outbox.flush_refusal_if_dirty(st, t) { (None, true) } else { (Some(self.local_outbox.refused_keys(st, t)), false) }
+    _ => (None, false)
+  }
+}
+
 /// Persist the change before retiring the FIFO entries. The view reads and settles in one synchronous turn.
 fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int, settled : views::SettledOutbox) -> sql::SqlResult[Unit] {
   match outbox_set_aside_on(self.db, station, th) {
@@ -961,9 +998,10 @@ fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int,
   // (what is kept, as the view settled it (`after` moved on), held as written: a later write of the thread's outbox
   // writes it, never what was held before)
   self.local_outbox.adopt_kept(station, th, settled.kept)
-  for ack in settled.arrived {
-    let (ck, n) = ack
-    let _ = self.local_outbox.remove_queued_message_in_thread(station, th, ck)
+  for i in 0..<settled.arrived.length() {
+    let (ck, n) = settled.arrived[i]
+    let send_key = if i < settled.arrived_send_keys.length() { settled.arrived_send_keys[i] } else { ck }
+    let _ = self.local_outbox.retire_settled_message(station, th, send_key, ck)
     self.outbox.tell(CoreEvent::OutboxResolved(station, th, ck, n))
   }
   if self.local_outbox.online && settled.arrived.length() > 0 { self.local_outbox.pump_thread(self.rt, station, th) }
@@ -995,6 +1033,8 @@ fn ClientCore::emit_pending_chat_view(
     online=self.chat_online(host, st),
     origin=self.cloud_origin,
     made_key=made_key,
+    // (named as its `chatRow` and `chatWatch` name it: what it was asked with, an ask's none)
+    title=if op.ask.is_none() { Some(op.title) } else { None },
   )
   Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))
 }
@@ -1056,4 +1096,32 @@ fn ClientCore::thread_has_outbox(self : ClientCore, st : String, th : Int) -> Bo
     }
     _ => false
   }
+}
+
+/// Whether a chat shows its station up (`station_link_shown`, the host's link as `host` says it).
+fn ClientCore::chat_online(self : ClientCore, host : TopicHost, station : String) -> Bool {
+  !self.station_link_shown(station, host_link_up(host, station)).down
+}
+
+/// Whether the host's link to `station` is up, as `host` says it (up where it knows no links).
+fn host_link_up(host : TopicHost, station : String) -> Bool {
+  match host.is_online {
+    Some(f) => f(station)
+    None => true
+  }
+}
+
+/// The name a station readable here goes by in its workspace (its address where none is listed).
+fn ClientCore::station_name_of(self : ClientCore, station : String, host : TopicHost) -> String {
+  let ws = match station.index_of("/") {
+    idx if idx > 0 => station.slice(0, idx)
+    _ => self.workspace
+  }
+  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online, lang=Some(host.lang))
+  for i in 0..<briefs.length() {
+    if briefs[i].address == station {
+      return briefs[i].name
+    }
+  }
+  station
 }

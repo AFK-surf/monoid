@@ -3,7 +3,10 @@
 // (something done to it), read by `packages/stillfail`'s local station through `hostapi::app_said` / `app_tell`.
 // Included by each desktop's station file (`stillfail_station_apple.m`, `stillfail_station_linux.c`,
 // `stillfail_station_win.c`), which defines `sf_station_said_utf8(reply, reply_ctx)` and
-// `sf_station_act_utf8(arg, arg_len)` declared here. Replaces `apps/mbui/src/host/station_calls.h`'s UTF-16 bridge.
+// `sf_station_act_utf8(arg, arg_len)` declared here. Replaces `host/station_calls.h`'s UTF-16 bridge.
+//
+// The voice input's calls (`speech.*`, speech_calls_utf8.h) go with them: whatever the station's do not take is the
+// speech file's (`sf_speech_said_utf8`, `sf_speech_tell_utf8`).
 //
 // Contract (`invar/packages/host/native/app_calls_api.h`): `name` and `arg` are borrowed and NOT NUL-terminated, so
 // they are only ever read by length; `reply` is called synchronously on this thread before `said` returns, and copies.
@@ -35,6 +38,7 @@ void invar_host_app_calls_utf8(invar_app_said_utf8_fn said, invar_app_tell_utf8_
 }
 #endif
 #endif
+#include "speech_calls_utf8.h"
 
 // this machine's station as JSON, answered through `reply` before returning ("" none: no reply)
 static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx);
@@ -53,11 +57,13 @@ static void sf_app_said_utf8(
     invar_utf8_sink_fn reply,
     void *reply_ctx) {
   if (sf_call_is_utf8(name, name_len, "local_station")) sf_station_said_utf8(reply, reply_ctx);
+  else (void)sf_speech_said_utf8(name, name_len, reply, reply_ctx);
   // anything else: no reply, which the host reads as ""
 }
 
 static void sf_app_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len) {
   if (sf_call_is_utf8(name, name_len, "local_station_act")) sf_station_act_utf8(arg, arg_len);
+  else (void)sf_speech_tell_utf8(name, name_len, arg, arg_len);
 }
 
 // handed over: by a constructor where the C has them, by `pion_stillfail_host_attach` too (MSVC's has none)

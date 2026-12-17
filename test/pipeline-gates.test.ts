@@ -4,8 +4,10 @@
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import test from "node:test";
+import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const betaStation = readFileSync(new URL("../.github/workflows/beta-station.yml", import.meta.url), "utf8");
@@ -144,7 +146,7 @@ type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
-  const outputs: Record<string, string> = { api: "false", static: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
+  const outputs: Record<string, string> = { api: "false", static: "false", web_beta: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
   const lookup = (path: string) => {
     if (path === "github.ref") return run.ref ?? "refs/heads/main";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
@@ -174,7 +176,7 @@ test("planned-out: a part the plan left alone, or one that failed (red already),
 });
 
 test("planned-out: an upstream build failed: it stands aside, as timing's step did", () => {
-  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "mbui-web": "failure" } }), "skipped");
+  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "app-web": "failure" } }), "skipped");
   assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "natives-build": "cancelled" } }), "skipped");
 });
 
@@ -182,6 +184,12 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
   assert.equal(planned({ ref: "refs/heads/feature" }), "skipped");
   assert.equal(planned({ results: { plan: "failure" } }), "skipped");
   assert.equal(planned({ cancelled: true, outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
+});
+
+test("planned-out: the web app planned (web_beta) and app-web skipped fails main's run; not planned, it passes", () => {
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "app-web": "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "app-web": "skipped", static: "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "false" }, results: { "app-web": "skipped" } }), "success");
 });
 
 // --- each part's put ----------------------------------------------------------------------------------------------
@@ -240,19 +248,45 @@ test("forks and drafts skip every pipeline job, including checks with status fun
     for (const job of jobs) assert.equal(evalJob(job, skipped, opts), false, job);
   }
   for (const opts of [pr, queue]) {
-    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, opts), true, job);
-    assert.equal(evalJob("gate", { "check-base": "failure" }, opts), true);
+    const withChecks = { ...opts, outputs: { check_base: "true", check_linux: "true" } };
+    for (const job of ["plan", "check-base", "gate"]) assert.equal(evalJob(job, {}, withChecks), true, job);
+    assert.equal(evalJob("gate", { "check-base": "failure" }, withChecks), true);
+    const skippedChecks = { ...opts, outputs: { check_base: "false", check_linux: "false" } };
+    assert.equal(evalJob("check-base", {}, skippedChecks), false, "check-base skipped when check_base=false");
+    assert.equal(evalJob("check-linux", {}, skippedChecks), false, "check-linux skipped when check_linux=false");
+    assert.equal(evalJob("gate", { "check-base": "skipped", "check-linux": "skipped" }, skippedChecks), true, "gate runs when noop checks skipped");
   }
 });
 
 test("the queue runs affected Linux suites and platform checks on the combined tree", () => {
-  const outputs = { station: "true", api: "true", station_tests: "true", core_tests: "true", check_rust: "true",
+  const outputs = { station: "true", api: "true", bundle: "true", check_base: "true", check_linux: "true",
+    station_tests: "true", check_rust: "true", win_installer_test: "true", station_win_arm64_tests: "true",
     station_host_sessions: "true", pion_scale: "true", cold_start: "true", side_core: "true" };
   for (const job of ["ui-windows", "station-win-arm64", "station-win-arm64-tests", "station-win-arm64-installer", "mac-build"]) {
     assert.equal(evalJob(job, {}, { ...pr, outputs }), false, job);
     assert.equal(evalJob(job, {}, { ...queue, outputs }), true, job);
   }
-  for (const job of ["check-linux", "bundle", "check-station", "check-core", "check-rust", "station-host-sessions",
+  assert.equal(
+    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "true", station_win_arm64_tests: "false" } }),
+    false,
+    "station-win-arm64-tests skipped when only station=true and station_win_arm64_tests=false",
+  );
+  assert.equal(
+    evalJob("station-win-arm64-tests", {}, { ...queue, outputs: { station: "false", station_win_arm64_tests: "true" } }),
+    true,
+    "station-win-arm64-tests runs in merge_group when station_win_arm64_tests=true",
+  );
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "true", win_installer_test: "false" } }),
+    false,
+    "station-win-arm64-installer skipped when only station=true and win_installer_test=false",
+  );
+  assert.equal(
+    evalJob("station-win-arm64-installer", {}, { ...queue, outputs: { station: "false", win_installer_test: "true" } }),
+    true,
+    "station-win-arm64-installer runs in merge_group when win_installer_test=true",
+  );
+  for (const job of ["check-linux", "bundle", "check-station", "check-rust", "station-host-sessions",
     "pion-scale-gate", "check-cold-start", "check-side-core"]) {
     for (const opts of [pr, queue]) assert.equal(evalJob(job, {}, { ...opts, outputs }), true, job);
   }
@@ -260,10 +294,11 @@ test("the queue runs affected Linux suites and platform checks on the combined t
 });
 
 test("main pushes skip checks but a failed or cancelled dispatch check holds deployed/beta", () => {
-  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station", "check-core"];
+  const checks = ["check-base", "check-mac", "check-linux", "check-rust", "check-station"];
   const skipped = Object.fromEntries(checks.map((name) => [name, "skipped"]));
-  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", core_tests: "true", station: "true", android_beta: "true",
-    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true" };
+  const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
+    windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
+    station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
   for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
     "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
     assert.equal(evalJob(job, {}, { outputs }), false, job);
@@ -382,7 +417,7 @@ test("put-*: a feed never goes backward between rounds while no superseded main 
 });
 
 test("done: deployed/beta moves only once every part the plan said to release is out", () => {
-  const none = { check_mac: "false", station_tests: "false", core_tests: "false", tui: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false" };
+  const none = { check_mac: "false", station_tests: "false", tui: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false" };
   const all = { ...none, station: "true", android_beta: "true", mac_beta: "true", win_beta: "true" };
   assert.equal(evalJob("done", {}, { outputs: all }), true, "everything out");
   for (const [name, p] of Object.entries(PUTS)) {
@@ -451,7 +486,7 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
   }
   for (const spec of [
     "shell:android-arm64", "shell:ios-arm64", "shell:ios-sim-arm64", "ghostty-vt:ios-arm64",
-    "iroh-wasm:wasm32", "archive-rs:linux-x64", "pion-harness:linux-x64", "shell-apple:darwin-arm64",
+    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64",
   ]) {
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }
@@ -536,7 +571,7 @@ test("beta-station: station-update and planned-out-station gates", () => {
 });
 
 // --- pipeline-after ----------------------------------------------------------------------------------------------------
-type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error" };
+type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error"; timingError?: boolean };
 
 assert.match(after, /^on:\n  workflow_run:\n    workflows: \[pipeline, beta-station\]\n    types: \[completed\]\n    branches: \[main\]\n/m,
   "the trigger itself is limited to main (branch filters match exactly; expressions ignore case)");
@@ -554,19 +589,24 @@ function pipelineAfter(e: Event) {
   };
   const lookup = (outs: Record<string, string>) => (path: string) => {
     if (path in payload) return payload[path];
-    if (path === "needs.released.outputs.released") return outs.released ?? "";
+    if (path === "needs.timing.outputs.released") return outs.released ?? "";
     throw new Error(`unmodelled ${path}`);
   };
+  const timingBlock = jobBlock(after, "timing");
+  assert.doesNotMatch(timingBlock, /environment:/, "timing and its released read stay outside production");
+  assert.doesNotMatch(after, /^  released:\s*$/m, "released read is merged into timing instead of spawning a second runner");
   // This workflow's own run is never cancelled by a later one (cancel-in-progress: false).
-  const timing = runs(jobIf(jobBlock(after, "timing")), { cancelled: false, needs: [], lookup: lookup({}) });
-  const released = runs(jobIf(jobBlock(after, "released")), { cancelled: false, needs: [], lookup: lookup({}) });
+  const timing = runs(jobIf(timingBlock), { cancelled: false, needs: [], lookup: lookup({}) });
+  const readIf = timingBlock.match(/- id: read\n\s+if:\s*(.+)/)?.[1]?.trim();
+  assert.ok(readIf, "timing has a gated id: read step");
+  const released = timing && runs(readIf, { cancelled: false, needs: [], lookup: lookup({}) });
   const prune = jobBlock(after, "release-prune");
-  assert.match(prune, /^    needs: released\n/m);
+  assert.match(prune, /^    needs: timing\n/m);
   assert.match(prune, /^    environment: production\n/m);
-  assert.doesNotMatch(jobBlock(after, "released"), /environment:/, "the released read is outside production");
-  // released's result as release-prune's needs see it: skipped when it did not run, failure when the read failed.
-  const result = !released ? "skipped" : e.released === "error" ? "failure" : "success";
-  const outs = result === "success" ? { released: e.released ?? "true" } : {};
+  // timing's result and outputs as release-prune's needs see them: skipped when timing did not run, failure when
+  // either the read or timing summary failed; outputs.released is set whenever the read step itself succeeded.
+  const result = !timing ? "skipped" : (released && e.released === "error") || e.timingError ? "failure" : "success";
+  const outs = released && e.released !== "error" ? { released: e.released ?? "true" } : {};
   const production = runs(jobIf(prune), { cancelled: false, needs: [result], lookup: lookup(outs) });
   return { started: true, timing, released, production };
 }
@@ -580,13 +620,18 @@ test("pipeline-after: another job failed but put succeeded: still pruned", () =>
   assert.equal(pipelineAfter({ conclusion: "failure" }).production, true);
 });
 
+test("pipeline-after: timing summary failed after released=true: still pruned", () => {
+  assert.deepEqual(pipelineAfter({ released: "true", timingError: true }), { started: true, timing: true, released: true, production: true });
+  assert.deepEqual(pipelineAfter({ released: "false", timingError: true }), { started: true, timing: true, released: true, production: false });
+});
+
 test("pipeline-after: nothing released: production is never entered", () => {
   assert.deepEqual(pipelineAfter({ released: "false" }), { started: true, timing: true, released: true, production: false });
 });
 
 test("pipeline-after: reading the jobs failed: red, never a green skip into or past production", () => {
   assert.equal(pipelineAfter({ released: "error" }).production, false);
-  assert.match(jobBlock(after, "released"), /released=\$\(node scripts\/ci-time\.ts "\$RUN_ID" "\$RUN_ATTEMPT" --released\)\n\s+case "\$released" in true\|false\) ;; \*\) .*exit 1 ;; esac/,
+  assert.match(jobBlock(after, "timing"), /released=\$\(node scripts\/ci-time\.ts "\$RUN_ID" "\$RUN_ATTEMPT" --released\)\n\s+case "\$released" in true\|false\) ;; \*\) .*exit 1 ;; esac/,
     "the read's failure or a stray answer fails the job before any output is written");
 });
 
@@ -623,7 +668,7 @@ const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
 const jobNames = (text: string) => [...text.matchAll(/^  ([\w-]+):\n/gm)].map((m) => m[1]!);
 
-test("natives: every job that may build pion-reader, station-pion, cli or pion-harness gives its ensure PION_TOKEN", () => {
+test("natives: every job that may build pion-reader, station-pion, launcher or cli gives its ensure PION_TOKEN", () => {
   // (a cold pion.lock checkout of the private darkskygit/precomp2 is refused anonymously with HTTP 403: run 49125458235)
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
@@ -639,14 +684,13 @@ test("natives: every job that may build pion-reader, station-pion, cli or pion-h
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
-    "natives-mac-shell-station", "publish-mac-shell-station",
+    "natives-mac-shell-station", "publish-mac-shell-station", "publish-mac-station-pion-mq",
     "station-host-sessions", "station-host-macos", "station-host-macos-sessions", "station-host-macos-build",
   ]);
   // Jobs sharing an anchored step list (`steps: *…`) are checked through the job holding the anchor.
   const aliases: Record<string, string> = {
     "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
     "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
-    "natives-harness": "hosted-reader-steps",
     "station-natives-linux-arm64": "station-natives-linux-steps", "station-natives-win": "station-natives-linux-steps",
     "station-natives-win-arm64": "station-natives-linux-steps",
   };
@@ -711,8 +755,9 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     ["host_upkeep contract", /pionc build pion\/station-host\/host_upkeep\/tests\/contract /],
     ["host_upkeep integration", /node pion\/station-host\/host_upkeep\/tests\/integration\.mjs /],
     ["replica_heap_bounded", /node pion\/station-host\/host_upkeep\/tests\/replica_heap_bounded\.mjs /],
-    ["vault rebox", /pionc run pion\/station-host\/host_vault\/tests -- "\$rebox_db" rebox/],
-    ["vault feature6", /pionc run pion\/station-host\/host_vault\/tests -- "\$f6_dir" feature6/],
+    ["vault build", /pionc build pion\/station-host\/host_vault\/tests -o "\$vault_bin"/],
+    ["vault rebox", /"\$vault_bin" "\$rebox_db" rebox/],
+    ["vault feature6", /"\$vault_bin" "\$f6_dir" feature6/],
     ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
     ["streams", /pionc run pion\/station-host\/tests\/streams /],
     ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
@@ -730,7 +775,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
   // host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts are station-host-sessions'.
-  for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc run pion\/station-host\/host_vault\/tests /,
+  for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc build pion\/station-host\/host_vault\/tests /,
     /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /,
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
@@ -756,10 +801,390 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
   assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
-  assert.match(sessions, /echo "ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)" >> "\$GITHUB_ENV"/);
-  // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
-  for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
-    const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
-    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+  // (ARCHIVE_RS, with the runner and the cli, is exported once the natives' own inbox is ensured, before hub_rig's
+  // shards or the Node suites start)
+  const archiveAt = sessions.search(/\n\s+ARCHIVE_RS=\$\(node scripts\/native\.ts file archive-rs linux-x64\)\n/);
+  const exportedAt = sessions.search(/export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS\n/);
+  assert.ok(archiveAt >= 0 && exportedAt > archiveAt, "station-host-sessions exports ARCHIVE_RS from native.ts");
+  for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
+    assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
   }
+  // Both Node suites inherit the scratch directory and deadline, with the build credentials removed.
+  const upkeepSuites = [...sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/(\S+\.mjs)/g)];
+  assert.deepEqual(upkeepSuites.map((m) => m[1]).sort(), ["integration.mjs", "replica_heap_bounded.mjs"]);
+  for (const m of upkeepSuites) {
+    const before = sessions.slice(0, m.index!);
+    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+\$\{unit_env\[@\]\+"\$\{unit_env\[@\]\}"\} bash scripts\/with-timeout\.sh "\$deadline" $/);
+  }
+});
+
+test("pion-station-main: every Linux station-host job and pipeline's host compiler restore the 2-file toolchain key first", () => {
+  // pipeline.yml's natives-linux saves the pinned compiler under TOOLCHAIN + the host's pion.lock, pion-main-unit under
+  // TOOLCHAIN alone: when cache-prune takes the one-file key, the jobs must still restore the 2-file one rather than
+  // bootstrap pionc from source (pionc0 -> 1 -> 2, +44 s).
+  const one = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}";
+  const two = "pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}";
+  const hostKeys = (block: string, name: string) => {
+    const step = block.split(/^(?=      - )/m).find((s) => s.includes("name: Restore pinned host compiler"));
+    assert.ok(step, `${name}: Restore pinned host compiler step`);
+    const keys = step.match(/restore-keys: \|\n((?: {12}\S.*\n?)+)/)?.[1]?.split("\n").map((l) => l.trim()).filter(Boolean);
+    assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
+  };
+  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
+    "station-host-upkeep"];
+  for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
+  // (station-host-token builds no host, only the client core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+  const token = jobBlock(stationMain, "station-host-token");
+  assert.ok(token.includes("key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}"), "station-host-token: the client core's compiler");
+  assert.ok(token.includes('export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"'), "station-host-token: built with pion/app/TOOLCHAIN");
+  // and none is missed: each job restoring the host compiler on Linux is one of them
+  const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
+  assert.deepEqual(restoring.sort(), [...hostJobs].sort());
+  // pipeline.yml's jobs restoring the host compiler, by the runner they ask for: Linux ones restore the Linux
+  // toolchain's keys, macOS ones never do (a Linux pionc restored on a Mac is bootstrapped over again).
+  const restoringHost = jobNames(pipeline).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(pipeline, j)));
+  const runsOn = (j: string) => jobBlock(pipeline, j).match(/^    runs-on: (.+)$/m)?.[1] ?? "";
+  const pipelineLinux = restoringHost.filter((j) => /ubuntu-/.test(runsOn(j)) && !/macos/.test(runsOn(j)));
+  const pipelineMac = restoringHost.filter((j) => /macos/.test(runsOn(j)));
+  assert.ok(pipelineLinux.length > 0, "pipeline.yml restores the host compiler on Linux");
+  assert.deepEqual([...pipelineLinux, ...pipelineMac].sort(), [...restoringHost].sort(), "each is Linux or macOS");
+  for (const job of pipelineLinux) hostKeys(jobBlock(pipeline, job), `pipeline.yml ${job}`);
+  for (const job of pipelineMac) {
+    assert.ok(!jobBlock(pipeline, job).includes("pion-station-toolchain-linux-x64-v1-"), `pipeline.yml ${job}: no Linux toolchain key on macOS`);
+  }
+  // the one-file savers fall back to the 2-file key too
+  for (const job of ["pion-main-unit", "launcher-guards-and-harness"]) {
+    const step = jobBlock(stationMain, job).split(/^(?=      - )/m).find((s) => s.includes("name: Cache pinned Pion toolchain"));
+    assert.ok(step, `${job}: Cache pinned Pion toolchain step`);
+    assert.ok(step.includes(`key: ${one}\n`) && step.includes(`restore-keys: ${two}\n`), `${job}: restore-keys ${two}`);
+  }
+});
+
+// --- the static sites without the web app -------------------------------------------------------------------------
+// The app's page (app-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
+// deploy goes without them, but a planned web app never goes without its page (fail-closed).
+const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
+
+for (const job of ["desktop-win", "desktop-win-arm64"]) {
+  test(`${job}: upload the feeds before the immutable put and replace artifacts on reruns`, () => {
+    const steps = stepsOf(jobBlock(pipeline, job));
+    const build = steps.findIndex((s) => /^        id: build$/m.test(s));
+    const put = steps.findIndex((s) => s.includes("sh scripts/release-put.sh --files"));
+    const upload = steps.findIndex((s) => s.includes(`name: "release-${job}-` + '${{ github.sha }}"'));
+    assert.ok(build >= 0 && upload > build, "upload the signed release after the build");
+    assert.ok(put > upload, "upload the run artifact before release-put.sh --files");
+    assert.match(steps[upload]!, /^      - uses: actions\/upload-artifact@v7$/m);
+    assert.match(steps[upload]!, /, overwrite: true[ ,}]/, "replace the release artifact on reruns");
+    const monoid = steps.find((s) => s.includes("id: monoid-upload"));
+    assert.match(monoid ?? "", /, overwrite: true[ ,}]/, "replace the optional Monoid artifact on reruns");
+  });
+}
+
+const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
+function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}) {
+  if (!cond) return true;
+  const lookup = (path: string) => {
+    if (path === "github.ref") return "refs/heads/main";
+    const plan = path.match(/^needs\.plan\.outputs\.([\w-]+)$/);
+    if (plan) return outputs[plan[1]!] ?? "false";
+    const step = path.match(/^steps\.([\w-]+)\.(outputs\.[\w-]+|outcome)$/);
+    assert.ok(step, `unmodelled ${path}`);
+    return steps[`${step[1]}.${step[2]}`] ?? "";
+  };
+  return truthy(evaluate(cond, { lookup, cancelled: false, needs: [] }).value);
+}
+const nativesSteps = (block: string) => stepsOf(block).filter((s) => s.includes("uses: ./.github/actions/natives"));
+const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"app-web-${{ github.sha }}\""));
+
+const pionUi = readFileSync(new URL("../.github/workflows/pion-ui.yml", import.meta.url), "utf8");
+for (const [file, workflow, job, dir] of [
+  ["pipeline.yml", pipeline, "app-web", "web/public/mbui"],
+  ["stable.yml", stable, "app-web", "web/public/mbui"],
+  ["pion-ui.yml", pionUi, "pion-app-web-build", "$RUNNER_TEMP/web"],
+] as const) {
+  test(`${file} / ${job} rejects either web Wasm file over 23 MiB`, () => {
+    const block = jobBlock(workflow, job);
+    const files = ["stillfail_web.wasm", "core.wasm"].map((name) =>
+      dir.startsWith("$") ? `"${dir}/${name}"` : `${dir}/${name}`);
+    const loop = block.match(/^          for wasm in .*; do\n([\s\S]*?)^          done$/m)?.[0];
+    assert.ok(loop);
+    const lines = loop.split("\n").map((line) => line.trim());
+    assert.deepEqual(lines.slice(0, 3), [
+      `for wasm in ${files.join(" ")}; do`,
+      'size=$(stat -c %s "$wasm")',
+      'if [ "$size" -gt $((23 * 1024 * 1024)) ]; then',
+    ]);
+    assert.deepEqual(lines.slice(-3), ["exit 1", "fi", "done"]);
+    if (workflow === pionUi) assert.ok(block.indexOf(loop) < block.indexOf("ci_mq_artifact.py pack"));
+  });
+}
+
+test("app-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
+  assert.equal(evalJob("app-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
+  assert.equal(evalJob("app-web", {}, { outputs: { static: "true", web_beta: "true" } }), true);
+  assert.equal(evalJob("app-web", {}, { ...pr, outputs: { release_smoke: "true" } }), true, "a branch's release smoke");
+});
+
+test("static: without the web app it goes with app-web skipped; with it, only after app-web succeeded", () => {
+  const admin = { outputs: { static: "true", web_beta: "false" } };
+  const web = { outputs: { static: "true", web_beta: "true" } };
+  assert.equal(evalJob("static", { "app-web": "skipped" }, admin), true);
+  assert.equal(evalJob("static", {}, web), true);
+  for (const r of ["skipped", "failure", "cancelled"]) assert.equal(evalJob("static", { "app-web": r }, web), false, `web_beta, app-web ${r}`);
+  for (const r of ["failure", "cancelled"]) assert.equal(evalJob("static", { "app-web": r }, admin), false, `admin, app-web ${r}`);
+  // a branch's release smoke builds the web app too: never without its page
+  assert.equal(evalJob("static", { "app-web": "skipped" }, { ...pr, outputs: { release_smoke: "true" } }), false);
+  assert.equal(evalJob("static", {}, { ...pr, outputs: { release_smoke: "true" } }), true);
+});
+
+test("static: the browser's iroh and the app's page only for the web app or the release smoke", () => {
+  const block = jobBlock(pipeline, "static");
+  const gated = [...nativesSteps(block), ...pageSteps(block)];
+  assert.equal(gated.length, 3, "natives, the page and its retry");
+  for (const step of gated) {
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "false", release_smoke: "false" }, { "page.outcome": "failure" }), false, step);
+    for (const outputs of [{ web_beta: "true" }, { release_smoke: "true" }]) {
+      assert.equal(stepRuns(stepIfOf(step), outputs, { "page.outcome": "failure" }), true, step);
+    }
+  }
+  assert.match(nativesSteps(block)[0]!, /targets: wasm32/);
+  const upload = stepsOf(block).find((s) => s.includes("cloud-web-pion-"))!;
+  assert.equal(stepRuns(stepIfOf(upload), { web_beta: "false", parts: "admin" }), false);
+  assert.equal(stepRuns(stepIfOf(upload), { web_beta: "true", parts: "web-beta" }), true);
+});
+
+test("monoid-static: wasm32 natives and the app's page only when the web app goes out", () => {
+  const block = jobBlock(pipeline, "monoid-static");
+  const natives = nativesSteps(block);
+  assert.equal(natives.length, 1);
+  assert.match(natives[0]!, /targets: wasm32, manifests: "\$\{\{ needs\.plan\.outputs\.branch_manifests \}\}"/);
+  const gated = [...natives, ...pageSteps(block)];
+  assert.equal(gated.length, 3, "natives, the page and its retry");
+  for (const step of gated) {
+    const steps = { "parts.outputs.parts": "admin ", "page.outcome": "failure" };
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "false" }, steps), false, step);
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "true" }, steps), true, step);
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "true" }, { "page.outcome": "failure" }), false, `no parts: ${step}`);
+  }
+});
+
+test("bundle: the browser's iroh (wasm32) for the web app, or for deploy.py's default parts when none is named", () => {
+  const block = jobBlock(pipeline, "bundle");
+  const natives = nativesSteps(block);
+  assert.equal(natives.length, 1);
+  assert.match(natives[0]!, /targets: wasm32/);
+  const gated = [natives[0]!, ...stepsOf(block).filter((s) => /The browser's iroh's key|path: ~\/\.cache\/stillfail-native/.test(s))];
+  assert.equal(gated.length, 3, "natives, the key and its cache");
+  for (const step of gated) {
+    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "false", web_beta: "false" }), false, `api alone: ${step}`);
+    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "true", web_beta: "false" }), false, `admin alone: ${step}`);
+    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "true", web_beta: "true" }), true, `web-beta: ${step}`);
+    // .github/deploy.sh alone: no part named, deploy.py's default parts (the web app's among them) bundled
+    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "false", web_beta: "false" }), true, `no part: ${step}`);
+  }
+  assert.ok(jobBlock(pipeline, "plan").includes("web_beta: ${{ steps.plan.outputs.web_beta }}"), "plan says web_beta");
+});
+
+test("check-base and check-linux range=all standalone workflow filters stay identical to plan.sh standalone_wf", () => {
+  const planSh = readFileSync(new URL("../scripts/plan.sh", import.meta.url), "utf8");
+  const planMatch = planSh.match(/^  local standalone_wf='([^']+)'$/m);
+  assert.ok(planMatch, "scripts/plan.sh defines standalone_wf");
+  const expected = planMatch[1]!;
+  for (const job of ["check-base", "check-linux"]) {
+    const block = jobBlock(pipeline, job);
+    const m = block.match(/grep '\^\\\.github\/' \| grep -vE '([^']+)' >\/dev\/null; then range=all; fi/);
+    assert.ok(m, `${job} filters standalone workflows before forcing range=all`);
+    assert.equal(m[1], expected, `${job} standalone workflow regex matches scripts/plan.sh standalone_wf verbatim`);
+  }
+});
+
+test("check-station-pr runs only on pull_request when station_tests_pr=true and is required by gate", () => {
+  assert.ok(jobBlock(pipeline, "plan").includes("station_tests_pr: ${{ steps.plan.outputs.station_tests_pr }}"), "plan outputs station_tests_pr");
+  assert.ok(needsOf(jobBlock(pipeline, "gate")).includes("check-station-pr"), "gate waits for check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "true" } }), true, "PR runs check-station-pr when planned");
+  assert.equal(evalJob("check-station-pr", {}, { ...pr, outputs: { station_tests_pr: "false" } }), false, "PR skips check-station-pr when not planned");
+  assert.equal(evalJob("check-station-pr", {}, { ...queue, outputs: { station_tests_pr: "true" } }), false, "merge_group skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main push skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
+  assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
+});
+
+test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
+  const block = jobBlock(pipeline, "deltas-web");
+  assert.deepEqual(needsOf(block), ["plan", "app-web"]);
+  assert.match(block, /^    continue-on-error: true$/m);
+  assert.match(block, /^    timeout-minutes: 5$/m);
+  assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
+  assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
+  assert.equal(evalJob("deltas-web", { "app-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...queue, outputs: { web_beta: "true" } }), false);
+
+  // Verify every transitive shared/*.ts imported by scripts/web-deltas.ts is listed in sparse-checkout of pipeline.yml & stable.yml
+  const visited = new Set<string>();
+  const sharedImports = new Set<string>();
+  const walk = (relPath: string) => {
+    if (visited.has(relPath)) return;
+    visited.add(relPath);
+    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8");
+    const baseDir = relPath.split("/").slice(0, -1).join("/");
+    for (const m of src.matchAll(/from\s+["'](\.[^"']+\.ts)["']/g)) {
+      const resolved = new URL(m[1]!, `file:///${baseDir}/`).pathname.slice(1);
+      if (resolved.startsWith("shared/")) sharedImports.add(resolved);
+      if (resolved.startsWith("scripts/") || resolved.startsWith("shared/")) walk(resolved);
+    }
+  };
+  walk("scripts/web-deltas.ts");
+  assert.ok(sharedImports.size >= 3, `expected transitive shared imports, got ${[...sharedImports].join(", ")}`);
+  const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
+  for (const [label, jobText] of [["pipeline.yml", block], ["stable.yml", jobBlock(stable, "deltas-web")]] as const) {
+    for (const sharedPath of sharedImports) {
+      assert.ok(jobText.includes(`/${sharedPath}`), `${label} deltas-web sparse-checkout missing /${sharedPath}`);
+    }
+  }
+});
+
+// Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
+// runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
+type Step = { uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+test("sparse checkouts include local actions and the modules their jobs run", () => {
+  const root = join(import.meta.dirname, "..");
+  const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+    JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
+      'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
+      'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
+    ].join("\n")], { cwd: root, encoding: "utf8", maxBuffer: 8 << 20 }));
+
+  const missing = new Set<string>();
+  const runnerInputs = inputsByGit(inputsOf("runner"));
+  const launcherInputs = inputsByGit(inputsOf("launcher"));
+  const inputs = new Map<string, string[]>();
+  function dependencies(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const source = readFileSync(join(root, file), "utf8");
+    const paths: string[] = [];
+    // Runtime imports (including side effects), re-exports and scripts located relative to import.meta.url.
+    const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
+    for (const m of source.matchAll(refs)) {
+      paths.push(posix.join(posix.dirname(file), m[1]!));
+    }
+    // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
+    for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
+      const path = posix.join(posix.dirname(file), m[1]!);
+      if (existsSync(join(root, path))) paths.push(path);
+    }
+    for (const m of source.matchAll(/\breadFile(?:Sync)?\(\s*["']([\w./-]+\/[\w./-]+)["']/g)) {
+      if (existsSync(join(root, m[1]!))) paths.push(m[1]!);
+    }
+    inputs.set(file, paths);
+    return paths;
+  }
+
+  // Follow native sources and Node helpers rooted at a script's own directory, including a second directory
+  // binding like setup.sh's SYS_NATIVE. Never execute a workflow's shell to expand variables.
+  function shellFiles(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const dirs = new Map<string, string>();
+    const paths = new Set<string>();
+    for (const line of readFileSync(join(root, file), "utf8").split("\n")) {
+      if (/^\s*#/.test(line)) continue;
+      const here = line.match(/^\s*(\w+)="?\$\([^)]*dirname (?:-- )?"\$0"\)([\w./-]*)" && pwd\)"?\s*$/);
+      if (here) dirs.set(here[1]!, posix.join(posix.dirname(file), here[2]!));
+      for (const m of line.matchAll(/(?:(\w+)="?|")\$(\w+)\/([\w./-]+)"/g)) {
+        const base = dirs.get(m[2]!);
+        if (!base) continue;
+        const path = posix.join(base, m[3]!);
+        if (m[1]) dirs.set(m[1], path);
+        if (/\.(?:c|cc|cpp|h|m|mm|mjs|ts)$/.test(path) && existsSync(join(root, path))) paths.add(path);
+      }
+    }
+    inputs.set(file, [...paths]);
+    return inputs.get(file)!;
+  }
+
+  for (const [workflow, doc] of Object.entries(docs)) {
+    for (const [job, { steps = [] }] of Object.entries(doc.jobs ?? {})) {
+      let dirs: string[] = [];
+      let cone = true;
+      let prefix = "";
+      const seen = new Set<string>();
+      function visit(file: string) {
+        if (seen.has(file)) return;
+        seen.add(file);
+        // Cone mode includes root files and files immediately inside each ancestor directory.
+        const parent = posix.dirname(file);
+        const included = dirs.some(d => file.startsWith(d + "/") || (cone
+          ? parent === "." || d.startsWith(parent + "/")
+          : posix.matchesGlob(file, d)));
+        if (!included) {
+          missing.add(workflow + " / " + job + " needs " + file);
+          return;
+        }
+        const action = docs[file]?.runs;
+        if (action) {
+          for (const step of action.steps ?? []) check(step);
+        } else if (/\.(?:ts|m?js)$/.test(file)) {
+          for (const dep of dependencies(file)) visit(dep);
+        } else if (file.endsWith(".sh")) {
+          for (const dep of shellFiles(file)) visit(dep);
+        }
+      }
+      function check(step: Step) {
+        if (step.uses?.startsWith("actions/checkout@")) {
+          // stable.yml checks out its CI actions beside a full checkout of the release revision.
+          prefix = step.with?.path ? step.with.path + "/" : "";
+          const paths = step.with?.["sparse-checkout"];
+          dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
+            .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
+          cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
+          seen.clear();
+        }
+        if (!dirs.length) return;
+        if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
+        for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
+          if (/^\s*#/.test(line)) continue;
+          if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // A sparse checkout widened in place (`git sparse-checkout add /a/ /b`): the steps after it read those too.
+          const added = line.match(/\bsparse-checkout add\s+(.+)$/)?.[1];
+          if (added) {
+            dirs = [...dirs, ...added.trim().split(/\s+/).filter(p => !p.startsWith("-")).map(p => p.replace(/^\/|\/$/g, ""))];
+            continue;
+          }
+          // The acquisition script can build these parts locally when the artifact is absent.
+          if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
+            if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);
+            if (/\blauncher\b/.test(line)) for (const [path] of launcherInputs) visit(path);
+          }
+          const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
+          const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);
+          const node = /\bnode\s/.test(line) ? line.matchAll(/(?:^|[\s"'=])([\w./-]+\.(?:ts|mjs))(?=[\s"')]|$)/g) : [];
+          for (const m of [...shell, ...node]) {
+            const file = posix.join(cwd, m[1]!);
+            if (!file.startsWith(prefix)) continue;
+            const local = file.slice(prefix.length);
+            if (existsSync(join(root, local))) visit(local);
+          }
+        }
+      }
+      for (const step of steps) check(step);
+    }
+  }
+  assert.deepEqual([...missing], []);
+});
+
+test("both session gates restore mesh before tests and reject a skipped planned matrix", () => {
+  const matrix = jobBlock(pionStation, "gate-natives");
+  assert.match(matrix, /needs: \[pion-unit\]/);
+  assert.match(matrix, /deadline=\$\(\(JOB_END - 15\)\)/);
+  assert.match(matrix, /acquire-pipeline-natives\.sh --gate-mesh "\$out" "\$deadline"/);
+  for (const job of ["gate-w8-sessions-1", "gate-w7-w8-sessions"]) {
+    const block = jobBlock(pionStation, job);
+    assert.match(jobIf(block), /needs\.gate-natives\.result == 'skipped' && needs\.pion-unit\.outputs\.gate_natives_matrix == '\{"include":\[\]\}'/);
+    assert.match(block, /deadline=\$\(\(JOB_START_EPOCH \+ 75\)\)/);
+    assert.match(block, /with-timeout\.sh "@\$deadline" bash scripts\/acquire-pipeline-natives\.sh --restore-mesh "\$RUNNER_TEMP\/gate-natives-mesh" "\$deadline"/);
+    assert.ok(block.indexOf("--restore-mesh") < block.indexOf("native.ts run mesh"));
+  }
+  assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
 });

@@ -357,11 +357,20 @@ fn sync_cjk_slot(src : Source, host_face : Int, id : String, list : Array[codec:
 /// The places' faces as the prefs say them, given to the host as each is here (call each frame, before the pages):
 /// with none chosen for the app's words, the desktop app's in the wide frame (`wide`).
 pub fn faces(src : Source, wide : Bool) -> Unit {
-  if ui::env("MBUI_FACES") != "" {
+  if ui::env("INVAR_FACES") != "" {
     return
   }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   guard prefs is Some(_) else { return }
+  // (every face given, given up or set here forgets what was shaped once, as the batch ends: a start that sets the
+  // three places, their CJK companions and the files of each weight redraws the window once, not at each; a frame
+  // that changes nothing forgets nothing)
+  ui::faces_batch(fn() { faces_set(src, wide, prefs) })
+}
+
+///|
+/// What faces does once the prefs are here, inside one ui::faces_batch.
+fn faces_set(src : Source, wide : Bool, prefs : Option[codec::Json]) -> Unit {
   own_ui_wide.set(wide)
   vector_cjk_had(src, prefs)
   // Windows' text tuning follows the switch the frame it changes (off on every other system: win_text_polish)
@@ -541,9 +550,8 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   }
   // Sync CJK companion slots 4..6 (textCjk reusing slot 4 when following uiCjk)
   let cjk_paths = settings::field(shown, "cjkPaths")
-  // (with none chosen and winTextPolish on, 思源黑体: ui_cjk_shown. Its files are had through the core's `fonts.file`
-  // as any face's whose paths the prefs do not say (`cjkPaths` covers only faces chosen): the core reads the copy it
-  // keeps, fetching only where it has none, so a later start reads the disk and asks nothing of the network)
+  // cjkPaths also covers the default 思源黑体 when winTextPolish is on and no UI companion was chosen.
+  // Missing paths still go through fonts.file.
   let ui_cjk = ui_cjk_shown(prefs)
   let raw_text_cjk = settings::text(chosen, "textCjk")
   let own_text_cjk = if raw_text_cjk != "" && raw_text_cjk != "none" { raw_text_cjk } else { "" }
@@ -759,12 +767,14 @@ pub fn share_face_given() -> Int {
     let files = share_files()
     share_face_asked.v = collections::arr_iter(files).all(fn(f) { f.0.length() > 0 })
     if share_face_asked.v {
-      for file in files {
-        match zip::gunzip(file.0) {
-          Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
-          Option::None => ()
+      ui::faces_batch(fn() {
+        for file in files {
+          match zip::gunzip(file.0) {
+            Some(b) => ignore(ui::face_add_bytes(share_face, b, weight=file.1))
+            Option::None => ()
+          }
         }
-      }
+      })
     }
   }
   share_face
@@ -810,10 +820,13 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
           got.set(weight, b)
           if got.length() == files.length() && share_face_whole_asked.v != drawing {
             share_face_whole_asked.v = drawing
-            ui::face_clear(share_face)
-            for w in files {
-              ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
-            }
+            // (given over as one: the share face's words forgotten once, not at each weight)
+            ui::faces_batch(fn() {
+              ui::face_clear(share_face)
+              for w in files {
+                ignore(ui::face_add_bytes(share_face, collections::opt_unwrap(collections::ordered_map_get_mapkey(got, w.1)), weight=w.1))
+              }
+            })
           }
         }
         Option::None => ()
@@ -824,9 +837,21 @@ pub fn share_face_whole(src : Source, drawing : Int) -> Unit {
 }
 
 ///|
+/// Give the app's carried default code face to `face_code` when no custom code face is loaded yet
+/// (e.g. deferred `jetbrains_mono.ttf` arriving on the web before `prefs` or with no custom code font).
+pub fn give_default_code_face_if_unset() -> Unit {
+  if faces_in[hostapi::face_code] == "" &&
+  !ui::face_given(hostapi::face_code) &&
+  default_code_face().length() > 0 {
+    ignore(ui::face_add_bytes(hostapi::face_code, default_code_face()))
+    ui::face_set_ligatures(hostapi::face_code, code_ligatures_on.v)
+  }
+}
+
+///|
 /// The host face the fonts page's 默认 for code is in: the app's own code face, given to one of its own once.
 fn own_code_preview() -> Int {
-  if !ui::face_given(own_code_face) {
+  if !ui::face_given(own_code_face) && sf::code_face().length() > 0 {
     ignore(ui::face_add_bytes(own_code_face, sf::code_face()))
     ui::face_set_ligatures(own_code_face, code_ligatures_on.v)
   }

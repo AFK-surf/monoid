@@ -7,14 +7,14 @@ import "base_codec"
 import "host_shim"
 
 fn find_probe_serial(p : Plane, conn_id : Int64) -> Int64 {
-  let probes = p.inbox.peer_rtts.probes.lock()
-  let mut found = 0L
-  for k in probes.keys() {
-    let (cid, _) = probes[k]
-    if cid == conn_id { found = k; break }
-  }
-  p.inbox.peer_rtts.probes.unlock()
-  found
+  p.inbox.peer_rtts.probes.with_lock(fn(probes) {
+    let mut found = 0L
+    for k in probes.keys() {
+      let (cid, _) = probes[k]
+      if cid == conn_id { found = k; break }
+    }
+    found
+  })
 }
 
 test "parity(replica-pace): Plane probes conn.paths on Connect, records selected rttMs, and clears on close" {

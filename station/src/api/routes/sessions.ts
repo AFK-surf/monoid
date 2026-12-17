@@ -487,12 +487,17 @@ async function openFile(read: Tools["read"], r: Request, key: string): Promise<A
 
 const sessionsOf = (r: Request) => ({ connect: param(r, "connect") ?? null, archived: param(r, "archived") === "1", lang: r.lang, viewer: r.viewer });
 // `archived=0`: only the threads a live chat is in (what a device lists first; it reads an archived one by its session).
-const threadsOf = (r: Request) => ({
-  viewer: r.viewer,
-  session: param(r, "session") ?? null,
-  lang: r.lang,
-  ...(param(r, "archived") === "0" ? { archived: false } : {}),
-});
+// `page` (GET alone, an empty one too: the first): the list a page at a time, `{ rows, next }`; a changed list is whole.
+const threadsOf = (r: Request, paged = false) => {
+  const page = paged ? param(r, "page") : undefined;
+  return {
+    viewer: r.viewer,
+    session: param(r, "session") ?? null,
+    lang: r.lang,
+    ...(param(r, "archived") === "0" ? { archived: false } : {}),
+    ...(page !== undefined ? { page } : {}),
+  };
+};
 
 /// GET /sessions/:key/skills: slash-invocable skills available for session `key`'s attached runtime and workspace.
 async function sessionSkillsRoute(tools: Tools, _r: Request, key: string): Promise<Answer> {
@@ -546,7 +551,7 @@ export const routes = (tools: Tools): Route[] => {
         return noRoute(r);
       },
     },
-    { method: "GET", pattern: /^\/threads$/, handle: (r) => read(r, "threads", threadsOf(r)) },
+    { method: "GET", pattern: /^\/threads$/, handle: (r) => read(r, "threads", threadsOf(r, true)) },
     {
       // GET /threads/:id/entries is the chats' (routes/chats.ts), …/relay the hub's (routes/hub.ts: where it can be
       // relayed); any other action is none, once the thread is there.

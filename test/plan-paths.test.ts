@@ -12,7 +12,7 @@ const plan = (file: string, env: Record<string, string> = {}): Record<string, st
 test("the queue reruns Linux checks and adds platform checks without changing the station release", () => {
   const files = [
     ".github/workflows/pipeline.yml", "client/shell/src/lib.rs", "station/native/helper/main.swift",
-    "station/test/runner-windows.test.ts", "cloud/test/install-windows.test.ts", "client/core-ts/src/core.ts",
+    "station/test/runner-windows.test.ts", "cloud/test/install-windows.test.ts", "client/delta-apply.ts",
   ].join("\n");
   const pr = plan(files, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" });
   const queue = plan(files, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" });
@@ -20,7 +20,7 @@ test("the queue reruns Linux checks and adds platform checks without changing th
     assert.equal(pr[flag], "false", flag);
     assert.equal(queue[flag], "true", flag);
   }
-  for (const flag of ["station_host_sessions", "check_rust", "station_tests", "core_tests", "pion_scale", "cold_start", "side_core"]) {
+  for (const flag of ["station_host_sessions", "check_rust", "station_tests", "pion_scale", "cold_start", "side_core"]) {
     assert.equal(pr[flag], "true", flag);
     assert.equal(queue[flag], "true", flag);
   }
@@ -45,35 +45,31 @@ test("the iOS app's own files run the Mac's checks", () => {
   assert.equal(plan("pion/app/ios/Info.plist").check_mac, "true");
 });
 
-test("the usage fixture the core writes runs the core's tests", () => {
-  assert.equal(plan("pion/app/packages/settings/src/usage_real.pion").core_tests, "true");
-  // (and the real-size values real-size-app.ts holds to what the core sends)
-  assert.equal(plan("pion/app/packages/sfrealsize/src/00_init_order.pion").core_tests, "true");
-  assert.equal(plan("pion/app/packages/sfrealsize/src/v_workspace.pion").core_tests, "true");
-});
-
 test("the app's and the core's sources cold start them together on a branch", () => {
   assert.equal(plan("pion/app/packages/sfbase/src/sign_in.pion").cold_start, "true");
-  assert.equal(plan("client/core-ts/src/core.ts").cold_start, "true");
+  assert.equal(plan("web/src/core/pion-worker.ts").cold_start, "true");
+  assert.equal(plan("pion/app/scripts/memory-idb.mjs").cold_start, "true");
   assert.equal(plan("pion/app/scripts/cold-start-web.mjs").cold_start, "true");
   assert.equal(plan("pion/client-core/packages/sync/src/client.pion").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.toml").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.lock").cold_start, "true");
-  assert.equal(plan("pion/client-core/test/parity-stateful.test.mjs").cold_start, "false");
+  assert.equal(plan("pion/client-core/test/fixtures/pc-scale.json.gz").cold_start, "false");
   assert.equal(plan("docs/development.md").cold_start, "false");
 });
 
 test("the core's end to end runs run on a branch", () => {
-  assert.equal(plan("client/core-ts/e2e/locks.ts").side_core, "true");
+  assert.equal(plan("e2e/locks.ts").side_core, "true");
+  assert.equal(plan("e2e/pion-core-driver.ts").side_core, "true");
+  assert.equal(plan("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c").side_core, "true");
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");
 });
 
-test("station host inputs select the Mac jobs and Linux session tests together on a branch", () => {
+test("station host inputs select the matching Mac shards and Linux session tests on a branch", () => {
   assert.equal(plan("scripts/station-host-macos-cleanup.sh").station_host_macos, "true");
-  const check = (path: string, expected: string) => {
+  const check = (path: string, expectedMac: string, expectedSessions = expectedMac) => {
     const p = plan(`pion/station-host/${path}`);
-    assert.equal(p.station_host_macos, expected, path);
-    assert.equal(p.station_host_sessions, expected, path);
+    assert.equal(p.station_host_macos, expectedMac, path);
+    assert.equal(p.station_host_sessions, expectedSessions, path);
   };
   for (const path of [
     "tests/e2e/peer-pool-live.test.ts",
@@ -85,14 +81,19 @@ test("station host inputs select the Mac jobs and Linux session tests together o
   ]) check(path, "false");
   for (const path of [
     "host_sessions/src/member_reads.pion",
-    "host_upkeep/tests/integration.mjs",
-    "scripts/build.sh",
     "pion.toml",
     "pion.lock",
+  ]) check(path, "true", "true");
+  for (const path of [
+    "host_upkeep/tests/integration.mjs",
+    "scripts/build.sh",
     "tests/hub_rig/src/main.pion",
     "tests/runtime/src/main.pion",
     "tests/streams/src/main.pion",
-  ]) check(path, "true");
+  ]) {
+    check(path, "true", "false");
+    assert.equal(plan(`pion/station-host/${path}`).station_host_macos_build, "true", path);
+  }
 });
 
 test("the station host's Windows tests alone run them on Windows, releasing no station", () => {
@@ -118,28 +119,61 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 });
 
 test("the web beta includes changes to the static build, the packer and its file list", () => {
-  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
+  assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin org preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
-  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta");
+  // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin org");
+  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin org");
   // (the console's Worker: its own, which the API's deploy does not carry)
-  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin");
+  assert.equal(plan("cloud/src/admin-web.ts").parts, "admin org");
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
+});
+
+test("the organization console ships its own workspace and the Worker dependencies", () => {
+  for (const f of ["pion/org-console/packages/org_console/src/app.pion", "pion/org-console/web/index.html", "cloud/src/org-web.ts", "cloud/wrangler.org.jsonc"]) {
+    assert.deepEqual(parts(plan(f)), ["org"], f);
+    assert.equal(plan(f).api, "false", f);
+  }
+  for (const f of ["website/assets/fonts/inter-latin.woff2", "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf", "cloud/src/hsts.ts", "cloud/src/compat.ts", "cloud/src/web.ts", "pion/app/TOOLCHAIN_SEED", "client/i18n/brand.ts", "client/i18n/catalog/en/org.json"]) {
+    assert.ok(parts(plan(f)).includes("org"), f);
+  }
+  for (const f of ["pion/org-console/packages/org_console_film/src/main.pion", "pion/org-console/packages/org_console/src/app_test.pion", "web/src/admin/app.tsx", "web/src/app/boot.ts"]) {
+    assert.ok(!parts(plan(f)).includes("org"), f);
+  }
+});
+
+test("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", () => {
+  for (const f of ["web/src/admin/app.tsx", "website/index.html", "cloud/src/preview.ts", "cloud/status/index.html"]) {
+    const p = plan(f);
+    assert.equal(p.static, "true", f);
+    assert.equal(p.web_beta, "false", f);
+    assert.doesNotMatch(p.parts!, /\bweb-beta\b/, f);
+  }
+  for (const f of ["web/src/app/boot.ts", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
+    const p = plan(f);
+    assert.equal(p.static, "true", f);
+    assert.equal(p.web_beta, "true", f);
+    assert.match(p.parts!, /\bweb-beta\b/, f);
+  }
+  assert.equal(plan("station/src/index.ts").web_beta, "false");
 });
 
 test("changes to the SQLite WASM build or its hosts run the Pion scale gate on branches", () => {
   for (const file of [
-    "client/core-ts/pnpm-lock.yaml",
-    "client/core-ts/package.json",
-    "client/core-ts/src/hosts/sql-meter.ts",
-    "client/core-ts/src/hosts/wasm-sql.ts",
     "web/src/core/sql-meter.ts",
     "web/src/core/wasm-sql.ts",
     "pion/client-core/test/chat-counts-scale.ts",
+    "pion/client-core/scripts/pion-scale-corpus-gen.mjs",
+    "pion/client-core/test/scale/core.ts",
+    "pion/client-core/test/scale/real-size.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    ".node-version",
   ]) {
     assert.equal(plan(file).pion_scale, "true", file);
     assert.equal(plan(file, { GITHUB_REF: "refs/heads/main" }).pion_scale, "false", file);
   }
-  assert.equal(plan("client/core-ts/src/core.ts").pion_scale, "false");
+  assert.equal(plan("client/i18n/brand.ts").pion_scale, "false");
 });
 
 test("shared client helpers cold start the app only on branches and do not select side-core", () => {
@@ -151,4 +185,82 @@ test("shared client helpers cold start the app only on branches and do not selec
     assert.equal(plan(path, { GITHUB_REF: "refs/heads/main" }).cold_start, "false", path);
   }
   for (const path of ["client/format.tsx", "client/x/json.ts", "client/other.ts"]) assert.equal(plan(path).cold_start, "false", path);
+});
+
+const parts = (p: Record<string, string>) => (p.parts ?? "").split(" ").filter(Boolean);
+
+test("the shared gate driver runs the scale gate without shipping an app or the TUI", () => {
+  const p = plan("pion/client-core/packages/core_gate/src/frame_told.pion");
+  assert.equal(p.pion_scale, "true");
+  assert.ok(!parts(p).includes("web-beta"));
+  for (const flag of ["android_beta", "mac_beta", "win_beta", "tui", "cold_start"]) assert.equal(p[flag], "false", flag);
+});
+
+test("the shared modules only the deleted TypeScript core bundled deploy no web, console or app", () => {
+  for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts", "shared/inbox-state.ts"]) {
+    const p = plan(f);
+    assert.deepEqual(parts(p), [], f);
+    for (const flag of ["android_beta", "mac_beta", "win_beta", "cold_start"]) assert.equal(p[flag], "false", `${f} ${flag}`);
+    // (what still reads them: the station, and the cloud's API and relay for the keys)
+    assert.equal(p.station, "true", f);
+  }
+  assert.equal(plan("shared/pq-sig.ts").api, "true");
+  assert.equal(plan("shared/pq-sig.ts").relay, "true");
+  assert.equal(plan("shared/hub-stream-frame.ts").api, "false");
+  // (the console's whitespace, through client/whitespace.ts)
+  assert.ok(parts(plan("shared/whitespace.ts")).includes("admin"));
+});
+
+test("the console and the web app deploy only for what each is built from", () => {
+  const console_ = plan("web/src/admin/console.tsx");
+  assert.deepEqual(parts(console_), ["admin"]);
+  for (const f of ["web/src/app/boot.ts", "web/src/core/pion-worker.ts", "client/shell/src/lib.rs", "web/public/mbui/app.js", "web/app.html", "client/iroh-wasm/src/lib.rs"]) {
+    assert.ok(!parts(plan(f)).includes("admin"), f);
+  }
+  const boot = plan("web/src/app/boot.ts");
+  assert.ok(parts(boot).includes("web-beta"));
+  // (the cold start runs the core's worker host, web/src/core, never the page's: pion/app/scripts/cold-start-web.mjs)
+  assert.equal(boot.cold_start, "false");
+  const shell = plan("client/shell/src/lib.rs");
+  assert.ok(!parts(shell).includes("web-beta"));
+  for (const flag of ["android_beta", "mac_beta", "win_beta"]) assert.equal(shell[flag], "true", flag);
+  for (const f of ["web/src/ui.tsx", "web/ui/src/parts.tsx", "web/src/login/page.tsx", "web/src/styles/index.ts", "client/format.ts", "client/i18n/catalog/en/web-login.json", "web/public/favicon.svg", "web/vite.config.ts", "web/admin-build.ts"]) {
+    assert.ok(parts(plan(f)).includes("admin"), f);
+  }
+  // (vite.config.ts imports admin-build.ts in both builds)
+  assert.ok(parts(plan("web/admin-build.ts")).includes("web-beta"));
+});
+
+test("what signs and makes deltas of the desktop betas releases them, never Android's for the keys, nor the web", () => {
+  for (const f of ["shared/release-keys.ts", "shared/release-signed.ts", "shared/delta.ts", "scripts/release-included.ts", "scripts/changelog.ts"]) {
+    const p = plan(f);
+    for (const flag of ["mac_beta", "win_beta", "station"]) assert.equal(p[flag], "true", `${f} ${flag}`);
+    assert.equal(p.cold_start, "false", f);
+    for (const part of ["web-beta", "admin"]) assert.ok(!parts(p).includes(part), `${f} ${part}`);
+  }
+  assert.equal(plan("shared/release-keys.ts").android_beta, "false");
+  assert.equal(plan("shared/release-signed.ts").android_beta, "false");
+  assert.equal(plan("shared/delta.ts").android_beta, "true");
+});
+
+test("the preview host deploys for every file it is made of, the annotate bundle alone", () => {
+  for (const f of ["web/src/annotate/frame.ts", "cloud/src/previewSocket.ts", "cloud/src/i18n.ts", "cloud/src/here.ts", "client/i18n/brand.ts", "client/i18n/catalog/en/cloud.json", "client/i18n/catalog/zh/common.json", "cloud/package.json", "cloud/pnpm-lock.yaml", "package.json", "pnpm-lock.yaml"]) {
+    const p = plan(f);
+    assert.ok(parts(p).includes("preview"), f);
+    assert.equal(p.bundle, "true", f);
+  }
+  assert.deepEqual(parts(plan("web/src/annotate/frame.ts")), ["preview"]);
+  for (const f of ["client/i18n/catalog/en/station.json", "cloud/src/index.ts"]) assert.ok(!parts(plan(f)).includes("preview"), f);
+});
+
+test("the browser's iroh deploys the web for its vendored crates and native.ts, not for the shell's alone", () => {
+  for (const f of ["vendor/netwatch/src/lib.rs", "vendor/noq-udp/src/lib.rs", "vendor/n0-mainline/Cargo.toml", "vendor/iroh-mdns-address-lookup/src/lib.rs", "vendor/swarm-discovery/src/lib.rs", "scripts/native.ts"]) {
+    const p = plan(f);
+    assert.ok(parts(p).includes("web-beta"), f);
+    assert.equal(p.bundle, "true", f);
+  }
+  const adb = plan("vendor/libadb/src/lib.rs");
+  assert.ok(!parts(adb).includes("web-beta"));
+  assert.equal(adb.bundle, "false");
+  for (const flag of ["android_beta", "mac_beta", "win_beta", "station"]) assert.equal(adb[flag], "true", flag);
 });

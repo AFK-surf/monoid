@@ -166,8 +166,9 @@ pub fn tg_call(
   }
 }
 
-pub fn tg_api(token : String, method : String, params : base_codec::Json) -> Result[base_codec::Json, TgApiError] {
-  tg_call(token, method, params, station_connects::TG_API_DEADLINE_MS, -1)
+/// `tg_call` at the API deadline. `cancel_fd`: a stop's (`host_runtime::subscribe`), -1 for none.
+pub fn tg_api(token : String, method : String, params : base_codec::Json, cancel_fd~ : Int = -1) -> Result[base_codec::Json, TgApiError] {
+  tg_call(token, method, params, station_connects::TG_API_DEADLINE_MS, cancel_fd)
 }
 
 /// `getUpdates` from `offset` on (all pending when none): at most 100, waiting up to TG_POLL_SECONDS for one.
@@ -225,7 +226,7 @@ fn tg_quote(name : String) -> String {
 }
 
 /// A file as a photo or a document (multipart), built here (the C upload is for Slack's and Feishu's fields). `kind`:
-/// "photo" or "document"; the Bot API takes up to TG_MAX_UPLOAD_BYTES.
+/// "photo" or "document"; the Bot API takes up to TG_MAX_UPLOAD_BYTES. `cancel_fd`: a stop's, -1 for none.
 pub fn tg_send_file(
   token : String,
   kind : String,
@@ -233,6 +234,7 @@ pub fn tg_send_file(
   topic : Option[String],
   name : String,
   data : Bytes,
+  cancel_fd~ : Int = -1,
 ) -> Result[base_codec::Json, TgApiError] {
   let method = if kind == "photo" { "sendPhoto" } else { "sendDocument" }
   let boundary = "----stillfail" + tg_hex(clock_monotonic_us()) + tg_hex(data.length().to_int64())
@@ -257,6 +259,7 @@ pub fn tg_send_file(
     station_connects::TG_API_DEADLINE_MS * 4,
     1048576,
     "",
+    cancel_fd=cancel_fd,
   )
   match resp {
     Ok((status, bytes, _)) => tg_answer(method, token, status, bytes.to_string())

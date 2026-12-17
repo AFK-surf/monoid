@@ -21,7 +21,7 @@ import "station_sys"
 let PING_MS : Int64 = 25000L
 
 // What of config.json the shared chat list is made with (`station/src/read/views.ts` `rowsMadeWith`):
-// connects' `{id, name}` (botName or id, never tokens) and `automaticDecisions.completion.enabled`.
+// connects' `{id, name}` (botName or id, never tokens).
 // A change of anything else in config.json (profiles, tokens, shares) leaves this fingerprint identical.
 fn rows_made_with(raw : base_codec::Json) -> String {
   let connects : Array[base_codec::Json] = []
@@ -40,11 +40,7 @@ fn rows_made_with(raw : base_codec::Json) -> String {
     }
     _ => ()
   }
-  let reviews = prop(prop(prop(raw, "automaticDecisions"), "completion"), "enabled") is Bool(true)
-  base_codec::json_stringify(base_codec::json_obj([
-    ("connects", base_codec::json_arr(connects)),
-    ("reviews", base_codec::json_bool(reviews)),
-  ]))
+  base_codec::json_stringify(base_codec::json_obj([("connects", base_codec::json_arr(connects))]))
 }
 
 struct EventClient {
@@ -101,7 +97,7 @@ struct MemberEvents {
   mut status_sink : Option[host_runtime::Mailbox[host_http::Publication]]
   // Shared process & waiting-tracker change bridge for the LocalStatus door.
   mut status_procs : Option[StatusProcesses]
-  // Last `rows_made_with(config)` fingerprint: only changes to connects or review settings invalidate shared chat rows.
+  // Last `rows_made_with(config)` fingerprint: only changes to connects invalidate shared chat rows.
   mut last_rows_made_with : Option[String]
   // Who else hears what the store says changed, as it is told (the Comma index keeper's `nudge_rows`).
   mut on_rows : Option[(Array[base_codec::Json]) -> Unit]
@@ -239,7 +235,7 @@ fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
     Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => field(c,"workspace"); Err(_) => "" }
     Err(_) => ""
   }
-  host_mesh::Viewer::{sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false,sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
 }
 
 fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Option[String], out : host_runtime::Mailbox[String], had_shared~ : Bool = true) -> Int64 {
@@ -451,7 +447,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     first.write_string("id: " + self.log.at() + "\n\n")
     // Afresh: its device's overview is told whole to all its streams as it next is (events.ts `open`: `overviewMemo`
     // dropped), never a patch against what this one was never told.
-    let _ = self.told_overviews.remove(overview_key(viewer,lang))
+    self.remove_told_overview(overview_key(viewer,lang))
   }
   if resumes { match self.overview_on_resume(viewer,lang,since.unwrap_or(""),overview_of) { Some(frame) => first.write_string(frame); None => () } }
   (first.to_string(),resumes)
@@ -459,7 +455,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
 
 // A device can have overlapping connections whose credentials gave different roles.
 fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String {
-  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role
+  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role + (if viewer.managed_by_org { "\u{0}org" } else { "" })
 }
 
 // Whether any stream follows what the station tells (accounts/index.ts `following`).
@@ -537,13 +533,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       None => ()
     }
   }
-  self.told_overviews.clear()
+  self.clear_told_overviews()
   for key in next_told.keys() {
-    self.told_overviews.set(key, next_told[key])
+    self.set_told_overview(key, next_told[key])
   }
 }
 
-// Invalidates shared chat rows on config edits only when `rows_made_with(raw)` changes (connects or review toggle),
+// Invalidates shared chat rows on config edits only when `rows_made_with(raw)` changes (connects),
 // leaving profile/token/share edits silent (`station/src/read/views.ts` `rowsMadeWith`).
 fn MemberEvents::config_changed(self : MemberEvents, raw : base_codec::Json) -> Bool {
   let next = rows_made_with(raw)
@@ -653,7 +649,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   self.rates_quiet(now)
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
-    self.told_overviews.clear()
+    self.clear_told_overviews()
     self.overviews.seqs.clear()
     self.reset_shared()
     self.listened = 0L
@@ -709,14 +705,7 @@ fn MemberEvents::reaches(self : MemberEvents, viewer : host_mesh::Viewer, lang :
 fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base_codec::Json) -> Bool {
   match base_codec::json_get(of,"ws") { Some(ws) => return sees_ws(viewer,ws); None => () }
   match base_codec::json_get(of,"thread") {
-    Some(Num(n,_)) => {
-      return match self.db.first("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1",[sql_db::int64_to_json(n.to_int64())]) {
-        Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws"))
-        // (a thread with no sessions belongs to the home workspace, api/seen.ts:34)
-        Ok(None) => viewer.home
-        Err(_) => false
-      }
-    }
+    Some(Num(n,_)) => return self.sees_thread(viewer, n.to_int64())
     _ => ()
   }
   match base_codec::json_get(of,"session") {
@@ -738,16 +727,81 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
     _ => ()
   }
   match base_codec::json_get(of,"job") {
-    Some(Str(id)) => match self.db.first("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",[base_codec::json_str(id)]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+    Some(Str(id)) => self.sees_job(viewer, id)
     _ => false
   }
 }
 
+// Cache the join result, never a viewer's decision. A missing thread belongs to home.
+// A missing job reaches nobody. A failed lookup must not count as either result.
+let EVENT_WS_LIMIT : Int = 4096
+
+fn MemberEvents::sees_thread(self : MemberEvents, viewer : host_mesh::Viewer, id : Int64) -> Bool {
+  let cache = self.samples.thread_ws
+  let keep = self.db.autocommit()
+  if keep {
+    let gen = sql_db::thread_ws_write_gen()
+    if self.samples.thread_ws_gen != gen {
+      cache.clear()
+      self.samples.thread_ws_gen = gen
+    }
+    match cache.get(id) {
+      Some(Some(ws)) => return sees_ws(viewer, ws)
+      Some(None) => return viewer.home
+      None => ()
+    }
+  }
+  let found = match self.db.first("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1", [sql_db::int64_to_json(id)]) {
+    Ok(Some(row)) => Some(sql_db::row_val(row, "ws"))
+    Ok(None) => None
+    Err(_) => return false
+  }
+  if keep {
+    if cache.length() >= EVENT_WS_LIMIT { cache.clear() }
+    cache.set(id, found)
+  }
+  match found { Some(ws) => sees_ws(viewer, ws); None => viewer.home }
+}
+
+fn MemberEvents::sees_job(self : MemberEvents, viewer : host_mesh::Viewer, id : String) -> Bool {
+  let cache = self.samples.job_ws
+  let keep = self.db.autocommit()
+  if keep {
+    let gen = sql_db::job_ws_write_gen()
+    if self.samples.job_ws_gen != gen {
+      cache.clear()
+      self.samples.job_ws_gen = gen
+    }
+    match cache.get(id) {
+      Some(Some(ws)) => return sees_ws(viewer, ws)
+      Some(None) => return false
+      None => ()
+    }
+  }
+  let found = match self.db.first("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => Some(sql_db::row_val(row, "ws"))
+    Ok(None) => None
+    Err(_) => return false
+  }
+  if keep {
+    if cache.length() >= EVENT_WS_LIMIT { cache.clear() }
+    cache.set(id, found)
+  }
+  match found { Some(ws) => sees_ws(viewer, ws); None => false }
+}
+
+fn EventSamples::clear_joined_ws(self : EventSamples) -> Unit {
+  self.thread_ws.clear()
+  self.job_ws.clear()
+}
+
 fn MemberEvents::invalidate_session_ws(self : MemberEvents, key : String) -> Unit {
+  self.samples.clear_joined_ws()
   if key != "" { let _ = self.samples.session_ws.remove(key) }
 }
 
 fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
+  self.samples.clear_joined_ws()
   self.samples.session_ws.clear()
 }
 
@@ -756,6 +810,7 @@ fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
 // The station stops (events.ts `handOver`): each stream ended, and, while one may come back, what is told written
 // for the next process to go on from; else nothing is left for it.
 fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
+  self.cancel_shared_waiters()
   for token in self.clients.keys() { let _ = self.clients[token].ask.more("",true) }
   for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   self.drain_pending_opens_503()

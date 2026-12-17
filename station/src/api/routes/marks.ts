@@ -1,6 +1,7 @@
 // What a viewer marks on chats and sessions, written straight to the store (admin/mod.rs): read positions, names,
 // pins, keeping, dismissing, closing a card, widget states. What needs a running session (messages, archiving, stopping)
 // is the hub's (routes/hub.ts).
+import { EVENT_HEADER } from "../events.ts";
 import { checkWrite, members } from "../seen.ts";
 import { type Request, type Answer, codedError, codedRefusal, genericRefusal, segment, ok, Refused, input, saidRefusal, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
@@ -34,7 +35,13 @@ function whole(v: unknown, min: number): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= min ? v : null;
 }
 
-export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
+export function withEvent(answer: Answer, at: string | null): Answer {
+  if (at !== null && answer.status >= 200 && answer.status < 300) answer.headers[EVENT_HEADER] = at;
+  return answer;
+}
+
+export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
+  const marked = (answer: Answer) => withEvent(answer, events?.eventHead() ?? null);
   /// Answered by the store, its refusals as `{error}`; 503 while there is no store (a station starting).
   const write = async (f: (s: Store) => Promise<Answer> | Answer): Promise<Answer> => {
     if (store === undefined) return codedError(503, "station starting", "station.refused.station.starting");
@@ -60,7 +67,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+([^/]+)\/+title(?:\/.*)?$/,
       handle: (r, [k]) =>
-        write((s) => {
+        write(async (s) => {
           const i = input(r);
           const key = segment(k!);
           session(s, key);
@@ -70,7 +77,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
           // Once the session has a chat of its own, the list names it by that chat: the chat takes the name too.
           const home = s.homeChat(anchor);
           if (home !== null) s.setThreadTitle(home.id, name);
-          return ok({ ok: true });
+          return withEvent(ok({ ok: true }), await events?.whenSharedFlushed() ?? null);
         }),
     },
     {
@@ -101,7 +108,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
             session(s, key);
             const anchor = s.conversationOf(key);
             s.setPin(r.viewer.email, anchor, method === "PUT");
-            return ok({ session: anchor, pinned: method === "PUT" });
+            return marked(ok({ session: anchor, pinned: method === "PUT" }));
           }),
       }),
     ),
@@ -113,7 +120,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
         write((s) => {
           const t = thread(s, segment(rawId!));
           s.unkeepChat(r.viewer.email, t.id);
-          return ok({ kept: false });
+          return marked(ok({ kept: false }));
         }),
     },
     {
@@ -128,13 +135,13 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
               const hidden = input(r).hidden;
               if (typeof hidden !== "boolean") throw genericRefusal(400, "hidden must be a boolean");
               s.setChatHidden(viewer, t.id, hidden);
-              return ok({ hidden });
+              return marked(ok({ hidden }));
             }
             case "muted": {
               const muted = input(r).muted;
               if (typeof muted !== "boolean") throw genericRefusal(400, "muted must be a boolean");
               s.setChatMuted(viewer, t.id, muted);
-              return ok({ muted });
+              return marked(ok({ muted }));
             }
             case "read": {
               const n = whole(input(r).n, 0);
@@ -145,11 +152,12 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
             case "title": {
               if (t.surface !== STILLFAIL_SURFACE) throw saidRefusal(r.lang, 400, "station.admin.renameOnlyStillfail");
               s.setThreadTitle(t.id, title(input(r)));
-              return threadView(r, t.id);
+              const [answer, at] = await Promise.all([threadView(r, t.id), events?.whenSharedFlushed()]);
+              return withEvent(answer, at ?? null);
             }
             case "keep":
               s.keepChat(viewer, t.id);
-              return ok({ kept: true });
+              return marked(ok({ kept: true }));
             // A card (or a need) the viewer will not take up (its post's entry `n`): off their list, on every device of
             // theirs; still pending for everyone else.
             case "dismissed": {
@@ -160,7 +168,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
                 throw saidRefusal(r.lang, 404, "station.admin.nothingWaiting");
               }
               s.dismiss(viewer, t.id, n);
-              return ok({ dismissed: { thread: t.id, n } });
+              return marked(ok({ dismissed: { thread: t.id, n } }));
             }
             // End this question without sending a message or starting an agent turn.
             default: {
@@ -185,7 +193,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
               const matched = card !== undefined && card !== null ? matchCloseCardOption(card, option, optionId || undefined) : null;
               own?.chosen(r.viewer, card, matched?.label ?? option, at, matched?.id);
               s.setRead(viewer, t.id, n);
-              return ok({ closedCard: { thread: t.id, n } });
+              return withEvent(ok({ closedCard: { thread: t.id, n } }), await events?.whenSharedFlushed() ?? null);
             }
           }
         }),

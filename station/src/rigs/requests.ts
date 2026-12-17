@@ -559,7 +559,9 @@ export class RigRequests {
       if (now === null || now.status !== "granted" || now.delivered === true) return error instanceof Refused;
       r = now;
       if (error instanceof Refused) {
-        r.why = tr(stationLang(), "station.rig.refused", { said: error.message });
+        r.why = error.message.includes("not the one this rig's person pinned")
+          ? tr(stationLang(), "station.rig.refusedPinnedMismatch")
+          : tr(stationLang(), "station.rig.refused", { said: error.message });
         delete r.signed;
         delete r.chain;
         this.#settle(r, "denied");

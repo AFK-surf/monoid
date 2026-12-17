@@ -78,6 +78,10 @@ pub struct Shell {
   draws_fn : (Int) -> Bytes
   pump_fn : (Int64) -> Option[Bytes]
   mut tally : Option[AskTally]
+  /// The directory a native host keeps its databases under (`<dir>/databases`), where a host's own SQLite driver may
+  /// answer `sql`'s statements in the process instead of asking them (`sql::register_native_driver`); `None`: every
+  /// statement is asked of the shell.
+  pub direct_sql_dir : Option[String]
 }
 
 /// What the sync asks of `ops` took (`Shell::tally_asks`, the shell's one): how many, and the µs they held the caller
@@ -135,6 +139,7 @@ pub fn Shell::stood_in(
     asks_bin_fn: None,
     pump_fn: fn(_ms : Int64) -> Option[Bytes] { None },
     tally: None,
+    direct_sql_dir: None,
   }
 }
 
@@ -147,6 +152,7 @@ pub fn Shell::with_hooks(
   draws : (Int) -> Bytes,
   pump : (Int64) -> Option[Bytes],
   asks_bin : Option[(String, base_codec::Json) -> AskBinResult] = None,
+  direct_sql_dir : Option[String] = None,
 ) -> Shell {
   Shell::{
     rt: rt,
@@ -162,6 +168,7 @@ pub fn Shell::with_hooks(
     pump_fn: pump,
     asks_bin_fn: asks_bin,
     tally: None,
+    direct_sql_dir: direct_sql_dir,
   }
 }
 
@@ -347,6 +354,32 @@ fn Shell::counted_ask[T](self : Shell, op : String, args : base_codec::Json, f :
       r
     }
     _ => f(op, args)
+  }
+}
+
+/// `run`, an `op` answered beside the shell (a host's own driver, never `ask`), counted as `ask` counts it: by the
+/// tally's clock, a write where `op` is one, and where a span's mark is due, `mark` of the mark's op (what that driver
+/// counted so far, as `ask` would have asked it) kept, taken before `run`.
+pub fn Shell::tallied[T](self : Shell, op : String, mark : (String) -> AskResult, run : () -> T) -> T {
+  match self.tally {
+    Some(t) if names(t.ops, op) => {
+      if t.marking {
+        t.marking = false
+        t.marked = Some(mark(t.mark))
+      }
+      let clock = t.clock
+      let from = clock()
+      let r = run()
+      let took = clock() - from
+      t.calls += 1L
+      t.us += took
+      if names(t.writes, op) {
+        t.write_calls += 1L
+        t.write_us += took
+      }
+      r
+    }
+    _ => run()
   }
 }
 

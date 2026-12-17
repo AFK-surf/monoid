@@ -73,45 +73,21 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
       gone.set(collections::arr_filter(gone.untracked(), fn(k) { k != key }))
     })
   }
-  let jobs_of = fn(slot : view::View, list : () -> Array[codec::Json]) {
-    sf::group_node(slot, fn(rows) {
-      rows.each(list, fn(j) { jobs_page_key(Some(j)) }, fn(row, j) {
-        let jv = fn() { Some(j.get()) }
-        let stopping = fn() {
-          let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
-          settings::is_doing(core, [call], on)
-        }
-        let body = fn(r : sf::RowScope) {
-          // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon)
-          r.lead(icon_line=true, lines_from_lead=true, fn(l) {
-            sf::state_dot_node(l, size=job_dot_across, breathes=true, fn() { job_dot_tone(settings::text(jv(), "tone")) }, loc="src/sfpages/jobs_page.pion@stillfail")
-          })
-          r.title(cut=true)
-          r.note(fn() { jobs_page_where(jv()) }, cut=true)
-          r.tail(fn(t) {
-            sf::button_node(t, fn() {
-              match settings::text(settings::field(jv(), "stop"), "word") {
-                "" => sf::t("web-main.jobs.stop")
-                w => w
-              }
-            }, fn() { stop(signals::untracked(jv)) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
-            |> ignore
-          })
-        }
-        row.pick(fn() { jobs_page_goes(jv()) }, fn(rp, goes) {
-          if goes {
-            sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
-          } else {
-            sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
-          }
-        }, loc="src/sfpages/jobs_page.pion@stillfail")
-      }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
+  // (the page's list a block a heading, a note or a job's row, each row a piece of its group's card: made only as it
+  // comes into view, a row's block given to another job as one goes and another comes, so a workspace's hundred jobs
+  // open and scroll as ten do)
+  let model = signals::computed(fn(_) { jobs_page_model(read(), failed(), own(), others()) }, same=fn(a, b) { a == b }, loc="src/sfpages/jobs_page.pion@stillfail")
+  let rows_by = v.keyed_by(fn() { model.get().rows }, fn(p) { p.0 }, same=fn(a, b) { a == b })
+  let head_of = fn(key : String) { fn() { collections::ordered_map_get_mapkey(model.get().heads, key).unwrap_or("") } }
+  let row_block = fn(b : view::View, kind : Int, key : () -> String) {
+    let (piece, job) = so_part_of(rows_by, key, codec::Json::Null)
+    jobs_page_row_node(b, core, piece, fn() { Some(job()) }, kind == 0, stop)
   }
-  sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { ["jobs"] }, fn(b, _) {
-    b.show(fn() { !read() && !failed() }, fn(w) { sf::wait_line_node(w, fn() { sf::t("common.reading") }) |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.show(failed, fn(n) {
-      sf::page_empty_room_node(n, fn(e) {
+  sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { model.get().keys }, reused=jobs_page_row_kind, make_reused=row_block, fn(b, key) {
+    match key {
+      "reading" => sf::wait_line_node(b, fn() { sf::t("common.reading") }) |> ignore
+      "failed" =>
+      sf::page_empty_room_node(b, fn(e) {
         sf::empty_state_node(e, "alert-circle", fn() {
           match topic().error {
             Some(err) => {
@@ -122,23 +98,134 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
           }
         }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.show(fn() { read() && own().is_empty() && others().is_empty() }, fn(n) {
-      sf::page_empty_room_node(n, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    b.each(own, fn(g) { settings::text(Some(g), "key") }, fn(slot, g) {
-      sf::section_node(slot, fn() { settings::text(Some(g.get()), "head") }, fn(sec) { jobs_of(sec, fn() { settings::items(Some(g.get()), "jobs") }) }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
-    // (the others' together under 其他运行中 · N, each of their groups headed in it: never mixed with the viewer's own)
-    b.show(fn() { !others().is_empty() }, fn(o) {
-      sf::section_node(o, others_text, fn(sec) {
-        sec.each(others, fn(g) { settings::text(Some(g), "key") }, fn(slot, g) {
-          sf::page_section_note_node(slot, fn() { settings::text(Some(g.get()), "head") }, loc="src/sfpages/jobs_page.pion@stillfail")
-          jobs_of(slot, fn() { settings::items(Some(g.get()), "jobs") })
-        }, loc="src/sfpages/jobs_page.pion@stillfail")
-      }, loc="src/sfpages/jobs_page.pion@stillfail")
-    }, loc="src/sfpages/jobs_page.pion@stillfail")
+      "none" =>
+      sf::page_empty_room_node(b, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+      // (the others' together under 其他运行中 · N, each of their groups under its note: never mixed with the viewer's own)
+      "others" => jobs_page_head_node(b, others_text)
+      k if k.starts_with("n/") => sf::page_section_note_node(b, head_of(k), loc="src/sfpages/jobs_page.pion@stillfail")
+      k if k.starts_with("h/") => jobs_page_head_node(b, head_of(k))
+      k => row_block(b, jobs_page_row_kind(k).unwrap_or(0), fn() { k })
+    }
   })
+}
+
+///|
+/// The page's list as blocks (jobs_page_node's): what it says while it reads, where it could not, or where none runs;
+/// else each of the viewer's own groups its heading (`h/`) and its rows, then the others' heading and each of their
+/// groups its note (`n/`) and its rows. A row's key is its group's and its own, each row the piece of its group's card
+/// it is; one under the others' heading is `o/` but in their last group (`r/`, as the viewer's own): only that card
+/// has the room under it the section the others' cards stood in had. `heads`: each heading's and note's words by its
+/// block's key.
+#derive(Eq)
+struct JobsPageModel {
+  keys : Array[String]
+  rows : Array[(String, sf::CardPiece, codec::Json)]
+  heads : collections::OrderedMap[String, String]
+}
+
+///|
+fn jobs_page_model(read : Bool, failed : Bool, own : Array[codec::Json], others : Array[codec::Json]) -> JobsPageModel {
+  let keys : Array[String] = []
+  let rows : Array[(String, sf::CardPiece, codec::Json)] = []
+  let heads : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  if !read {
+    keys.push(if failed { "failed" } else { "reading" })
+    return JobsPageModel::{ keys, rows, heads }
+  }
+  if own.is_empty() && others.is_empty() {
+    keys.push("none")
+    return JobsPageModel::{ keys, rows, heads }
+  }
+  // (a group or a job met again left out, as a list keeps the first of a key)
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let group = fn(g : codec::Json, head : String, row : String) {
+    let gk = settings::text(Some(g), "key")
+    if seen.contains(gk) {
+      return
+    }
+    seen.set(gk, true)
+    keys.push(head + gk)
+    heads.set(head + gk, settings::text(Some(g), "head"))
+    let keyed : Array[(String, codec::Json)] = []
+    for j in settings::items(Some(g), "jobs") {
+      keyed.push((row + gk + "|" + jobs_page_key(Some(j)), j))
+    }
+    for p in so_pieces(keyed) {
+      keys.push(p.0)
+      rows.push(p)
+    }
+  }
+  for g in own {
+    group(g, "h/", "r/")
+  }
+  if !others.is_empty() {
+    keys.push("others")
+    for i, g in others {
+      group(g, "n/", if i == others.length() - 1 { "r/" } else { "o/" })
+    }
+  }
+  JobsPageModel::{ keys, rows, heads }
+}
+
+///|
+/// Which kind of row a block of the page's list is, by its key: one with the room under its card's foot (`r/`) apart
+/// from one without (`o/`), each given only to another of its kind; none, no row.
+fn jobs_page_row_kind(key : String) -> Option[Int] {
+  if key.starts_with("r/") {
+    Some(0)
+  } else if key.starts_with("o/") {
+    Some(1)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// A group's heading over the pieces of its card, as section_node heads it: narrow, only while it says something.
+fn jobs_page_head_node(b : view::View, title : () -> String) -> Unit {
+  match sf::look_node(b) {
+    .Narrow => b.show(fn() { title() != "" }, fn(h) { sf::section_heading_node(h, title, loc="src/sfpages/jobs_page.pion@stillfail") }, loc="src/sfpages/jobs_page.pion@stillfail")
+    _ => sf::section_heading_node(b, title, loc="src/sfpages/jobs_page.pion@stillfail")
+  }
+}
+
+///|
+/// A job's row, the piece of its group's card `piece` says, every part of it read through `jv` (the job its block is
+/// given now: a block given to another job shows, stops and opens that one): its dot, its name, where it is and how
+/// long it has been up, its stop, pressed its chat where it leads anywhere. `foot`: wide, the room a section has under
+/// it where it is its card's foot.
+fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, jv : () -> Option[codec::Json], foot : Bool, stop : (Option[codec::Json]) -> Unit) -> Unit {
+  b.grow(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  let stopping = fn() {
+    let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
+    settings::is_doing(core, [call], on)
+  }
+  let body = fn(r : sf::RowScope) {
+    // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon)
+    r.lead(icon_line=true, lines_from_lead=true, fn(l) {
+      sf::state_dot_node(l, size=job_dot_across, breathes=true, fn() { job_dot_tone(settings::text(jv(), "tone")) }, loc="src/sfpages/jobs_page.pion@stillfail")
+    })
+    r.title(cut=true)
+    r.note(fn() { jobs_page_where(jv()) }, cut=true)
+    r.tail(fn(t) {
+      sf::button_node(t, fn() {
+        match settings::text(settings::field(jv(), "stop"), "word") {
+          "" => sf::t("web-main.jobs.stop")
+          w => w
+        }
+      }, fn() { stop(signals::untracked(jv)) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
+      |> ignore
+    })
+  }
+  sf::card_piece_node(b, piece, wide_group=true, wide_group_foot=foot, fn(card) {
+    card.pick(fn() { jobs_page_goes(jv()) }, fn(rp, goes) {
+      if goes {
+        sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+      } else {
+        sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+      }
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+  }, loc="src/sfpages/jobs_page.pion@stillfail")
 }
 
 ///|

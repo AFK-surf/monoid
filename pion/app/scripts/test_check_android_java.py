@@ -49,7 +49,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     (invar_java / "Delta.java").write_text("package dev.invar;\npublic class Delta {}\n", encoding="utf-8")
     (invar_dir / "android/app/src/main/res/values").mkdir(parents=True)
     (invar_dir / "android/app/src/main/res/values/invar.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="invar_ok">ok</string>'
+        '<color name="invar_notice">#FF5F6368</color></resources>\n',
         encoding="utf-8",
     )
 
@@ -65,7 +66,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         "package dev.mbui;\n"
         "final class CoreHost {\n"
         "  static {\n"
-        '    System.loadLibrary("mbui");\n'
+        '    System.loadLibrary("invar_android");\n'
         "  }\n"
         "  static native boolean startAlone(String cloud, boolean beta);\n"
         "  static native void stopAlone();\n"
@@ -85,7 +86,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
     )
     (android_dir / "app/src/main/res/values").mkdir(parents=True)
     (android_dir / "app/src/main/res/values/app.xml").write_text(
-        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string></resources>\n',
+        '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_ok">ok</string>'
+        '<color name="invar_notice">#FFE5704A</color></resources>\n',
         encoding="utf-8",
     )
     (android_dir / "app/src/beta/res/values").mkdir(parents=True)
@@ -102,7 +104,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '                <action android:name="android.intent.action.MAIN" />\n'
         '            </intent-filter>\n'
         '        </activity>\n'
-        '        <meta-data android:name="dev.mbui.env" android:value="${mbuiEnv}" />\n'
+        '        <meta-data android:name="dev.invar.env" android:value="${appEnv}" />\n'
         '    </application>\n'
         '</manifest>\n',
         encoding="utf-8",
@@ -124,7 +126,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
                     "beta": {
                         "applicationId": "fail.still.test.beta",
                         "res": ["app/src/beta/res"],
-                        "placeholders": {"appLabel": "Test Beta", "mbuiEnv": "MBUI_BETA=1"},
+                        "placeholders": {"appLabel": "Test Beta", "appEnv": "STILLFAIL_APP_BETA=1"},
                     }
                 },
             }
@@ -298,6 +300,18 @@ class CheckAndroidJavaTest(unittest.TestCase):
             with self.assertRaises(MOD.GateError):
                 MOD.check_zero_facebook(out_pion, cfg_pion)
 
+            # (the system's recognizer, which SpeechCapture looks for, is queried; a manifest without it refused)
+            MOD.check_queries(out_pion, cfg_pion)
+            man_path = out_pion / "AndroidManifest.xml"
+            man_text = man_path.read_text(encoding="utf-8")
+            man_path.write_text(man_text.replace('android:name="android.speech.RecognitionService"', 'android:name="x"'), encoding="utf-8")
+            sc = out_pion / "java/dev/mbui/SpeechCapture.java"
+            if not sc.is_file():
+                sc.write_text("package dev.mbui;\nfinal class SpeechCapture { android.speech.SpeechRecognizer r; }\n", encoding="utf-8")
+            with self.assertRaises(MOD.GateError):
+                MOD.check_queries(out_pion, cfg_pion)
+            man_path.write_text(man_text, encoding="utf-8")
+
             # (any other core is refused by android-pion.sh itself: ts and dual are gone)
             for core in ("ts", "dual", "hermes"):
                 with self.assertRaises(MOD.GateError):
@@ -306,7 +320,7 @@ class CheckAndroidJavaTest(unittest.TestCase):
             # Hermes's Java in the app's sources, R8 rules or lock fails closed in real android-pion.sh
             core_src = app_dir / "android/app/src/main/java/dev/mbui/CoreHost.java"
             good_core = core_src.read_text(encoding="utf-8")
-            core_src.write_text(good_core.replace('System.loadLibrary("mbui");', 'System.loadLibrary("fbjni");'),
+            core_src.write_text(good_core.replace('System.loadLibrary("invar_android");', 'System.loadLibrary("fbjni");'),
                                 encoding="utf-8")
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-java", "pion", "beta")
@@ -329,6 +343,30 @@ class CheckAndroidJavaTest(unittest.TestCase):
             )
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "pion", "beta")
+
+    def test_app_colours_override_the_name_invar_reads(self) -> None:
+        """The app's notification colour is given under the name Invar's host reads (R.color.invar_notice), over
+        Invar's grey, from the app's own resources as apk.json lists them; one under another name fails."""
+        app = Path(__file__).resolve().parent.parent
+        cfg_app = json.loads((app / "android" / "apk.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "res-invar" / "values").mkdir(parents=True)
+            (stage / "res-invar" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="invar_notice">#FF5F6368</color>\n</resources>\n', encoding="utf-8"
+            )
+            res = ["res-invar", *(os.path.relpath(app / "android" / r, stage) for r in cfg_app["res"])]
+            cfg = {"res": res}
+            MOD.check_app_colours(stage, cfg, {})
+            last = [MOD.res_colours((stage / r).resolve()).get("invar_notice") for r in res]
+            self.assertEqual([v for v in last if v][-1], "#FFE5704A")
+
+            (stage / "app-old" / "values").mkdir(parents=True)
+            (stage / "app-old" / "values" / "notices.xml").write_text(
+                '<resources>\n    <color name="app_notice">#FFE5704A</color>\n</resources>\n', encoding="utf-8"
+            )
+            with self.assertRaisesRegex(MOD.GateError, "invar_notice: none of the app's resources gives it"):
+                MOD.check_app_colours(stage, {"res": ["res-invar", "app-old"]}, {})
 
     def test_finalize_manifest_placeholders_activity_alias_and_merged_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

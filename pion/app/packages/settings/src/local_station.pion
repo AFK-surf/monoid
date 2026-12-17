@@ -20,8 +20,21 @@ pub fn local_station_managed() -> Bool {
 ///|
 /// What the host says of this machine's station (its native call `local_station`), read as it is now.
 fn local_station_json() -> Option[codec::Json] {
-  let raw = hostapi::app_said("local_station")
-  Some(match codec::parse_json(raw) { Ok(v) => v, Err(_) => codec::Json::Null })
+  Some(local_station_parsed(hostapi::app_said("local_station")))
+}
+
+///|
+/// What the host said of this machine's station (`raw`), as JSON: parsed once for the words it is, as a frame asks it
+/// many times over (each station of a list, each test of whether one is this machine's) of words that seldom change.
+fn local_station_parsed(raw : String) -> codec::Json {
+  match local_parsed_kept.v {
+    Some((said, v)) if said == raw => v
+    _ => {
+      let v = match codec::parse_json(raw) { Ok(x) => x, Err(_) => codec::Json::Null }
+      local_parsed_kept.v = Some((raw, v))
+      v
+    }
+  }
 }
 
 ///|
@@ -35,7 +48,12 @@ pub fn local_station_addable_in(workspace : String, known : Array[String]) -> Bo
   if !local_station_managed() {
     return false
   }
-  let s = local_station_json()
+  local_station_addable_of(local_station_json(), workspace, known)
+}
+
+///|
+/// local_station_addable_in, of what the host said (`s`, read once by its caller).
+fn local_station_addable_of(s : Option[codec::Json], workspace : String, known : Array[String]) -> Bool {
   if text(s, "doing") != "" {
     return false
   }
@@ -77,6 +95,12 @@ pub fn local_station_heard(said : String) -> Unit {
 }
 
 ///|
+/// The host posted that what it says of this machine's station changed (its `local_station` message): heard now.
+pub fn local_station_posted() -> Unit {
+  local_station_heard(hostapi::app_said("local_station"))
+}
+
+///|
 /// What the host said of this machine's station as last heard (local_said), read as a signal.
 pub fn local_station_said() -> String {
   local_said().get()
@@ -88,7 +112,7 @@ fn local_station_id() -> String {
   if !local_station_managed() {
     return ""
   }
-  let s = Some(match codec::parse_json(local_said().get()) { Ok(v) => v, Err(_) => codec::Json::Null })
+  let s = Some(local_station_parsed(local_said().get()))
   let ws = field(s, "workspace")
   // (not one taken away from here, its data kept: 已卸载)
   if flag(s, "uninstalled") || flag(ws, "removed") || flag(ws, "rig") { "" } else { text(ws, "station") }
@@ -104,8 +128,7 @@ fn add_here_note(pc : Bool) -> String {
 }
 
 ///|
-fn local_joinable_item(core : Core, here : Here) -> Option[codec::Json] {
-  let s = local_station_json()
+fn local_joinable_item(core : Core, here : Here, s : Option[codec::Json]) -> Option[codec::Json] {
   let ws = field(s, "workspace")
   guard ws is Some(codec::Json::Object(_)) && !flag(ws, "removed") else { return Option::None }
   let st = text(ws, "station")
@@ -129,9 +152,14 @@ fn local_joinable_item(core : Core, here : Here) -> Option[codec::Json] {
 /// only from `joinable` too (the host cannot tell a lock turned off from one on): where the viewer manages none of its
 /// workspaces, the installer is run, and fails as the station refuses, said on 本机 Station.
 fn local_here_join_state(core : Core, here : Here) -> (Option[String], Bool, String) {
-  let s = local_station_json()
+  local_here_join_state_of(core, here, local_station_json())
+}
+
+///|
+/// local_here_join_state, of what the host said (`s`, read once by its caller).
+fn local_here_join_state_of(core : Core, here : Here, s : Option[codec::Json]) -> (Option[String], Bool, String) {
   let running = text(s, "runner") != "none"
-  match local_joinable_item(core, here) {
+  match local_joinable_item(core, here, s) {
     Some(j) if flag(Some(j), "needsLock") => (Option::None, true, text(Some(j), "line"))
     Some(j) if flag(Some(j), "online") && running => (Some(text(Some(j), "station")), false, "")
     _ => (Option::None, false, "")
@@ -181,7 +209,14 @@ pub fn add_here_offered(core : Core, here : Here) -> Bool {
     return false
   }
   match station_ids(core, here) {
-    Some(ids) => manager_of(core, here) == Some(true) && local_station_addable_in(here.workspace, ids) && !local_here_join_state(core, here).1
+    Some(ids) => {
+      if manager_of(core, here) != Some(true) {
+        return false
+      }
+      // (what the host says read once for both)
+      let s = local_station_json()
+      local_station_addable_of(s, here.workspace, ids) && !local_here_join_state_of(core, here, s).1
+    }
     Option::None => false
   }
 }

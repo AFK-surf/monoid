@@ -179,7 +179,7 @@ test("handover updates only changed shared rows from an older row version", asyn
   const handed = JSON.parse(readFileSync(file, "utf8"));
   const corrected = { id: "1", ws: "w", lastActiveAt: 10 };
   before.rows["a@x"] = [stable, corrected];
-  for (const rowVersion of [undefined, 3]) {
+  for (const rowVersion of [undefined, 2]) {
     handed.shared.rowVersion = rowVersion;
     writeFileSync(file, JSON.stringify(handed));
     const after = setup(time.clock, { file, previous: previous() }, before);
@@ -187,7 +187,7 @@ test("handover updates only changed shared rows from an older row version", asyn
     await Promise.resolve();
     await after.events.handOver();
     assert.deepEqual(after.reads.filter((op) => op === "sharedOf"), ["sharedOf"]);
-    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 2);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).shared.rowVersion, 3);
     const next = setup(time.clock, { file, previous: previous() }, after);
     const back = await opened(next.events, heard);
     await settle();
@@ -436,9 +436,9 @@ test("what a viewer marks is told as written to their streams alone", async () =
   assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5 }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
   assert.deepEqual(told(b.got), []);
   // What is written of a chat beside what is said in it, to those who see it.
-  change({ type: "chatMark", thread: 3, session: "s", archive: { suggested: 4 } });
+  change({ type: "chatMark", thread: 3, session: "s", opened: { thread: 4 } });
   await settle();
-  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", archive: { suggested: 4 } }]);
+  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", opened: { thread: 4 } }]);
   await a.close();
   await b.close();
 });
@@ -4092,4 +4092,58 @@ test("sparse deadlines preserve registration order through nested opens and snap
   assert.deepEqual(reads, ["inner", "outer", "a", "b", "last"]);
   assert.equal(source.overviewCountsTimer, null);
   for (const c of streams.values()) c.abort();
+});
+
+test("a chat let go to the cloud archive (quiet) is not told chat-changed, its shared row still read again", async () => {
+  // Told chat-changed as it was evicted, devices read it and brought it straight back from the archive.
+  const { events, change, reads } = setup(testClock().clock);
+  const theirs = reader((await events.open(viewer("a@x"), "zh", false, [], [], null)).body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(reads, ["sharedOf"]);
+  change({ type: "thread", id: 4, entries: [], quiet: true });
+  await settle();
+  assert.deepEqual(reads, ["sharedOf", "sharedOf"], "the shared chat list still hears it");
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed"), [], "evicted: no chat-changed");
+  change({ type: "thread", id: 4, entries: [] });
+  await settle();
+  assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed").map((e) => e.data), [{ thread: 4 }], "not quiet: told");
+  await theirs.close();
+});
+
+test("a shared watermark waits through the right read and fails open on a lost baseline", async () => {
+  const { events, change, readers, rows } = setup(testClock().clock);
+  assert.equal(events.eventHead(), null);
+  assert.equal(await events.whenSharedFlushed(), null);
+  const stream = await opened(events);
+  const read = readers.read;
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const gates = [first, second];
+  readers.read = async (op: string, args: unknown) => {
+    const text = await read(op, args);
+    if (op === "sharedOf") await gates.shift()!.promise;
+    return text;
+  };
+  const write = (title: string) => {
+    rows["a@x"] = [{ id: "1", title }];
+    change({ type: "thread", id: 1, entries: [] });
+    return events.whenSharedFlushed();
+  };
+  const a = write("A");
+  await settle();
+  let answered = false;
+  const b = write("B").then((at) => { answered = true; return at; });
+  first.resolve();
+  const at = await given(a, "first diff");
+  await settle();
+  assert.equal(answered, false);
+  assert.equal(at, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "A")?.id);
+  second.resolve();
+  const next = await given(b, "second diff");
+  await settle();
+  assert.equal(next, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "B")?.id);
+  assert.equal(await given(events.whenSharedFlushed(), "no-op"), next);
+  readers.read = async () => { throw new Error("reader failed"); };
+  assert.equal(await given(write("C"), "failed diff"), null);
+  await stream.close();
 });

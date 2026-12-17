@@ -1,0 +1,27 @@
+// Generations that in-memory caches of job ends (host_sessions `RemoteJobsEndsDesk`) are valid under. A cache keeps
+// only what never changes once written (an ended job's state, end and newest notices); what can still change it is a
+// row of `jobs` deleted (an id read again later must not come back from memory) or a notice added to a job after it
+// ended (a remote task's kernel OOM notice). Each writer bumps its generation; a cache drops what it kept once the
+// generation it read under is not the current one, and keeps no read that began under an older one.
+
+let JOBS_DELETED_GEN : AtomicInt = AtomicInt::new(0)
+
+let JOB_NOTICES_GEN : AtomicInt = AtomicInt::new(0)
+
+/// Said after any row of `jobs` is deleted (prune, a session deleted, a person removing ended jobs).
+pub fn note_jobs_deleted() -> Unit {
+  let _ = JOBS_DELETED_GEN.fetch_add(1)
+}
+
+pub fn jobs_deleted_gen() -> Int {
+  JOBS_DELETED_GEN.load()
+}
+
+/// Said after a row of `job_notices` is added (`add_job_notice_in_tx`).
+pub fn note_job_notices_changed() -> Unit {
+  let _ = JOB_NOTICES_GEN.fetch_add(1)
+}
+
+pub fn job_notices_gen() -> Int {
+  JOB_NOTICES_GEN.load()
+}

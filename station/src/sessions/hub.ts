@@ -36,11 +36,14 @@ import { liveClock, wall, within } from "../ops/fibers.ts";
 import { askOf, decisionTransport, firstDecisionModel } from "./model-tiers.ts";
 import { chooseNew, visibilityOf, type NewChoice } from "./visibility.ts";
 import type { Capability } from "./decision.ts";
+import { NoLink } from "../mesh/bus.ts";
+import { PeerGone } from "../mesh/peer.ts";
+import { passDue, updateFailureTransient } from "./telegram-pass.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
-import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
+import { formatFolderContextDelta, formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState, sessionFolderInstructions } from "./projects.ts";
 import { endRunner, runnerId } from "../agents/process.ts";
 import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
@@ -58,9 +61,8 @@ import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
-import { isNotice, markNotice, sessionKey } from "./chat.ts";
+import { CapActionStale, isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
-import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
 import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
@@ -80,7 +82,7 @@ export type SlotCoordinator = {
   localActiveChanged(accountKeys?: Iterable<string>): void;
 };
 import type { CommaMemory } from "../agents/instructions.ts";
-import { type Actor, type SessionDeps, type Snapshot, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
+import { type Actor, type SessionDeps, type Snapshot, afreshSettle, linkSkills, openOptions, personOf, postNotice } from "./actor.ts";
 import { ActorsProgram } from "./mb-actor.ts";
 import { Places } from "../ops/places.ts";
 import { threadCommand, type Args } from "./args.ts";
@@ -485,8 +487,15 @@ export class Retiring extends Error {
 /// Deterministic configuration error while opening a session (retrying will not succeed until config changes).
 class PermanentSessionError extends Error {}
 
+/// Errors a Telegram update fails with that are never counted toward passing it (a notice of a refusal Telegram would
+/// not take: the update comes again and tells it again).
+const uncounted = new WeakSet<object>();
+
 /// How many threads whose refusal was told are kept (the Pion station's `AWAY_TOLD_MAX`).
 const REFUSED_TOLD_MOST = 4096;
+/// The most updates of one Telegram connect passed after repeated failures in an hour (the Pion station's `TG_PASS_PER_HOUR`).
+const PASSED_PER_HOUR = 5;
+const HOUR_MS = 3_600_000;
 
 /// What a station retired from `ws` says its chats there are of once the station they went to took them: no workspace
 /// it is in, so they are out of every device's sight here (replica/retire.ts).
@@ -577,9 +586,6 @@ export class Hub {
   /// How a session's skills are linked where it runs before its process opens; none: on the disk (actor.ts
   /// `linkSkills`). A test's hub, whose sessions run nowhere, links none.
   skillsLinker: ((row: SessionRow, person: string) => Promise<string>) | null = null;
-  /// What a week's checks say of a workspace's chats, counted by the readers (null: on the main thread, as the store is
-  /// still preparing their lookups); none (tests): counted here.
-  policyChecks: ((since: number, viewer: InWorkspace) => Promise<PolicyChecks | null>) | null = null;
   /// Check whether a chat's opener wrote among its latest messages without reading their edits.
   openedChatSaid: ((thread: number, author: string, agentOnly: boolean) => Promise<boolean>) | null = null;
   /// Read a chat_history page and its optional before-message boundary off the station thread.
@@ -595,8 +601,6 @@ export class Hub {
   deliveryCardState: ((thread: number, n: number, signal?: AbortSignal) => Promise<DeliveryCardState | null>) | null = null;
   /// A session's undelivered messages and letters, merged by a reader.
   pendingDeliveries: ((key: string, signal?: AbortSignal) => Promise<PendingMessage[]>) | null = null;
-  /// Read the pending post and its card for the background archive review.
-  reviewPendingCard: ((thread: number) => Promise<[MessageRow, Json] | null>) | null = null;
   /// Prepare an old session's up-job lookup before its archived actor stops its jobs.
   prepareSessionUpJobs: ((session: string) => Promise<void>) | null = null;
   /// The station's logins (logins/module.ts sets it): the page a Slack login card opens for one (null: no card there,
@@ -781,6 +785,9 @@ export class Hub {
   /// In-flight `runChanged` notice per session so an overage-credits notice always orders after `已切换账号`.
   #pendingMoveNotice = new Map<string, Promise<void>>();
   onBilledFallback: ((info: BilledFallback) => void) | null = null;
+  /// A chat a person saw on one device (archived, dismissed or snoozed in 待处理): its notifications taken off their
+  /// other devices (cloud/notify.ts `seen`); none until the notifier is made.
+  chatSeen: ((of: { thread: number } | { session: string }, email: string) => void) | null = null;
   readonly deps: SessionDeps;
 
   constructor(options: HubOptions) {
@@ -1193,6 +1200,10 @@ export class Hub {
     await this.actors.get(key)?.suspend(`the chat is held: ${why}`);
   }
 
+  /// Optional hook invoked after `configure()` updates a session's runtime/profile (wired by `move/live.ts` to
+  /// release a move-stopped chat immediately when it no longer depends on the moved-away account).
+  onSessionConfigured?: (key: string) => Promise<boolean>;
+
   /// `holdChat` taken back: what it cut off resumes and what waited goes on, as `unquiet` does. False: it was not held.
   releaseChat(key: string): boolean {
     this.stopNotices.delete(key);
@@ -1207,6 +1218,11 @@ export class Hub {
     if (row === null || this.heldChats.has(key) || this.holdsNow.size > 0 || !this.online(row) || !this.inAWorkspace(key)) return;
     if (row.running) void this.actor(row).recover();
     else if (this.store.hasPending(key)) void this.actor(row).kick();
+    else {
+      const last = this.store.lastTurn(key);
+      if (last?.outcome === "failed" && last.detail?.startsWith("rate_limit:")) void this.actor(row).takeRefill();
+      else if (last?.declared === "waiting") void this.actor(row).takeWait();
+    }
   }
 
   /// Whether session `key` is in a turn now.
@@ -1778,8 +1794,11 @@ export class Hub {
     const hasAgent = snap.agent != null || codexRunner !== undefined;
     const switchOpen = hasAgent && !snap.stopRequested &&
       snap.switchAfter !== undefined && snap.turn?.id === snap.switchAfter && turnOpen();
-    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || stopTargetOpen) && snap.codexInterruptPending === true;
+    const afreshOpen = hasAgent && !snap.stopRequested &&
+      snap.afreshAfter !== undefined && snap.turn?.id === snap.afreshAfter && turnOpen();
+    const codexInterruptPending = snap.runtime === "codex" && hasAgent && (switchOpen || afreshOpen || stopTargetOpen) && snap.codexInterruptPending === true;
     if (!switchOpen && snap.switchAfter !== undefined) snap = { ...snap, switchAfter: undefined };
+    if (!afreshOpen && snap.afreshAfter !== undefined) snap = { ...snap, afreshAfter: undefined };
 
     // Its process runs on the profile it was started on (the one its runtime session last ran on), which the session may
     // have been moved off since: taken up there, not moved, it moves before its next turn (actor.ts `ensureAgent`).
@@ -1818,14 +1837,23 @@ export class Hub {
         actor.cancelAdopt(generation);
         log.warn("hub", "a session's runtime could not be taken up; it resumes the usual way", { session: row.key, error: (error as Error).message });
       }
-      // Without a queued end the actor would wait forever. Let recover start the new run.
-      if (agent && switchOpen && !agent.busy() && !queuedTurnEnd) {
+      // Without a queued end the actor would wait forever. Let recover start the new run (an afresh, settled below).
+      if (agent && (switchOpen || afreshOpen) && !agent.busy() && !queuedTurnEnd) {
         await agent.dispose().catch(() => {});
         agent = null;
         log.info("hub", "the old turn ended before handover, resuming with the new settings", { session: row.key });
       }
       if (!agent) actor.cancelAdopt(generation);
       this.options.taking?.();
+    }
+    // A person's afresh whose process was not taken up, or was idle: settled here as its end would be (`afreshSettle`),
+    // never taken up again in its old context nor its wait let go.
+    let afreshWait: { waitingMs: number; waitingSeconds: number } | null = null;
+    if (withProcess && !agent && afreshOpen && snap.turn) {
+      const settled = await afreshSettle(this.deps, row.key, snap.turn.id);
+      // (a wait it said goes on from what was left of it, not anew; an afresh not done owed here)
+      if (settled.declared === "waiting" && typeof snap.midWaitingMs === "number") afreshWait = { waitingMs: snap.midWaitingMs, waitingSeconds: snap.midWaitingSeconds ?? 0 };
+      snap = { ...snap, turn: null, afreshAfter: undefined, ...(settled.owed ? { afreshPending: true } : {}) };
     }
     // A stop-requested turn whose runner already exited (or returned an idle session with no queued terminal event)
     // before adoption must finish stopped here instead of being left open or stuck running — only when the exact
@@ -1854,7 +1882,7 @@ export class Hub {
     // Its runtime not taken up: a turn it had is resumed the usual way (recover), while preserving any session-level
     // pending notices independently of process adoption (never marking the session adopted).
     if (withProcess && !agent) {
-      if (snap.notices.length > 0) {
+      if (snap.notices.length > 0 || afreshWait !== null || snap.afreshPending === true) {
         await actor.adopt(
           {
             key: row.key,
@@ -1863,8 +1891,9 @@ export class Hub {
             turn: null,
             workingFor: [],
             notices: snap.notices,
-            waitingMs: null,
-            waitingSeconds: 0,
+            waitingMs: afreshWait?.waitingMs ?? null,
+            waitingSeconds: afreshWait?.waitingSeconds ?? 0,
+            ...(snap.afreshPending === true ? { afreshPending: true } : {}),
             nudges: 0,
             stopRequested: false,
             idleMs: Math.max(0, this.now() - row.lastActiveAt),
@@ -1903,9 +1932,71 @@ export class Hub {
 
   /// Takes one event from a connect's platform. Resolves once it is durably recorded (or deliberately ignored).
   async receive(connectId: string, event: ChatEvent) {
+    if ((event.type === "message" || event.type === "changed") && this.connectKind(connectId) === "telegram") {
+      try {
+        await this.receiveOne(connectId, event);
+      } catch (error) {
+        await this.passOrHold(connectId, event, error);
+        passedEvents.add(event);
+        return;
+      }
+      this.failedUpdates.delete(this.failedKey(connectId, event));
+      return;
+    }
+    return this.receiveOne(connectId, event);
+  }
+
+  private connectKind(connectId: string): string | null {
+    return this.config().connects.find((c) => c.id === connectId)?.kind ?? null;
+  }
+
+  private failedKey = (connectId: string, event: ChatEvent) => {
+    const at = event.type === "message" ? event.message : event.type === "changed" ? event : null;
+    return `${connectId}\0${event.type}\0${at?.channel}\0${at?.threadTs}\0${at?.ts}`;
+  };
+
+  /// A Telegram update the hub could not take is held (the error thrown, so its reader keeps its offset and tries again),
+  /// but one that fails for ever must not hold back the bot's others: after `PASS_AFTER_FAILURES` failures over
+  /// `PASS_AFTER_MS` it is passed, if the error is the message's and not the station's (`updateFailureTransient`),
+  /// the store takes a write, and the connect has not passed `PASSED_PER_HOUR` in the last hour. The thread is told
+  /// (best effort: a notice that does not go does not hold it). The counts are kept in memory, so a restart is the more careful.
+  private async passOrHold(connectId: string, event: ChatEvent, error: unknown): Promise<boolean> {
+    const workspace = connectOf(this.config(), connectId).workspace ?? this.workspaces()[0] ?? "";
+    // (a workspace handed on, or a station stopping, meanwhile: held, never passed)
+    const stationsOwn = uncounted.has(error as object) || this.quieted.has(workspace) || error instanceof Retiring || error instanceof MessageWriteBusy || error instanceof NoLink || error instanceof PeerGone
+      || updateFailureTransient(error) || this.incoming.signal.aborted;
+    if (stationsOwn) throw error;
+    const key = this.failedKey(connectId, event), now = this.now();
+    const seen = this.failedUpdates.get(key) ?? { failures: 0, firstAt: now };
+    seen.failures++;
+    this.failedUpdates.delete(key);
+    this.failedUpdates.set(key, seen);
+    if (this.failedUpdates.size > REFUSED_TOLD_MOST) this.failedUpdates.delete(this.failedUpdates.keys().next().value as string);
+    if (!passDue(seen.failures, now - seen.firstAt)) throw error;
+    const recent = (this.passedUpdates.get(connectId) ?? []).filter((at) => now - at < HOUR_MS);
+    this.passedUpdates.set(connectId, recent);
+    if (recent.length >= PASSED_PER_HOUR) throw error;
+    try {
+      this.store.probeWrite();
+    } catch {
+      throw error;
+    }
+    recent.push(now);
+    this.failedUpdates.delete(key);
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn("hub", "an update that kept failing is passed", { connect: connectId, ts: event.type === "message" ? event.message.ts : (event as { ts: string }).ts, failures: seen.failures, error: message });
+    const at = event.type === "message" ? event.message : (event as { channel: string; threadTs: string });
+    // (not waited for: the reader goes on with the next update, as the Pion station's does)
+    void this.chatOf(connectId)?.post({ channel: at.channel, threadTs: at.threadTs }, markNotice(tr(stationLang(), "station.telegram.passed", { error: message })), [])
+      .catch((e) => log.warn("hub", "notice of a passed update not delivered", { connect: connectId, error: (e as Error).message }));
+    return true;
+  }
+
+  private async receiveOne(connectId: string, event: ChatEvent) {
     if (event.type === "message") return this.accept(connectId, event.message);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
+    if (event.type === "capAction") return this.handleCapAction(connectId, event);
     if (event.type === "stop") {
       const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
       if (!thread) return;
@@ -1917,6 +2008,12 @@ export class Hub {
       return;
     }
     if (event.type !== "changed") return;
+    if (this.connectKind(connectId) === "telegram") {
+      // (an edit is held as a message is, while its workspace is handed to another station or the station stops)
+      this.incoming.signal.throwIfAborted();
+      const connect = connectOf(this.config(), connectId);
+      if (this.quieted.size > 0 && this.quieted.has(connect.workspace ?? this.workspaces()[0] ?? "")) throw new Retiring();
+    }
     const prepare = this.prepareLegacyEdits;
     if (prepare === null) {
       this.store.editMessage(this.surface(connectId), event.channel, event.threadTs, event.ts, event.text);
@@ -1944,6 +2041,61 @@ export class Hub {
     const email = (await chat?.userEmail?.(event.user).catch(() => null)) ?? null;
     const name = (await chat?.userName?.(event.user).catch(() => null)) ?? null;
     this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
+  }
+
+  /// Accepted `(session, turnId)` cap-queue actions (bounded) to guard against millisecond double-clicks.
+  private readonly capActionsTaken = new Set<string>();
+
+  /// A cap-queue card's action button pressed on Feishu/Lark or Slack: validates thread ownership, latest session_cap
+  /// turn, and eligibility, then asynchronously triggers `retryFailed` or `reassign` so the platform callback returns
+  /// in milliseconds. Throws `CapActionStale` when no longer active.
+  private async handleCapAction(connectId: string, event: Extract<ChatEvent, { type: "capAction" }>) {
+    const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
+    if (!thread) throw new CapActionStale();
+    const members = this.store.threadSessions(thread.id).filter((m) => m.connect === connectId);
+    let targetKey: string | null = null;
+    if (event.session !== "") {
+      if (members.some((m) => m.session === event.session)) targetKey = event.session;
+    } else if (event.turn !== "") {
+      for (const m of members) {
+        const t = this.store.latestTurnWithProfile(m.session);
+        if (t?.id === event.turn) { targetKey = m.session; break; }
+      }
+    }
+    if (targetKey === null) throw new CapActionStale();
+    const row = this.store.getSession(targetKey);
+    if (!row || row.running || row.archivedAt !== null || this.heldChats.has(targetKey)) throw new CapActionStale();
+    const actor = this.actors.get(targetKey);
+    if (actor && !actor.acceptsCapMove()) throw new CapActionStale();
+    const turn = this.store.latestTurnWithProfile(targetKey);
+    const about = turn?.summary.about;
+    if (
+      !turn
+      || turn.summary.outcome !== "failed"
+      || turn.summary.detail !== "other: session_cap"
+      || (event.turn !== "" && turn.id !== event.turn)
+      || !about || about.thread <= 0 || about.seq <= 0
+      || (turn.profile !== null && turn.profile !== "" && turn.profile !== row.profile)
+    ) {
+      throw new CapActionStale();
+    }
+    if (event.action === "reassign") {
+      if (row.profilePinned || !this.store.hasRunInContext(row) || !this.store.hasPending(targetKey)) throw new CapActionStale();
+      const entry = this.store.getEntry(about.thread, about.seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts || !capChoiceNotice(entry.noticeCode?.key)) {
+        throw new CapActionStale();
+      }
+    }
+    const dedupKey = `${targetKey}\0${turn.id}`;
+    if (this.capActionsTaken.has(dedupKey)) throw new CapActionStale();
+    this.capActionsTaken.add(dedupKey);
+    if (this.capActionsTaken.size > 500) this.capActionsTaken.delete(this.capActionsTaken.values().next().value!);
+    const actionWork = event.action === "reassign"
+      ? this.reassign(targetKey, about.thread, about.seq)
+      : this.retryFailed(targetKey, about.thread, about.seq);
+    void actionWork.catch((error) => {
+      log.warn("hub", `cap ${event.action} failed`, { session: targetKey, error: (error as Error).message });
+    });
   }
 
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or
@@ -2143,6 +2295,7 @@ export class Hub {
         await chat.post(here, markNotice(`⚠️ ${tr(stationLang(), "station.slack.sessionFailed", { error: (error as Error).message })}`), []).catch((e) => {
           if (chat.undeliverable?.(e) !== true) {
             this.refusedTold.delete(told);
+            if (typeof e === "object" && e !== null) uncounted.add(e);
             throw e;
           }
           log.warn("hub", "notice of a refused chat cannot be delivered; its update is passed", { session: key, error: (e as Error).message });
@@ -2231,7 +2384,15 @@ export class Hub {
     // A message seen by a second connect is already delivered to the thread; only a session it brings in lacks it, and
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
-    const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    let targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    const direct = message.addressed || (single && !connect.requireMention && !fromBot);
+    if (!direct && threadCommand(words) === null) {
+      targets = targets.filter((session) => {
+        const last = this.store.lastTurn(session);
+        return last?.outcome !== "failed" || last.endedAt === null || this.store.getSession(session)?.running === true
+          || !(fromBot || last.detail?.startsWith("rate_limit:"));
+      });
+    }
     // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
     if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
@@ -2244,6 +2405,10 @@ export class Hub {
   /// The threads whose refused new chat was told, which the Pion station keeps alike (`AWAY_TOLD_MAX`): a thread is told
   /// once, and again to a message that mentions the bot, until its messages are taken again or the notice did not go.
   private readonly refusedTold = new Set<string>();
+  /// Telegram updates the hub failed to take, by `failedKey`: how often, and since when (`passOrHold`).
+  private readonly failedUpdates = new Map<string, { failures: number; firstAt: number }>();
+  /// When each Telegram connect last passed an update that kept failing (the last hour's).
+  private readonly passedUpdates = new Map<string, number[]>();
 
   /// The quoted messages already brought in, as `thread:message` (the newest; a restart forgets them, and one is brought once more).
   private readonly quotedIn = new Set<string>();
@@ -3114,7 +3279,9 @@ export class Hub {
   /// Starts a session's runtime ahead of a message (the actor's `warm`).
   async warm(key: string) {
     const row = this.store.getSession(key);
-    if (row) await this.actor(row).warm();
+    // (gone on afresh: its new conversation is opened by the turn that reads its work back, never ahead of it, which
+    // would take `read_back` with a conversation told nothing; the actor holds back one it rotated itself)
+    if (row && row.readBack !== true) await this.actor(row).warm();
   }
 
   /// Interrupts the session's running turn, or what it waits on, as `-stop` in a thread would.
@@ -3155,7 +3322,7 @@ export class Hub {
   }
 
   /// Clears the session's context between turns, as `-clear` in a thread would (the actor's `clear`; `readBack`: to go on
-  /// afresh): why not, when it cannot now.
+  /// afresh, its work kept, a turn under way too): why not, when it cannot now.
   async clear(key: string, readBack = false): Promise<string | null> {
     const row = this.store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
@@ -3507,10 +3674,10 @@ export class Hub {
   /// `connect.bots`, told as they change), by station.
   readonly toldBots = new Map<string, Set<string>>();
 
-  /// A station's own notice (chat.ts `NOTICE_MARK`) from a bot of any connect this station knows of the workspace's: its
-  /// own connects', those of other stations it learnt (their surfaces here), and those the other stations told it.
+  /// A marked notice from a platform bot. Connect bot IDs also identify notices on surfaces that omit fromBot.
   private stationNotice(config: HubConfig, message: InboundMessage): boolean {
     if (!isNotice(message.text)) return false;
+    if (message.fromBot === true) return true;
     if (config.connects.some((c) => (this.chatOf(c.id)?.botUserId() ?? "") === message.user && message.user !== "")) return true;
     for (const bots of this.toldBots.values()) if (bots.has(message.user)) return true;
     return false;
@@ -4312,7 +4479,11 @@ export class Hub {
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
       gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
+      autoProject: (key) => this.store.sessionAutoProject(key),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
+      // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
+      folderInstructions: async (key) => (this.commaMemory(key) !== null ? "" : (await sessionFolderInstructions(this, key)).text),
+      untoldFolder: (key) => formatFolderContextDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;
         return me === null ? "" : (this.options.stationName?.(me) ?? "");

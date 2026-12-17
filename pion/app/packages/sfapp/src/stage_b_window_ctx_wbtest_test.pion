@@ -18,7 +18,8 @@ import "ui"
 ///|
 test "stage-b: async press_wait and shell_answer from child window route back to child and drop after close" {
   let calls : Array[Made] = []
-  let (t, _src) = cw_desk(calls, 60.0)
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)
   let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
@@ -105,7 +106,8 @@ test "stage-b: non-chat standalone windows (Terminal and WebPage) receive indepe
 test "stage-b: composer morph 0->1 and 1->0 has zero apart overlaps in standalone 440x640 and main 1280x800 windows" {
   // 1. Standalone 440x640 chat window (wid=1)
   let calls : Array[Made] = []
-  let (t, _src) = cw_desk(calls, 60.0)
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
   t.set_window_beside_size(1, 440.0, 640.0)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)

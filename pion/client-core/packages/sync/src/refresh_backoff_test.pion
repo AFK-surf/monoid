@@ -1,0 +1,230 @@
+// A refresh gone unanswered (`RefreshTokenError::Transient`, a failed exchange) waits `refresh_backoff_ms` before it is
+// asked again, its callers answered `Transient` meanwhile with no request (`accounts.test.ts`, 1:1 with `accounts.ts`
+// `#backoff`): 1s, 2s, 4s, 8s, 16s, 30s and no longer; a refresh answered, refused or signed out starts over, as does
+// `clear_backoff` (a wake), a sign-in or a sign-out; `force` asks all the same.
+
+import "base_codec"
+import "effect"
+import "views"
+
+fn rbo_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+/// What the cloud answers the next refresh with.
+enum RboAnswer {
+  Unavailable
+  Gone
+  Refused
+  Rotated
+  /// Held unanswered (`held`) till the test answers it.
+  Held
+}
+
+struct Rbo {
+  rt : effect::Runtime
+  coord : AccountRefreshCoordinator
+  host : AccountRefreshHost
+  /// The wait's clock, and the host's own (wall) clock.
+  mono : Array[Int64]
+  wall : Array[Int64]
+  asked : Array[Int]
+  answer : Array[RboAnswer]
+  held : Array[(effect::Exit[Result[RefreshedTokens, RefreshTokenError]]) -> Unit]
+  /// The refresh token in use here (as the runtime's accounts: what Phase 1 took from the disk, `on_adopt_or_update`).
+  mem : Array[String]
+  disk : Array[base_codec::Json]
+}
+
+fn rbo_disk(refresh : String) -> base_codec::Json {
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "sid-a")
+  serialize_stored_accounts([views::StoredAccount::{ sub: "u-a", email: "a@example.com", name: "a", picture: "", access: "acc-" + refresh, refresh, access_expires: 100L }], sessions=Some(sids))
+}
+
+fn rbo_new() -> Rbo {
+  let disk = [rbo_disk("R1")]
+  let held : Array[(effect::Exit[Result[RefreshedTokens, RefreshTokenError]]) -> Unit] = []
+  let mem = ["R1"]
+  let mono = [5000L]
+  let wall = [200000L]
+  let asked = [0]
+  let answer = [RboAnswer::Unavailable]
+  let host = AccountRefreshHost::{
+    read_accounts_k: fn(rk : (HostStorageRead) -> Unit) -> Unit { rk(HostStorageRead::Found(disk[0])) },
+    write_accounts_k: fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
+      disk[0] = doc
+      wk(Ok(()))
+    },
+    do_refresh_http_k: fn(_rtok : String, _now : Int64, hk : (effect::Exit[Result[RefreshedTokens, RefreshTokenError]]) -> Unit) -> Unit {
+      asked[0] = asked[0] + 1
+      match answer[0] {
+        RboAnswer::Unavailable => hk(effect::Exit::Succeeded(Err(RefreshTokenError::Transient("refresh failed (503)"))))
+        RboAnswer::Gone => hk(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+        RboAnswer::Refused => hk(effect::Exit::Succeeded(Err(RefreshTokenError::InvalidSession(401, "refresh_reused"))))
+        // (the same refresh token kept: the next refresh is of the same flight)
+        RboAnswer::Rotated => hk(effect::Exit::Succeeded(Ok(RefreshedTokens::{ access: "acc-R1", refresh: "R1", access_expires: 100L, name: None })))
+        RboAnswer::Held => held.push(hk)
+      }
+    },
+    get_mem_tuple: fn(sub : String) -> Option[(String, String)] { if sub == "u-a" { Some(("sid-a", mem[0])) } else { None } },
+    on_adopt_or_update: fn(u, _sid, _all, _ss) -> Unit { if u.sub == "u-a" { mem[0] = u.refresh } },
+    on_invalidated: fn(_sub, _sid, _ref, _confirmed) -> Unit {},
+    now_ms: fn() -> Int64 { wall[0] },
+  }
+  Rbo::{ rt: effect::Runtime::new(), coord: AccountRefreshCoordinator::new(), host, mono, wall, asked, answer, held, mem, disk }
+}
+
+/// One refresh of `u-a`, with the refresh token in use here: what it was answered with.
+fn Rbo::refresh(self : Rbo, force : Bool = false, wall_clock : Bool = false) -> String {
+  let got = self.ask(force=force, wall_clock=wall_clock)
+  rbo_must(got.length() == 1, "answered once")
+  got[0]
+}
+
+/// One refresh of `u-a` begun: what it was answered with so far.
+fn Rbo::ask(self : Rbo, force : Bool = false, wall_clock : Bool = false) -> Array[String] {
+  let got : Array[String] = []
+  let mono = self.mono
+  let clock : Option[() -> Int64] = if wall_clock { None } else { Some(fn() -> Int64 { mono[0] }) }
+  let _ = self.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.coord.refresh_k(self.host, "u-a", "sid-a", self.mem[0], fn(o : AccountRefreshOutcome) -> Unit {
+      got.push(match o {
+        AccountRefreshOutcome::Ok(_, _) => "ok"
+        AccountRefreshOutcome::InvalidSession(_, _, _) => "invalid"
+        AccountRefreshOutcome::Stale(_) => "stale"
+        AccountRefreshOutcome::Transient(m) => "transient " + m
+      })
+      fk(effect::Exit::Succeeded(()))
+    }, force=force, mono_now_ms=clock)
+  })
+  let _ = self.rt.run_ready()
+  got
+}
+
+/// How long (in 100 ms steps) refreshes are answered without asking before one asks again.
+fn Rbo::wait_out(self : Rbo) -> Int64 {
+  let before = self.asked[0]
+  let mut waited = 0L
+  while self.asked[0] == before {
+    let _ = self.refresh()
+    if self.asked[0] == before {
+      self.mono[0] = self.mono[0] + 100L
+      waited = waited + 100L
+    }
+    rbo_must(waited <= 60000L, "never asked again")
+  }
+  waited
+}
+
+test "refresh backoff: the waits are 1s, 2s, 4s, 8s, 16s, 30s, and 30s after" {
+  rbo_must(refresh_backoff_ms(1) == 1000L && refresh_backoff_ms(5) == 16000L && refresh_backoff_ms(6) == 30000L && refresh_backoff_ms(40) == 30000L, "the ladder")
+  let r = rbo_new()
+  rbo_must(r.refresh() == "transient refresh failed (503)" && r.asked[0] == 1, "asked once")
+  let waits : Array[Int64] = []
+  for _ in 0..<7 {
+    waits.push(r.wait_out())
+  }
+  let said : Array[String] = []
+  for w in waits {
+    said.push(w.to_string())
+  }
+  rbo_must(waits == [1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L], "waits: " + said.join(","))
+  rbo_must(r.asked[0] == 8, "one request a wait")
+}
+
+test "refresh backoff: callers within the wait are answered the last failure with nothing asked" {
+  let r = rbo_new()
+  r.answer[0] = RboAnswer::Gone
+  rbo_must(r.refresh() == "transient offline", "a failed exchange")
+  for _ in 0..<20 {
+    rbo_must(r.refresh() == "transient offline", "the same failure")
+    r.mono[0] = r.mono[0] + 49L
+  }
+  rbo_must(r.asked[0] == 1, "nothing asked within the wait")
+  r.mono[0] = r.mono[0] + 20L
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "asked once the wait is out")
+}
+
+test "refresh backoff: an answer starts the waits over; a refusal is never held in one" {
+  let r = rbo_new()
+  let _ = r.refresh()
+  r.mono[0] = r.mono[0] + 1000L
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "two unanswered")
+  r.mono[0] = r.mono[0] + 2000L
+  r.answer[0] = RboAnswer::Rotated
+  rbo_must(r.refresh() == "ok", "answered")
+  r.answer[0] = RboAnswer::Unavailable
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 4, "asked at once after an answer")
+  rbo_must(r.wait_out() == 1000L, "the first wait again")
+  r.answer[0] = RboAnswer::Refused
+  r.mono[0] = r.mono[0] + 2000L
+  rbo_must(r.refresh() == "invalid", "refused")
+  rbo_must(r.coord.backoff.length() == 0, "a refusal leaves nothing to wait out")
+}
+
+test "refresh backoff: force, clear_backoff, a sign-in and a sign-out each ask at once" {
+  let r = rbo_new()
+  let _ = r.refresh()
+  let _ = r.refresh(force=true)
+  rbo_must(r.asked[0] == 2, "force asks within the wait")
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "and the wait stands for the others")
+  r.coord.clear_backoff()
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 3, "a wake ends the wait")
+  r.coord.upsert_account_cas_k(r.host.read_accounts_k, r.host.write_accounts_k, views::StoredAccount::{ sub: "u-a", email: "a@example.com", name: "a", picture: "", access: "acc-R1", refresh: "R1", access_expires: 100L }, "sid-a", fn(_r) -> Unit {})
+  let _ = r.rt.run_ready()
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 4, "a sign-in ends the wait")
+  r.coord.forget_account_cas_k(r.host.read_accounts_k, r.host.write_accounts_k, "u-b", "sid-b", fn(_r) -> Unit {})
+  let _ = r.rt.run_ready()
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 4, "another account's sign-out leaves it")
+  r.coord.forget_account_cas_k(r.host.read_accounts_k, r.host.write_accounts_k, "u-a", "sid-a", fn(_r) -> Unit {})
+  rbo_must(r.coord.backoff.length() == 0, "a sign-out ends the wait")
+}
+
+test "refresh backoff: on the host's wall clock, a wait it says is further off than the longest is over" {
+  let r = rbo_new()
+  let _ = r.refresh(wall_clock=true)
+  let _ = r.refresh(wall_clock=true)
+  rbo_must(r.asked[0] == 1, "waiting on the wall clock")
+  // the wall clock set back an hour: a wait of 1s would now last an hour
+  r.wall[0] = r.wall[0] - 3600000L
+  let _ = r.refresh(wall_clock=true)
+  rbo_must(r.asked[0] == 2, "asked again")
+}
+
+test "refresh backoff: a refresh a wake broke notes no wait, so the first on the new network is asked at once" {
+  let r = rbo_new()
+  r.answer[0] = RboAnswer::Held
+  let got = r.ask()
+  rbo_must(got.length() == 0 && r.held.length() == 1, "under way")
+  r.coord.clear_backoff()
+  (r.held[0])(effect::Exit::Failed(effect::EffectError::Custom("connection reset")))
+  let _ = r.rt.run_ready()
+  rbo_must(got == ["transient connection reset"], "its caller told")
+  rbo_must(r.coord.backoff.length() == 0, "no wait noted")
+  r.answer[0] = RboAnswer::Unavailable
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "asked at once")
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "and that failure waits 1s")
+}
+
+test "refresh backoff: a refresh of another process's newer token waits under that token" {
+  let r = rbo_new()
+  r.disk[0] = rbo_disk("R9")
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 1 && r.mem[0] == "R9", "R9 taken and asked with")
+  rbo_must(r.refresh() == "transient refresh failed (503)" && r.asked[0] == 1, "its next caller, asking with R9, waits")
+  r.mono[0] = r.mono[0] + 1000L
+  let _ = r.refresh()
+  rbo_must(r.asked[0] == 2, "asked again once 1s is out")
+}

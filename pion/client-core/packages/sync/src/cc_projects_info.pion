@@ -47,12 +47,16 @@ fn project_info_receipt(reply : base_codec::Json) -> Bool {
       Some(base_codec::Json::Arr(xs)) => { for x in xs { match x { base_codec::Json::Str(_) => (); _ => return false } } }
       _ => return false
     }
+    match base_codec::json_get(entry, "icon") {
+      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => ()
+      _ => return false
+    }
   }
   true
 }
 
-/// `normalizeInfoMap`: each project's `note` (trimmed, none where blank), `refs` (trimmed, blanks left out) and
-/// `updatedAt`, a name of none and an entry that is no object left out.
+/// `normalizeInfoMap`: each project's `note` (trimmed, none where blank), `refs` (trimmed, blanks left out), `icon`
+/// (trimmed, none where blank) and `updatedAt`, a name of none and an entry that is no object left out.
 fn projects_info_normalize(raw : Option[base_codec::Json]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   let idx : Map[String, Int] = Map::new()
@@ -88,6 +92,15 @@ fn projects_info_normalize(raw : Option[base_codec::Json]) -> base_codec::Json {
             }
             if refs.length() > 0 {
               item.push(("refs", base_codec::json_arr(refs)))
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(entry, "icon") {
+          Some(base_codec::Json::Str(n)) => {
+            let t = n.trim()
+            if t.length() > 0 {
+              item.push(("icon", base_codec::json_str(t)))
             }
           }
           _ => ()
@@ -406,6 +419,10 @@ fn ClientCore::projects_info_persist(self : ClientCore, ws : String, st : Projec
     }
     Ok(changed) => {
       if answer || changed || redraw || (advanced && !self.project_pages_current(ws, merged_text)) { self.project_refresh(ws) }
+      // (a list grouped by project shows each folder, an empty one too, and which have a prompt: views.ts `foldersOf`)
+      if changed {
+        for pair in self.refresh_chats_subs(Some(ws), [], false) { self.emit_sub_out(pair.0, pair.1) }
+      }
       None
     }
   }

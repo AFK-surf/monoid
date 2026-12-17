@@ -19,6 +19,7 @@ fn ok_must(cond : Bool, msg : String) -> Unit {
 
 fn ok_core(rt : effect::Runtime, chats : Array[base_codec::Json]) -> (ClientCore, sqlite_shell::SqliteShell) {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-open-kept")
   let db = match store::open_account_db(shell.sh, "acct-open-kept") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
@@ -94,7 +95,7 @@ test "the chat open moved among the rows the list shows reads its row alone and 
     let (list, open) = ok_open(core, shell, id, s)
     ok_must(list == 0 && open == 1, s + ": no list read again, its row read once: " + list.to_string() + " " + open.to_string())
     let groups = ok_same(core, id + 1, s)
-    ok_must(groups == "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4,a5,a6,a7 project:beta=b0,b1 project:gamma=", s + ": " + groups)
+    ok_must(groups == "project:alpha=a0,a1,a2,a3,a4,a5,a6,a7 project:beta=b0,b1 project:gamma= unclassified=u0,u1,u2", s + ": " + groups)
     id += 10
   }
   ok_must(core.rows_memo.lists_held() == held, "no list's reads made for each chat open: " + core.rows_memo.lists_held().to_string())
@@ -169,7 +170,7 @@ test "rows told between moves of the chat open keep the list as a list made anew
   let _ = ok_same(core, 41, "a5 stopped, then a4")
   let _ = ok_open(core, shell, 50, "a5")
   let g = ok_same(core, 51, "a5 opened past alpha's rows")
-  ok_must(g.contains(",a5 ") || g.contains("=a5"), "a5 kept alive: " + g)
+  ok_must(g.contains(",a5,") || g.contains(",a5 ") || g.contains("=a5"), "a5 kept alive: " + g)
 }
 
 test "a database whose rows are not trusted makes the list anew as the chat open moves, as it shows it" {

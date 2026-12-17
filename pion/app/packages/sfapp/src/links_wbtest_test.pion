@@ -728,7 +728,7 @@ test "the invitation's link is pasted in a field whose hint is one of this produ
 
 ///|
 test "a browser's tab loaded on a chat's link: said to the page as where the app starts, in place, and the act after it an entry" {
-  // (the page says its link before the app's first frame, as it loads: web/src/mbui/core.ts tellLink)
+  // (the page says its link before the app's first frame, as it loads: web/src/app/core.ts tellLink)
   let t = links_core([], "home", w=1280.0, h=840.0, platform=4)
   t.post(sfbase::web_page_channel, "{\"led\":true}")
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")

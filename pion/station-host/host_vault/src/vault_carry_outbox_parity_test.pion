@@ -540,9 +540,7 @@ test "P1-20: approve_locked enqueues scrubbed card_outbox and closes card in sam
     seed,
   )
   let actor = deep_actor(db_path)
-  let hm = actor.held.lock()
-  hm.set(held_key("w1", "r-lock"), Held::Pending(box_priv.to_string(), now_sec + 600L))
-  actor.held.unlock()
+  actor.held.with_lock(fn(hm) { hm.set(held_key("w1", "r-lock"), Held::Pending(box_priv.to_string(), now_sec + 600L)) })
   let _ = deep_ok(actor.approve_locked("w1", "w1", "sub_alice", station_vault::lock_view_of(lock_st), grant_signed, now_sec), "approve_locked ok")
 
   let db2 = deep_ok(sql_db::Db::create(db_path), "reopen db")

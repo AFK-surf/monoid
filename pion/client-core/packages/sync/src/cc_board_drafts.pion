@@ -281,7 +281,7 @@ fn ClientCore::board_write(self : ClientCore, ws : String, h : BoardHeld) -> Res
     ("files", base_codec::json_obj(fs)),
     ("took", base_codec::json_bool(h.took)),
   ])
-  match store::put_workspace_pref(self.db, ws, "boardDrafts", base_codec::json_stringify(rec)) {
+  match self.put_workspace_pref_soon(ws, "boardDrafts", base_codec::json_stringify(rec)) {
     sql::SqlResult::Ok(_) => {
       self.device_touch("boardDrafts")
       Ok(())

@@ -15,7 +15,7 @@ import { COMMA, STILLFAIL, providerOf, telemetryOrigin } from "../src/cloud/prov
 import { Cloud } from "../src/cloud/state.ts";
 import { verifyMember } from "../src/mesh/credential.ts";
 import { readOnlyMay } from "../src/api/admin.ts";
-import { stationLog } from "../src/ops/log-export.ts";
+import { HANDOVER_FLUSH_MS, stationLog } from "../src/ops/log-export.ts";
 import { ControlPlane, Key, Paths, StationConfig, Up } from "../src/services.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
@@ -25,8 +25,9 @@ const until = async (what: () => boolean) => {
   while (!what()) await new Promise((r) => setTimeout(r, 20));
 };
 
-/// Enrolled with `provider` in a fake control plane, its plane made and its presence socket held.
-async function enrolled(t: { after(f: () => unknown): void }, provider: "stillfail" | "comma", gateways: string[] = []) {
+/// Enrolled with `provider` in a fake control plane, its plane made and its presence socket held (unless `held` is false:
+/// a socket that writes cloud.json as the fake tells it would race a test that points cloud.json elsewhere).
+async function enrolled(t: { after(f: () => unknown): void }, provider: "stillfail" | "comma", gateways: string[] = [], held = true) {
   const fake = new FakeControlPlane({ provider, gateways });
   const origin = await fake.start();
   const data = mkdtempSync(join(tmpdir(), "plane-"));
@@ -41,9 +42,9 @@ async function enrolled(t: { after(f: () => unknown): void }, provider: "stillfa
   const key = loadKey(data);
   const up = Effect.runSync(SubscriptionRef.make(true));
   const plane = makeControlPlane({ state, changes: Stream.never, key, up });
-  const presence = Effect.runFork(plane.presence);
+  const presence = held ? Effect.runFork(plane.presence) : null;
   t.after(async () => {
-    await Effect.runPromise(Fiber.interrupt(presence));
+    if (presence !== null) await Effect.runPromise(Fiber.interrupt(presence));
     state.close();
     await fake.close();
   });
@@ -347,4 +348,82 @@ test("ControlPlane.notify splits >20 recipients per notice and >50 notices per P
   const start4 = fake.asked.length;
   await Effect.runPromise(plane.notify([]));
   assert.equal(fake.asked.slice(start4).filter((a) => a.path === "/v1/stations/notify").length, 0);
+});
+
+/// A control plane that takes telemetry and never answers; `closed` counts requests whose client went away.
+async function hungTelemetry(t: { after(f: () => unknown): void }) {
+  const { createServer } = await import("node:http");
+  const asked: string[] = [];
+  let closed = 0;
+  const server = createServer((req, res) => {
+    asked.push(req.url ?? "");
+    res.on("close", () => closed++);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  }));
+  return { origin: `http://127.0.0.1:${(server.address() as { port: number }).port}`, asked, closed: () => closed };
+}
+
+test("telemetry in flight is aborted by its caller's signal", async (t) => {
+  const { data, key } = await enrolled(t, "stillfail", [], false);
+  const hung = await hungTelemetry(t);
+  // (in cloud.json: a Cloud reads it again as it changes, so an origin set in memory alone does not hold)
+  const cloudFile = join(data, "mesh", "cloud.json");
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(cloudFile, JSON.stringify({ ...JSON.parse(readFileSync(cloudFile, "utf8")), origin: hung.origin }));
+  const state = new Cloud(data);
+  t.after(() => state.close());
+  const plane = makeControlPlane({ state, changes: Stream.never, key, up: Effect.runSync(SubscriptionRef.make(true)) });
+  for (const [path, send] of [
+    ["/v1/telemetry/logs", (signal: AbortSignal) => plane.logs("{}", signal)],
+    ["/v1/telemetry/traces", (signal: AbortSignal) => plane.traces([{ name: "span" }], signal)],
+  ] as const) {
+    const abort = new AbortController();
+    const sent = Effect.runPromise(send(abort.signal));
+    await until(() => hung.asked.includes(path));
+    const before = hung.closed();
+    abort.abort(new Error("let go"));
+    await assert.rejects(sent, /let go/);
+    // The request itself is gone, not only its answer let go.
+    await until(() => hung.closed() > before);
+  }
+});
+
+test("ControlPlane layer handed over detaches stationLog within HANDOVER_FLUSH_MS and aborts its hung batch", async (t) => {
+  const { data } = await enrolled(t, "stillfail", [], false);
+  const hung = await hungTelemetry(t);
+  const cloudFile = join(data, "mesh", "cloud.json");
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(cloudFile, JSON.stringify({ ...JSON.parse(readFileSync(cloudFile, "utf8")), origin: hung.origin }));
+  const base = Layer.mergeAll(Layer.succeed(Paths, { data, app: data }), Up.layer);
+  const full = ControlPlane.layer.pipe(
+    Layer.provide(Layer.mergeAll(base, Key.layer.pipe(Layer.provide(base)), StationConfig.layer.pipe(Layer.provide(base)))),
+  );
+  t.after(() => {
+    stationLog.configure({ enabled: () => false, station: () => null, version: () => "", home: "" });
+  });
+  let released = 0;
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const plane = yield* ControlPlane;
+      stationLog.configure({ enabled: () => true, station: () => plane.state.state?.station ?? null, version: () => "0.1.0", home: data });
+      stationLog.sendWith((body, signal) => Effect.runPromise(plane.logs(body, signal)), plane);
+      stationLog.add({ ms: 1_000, level: "INFO", at: "station", message: "handing over", fields: {} });
+      plane.retirePresence(true);
+      assert.equal(plane.handedOver(), true);
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (released = performance.now())));
+    }).pipe(Effect.scoped, Effect.provide(full)),
+  );
+  const took = performance.now() - released;
+  assert.ok(took >= HANDOVER_FLUSH_MS - 50 && took < HANDOVER_FLUSH_MS + 1_000, `the plane's scope closed in ${took} ms`);
+  assert.deepEqual(hung.asked, ["/v1/telemetry/logs"]);
+  await until(() => hung.closed() === 1);
+  // Detached, a later flush waits on nothing and sends nothing (the singleton is never shut down: other tests reuse it).
+  const started = performance.now();
+  await stationLog.flush();
+  assert.ok(performance.now() - started < 100, `flush took ${performance.now() - started} ms`);
+  assert.deepEqual(hung.asked, ["/v1/telemetry/logs"]);
 });

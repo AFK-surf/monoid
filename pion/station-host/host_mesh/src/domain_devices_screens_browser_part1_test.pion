@@ -19,7 +19,7 @@ fn d3_seen_viewer(
   base : Option[String] = None,
   proof : Option[String] = None,
 ) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub: sub,
     email: email,
     name: sub,

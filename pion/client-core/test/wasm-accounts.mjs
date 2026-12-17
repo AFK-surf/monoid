@@ -1,10 +1,9 @@
 // Fresh origin, synthetic records only. Never use a login or a handed-on account.
-import { run } from "../../../client/core-ts/test/run.ts";
 import { WebStorage } from "../../../web/src/core/web-idb.ts";
-import { t } from "../../../client/core-ts/src/i18n.ts";
+import { idbWords } from "./wasm-old-host.mjs";
 import { CORE_LOCK } from "../../../web/src/core/sqlite.ts";
 import { pionDirectory } from "../../../web/src/core/pion-directory.ts";
-import { probeAuth } from "../../../web/src/mbui/auth-probe.ts";
+import { probeAuth } from "../../../web/src/app/auth-probe.ts";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
 import { memoryDatabase } from "./wasm-db.mjs";
 import { instance } from "./wasm-session.mjs";
@@ -48,7 +47,7 @@ async function storage(owner, store, old, {mem, memory, directoryApi: api}) {
   const sync = () => api.pion_core_accounts_sync_dir(...path);
   const write = () => api.pion_core_accounts_write_atomic(...path, ...bytes);
   const remove = () => api.pion_core_accounts_remove_atomic(...path);
-  const oldRead = () => run(old.storageGet(key));
+  const oldRead = () => old.storageGet(key);
   const report = {};
   async function noAccess(calls = [sync, read, write, remove]) {
     const factory = IDBFactory.prototype, db = IDBDatabase.prototype;
@@ -70,7 +69,7 @@ async function storage(owner, store, old, {mem, memory, directoryApi: api}) {
       check(await sync() === 0 && await read() === 0 && await oldRead() === null, "absent");
       check(await auth() === "signed-out", "missing accounts probe");
       for (const [text, expected] of [["", "unknown"], ["{", "unknown"], ["{}", "unknown"], ["[{}]", "unknown"], ["[]", "signed-out"]]) {
-        await run(old.storageSet(key, encode(text)));
+        await old.storageSet(key, encode(text));
         const result = read();
         memory.grow(1);
         check(await result === 1, "existing record treated as absent");
@@ -132,9 +131,9 @@ async function startup(module, createPionRuntime, owner, store, old, text) {
   const ws = "01AAAAAAAAAAAAAAAAAAAAAAAA";
   const choice = encode(JSON.stringify({probe:17, workspaceOwners:{[ws]:"fixture-owner"}}));
   const before = await navigator.locks.request(CORE_LOCK, async () => {
-    check(await run(old.storageGet(key)) === null, "expected a fresh context");
-    if (text !== null) await run(old.storageSet(key, encode(text)));
-    await run(old.storageSet("device/choice", choice));
+    check(await old.storageGet(key) === null, "expected a fresh context");
+    if (text !== null) await old.storageSet(key, encode(text));
+    await old.storageSet("device/choice", choice);
     return auth();
   });
   const core = await instance(module, createPionRuntime, make,
@@ -145,8 +144,8 @@ async function startup(module, createPionRuntime, owner, store, old, text) {
   check(step.accounts[0].join() === "sync_dir,0" && step.accounts[1].join() === "read," + Number(text !== null),
     "wrong account status");
   return navigator.locks.request(CORE_LOCK, async () => {
-    const raw = await run(old.storageGet(key));
-    const after = await run(old.storageGet("device/choice"));
+    const raw = await old.storageGet(key);
+    const after = await old.storageGet("device/choice");
     const doc = JSON.parse(new TextDecoder().decode(after));
     const unchanged = text === null ? raw === null : String(raw) === String(encode(text));
     check(unchanged && doc.probe === 17 && before === await auth(), "changed original record");
@@ -162,7 +161,7 @@ export async function verifyAccounts({file, text}, old) {
   const { createPionRuntime } = await import("/pion_wasm_rt.mjs");
   const module = await WebAssembly.compileStreaming(fetch(file));
   const owner = pionDirectory(dir, CORE_LOCK);
-  const store = new WebStorage(t);
+  const store = new WebStorage(idbWords);
   if (text !== undefined) return startup(module, createPionRuntime, owner, store, old, text);
   const core = await instance(module, createPionRuntime, undefined, dir, store, [], undefined, owner, true);
   return storage(owner, store, old, core);
@@ -210,8 +209,8 @@ const original = "[ ]";
 const replacement = "[\n" + " ".repeat(8192) + "]";
 
 export async function legacyAccounts(host, seed) {
-  if (seed) await run(host.storageSet(key, encode(original)));
-  const raw = await run(host.storageGet(key));
+  if (seed) await host.storageSet(key, encode(original));
+  const raw = await host.storageGet(key);
   const matches = text => {
     const bytes = encode(text);
     return raw?.length === bytes.length && raw.every((b, i) => b === bytes[i]);

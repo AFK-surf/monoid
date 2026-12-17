@@ -3,7 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 import "station_common"
 
-let SEARCH_KINDS : Array[String] = ["chat","message","history","job","skill","memory","profile","file"]
+let SEARCH_KINDS : ImmArray[String] = ["chat","message","history","job","skill","memory","profile","file"]
 let SEARCH_FANOUT_MS : Int64 = 6000L
 let SEARCH_SINGLE_MS : Int64 = 20000L
 let SEARCH_UNREACHABLE_COOLDOWN_MS : Int64 = 60000L
@@ -51,9 +51,9 @@ let SEARCH_COOLDOWN : SearchCooldownState = SearchCooldownState::new()
 
 fn SearchCooldownState::clear(self : SearchCooldownState, peer : String) -> Unit {
   if peer == "" { return }
-  let m = self.until.lock()
-  let _ = m.remove(peer)
-  self.until.unlock()
+  self.until.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
 }
 
 fn search_peer_heard(peer : String) -> Unit {
@@ -66,19 +66,20 @@ fn SearchCooldownState::in_cooldown(
   now_ms : Int64,
   is_connected : (String) -> Bool,
 ) -> Bool {
-  let m = self.until.lock()
-  let res = match m.get(peer) {
-    None => false
-    Some(until) => {
-      if until <= now_ms || is_connected(peer) {
-        let _ = m.remove(peer)
-        false
-      } else {
-        true
+  let res = self.until.with_lock(fn(m) {
+    let res = match m.get(peer) {
+      None => false
+      Some(until) => {
+        if until <= now_ms || is_connected(peer) {
+          let _ = m.remove(peer)
+          false
+        } else {
+          true
+        }
       }
     }
-  }
-  self.until.unlock()
+    res
+  })
   res
 }
 
@@ -96,9 +97,9 @@ fn SearchCooldownState::on_outcome(
     Transient(_) => ()
     Failed(_) => {
       if fanout && cooldown_ms > 0L && !is_connected(peer) {
-        let m = self.until.lock()
-        m.set(peer, now_ms + cooldown_ms)
-        self.until.unlock()
+        self.until.with_lock(fn(m) {
+          m.set(peer, now_ms + cooldown_ms)
+        })
       }
     }
   }
@@ -182,7 +183,7 @@ fn peer_search_with(
   let fanout = named == ""
   let asked = string_items(prop(args, "kinds"))
   let kinds : Array[base_codec::Json] = []
-  for kind in (if asked.length() == 0 { SEARCH_KINDS } else { asked }) { kinds.push(base_codec::json_str(kind)) }
+  for kind in (if asked.length() == 0 { SEARCH_KINDS.to_array() } else { asked }) { kinds.push(base_codec::json_str(kind)) }
   let far_kinds : Array[base_codec::Json] = []
   for k in kinds {
     if !fanout || !(k is Str("skill") || k is Str("memory")) { far_kinds.push(k) }

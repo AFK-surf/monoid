@@ -1,7 +1,7 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"start":"signal-chinese-snapshot-v1"}
 {"step":"drive-seed 085022"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794114097}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-chinese_enter/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794114097}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-chinese_enter/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794113813248.675}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794113813249.107}
@@ -14,7 +14,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794113813351.834}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794113813361.83}
 {"step":"timeout 90000","w":1794113813361.869}
-{"step":"#env MBUI_PLATFORM=android","w":1794113813361.876}
+{"step":"#env INVAR_PLATFORM=android","w":1794113813361.876}
 {"step":"answered client.device","w":1794113813361.88}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WR7XDC1465T5GC1A3Z91KW","name":"Dev","role":"owner","created_at":1794113795,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794113795000,"ago":"刚刚","full":"11/8 12:56:35","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794113813362.124}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794113813362.154}

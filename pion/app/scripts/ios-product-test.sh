@@ -11,7 +11,7 @@ cp "$D/../ios/Share-Info.plist" "$T/MBUI.app/PlugIns/Share.appex/Info.plist"
 (
   cd "$T"
   . "$D/ios-bundle.sh"
-  APPDIR=$T/MBUI.app MBUI_IOS_PRODUCT=monoid app_bundle
+  APPDIR=$T/MBUI.app STILLFAIL_IOS_PRODUCT=monoid app_bundle
 )
 # (nothing of Hermes: no bytecode, no framework)
 [ ! -e "$T/MBUI.app/core.hbc" ]
@@ -21,7 +21,7 @@ for p in "$T/MBUI.app/Info.plist" "$T/MBUI.app/PlugIns/Share.appex/Info.plist"; 
   [ "$(plutil -extract CFBundleDisplayName raw -o - "$p")" = monoid ]
 done
 # (the share extension's words: its own, in every language, the app's name put in as it runs)
-! plutil -extract MBUIShareTaken raw -o - "$T/MBUI.app/PlugIns/Share.appex/Info.plist" >/dev/null 2>&1
+! plutil -extract InvarShareTaken raw -o - "$T/MBUI.app/PlugIns/Share.appex/Info.plist" >/dev/null 2>&1
 for lang in en zh-Hans zh-Hant ja ko; do
   strings="$T/MBUI.app/$lang.lproj/InfoPlist.strings"
   [ -f "$strings" ]

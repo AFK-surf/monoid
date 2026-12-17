@@ -407,16 +407,17 @@ fn register_admin_parts(
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
-      let m = fp_cache.lock()
-      let cached = m.get(pid)
-      fp_cache.unlock()
+      let cached = fp_cache.with_lock(fn(m) {
+        let cached = m.get(pid)
+        cached
+      })
       match cached {
         Some(fp) => parts_json_ok(base_codec::json_str(fp))
         None => {
           let fp = compute_profile_fp(w, data, prof)
-          let m2 = fp_cache.lock()
-          m2.set(pid, fp)
-          fp_cache.unlock()
+          fp_cache.with_lock(fn(m2) {
+            m2.set(pid, fp)
+          })
           parts_json_ok(base_codec::json_str(fp))
         }
       }
@@ -429,9 +430,9 @@ fn register_admin_parts(
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
       let fp = compute_profile_fp(w, data, prof)
-      let m = fp_cache.lock()
-      m.set(pid, fp)
-      fp_cache.unlock()
+      fp_cache.with_lock(fn(m) {
+        m.set(pid, fp)
+      })
       parts_json_ok(base_codec::json_obj([("fingerprint", base_codec::json_str(fp))]))
     })
   }))
@@ -440,7 +441,8 @@ fn register_admin_parts(
     host_http::Handler::Text(fn(raw : String) -> host_http::Reply {
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
       let opts = arr[0]
-      let lang = if arr.length() >= 2 { match arr[1] { Str(s) => s; _ => "en" } } else { "en" }
+      // (the person's language when the call gives one, else the station's: lifecycle.ts `newSession`)
+      let lang = if arr.length() >= 2 { match arr[1] { Str(s) => s; _ => "" } } else { "" }
       let pid = station_common::json_str_field(opts, "profile").unwrap_or("")
       let runtime = station_common::json_str_field(opts, "runtime").unwrap_or("claude")
       let model = station_common::json_str_field(opts, "model").unwrap_or("")
@@ -474,11 +476,7 @@ fn register_admin_parts(
           None => ()
         }
         if !allowed.contains(model) {
-          let msg = if lang.starts_with("zh") {
-            "「" + pname + "」无法运行 " + model
-          } else {
-            pname + " cannot run " + model
-          }
+          let msg = host_upkeep::config_lang(w, data).in_lang(lang).tr("station.profile.modelOff", [("profile", pname), ("model", model)])
           return parts_err(400, msg)
         }
       }

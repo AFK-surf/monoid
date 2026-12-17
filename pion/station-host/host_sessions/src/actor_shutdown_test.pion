@@ -5,7 +5,7 @@ import "host_mesh"
 import "host_runtime"
 
 fn sd_test_viewer() -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     sub: "u-test",
     email: "lin@example.com",
     name: "Lin",
@@ -95,10 +95,10 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
   // 7) Titled (expires TitleDone, releases matching TITLE_ASKED, preserves unrelated newer id, replies 503)
   let thread_match : Int64 = 900101L
   let thread_other : Int64 = 900102L
-  let m = TITLE_ASKED.lock()
-  m.set(thread_match, "ask-1")
-  m.set(thread_other, "ask-newer")
-  TITLE_ASKED.unlock()
+  TITLE_ASKED.with_lock(fn(m) {
+    m.set(thread_match, "ask-1")
+    m.set(thread_other, "ask-newer")
+  })
 
   let title_ch : Channel[host_http::Reply] = Channel::new(1)
   let done_match = TitleDone::{
@@ -135,11 +135,12 @@ test "actor-shutdown: refuse_stopping wakes all newly covered Request variants w
     Ok(Some(rep)) => debug_assert(rep.status == 503 && rep.body == "station stopping", "stale Titled 503 station stopping")
     _ => panic("expected stale Titled 503 reply")
   }
-  let m2 = TITLE_ASKED.lock()
-  let match_gone = m2.get(thread_match) is None
-  let other_kept = m2.get(thread_other) == Some("ask-newer")
-  let _ = m2.remove(thread_other)
-  TITLE_ASKED.unlock()
+  let (match_gone, other_kept) = TITLE_ASKED.with_lock(fn(m2) {
+    let match_gone = m2.get(thread_match) is None
+    let other_kept = m2.get(thread_other) == Some("ask-newer")
+    let _ = m2.remove(thread_other)
+    (match_gone, other_kept)
+  })
   debug_assert(match_gone, "matching TITLE_ASKED entry released by done.expire()")
   debug_assert(other_kept, "newer TITLE_ASKED entry preserved when stale id expires")
 

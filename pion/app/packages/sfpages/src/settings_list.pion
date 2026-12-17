@@ -126,10 +126,13 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
   // says there is none, so the rows under it never move up a row while looked at), and the vault
   let access : Array[SettingsRow] = []
-  if lock is None || settings::flag(lock, "available") {
+  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
+  if managed || lock is None || settings::flag(lock, "available") {
     let attention = sfbase::count(lock, "attention")
     let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
-    let said = if lock is None {
+    let said = if managed {
+      sf::t("web-pages.security.orgManaged")
+    } else if lock is None {
       ""
     } else if !settings::flag(lock, "locked") {
       sf::t("web-mobile.settings.securityOff")
@@ -197,12 +200,12 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
   work_rows.push(settings_row(.McpServers, "mcp", "plug", sf::t("web-pages.stations.mcp"), words="MCP mcp server tool 服务 工具"))
   work_rows.push(settings_row(.Jobs, "jobs", "watch", sf::t("web-pages.jobs.title"), words=sf::t("web-pages.jobs.title") + " 定时任务 定时监控 后台作业 网页服务 cron watch schedule background job service"))
-  // (a browser has no built-in plugin, Bitwarden's CLI being a machine's: there, the workspace's own alone, where on)
-  if ui::platform() != 4 || settings::experimental_on(core, "plugins") {
+  // (a browser has no Bitwarden, its CLI being a machine's: there, the system's dictation where it has one, and the
+  // workspace's own, where on)
+  if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
-  // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
-  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.titleWithDecisions"), words=settings_words_archiving + " " + sf::t("web-pages.automaticDecisions.title") + " " + settings_words_decisions))
+  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
   work_rows.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
   work_rows.push(settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage))
   parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
@@ -319,14 +322,13 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
     .Fonts => .Appearance
     .SecurityOpen => .Security
-    .VaultItems | .VaultItem(_, _) => settings::Route::Vault
+    .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
     .Plugin(_) | .WorkspacePluginView(_, _) => .Plugins
     .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories
-    .AutoDecisions | .AutoCompletion | .AutoPolicy(_) => .Archiving
     .StationArchiving(_) => .Archiving
     .StationBackup(_) => .Backup
     .UsagePrices(_) => .Usage
@@ -354,7 +356,31 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
 // moved to 00_init_order.pion: settings_search_active
 
 ///|
+pub fn settings_search_shown() -> Bool {
+  settings_search_open.get() || settings_search_field.text() != ""
+}
+
+///|
+pub fn settings_search_toggle() -> Unit {
+  if signals::untracked(settings_search_shown) {
+    settings_search_reset()
+  } else {
+    view::transition(fn() { settings_search_open.set(true) })
+  }
+}
+
+///|
+pub fn settings_search_button_node(a : view::View) -> Unit {
+  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, icon_now=fn() { if settings_search_shown() { "close" } else { "search" } }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+}
+
+///|
+pub fn settings_search_text() -> String {
+  settings_search_field.text()
+}
+
 pub fn settings_search_reset() -> Unit {
+  if settings_search_open.untracked() { view::transition(fn() { settings_search_open.set(false) }) }
   settings_search_field.set("")
   settings_search_picked.set("")
   settings_search_active.set("")
@@ -406,7 +432,7 @@ fn settings_search_words(query : String) -> Array[String] {
 /// Enter opens by `choose` the one ↑ and ↓ came to, else the first, and Escape empties the field while it holds
 /// words. `steps`: ↑ and ↓ go along the results while it holds words and finds some (where the list lights the one they
 /// are at: the sidebar's); with no words they are left to what they were.
-pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool) -> Unit {
+pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool, focus_on_open? : Bool) -> Unit {
   let at = match at { Some(v) => v, None => .Whole }
   let page = match page { Some(v) => v, None => true }
   let steps = match steps { Some(v) => v, None => false }
@@ -470,22 +496,27 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
       })
       Option::None => None
     }
-    sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
+    let input = sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
       settings_search_picked.set("")
       settings_search_active.set("")
     }, submitted?=submitted, step?=if steps { Some(step) } else { Option::None }, step_can=fn() { !found().is_empty() }, escape=fn() {
       if own.text() == "" {
-        false
+        if focus_on_open == Some(true) && settings_search_open.untracked() {
+          view::transition(fn() { settings_search_open.set(false) })
+          true
+        } else { false }
       } else {
         own.set("")
-        settings_search_reset()
+        settings_search_field.set("")
+        settings_search_picked.set("")
+        settings_search_active.set("")
         true
       }
     }, cleared=fn() {
       settings_search_picked.set("")
       settings_search_active.set("")
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    |> ignore
+    if focus_on_open == Some(true) { page.focus_opens(input) |> ignore }
   }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
@@ -503,12 +534,14 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
+      } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
+        [("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       } else {
         [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       }
     }
     "vault" =>
-    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
+    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("grants", sf::t("web-pages.vault.grants.title"), .VaultGrants, "当前授权 生效中 撤回 调整期限 授权管理 active grants revoke duration"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
     "stations" => {
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []
@@ -566,7 +599,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "profiles" =>
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
     "archiving" =>
-    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive"), ("completion", sf::t("web-pages.automaticDecisions.completion"), .AutoCompletion, "归档建议 归档策略 完成判断 模型判断 自动决策 archive policy completion automatic decisions")]
+    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
@@ -668,11 +701,18 @@ fn settings_search_children(row : SettingsRow, core : settings::Core, here : set
 }
 
 ///|
+/// What finds 插件 by voice input (设置 › 插件 › 系统听写, a workspace's speech-to-text plugin).
+let settings_words_voice : String = "语音 听写 麦克风 语音输入 speech voice dictation microphone stt"
+
+///|
 /// Every word must be present, case independently, in what the row is called and found by, or its line. A child must
 /// match one word itself: searching a parent's name alone shows that row, not every setting under it. Its parent may
 /// supply the other words.
 fn settings_search_matches(row : SettingsRow, words : Array[String], child : Bool) -> Bool {
-  let own = utf16::to_lower((row.title + " " + row.words))
+  // (插件 found by voice input's words too, its built-in 系统听写 and the workspace's speech plugins being there: on
+  // the list's own search alone, ⌘K's offers kept as they were)
+  let more = if row.key == "plugins" { " " + settings_words_voice } else { "" }
+  let own = utf16::to_lower((row.title + " " + row.words + more))
   let all = utf16::to_lower((own + " " + row.line))
   let mut own_match = false
   for word in words {
@@ -722,7 +762,7 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
       }
       let named = parent_matched && all_words
       for child in settings_search_children(row, core, here, wide) {
-        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档与自动决策,
+        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档,
         // where 归档 shows the row alone, as 通知 shows 通知, not 通知类别)
         let joined = words.join("")
         if named && child.route == row.route && !(utf16::to_lower(child.title).contains(joined) && !own_lower.contains(joined)) {
@@ -755,9 +795,6 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
 
 ///|
 // moved to 00_init_order.pion: settings_words_profiles
-
-///|
-// moved to 00_init_order.pion: settings_words_decisions
 
 ///|
 // moved to 00_init_order.pion: settings_words_memory
@@ -979,6 +1016,9 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
       }
     }, loc="src/sfpages/settings_list.pion@stillfail")
     o.box(fn(r) {
+      r.reacts(fn() { settings_search_active.get() == key }, at_start=false, fn(active) {
+        if active { r.tree.show_in_sight(r.id()) }
+      })
       sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
       r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::presses_node(r, fn() {
@@ -1129,8 +1169,9 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     Option::None
   }
+  let comma = signals::untracked(sf::comma_look_now)
   let blocks = fn() -> Array[String] {
-    let all = ["settings-search"]
+    let all = if !comma || settings_search_shown() { ["settings-search"] } else { [] }
     let found = cards()
     if found.is_empty() && query() != "" {
       all.push("settings-search-empty")
@@ -1140,10 +1181,12 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     all
   }
-  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, frame=frame, blocks, fn(block, id) {
+  let scroll = view::Scroll::list()
+  v.reacts(settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+  sf::page_node(v, fn() { sf::t("android-settings.title") }, scroll=scroll, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
     if id == "settings-search" {
       // (what it finds, as a key is pressed in it: Enter opens the first)
-      settings_search_node(block, results=fn() {
+      settings_search_node(block, focus_on_open=comma, results=fn() {
         let out : Array[SettingsRow] = []
         for p in parts.untracked() {
           out.extend(p.rows)
@@ -1177,6 +1220,8 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
   let row = fn() { row_now.get() }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
+  let comma = sf::comma_look_now()
+  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false)
   let lead : sf::RowLead = match collections::opt_map(shown, fn(r) { r.lead }) {
     Some(Icon(name)) => .LeadIcon(name)
     Some(SettingsLead::Person) =>
@@ -1186,7 +1231,10 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
         if p == "" { "" } else { (core.picture)(p, stint()) }
       }, sf::identity_mark, loc="src/sfpages/settings_list.pion@stillfail")
     })
-    Some(Space(_, _)) => .LeadTile(fn(l) { settings_space_node(l, row, stint) })
+    Some(Space(_, _)) => {
+      let mark = fn(l : view::View) { settings_space_node(l, row, stint) }
+      if comma { .LeadMade(mark) } else { .LeadTile(mark) }
+    }
     None => .NoLead
   }
   sf::link_row_node(v, said(fn(r) { r.title }), fn() {
@@ -1194,7 +1242,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
+  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=identity, face=comma && identity, note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|
@@ -1217,16 +1265,16 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     t
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(sf::small_radius) }), loc="src/sfpages/settings_list.pion@stillfail")
-    // (the row's lead tile (LeadTile): the ladder's inset (8) from its start, top and foot, concentric with its corners
-    // there, the small block's 10)
+    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
+    // Comma rows have 16 pt of padding. Pictures have a transparent ground (0L).
+    // The chip behind an emoji, glyph or initial keeps its 8 pt corner.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
-      if picture() { p.card } else { p.chip }
+      if !picture() { p.chip } else if sf::comma_look_now() { 0L } else { p.card }
     }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }

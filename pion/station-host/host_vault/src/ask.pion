@@ -105,8 +105,9 @@ pub fn VaultDoor::ask(self : VaultDoor, w : World, caller : Caller, home : Strin
     home,
     args,
     clock_now_ms(w),
-    fn() -> Bool { plain_library(w, self.data, caller.workspace) },
-    fn() -> Option[lock::LockState] { workspace_lock(w, self.data, self.station, caller.workspace) },
+    // (the plain library in no workspace alone; else the lock its vault goes by, members' own outside security mode)
+    fn() -> Bool { self.access(w, caller.workspace) is Plain },
+    fn() -> Option[lock::LockState] { match self.access(w, caller.workspace) { Locked(l) => Some(l); _ => None } },
     browser=browser,
   )
 }
@@ -147,7 +148,7 @@ fn VaultDoor::ask_with(
     }
   }
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool), GrantError] {
+  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String, Bool, String), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
     let mut member_sub = ""
@@ -164,7 +165,11 @@ fn VaultDoor::ask_with(
     }
     let f = find_listing(s, caller.workspace, session, owner, member_sub, is_plain, wanted)?
     let (mine_sub, mine_shared_now) = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => ("", false) }
-    Ok((session, owner, f, mine_sub, mine_shared_now))
+    let decider = match (f, lock_state) {
+      (Some(fl), Some(st)) if fl.cross.is_none() && fl.vault != "" && fl.vault != "plain" => vault_decider(s, caller.workspace, fl.vault, st, owner, member_sub)?
+      _ => ""
+    }
+    Ok((session, owner, f, mine_sub, mine_shared_now, decider))
   })
   db.close()
   if is_plain {
@@ -175,7 +180,7 @@ fn VaultDoor::ask_with(
       _ => return Err("vault authorization changed")
     }
   }
-  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
+  let (resolved_session, resolved_owner, found_opt, mine_sub, mine_shared_now, vault_decides) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
   let found = match found_opt {
     Some(f) => f
     None => return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
@@ -236,7 +241,7 @@ fn VaultDoor::ask_with(
   } else if vault == "plain" {
     self.plain_owner(caller.workspace, item)
   } else {
-    ""
+    vault_decides
   }
   let decider = if owner != "" { owner } else { "the vault's owner" }
   let given_hosts = if hosts.length() > 0 { hosts } else { found.hosts }
@@ -248,6 +253,18 @@ fn VaultDoor::ask_with(
     run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })
+}
+
+// Who decides a use of vault `vault`'s item (secrets.ts `#deciderFor`, its card's `assignee`): whoever the chat is for
+// where they are a member of that vault (a shared workspace vault), else the vault's owner; "" where neither is named.
+fn vault_decider(db : sql_db::Db, ws : String, vault : String, st : lock::LockState, person : String, person_sub : String) -> Result[String, GrantError] {
+  let body = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(vault)]) {
+    Ok(Some(r)) => from_row(r, "body")?
+    Ok(None) => return Ok("")
+    Err(_) => return Err(Storage)
+  }
+  if person != "" && person_sub != "" && arr(body, "members").contains(person_sub) { return Ok(person) }
+  match st.members.get(field(body, "owner")) { Some(m) => Ok(jscase::lower(m.email.trim())); None => Ok("") }
 }
 
 pub fn VaultDoor::cancel_request(
@@ -265,13 +282,13 @@ pub fn VaultDoor::cancel_request(
   if res.is_ok() {
     let rid = request_id.trim()
     unsaved_drop(Some(self.actor.unsaved), caller.workspace, rid)
-    let entries = self.actor.held.lock()
-    let k = held_key(caller.workspace, rid)
-    match entries.get(k) {
-      Some(Pending(_, _)) => { let _ = entries.remove(k) }
-      _ => ()
-    }
-    self.actor.held.unlock()
+    self.actor.held.with_lock(fn(entries) {
+      let k = held_key(caller.workspace, rid)
+      match entries.get(k) {
+        Some(Pending(_, _)) => { let _ = entries.remove(k) }
+        _ => ()
+      }
+    })
   }
   res
 }
@@ -295,7 +312,7 @@ fn cancel_request_in_db(
       Err(_) => return Err(Storage)
     }
     if status != "pending" { return Err(Refused(409, "Request " + rid + " is no longer pending (" + status + "): nothing to withdraw.")) }
-    let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
+    let sql = "UPDATE vault_requests SET status='withdrawn',body=json_set(body,'$.status','withdrawn') WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
     match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
       Ok(1) => Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
       Ok(_) => Err(Refused(409, "Request " + rid + " changed while it was withdrawn; try again."))

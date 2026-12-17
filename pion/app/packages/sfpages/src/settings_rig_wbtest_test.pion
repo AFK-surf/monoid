@@ -108,8 +108,6 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Backup => backup_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .StationBackup(st) => station_backup_node(p, core, here, st, on_back=core.pop, frame=frame, width=width)
     .Progress => progress_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .AutoDecisions => decisions_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .AutoCompletion => completion_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Usage => usage_node(p, core, src, here, on_back=core.pop, frame=frame, width=width)
     .Shortcuts => {
       // (recording while it is the one on top, as every frame says it: its stay there as it is made)
@@ -117,7 +115,6 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
       shortcuts_node(p, core, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stay }, width=width)
     }
     .Notifications => notify_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
-    .AutoPolicy(st) => policy_node(p, core, here, st, on_back=core.pop, frame=frame, width=width)
     .General => general_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Network => network_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Appearance => appearance_node(p, core, on_back=core.pop, frame=frame, width=width)
@@ -140,7 +137,18 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .NewProfile(a) => new_profile_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
     .Station(a) => station_node(p, core, src, here, a, on_back=core.pop, frame=frame, width=width)
     .Stations => stations_list_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .StationsOverview => stations_overview_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .Jobs => jobs_page_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .StationsOverview => {
+      // (another workspace come into view under the page, as the wide frame keeps it: so_test_ws's)
+      let shown = fn() {
+        let h = here()
+        match so_test_ws.get() {
+          "" => h
+          ws => settings::Here::{ ..h, workspace: ws }
+        }
+      }
+      stations_overview_node(p, core, shown, open_updates?=so_test_open_updates.v, on_back=core.pop, frame=frame, width=width)
+    }
     .Scheduling => scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Profiles(only) => profiles_list_node(p, core, here, only, on_back=core.pop, frame=frame, width=width)
     .ProfilesOverview => profiles_overview_node(p, core, here, on_back=core.pop, frame=frame, width=width)

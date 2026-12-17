@@ -11,7 +11,7 @@ fn text_u16(v : Option[js_json::JValue]) -> Array[Int] {
   }
 }
 
-fn str_in(list : Array[String], item : String) -> Bool {
+fn str_in(list : ImmArray[String], item : String) -> Bool {
   for i in 0..<list.length() {
     if list[i] == item {
       return true
@@ -21,7 +21,7 @@ fn str_in(list : Array[String], item : String) -> Bool {
 }
 
 /// The items a turn works on (live.ts `TOOL_ITEMS`).
-let tool_items : Array[String] = [
+let tool_items : ImmArray[String] = [
   "commandExecution",
   "fileChange",
   "mcpToolCall",
@@ -30,7 +30,7 @@ let tool_items : Array[String] = [
 ]
 
 /// The methods of a step's deltas (what it writes as it goes).
-pub let delta_methods : Array[String] = [
+pub let delta_methods : ImmArray[String] = [
   "item/agentMessage/delta",
   "item/reasoning/textDelta",
   "item/reasoning/summaryTextDelta",

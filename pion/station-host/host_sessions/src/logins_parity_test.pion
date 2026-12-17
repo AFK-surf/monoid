@@ -44,7 +44,7 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(r404.status == 404, "unknown login browser must 404")
   let p = ProfileLogin::{
     id: "l1", runtime: "claude", service: "", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
-    url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
+    url: None, user_code: None, error: None, callback_error: None, started_at: 1L, expires_at: 1000L,
     created: None, create_error: None, child: None, event_id: 1L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -57,9 +57,9 @@ test "ProfileLogins workspace isolation and open_browser checks" {
   debug_assert(!profile_login_same_workspace(local_p, "ws1"), "empty-workspace local login rejected on member route")
   pl.pending.set("l1", p)
   pl.pending.set("l_local", local_p)
-  let ws1_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let ws2_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
-  let ro_v = host_mesh::Viewer::{ sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
+  let ws1_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ws2_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "ws2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let ro_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u3", email: "v@example.com", name: "V", role: "viewer", workspace: "ws1", device: "d3", home: true, lock_base: None, lock_proof: None }
   debug_assert(pl.overview_json(viewer=Some(ws1_v)).length() == 1, "ws1 sees only its own fresh login (not local-admin)")
   debug_assert(pl.overview_json(viewer=Some(ws2_v)).length() == 0, "ws2 sees zero ws1 logins")
   debug_assert(pl.overview_json(viewer=Some(ro_v)).length() == 0, "read-only viewer sees zero fresh logins")
@@ -127,7 +127,7 @@ test "P1-1/P1-2 listener ownership, exact address binding, and HTTP CRLF rejecti
 }
 
 test "P1-6 station_version wait reads real app OVERRIDE file and preserves restoreAuto" {
-  let app_dir = "/tmp/sf-app-override-test-" + station_sys::random_hex(6).unwrap_or("o")
+  let app_dir = station_sys::tmpdir() + "/sf-app-override-test-" + station_sys::random_hex(6).unwrap_or("o")
   let _ = station_sys::mkdir_p(app_dir)
   debug_assert(!has_release_override(app_dir), "no OVERRIDE file -> false")
   let _ = station_sys::write_file_atomic(app_dir + "/OVERRIDE", "{\"kind\":\"overlay\",\"baseVersion\":\"0.1.50\"}".to_bytes(), mode=384)
@@ -188,7 +188,7 @@ test "P1-6 station_version wait reads real app OVERRIDE file and preserves resto
 }
 
 test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects ambiguous Slack bots" {
-  let dir = "/tmp/sf-slack-bot-test-" + station_sys::random_hex(6).unwrap_or("s")
+  let dir = station_sys::tmpdir() + "/sf-slack-bot-test-" + station_sys::random_hex(6).unwrap_or("s")
   let _ = station_sys::mkdir_p(dir)
   let p1 = match write_unique_upload_excl(dir, "shot.png", "first".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
   let p2 = match write_unique_upload_excl(dir, "shot.png", "second".to_bytes()) { Ok(p) => p; Err(e) => panic(e) }
@@ -228,7 +228,7 @@ test "parse_wait_spec_json parses all 5 station_version wait condition kinds and
 }
 
 test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use reask card persistence" {
-  let dir = "/tmp/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-logins-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -287,7 +287,7 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   }
 
   // P2-1 R5: Logins::mark_relayed updates persisted history.json doneBy/relayed even after login exited.
-  let hdir = "/tmp/sf-logins-hist-r5-" + station_sys::random_hex(6).unwrap_or("h")
+  let hdir = station_sys::tmpdir() + "/sf-logins-hist-r5-" + station_sys::random_hex(6).unwrap_or("h")
   let _ = station_sys::mkdir_p(hdir)
   let lg = open_logins(hdir)
   lg.history.push(base_codec::json_obj([("id", base_codec::json_str("lg1")), ("state", base_codec::json_str("done"))]))

@@ -132,7 +132,7 @@ test "inline preview starts reading when its chat opens and never holds back the
       let ready = scenario != "late file"
       new_run()
       sf::presenters_reset()
-      let base = sffixture::fixture("chat-mbui")
+      let base = sffixture::fixture("chat-widget")
       let files : Array[() -> Unit] = []
       let states : Array[() -> Unit] = []
       let bytes = utf16::encode_utf8(
@@ -231,7 +231,7 @@ test "inline preview opens two placements in reading order on the first frame wi
     for waiting in [false, true] {
       new_run()
       sf::presenters_reset()
-      let base = sffixture::fixture("chat-mbui")
+      let base = sffixture::fixture("chat-widget")
       let answered = signals::signal(!waiting)
       let files : Array[String] = []
       let states : Array[String] = []

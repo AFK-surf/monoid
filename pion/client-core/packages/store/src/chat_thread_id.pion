@@ -29,3 +29,34 @@ pub fn get_chat_id_by_thread(db : sql::Sql, station : String, thread : Int) -> s
     }
   }
 }
+
+// During a cold open the projection needs the record too. Keep even an
+// absent row, but only for this open and while the same handle still owns it.
+pub struct OpenChatRead {
+  db : sql::Sql
+  station : String
+  thread : Int
+  gen : Int64
+  row : Option[ChatRecord]
+}
+
+pub fn open_chat_record(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead]) -> sql::SqlResult[Option[ChatRecord]] {
+  let gen = db.table_generation("chat")
+  if !db.is_closed() && row_cache_trusted(db) {
+    for r in held {
+      if physical_equal(db, r.db) && r.gen == gen && r.station == station && r.thread == thread {
+        return sql::SqlResult::Ok(r.row)
+      }
+    }
+  }
+  let result = get_chat_by_thread(db, station, thread)
+  match result {
+    sql::SqlResult::Ok(row) if !db.is_closed() && row_cache_trusted(db) && db.table_generation("chat") == gen => {
+      held.push(OpenChatRead::{ db, station, thread, gen, row })
+      let id = match row { Some(rec) => Some(rec.id); None => None }
+      row_cache_put_opt_str_read(db, CACHE_CHAT_ID_BY_THREAD, "chat", gen, station + "\u{0}" + thread.to_string(), id)
+    }
+    _ => ()
+  }
+  result
+}

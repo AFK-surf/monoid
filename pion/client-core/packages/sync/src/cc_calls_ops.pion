@@ -27,8 +27,7 @@ pub fn ClientCore::set_cloud_op_executor(
 /// A call answered later: its span and its row on `doing` settled (`finish_call`), its answer sent.
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent, coalesced : Bool = false) -> Unit {
   self.finish_call(ev, coalesced=coalesced)
-  let (j, b) = self.encode_call_event(ev)
-  self.emit_wire_out(j, bytes=b)
+  self.emit_call_out(ev, self.call_wire_gen_out(ev))
 }
 
 /// Whether a roster change of workspace `ws` as account `sub` cannot go to the cloud alone (`execute.ts`
@@ -520,6 +519,13 @@ fn ClientCore::call_station_read(
         fk(effect::Exit::Succeeded(()))
         return
       }
+      // (an inline `overview` of the answer, `telegram.pair`'s: kept before the answer goes out, so a page open on what
+      // it changed is told at once, as the writes' `afterWrite` does)
+      (OpEffect::Overview, protocol::CoreEvent::Ok(_, value, _)) =>
+      match inline_overview_of(value) {
+        Some(ov) => self.keep_inline_overview(canon, ov)
+        None => ()
+      }
       _ => ()
     }
     if req.method != "GET" && req.effect.changes_archive() && ev is protocol::CoreEvent::Ok(_, _, _) {
@@ -599,7 +605,8 @@ fn ClientCore::call_station_read(
 }
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,
-/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`):
+/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`, and `session.delete`
+/// without `cascade`: out of the lists and the archive at once, never put back in the list, never held for its station):
 /// applies the local SQLite `changing` overlay immediately for instant UI response (under way on `doing` as its call
 /// is, `cc_call_doing.pion`), and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
 fn ClientCore::call_overlay_op(
@@ -609,9 +616,15 @@ fn ClientCore::call_overlay_op(
   req : OpRequest,
   st_target : String,
   chat_id : String,
+  arc_was~ : Option[ArcPinWas] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (refused, or never asked: the Arc sidebar's top as it was before `chat.pin`, `arc_pinned`)
+  let undo = fn() -> Unit { match arc_was { Some(w) => self.arc_pin_undone(w); None => () } }
   match self.write_refused(st_target) {
-    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    Some(e) => {
+      undo()
+      return Some(protocol::CoreEvent::Err(id, e))
+    }
     None => ()
   }
   let epoch = self.account_epoch
@@ -623,7 +636,13 @@ fn ClientCore::call_overlay_op(
     } else {
       match res {
         Ok(v) => protocol::CoreEvent::Ok(id, v, None)
-        Err(e) => protocol::CoreEvent::Err(id, e)
+        Err(e) => {
+          undo()
+          if op_kind == "session.delete" {
+            self.doing_fail_brief(op_kind, base_codec::json_obj([("station", base_codec::json_str(st_target)), ("key", base_codec::json_str(chat_id))]), e.message)
+          }
+          protocol::CoreEvent::Err(id, e)
+        }
       }
     }
     if async_mode[0] {
@@ -641,6 +660,9 @@ fn ClientCore::call_overlay_op(
         None
       }
     }
-    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      undo()
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   }
 }

@@ -50,6 +50,8 @@ fn upkeep_ops_fs() -> station_ops::OpsFs {
     realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(station_sys::realpath(p).unwrap_or(p)) },
     truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
     readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] { Ok(station_sys::read_dir(p).unwrap_or([])) },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }

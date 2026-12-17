@@ -144,7 +144,7 @@ fn MeshStationTransport::read_bulk_k(
         )
       }
     }
-  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace)
+  }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, asker=mesh_asker(method_name, path))
 }
 
 /// A late head gets a standby (`standby_of`: the bulk lane's, or any way's) when one is ready. A failed primary wakes the

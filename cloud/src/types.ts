@@ -9,7 +9,7 @@ export interface MeView extends UserView { beta?: true; own_picture?: true; cons
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string } }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
 export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "direct"; name?: string; own?: true; on: boolean }
@@ -20,7 +20,7 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  */
 export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true }
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
-export interface RigView { id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
+export interface RigView { managed?: "org"; caps?: OrgStationCap[]; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
 export interface MemberView extends UserView { role: Role; added_at: number }
 export interface InvitationView { id: string; role: Role; email: string | null; created_by: string; expires_at: number }
 /** An invitation waiting for the signed-in account's email. */
@@ -46,7 +46,7 @@ export interface WorkspaceL4es { url: string; org_id: number; org_name: string; 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again. */ failed?: true; created_at: number }
 
-export interface WorkspaceView { l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: { id: string; name: string }; l4es?: WorkspaceL4es; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; /** Only on a fresh GET by a manager of an org workspace. */ multi_workspace_warnings?: (MultiWorkspaceWarning & { station: string })[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -78,10 +78,17 @@ export type AccountEvent =
    * again. Told only to the accounts that opened the console in the last week (directory.ts `noteOperator`). */
   | { type: "admin"; lists: AdminList[] }
   /** The team or someone of the chat replied on a bug report from a chat of the workspace: its replies read again (GET /v1/workspaces/<id>/feedback). */
-  | { type: "feedback"; workspace: string };
+  | { type: "feedback"; workspace: string }
+  /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
+  | { type: "org"; id: string; lists: OrgList[] }
+  /** An org owner or admin entered one of the account's workspaces by break-glass (directory/orgs.ts `joinWorkspaceSelf`). */
+  | { type: "break_glass"; org: string; workspace: string; by: string; reason: string };
+
+/** What an org's console lists (AccountEvent `org`). */
+export type OrgList = "overview" | "workspaces" | "members" | "stations" | "audit";
 
 /** The operator's console's lists (AccountEvent `admin`). */
-export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics";
+export type AdminList = "users" | "workspaces" | "invite-codes" | "feedback" | "audit" | "keys" | "hub" | "hub/load" | "client-metrics" | "orgs";
 
 /** How Monoid Hub rollout is controlled from the admin console. */
 export type AdminHubMode = "off" | "allowlist" | "all";
@@ -136,7 +143,7 @@ export interface AdminKeyView {
 /**
  * A workspace's provisioning key (GET /v1/workspaces/{ws}/provision-keys): what a console holds to enroll the stations
  * of machines it makes for that workspace, with no one there to press Connect each time. The key itself is shown once,
- * when made; it works while its maker still manages the workspace, until revoked or expired. Times in seconds.
+ * when made; it is workspace-scoped and keeps working until revoked, expired, or the workspace is deleted. Times in seconds.
  */
 export interface ProvisionKeyView {
   id: string;
@@ -144,6 +151,7 @@ export interface ProvisionKeyView {
   name: string;
   prefix: string;
   created_by: string;
+  created_by_email?: string;
   created_at: number;
   expires_at: number | null;
   last_used_at: number | null;
@@ -235,6 +243,32 @@ export interface AdminWorkspace {
   hub_enabled?: boolean;
   l4es?: WorkspaceL4es;
 }
+/** A workspace whose kept lock chain ended in `moved` (`GET /v1/admin/locks`): no member, email or lock body said. */
+export type AdminMovedWorkspace = {
+  id: string;
+  name: string;
+  /** A machine of it seen within the last seven days (its `latest_seen`). */
+  active7d: boolean;
+  /** When a machine of it was last seen, null none ever. */
+  latest_seen: number | null;
+  members: number;
+  /** Its machines: whole stations and rigs. */
+  stations: number;
+  /** The `moved` entry's own `at`, as its signer wrote it. */
+  moved_at: number | null;
+};
+/** How many workspaces' kept locks end in each way (`GET /v1/admin/locks`), deleted workspaces left out. */
+export type AdminLocksInventory = {
+  now: number;
+  /** Last entry neither `moved` nor `disable`: the lock on, coordinated linearly. */
+  linear: number;
+  moved: number;
+  disabled: number;
+  active7d_linear: number;
+  active7d_moved: number;
+  /** Up to 200 moved workspaces, most recently active first (latest_seen DESC, moved_at DESC, id ASC). */
+  moved_workspaces: AdminMovedWorkspace[];
+};
 /** What a bug report is about (feedback.ts). */
 export type FeedbackArea = "station" | "web" | "android" | "desktop" | "slack" | "cloud" | "unknown";
 export type FeedbackStatus = "new" | "triaged" | "fixed" | "wontfix";
@@ -312,4 +346,109 @@ export interface InviteCodeView {
   used_by: UserView | null;
   /** The workspace it created (null once that was deleted). */
   workspace: { id: string; name: string } | null;
+}
+
+// ── enterprise orgs (directory/orgs.ts) ────────────────────────────────────
+
+export type OrgRole = "owner" | "admin" | "auditor" | "member";
+export type OrgStatus = "active" | "suspended";
+/** What a one-way binding lets a workspace ask of a station (station_members `caps`). */
+export type OrgStationCap = "tasks" | "devices" | "forward";
+
+/** A machine bound to two or more workspaces without process or filesystem isolation between them (org_stations.isolated != 1). */
+export interface MultiWorkspaceWarning {
+  shared_count: number;
+  /** Home first. `id` absent for a workspace the reader may not know of (WorkspaceView `multi_workspace_warnings`). */
+  workspaces: { id?: string; name: string; access: "full" | "oneway" | "rig" }[];
+  isolated: false;
+}
+
+export interface OrgQuota { seats: number; workspaces: number; stations: number; rigs: number }
+
+export interface OrgPolicy {
+  allow_member_create_ws: boolean;
+  allow_guests: boolean;
+  allow_external_xshare: boolean;
+  allow_byod_station: boolean;
+  hub_default: boolean;
+}
+
+export interface OrgView extends OrgPolicy {
+  id: string;
+  name: string;
+  status: OrgStatus;
+  max: OrgQuota;
+  used: OrgQuota;
+  created_by: string;
+  created_at: number;
+  /** The caller's own role (absent for the operator's console). */
+  role?: OrgRole;
+  /** Stations bound to two or more workspaces on a shared host (the console's badge). */
+  multi_workspace_warnings?: number;
+}
+
+export interface OrgSummary { id: string; name: string; status: OrgStatus; role: OrgRole }
+
+export interface OrgWorkspaceView {
+  id: string;
+  name: string;
+  created_at: number;
+  members: number;
+  stations: number;
+  rigs: number;
+  max_members: number | null;
+  max_stations: number | null;
+  hub_enabled: boolean;
+  owners: { sub: string; email: string; name: string }[];
+}
+
+export interface OrgMemberView {
+  sub: string | null;
+  email: string;
+  name: string;
+  role: OrgRole;
+  status: OrgStatus | "pending";
+  added_by: string;
+  added_at: number;
+  workspaces: { id: string; name: string; role: Role }[];
+}
+
+export interface OrgBindingView { workspace: string; workspace_name: string; access: "full" | "oneway"; caps?: OrgStationCap[] }
+
+export interface OrgStationView {
+  org_capable: boolean;
+  id: string;
+  name: string;
+  org_enrolled_at: number | null;
+  org_enrolled_by: string | null;
+  last_seen: number | null;
+  version: string | null;
+  isolated: boolean;
+  bindings: OrgBindingView[];
+  multi_workspace_warning?: MultiWorkspaceWarning;
+}
+
+export interface OrgProvisionKeyView {
+  id: string;
+  org: string;
+  name: string;
+  prefix: string;
+  created_by: string;
+  created_at: number;
+  expires_at: number | null;
+  last_used_at: number | null;
+  revoked_at: number | null;
+}
+
+/** One row of an org's audit log (org-audit.ts). `detail` is a JSON object as text. */
+export interface OrgAuditEvent {
+  id: string;
+  created_at: number;
+  actor_sub: string;
+  actor_email: string;
+  action: string;
+  target_kind: string;
+  target_id: string;
+  target_label: string;
+  detail: string;
 }

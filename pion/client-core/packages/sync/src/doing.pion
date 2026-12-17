@@ -26,7 +26,7 @@ pub fn doing_is_heavy(name : String) -> Bool {
   name == "push.register"
 }
 
-/// Writes that are not shown as under way: quick and quiet (`ops.ts` `QUIET_WRITES`).
+/// Writes that are not shown as under way: quick and quiet.
 pub fn doing_quiet(name : String) -> Bool {
   name == "session.warm" || name == "widget.setState" || name == "login.drop" || name == "signin.fill"
 }

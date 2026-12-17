@@ -258,7 +258,7 @@ const HISTORY = new Set(["timeline", "transcriptState"]);
 const MOVED_ARGS_ONLY = [
   "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion",
   "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile",
-  "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "usageWorkload", "outflowMessages",
+  "sessionsAtWork", "recentConnectPeople", "usageTurns", "usageCalls", "usageWorkload", "outflowMessages",
   "archiveLook", "recentChatList", "searchChatList", "threadList", "internalCardEditPage", "internalCardMessagePage",
   "internalMeshControl", "internalJobsEnds", "internalProfileHours",
 ];
@@ -797,11 +797,11 @@ export class Readers {
       return this.saidRead("threads", args, lang, false, false, signal);
     }
     for (const k of Object.keys(args)) {
-      if (k !== "viewer" && k !== "session" && k !== "lang" && k !== "archived") {
+      if (k !== "viewer" && k !== "session" && k !== "lang" && k !== "archived" && k !== "page") {
         return this.saidRead("threads", args, lang, false, false, signal);
       }
     }
-    const a = args as { viewer?: unknown; session?: unknown; lang?: unknown; archived?: unknown };
+    const a = args as { viewer?: unknown; session?: unknown; lang?: unknown; archived?: unknown; page?: unknown };
     const rawViewer = a.viewer;
     if (rawViewer === null || rawViewer === undefined || typeof rawViewer !== "object" || Array.isArray(rawViewer)) {
       return this.saidRead("threads", args, lang, false, false, signal);
@@ -854,6 +854,7 @@ export class Readers {
       (viewer.home !== undefined && typeof viewer.home !== "boolean") ||
       !isOptStr(a.session) ||
       (a.archived !== undefined && typeof a.archived !== "boolean") ||
+      (a.page !== undefined && typeof a.page !== "string") ||
       (a.lang !== undefined && typeof a.lang !== "string")
     ) {
       return this.saidRead("threads", args, lang, false, false, signal);
@@ -873,6 +874,8 @@ export class Readers {
       optStr(a.session),
       resolvedLang,
       a.archived === false ? "0" : "a",
+      // (a page, the first's empty one too, is never the whole list's read)
+      typeof a.page === "string" ? `p:${a.page}` : "w",
     ]);
     return this.coalesce(this.inFlightThreads, key, (sharedSignal) => this.saidRead("threads", args, lang, false, false, sharedSignal), signal);
   }

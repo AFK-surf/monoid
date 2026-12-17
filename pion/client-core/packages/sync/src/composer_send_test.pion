@@ -247,9 +247,12 @@ test "composer.retry sends a failed file up again; a draft put in place, a messa
   fc_answer(st1, "POST", "/uploads/parts?", 500, "{}")
   let _ = rt.run_ready()
   cs_must(fc_text(fc_files(core, 2, key)).contains("\"error\""), "failed")
+  let before_retry = crv_of("failed", core.composers.value(key))
   let _ = core.handle_wire("{\"id\":3,\"call\":\"composer.retry\",\"params\":{\"key\":\"" + key + "\",\"id\":\"f1\"}}")
   let _ = rt.run_ready()
   cs_must(fc_count(st1, "POST", "/uploads/parts?") == 2 && !fc_text(fc_files(core, 4, key)).contains("\"error\""), "sent up again, its failure cleared")
+  cs_must(crv_of("retry", core.composers.value(key)) == before_retry, "retry is not a content edit")
+  cs_must(crv_take(core, 30, key, before_retry) is Ok(_), "take after retry")
   // a draft put in place of one with a file waiting: that file let go of
   core.note_station_link(st, ConnectionState::Reconnecting(1000))
   let _ = fc_add(core, 5, st + ":c-2", st, "f2", "waiting")

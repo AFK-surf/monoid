@@ -9,28 +9,68 @@ let TG_ANSWERED : Mutex[Array[String]] = Mutex::new([])
 /// Whether the card (`message` in `chat`) of the connect was answered or ended before.
 pub fn telegram_was_answered(connect : String, chat : String, message : String) -> Bool {
   let key = connect + "|" + chat + ":" + message
-  let kept = TG_ANSWERED.lock()
-  let mut found = false
-  for k in kept {
-    if k == key { found = true }
-  }
-  TG_ANSWERED.unlock()
+  let found = TG_ANSWERED.with_lock(fn(kept) {
+    let mut found = false
+    for k in kept {
+      if k == key { found = true }
+    }
+    found
+  })
   found
 }
 
 /// Keeps the card as answered (the oldest let go once there are many).
 pub fn telegram_answered(connect : String, chat : String, message : String) -> Unit {
   let key = connect + "|" + chat + ":" + message
-  let kept = TG_ANSWERED.lock()
-  let next : Array[String] = []
-  let start = if kept.length() >= TG_ANSWERED_MOST { kept.length() - TG_ANSWERED_MOST + 1 } else { 0 }
-  let mut i = start
-  while i < kept.length() {
-    next.push(kept[i])
-    i = i + 1
-  }
-  next.push(key)
-  kept.clear()
-  for k in next { kept.push(k) }
-  TG_ANSWERED.unlock()
+  TG_ANSWERED.with_lock(fn(kept) {
+    let next : Array[String] = []
+    let start = if kept.length() >= TG_ANSWERED_MOST { kept.length() - TG_ANSWERED_MOST + 1 } else { 0 }
+    let mut i = start
+    while i < kept.length() {
+      next.push(kept[i])
+      i = i + 1
+    }
+    next.push(key)
+    kept.clear()
+    for k in next { kept.push(k) }
+  })
+}
+
+// The buttons' presses the sessions actor passed after repeated failures (`host_sessions` telegram_passed.pion), by connect
+// and the press's `cb-<id>`: its reader answers the press alone, and leaves the card unanswered, so the button can be
+// pressed again. The oldest go once there are many.
+let TG_PASSED_PRESSES_MOST : Int = 500
+let TG_PASSED_PRESSES : Mutex[Array[String]] = Mutex::new([])
+
+/// Keeps the press `message_ts` (`cb-<id>`) of the connect as passed, to be taken once by its reader.
+pub fn telegram_mark_passed(connect : String, message_ts : String) -> Unit {
+  let key = connect + "|" + message_ts
+  TG_PASSED_PRESSES.with_lock(fn(kept) {
+    let next : Array[String] = []
+    let start = if kept.length() >= TG_PASSED_PRESSES_MOST { kept.length() - TG_PASSED_PRESSES_MOST + 1 } else { 0 }
+    let mut i = start
+    while i < kept.length() {
+      next.push(kept[i])
+      i = i + 1
+    }
+    next.push(key)
+    kept.clear()
+    for k in next { kept.push(k) }
+  })
+}
+
+/// Whether the press was passed (and forgets it: told once).
+pub fn telegram_take_passed(connect : String, message_ts : String) -> Bool {
+  let key = connect + "|" + message_ts
+  let found = TG_PASSED_PRESSES.with_lock(fn(kept) {
+    let next : Array[String] = []
+    let mut found = false
+    for k in kept {
+      if k == key && !found { found = true } else { next.push(k) }
+    }
+    kept.clear()
+    for k in next { kept.push(k) }
+    found
+  })
+  found
 }

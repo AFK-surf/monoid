@@ -122,34 +122,28 @@ test "a part's book keeps what it took up for the next process, and lets a write
   book.stopping()
   let next = OnceBook::new(data=dir)
   debug_assert(next.take_up().is_none(), "the next process reads it")
-  let m = next.slots.lock()
-  let a = next.ages.lock()
-  let o = next.held(m, a)
-  let kept = o.kept(o.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k1\"}", "/threads/7/messages"), clock_now_ms_host())
-  next.ages.unlock()
-  next.slots.unlock()
+  let kept = next.slots.with_lock(fn(m) {
+    next.ages.with_lock(fn(a) {
+      let o = next.held(m, a)
+      o.kept(o.slot_of("a@example.com", "w2", "POST", "{\"idempotency-key\":\"k1\"}", "/threads/7/messages"), clock_now_ms_host())
+    })
+  })
   match kept { Some(r) => debug_assert(r.body == "{\"n\":1}", "handed on again, for a joined workspace's member too"); None => debug_assert(false, "handed on") }
-  let u = next.under.lock()
-  u.set("s", "")
-  next.under.unlock()
-  let w = next.waiting.lock()
-  w.set(-3L, OnceWaiter::{ token: -3L, slot: "s", path: "", headers: "", body: "" })
-  w.set(-4L, OnceWaiter::{ token: -4L, slot: "t", path: "", headers: "", body: "" })
-  next.waiting.unlock()
+  next.under.with_lock(fn(u) { u.set("s", "") })
+  next.waiting.with_lock(fn(w) {
+    w.set(-3L, OnceWaiter::{ token: -3L, slot: "s", path: "", headers: "", body: "" })
+    w.set(-4L, OnceWaiter::{ token: -4L, slot: "t", path: "", headers: "", body: "" })
+  })
   next.let_go("s")
-  let u2 = next.under.lock()
-  let still = u2.contains("s")
-  next.under.unlock()
-  let w2 = next.waiting.lock()
-  let theirs = w2.contains(-4L) && !w2.contains(-3L)
-  next.waiting.unlock()
+  let still = next.under.with_lock(fn(u2) { u2.contains("s") })
+  let theirs = next.waiting.with_lock(fn(w2) { w2.contains(-4L) && !w2.contains(-3L) })
   debug_assert(theirs, "its own waiters alone let go")
   debug_assert(!still, "no longer under way")
 }
 
 test "a request's key in one step: kept, waiting, or now under way; an old message's key gone first" {
   let once = MemberOnce::new()
-  let v = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
   let h = "{\"idempotency-key\":\"k\"}"
   let (s1, k1, w1) = once.take_slot(v, "POST", h, "/threads/7/messages", -1L, 1000L)
   debug_assert(s1 != "" && k1.is_none() && !w1, "the first: under way")
@@ -168,7 +162,7 @@ test "a request's key in one step: kept, waiting, or now under way; an old messa
 test "home and joined messages use Node's kept-sends workspace keys" {
   let dir = once_dir("workspace-keys")
   let file = kept_sends_file(dir)
-  let home = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
+  let home = Viewer::{ managed_by_org: false, sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
   let joined = Viewer::{ ..home, workspace: "joined", home: false }
   let once = MemberOnce::new(data=dir)
   let msg = "/threads/7/messages"

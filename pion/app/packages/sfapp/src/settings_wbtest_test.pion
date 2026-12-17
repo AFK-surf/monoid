@@ -15,7 +15,7 @@ import "view"
 
 ///|
 /// The app over the settings' fixture, a page of them open (by its name, @settings.route_of); `shows`: a fixture mode
-/// of the settings' (MBUI_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
+/// of the settings' (STILLFAIL_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
 fn settings_tester(page : String, mode? : String, shows? : String, platform? : Int, w? : Double, h? : Double) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }
   let shows = match shows { Some(v) => v, None => "" }
@@ -411,7 +411,7 @@ test "usage: the totals, the days, 30 天 picked" {
   if !(t.find("26%") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:377: expected true") }
   t.tap_text("30 天")
   if !(t.find("$486") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:379: expected true") }
-  // (not idle yet: a Ctx::spring still moves, till mbui#25 declares its end)
+  // (not idle yet: a Ctx::spring still moves, till Invar declares a spring's end)
 }
 
 ///|

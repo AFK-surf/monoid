@@ -36,7 +36,7 @@ fn cfn_doc(n : Int, id : String) -> String {
 fn cfn_put(core : ClientCore, station : String, n : Int, last_active : Int, pinned : Option[Int], doc : Option[String] = None) -> Unit {
   let id = "c-" + n.to_string()
   let json = match doc { Some(d) => d; None => cfn_doc(n, id) }
-  match core.db.run(sql_chat_upsert(), params=[
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(last_active),
     match pinned { Some(p) => base_codec::json_int(p); None => base_codec::json_null() },
@@ -288,7 +288,7 @@ test "chat_find_recent keeps what it found until a row it shows or would take is
 test "chat_find_recent keeps nothing while rows are left, and search and chatSearch read the whole fallback then" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = cf_core(rt, s, "acct-recent-left")
+  let core = cf_core(rt, s, "acct-recent-left", fresh_schema=true)
   cfn_fill(core, 72)
   let _ = cf_made(core)
   let briefs = cfn_briefs()
@@ -299,6 +299,15 @@ test "chat_find_recent keeps nothing while rows are left, and search and chatSea
     cfn_put(core, if i % 2 == 0 { CFN_A } else { CFN_B }, 600 + i, 900000 + i, None)
   }
   let _ = core.db.exec("COMMIT")
+  // (search's and chatSearch's way: none made in the app's turn, nothing written; made a step at a time after)
+  let from = s.ran.length()
+  cfn_must(cfn_recent(core, briefs, "", 8, false, []).is_none(), "rows left: none, nothing made")
+  for k in from..<s.ran.length() {
+    let q = s.ran[k]
+    cfn_must(!(q.starts_with("INSERT") || q.starts_with("DELETE") || q.starts_with("UPDATE") || q.starts_with("SAVEPOINT")), "nothing written while rows are left: " + q)
+  }
+  cfn_must(core.maint_has("chat.find"), "the rows left are made a step at a time")
+  cfn_must(!core.station_searches.find_owed, "the fallback's answer, whole, is not said again")
   for picker in [true, false] {
     let op = if picker { opened } else { [] }
     cfn_must(cfn_recent(core, briefs, "", 8, picker, op).is_none(), "rows left: none, the caller reads the fallback")

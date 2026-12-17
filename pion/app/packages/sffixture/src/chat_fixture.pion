@@ -211,7 +211,7 @@ pub fn fixture_file(name : String) -> String {
       p
     }
   }
-  // (handed over each time it is asked for: what holds what is handed over, mbui's, is emptied as each Tester starts,
+  // (handed over each time it is asked for: what holds what is handed over, Invar's, is emptied as each Tester starts,
   // whether the file was asked for before that or after)
   ui::add_image(key, png)
   key
@@ -271,7 +271,7 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
     } else if f.mode == "chat-long" {
       Some(kept_chat("long", fn() { long_chat(3000) }))
     } else if session == "s-c1" {
-      let base = kept_chat("rich/\{f.older}/\{f.mode}/\{f.step}", fn() {
+      let base = kept_chat("rich/\{f.older}/\{f.mode}/\{f.step}/\{fix_away_cause.v}", fn() {
         let v = if outline_mode(f.mode) {
           outline_chat(f.mode, around=f.older > 0)
         } else if f.mode == "chat-overload-before" || f.mode == "chat-overload-after" {
@@ -303,10 +303,10 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_long_pieces(rich_chat(f.older))
         } else if f.mode == "chat-viz" {
           with_viz_message(rich_chat(f.older))
-        } else if f.mode == "chat-mbui" || f.mode == "chat-mbui-dark" || f.mode == "chat-view-side-mbui" || f.mode == "chat-preview-mbui" {
-          with_mbui_viz_message(rich_chat(f.older))
-        } else if f.mode == "chat-view-side-memory-mbui" || f.mode == "chat-preview-memory-mbui" {
-          with_memory_mbui_viz_message(rich_chat(f.older))
+        } else if f.mode == "chat-widget" || f.mode == "chat-widget-dark" || f.mode == "chat-view-side-widget" || f.mode == "chat-preview-widget" {
+          with_widget_viz_message(rich_chat(f.older))
+        } else if f.mode == "chat-view-side-memory-widget" || f.mode == "chat-preview-memory-widget" {
+          with_memory_widget_viz_message(rich_chat(f.older))
         } else if f.mode == "chat-file-links" {
           with_file_links(rich_chat(f.older))
         } else if f.mode.starts_with("chat-service-link") {
@@ -330,10 +330,13 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
         } else if f.mode == "chat-held" || f.mode.starts_with("chat-handoff") {
           // its station not reached: what is sent is held till it is (looks.ts offlineNote); chat-handoff…: so gone
           // on with on Maple (chat_handoff.mbt)
+          // (chat-handoff-network: down as this device is off the network, the core's `link.cause`)
+          let network = if fix_away_cause.v != "" { fix_away_cause.v == "network" } else { f.mode == "chat-handoff-network" }
           match with_flag(rich_chat(f.older), "offline") {
             codec::Json::Object(m) => {
               let o = m.copy()
-              o.set("offlineNote", codec::Json::String("暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达"))
+              o.set("offlineNote", codec::Json::String(if network { "本机网络不可用：当前显示的是之前读取的内容，发出的消息会在连上后送达「Willow」" } else { "暂时连不上「Willow」：当前显示的是之前读取的内容，发出的消息会在连上后送达" }))
+              o.set("link", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("offline")), ("cause", codec::Json::String(if fix_away_cause.v != "" { fix_away_cause.v } else if network { "network" } else { "unreached" }))])))
               codec::Json::Object(o)
             }
             v => v
@@ -529,13 +532,13 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
       Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(out))])))
     }
     // chat-login: the login's page to open in the browser, for one who may (its pill opens it in a tab over the app;
-    // what apps/android's MbuiCompareTest pictures beside it)
+    // what the Kotlin app's (apps/android) side-by-side compare test pictures beside it)
     // chat-login-station: the same, where the station's own browser can open it too
     // login-link: a loopback login opened from its Slack link (/w/<ws>/s/<station>/login/<id>) in a standalone sheet
     // chat-login-again: its login out of time, offered again from its card (重新发起)
     // chat-login-gone: its login gone from its station (the station restarted meanwhile), the card saying so
     // chat-login: the login's page to open in the browser, for one who may (its pill opens it in a tab over the app;
-    // what apps/android's MbuiCompareTest pictures beside it)
+    // what the Kotlin app's (apps/android) side-by-side compare test pictures beside it)
     // chat-login-station: the same, where the station's own browser can open it too
     // login-link: a loopback login opened from its Slack link (/w/<ws>/s/<station>/login/<id>) in a standalone sheet
     // chat-login-again: its login out of time, offered again from its card (重新发起)
@@ -819,13 +822,13 @@ pub fn fix_clock_set(clock : signals::Ref[Double], ms : Double) -> Unit {
 
 ///|
 /// What the made-up core says of deleting the archived 整理上个月的发票 with the chats its agents opened (sffilm's
-/// MBUI_FIX_CASCADE: settings' fixture_cascade_call); "" none, as ever.
+/// STILLFAIL_FIX_CASCADE: settings' fixture_cascade_call); "" none, as ever.
 pub fn fix_cascade_said(mode : String) -> Unit {
   settings::fixture_cascade.v = mode
 }
 
 ///|
-/// The pace a fixture's program was given (MBUI_FIX_PACE's "DELIVER,ANSWER,END[,FILE]" ms: fix_pace, fix_station_for; MBUI_FIX_CORE's ms:
+/// The pace a fixture's program was given (STILLFAIL_FIX_PACE's "DELIVER,ANSWER,END[,FILE]" ms: fix_pace, fix_station_for; STILLFAIL_FIX_CORE's ms:
 /// fix_core_for), set once its fixture is made; what is not said, or not numbers, left as the fixture has it. Read by
 /// the fixture's programs alone (sffix, sfbench, a film's scene), never by the app; a run given one says so in what
 /// it puts out (sfbench's APPBENCH, a film's record).
@@ -1019,6 +1022,11 @@ fn outgoing_json_made(id : String, params : codec::Json, state : String, error :
   }
   if error != "" {
     o.set("error", codec::Json::String(error))
+  }
+  // (its files still going up as it was sent, none of each there yet: views.ts uploads)
+  let going = settings::items(p, "uploads")
+  if going.length() > 0 {
+    o.set("uploads", codec::Json::Array(collections::arr_map(going, fn(u) { codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(settings::text(Some(u), "name"))), ("size", codec::Json::Number(settings::number(Some(u), "size"), Option::None)), ("sent", codec::Json::Number(0.0, Option::None))])) })))
   }
   codec::Json::Object(o)
 }
@@ -2189,11 +2197,11 @@ pub fn with_viz_message(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// The words of MBUI_FIXTURE=chat-viz's last message: a visualization placed, and a mermaid chart.
+/// The words of STILLFAIL_FIXTURE=chat-viz's last message: a visualization placed, and a mermaid chart.
 // moved to 00_init_order.pion: viz_answer
 
 ///|
-pub fn with_mbui_viz_message(v : codec::Json) -> codec::Json {
+pub fn with_widget_viz_message(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
@@ -2201,7 +2209,7 @@ pub fn with_mbui_viz_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), mbui_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.mbui", 0, 0, 1600)])), ("placed", codec::Json::Array([codec::Json::String("release.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x404C800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("release.mbui")), ("path", codec::Json::String("release.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), widget_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("release.mbui", 0, 0, 1600)])), ("placed", codec::Json::Array([codec::Json::String("release.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4047800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4049000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x404C800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("release.mbui")), ("path", codec::Json::String("release.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2210,10 +2218,10 @@ pub fn with_mbui_viz_message(v : codec::Json) -> codec::Json {
 }
 
 ///|
-// moved to 00_init_order.pion: mbui_viz_answer
+// moved to 00_init_order.pion: widget_viz_answer
 
 ///|
-pub fn with_memory_mbui_viz_message(v : codec::Json) -> codec::Json {
+pub fn with_memory_widget_viz_message(v : codec::Json) -> codec::Json {
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
@@ -2221,7 +2229,7 @@ pub fn with_memory_mbui_viz_message(v : codec::Json) -> codec::Json {
         Some(codec::Json::Array(a)) => a.copy()
         _ => []
       }
-      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), memory_mbui_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("memory-schemes.mbui", 0, 0, 2400)])), ("placed", codec::Json::Array([codec::Json::String("memory-schemes.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4043800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("memory-schemes.mbui")), ("path", codec::Json::String("memory-schemes.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
+      all.push(msg(12, "agent", by_agent("anthropic", "claude", "s-c1"), memory_widget_viz_answer, "1 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("attachments", codec::Json::Array([file("memory-schemes.mbui", 0, 0, 2400)])), ("placed", codec::Json::Array([codec::Json::String("memory-schemes.mbui")])), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4043800000000000UL.reinterpret_as_int64()), Option::None)])])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4049800000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("memory-schemes.mbui")), ("path", codec::Json::String("memory-schemes.mbui"))]))])])])])), ("ending", codec::Json::String("all_done"))]; collections::ordered_map_from_array(pairs) })))
       o.set("messages", codec::Json::Array(all))
       codec::Json::Object(o)
     }
@@ -2230,13 +2238,13 @@ pub fn with_memory_mbui_viz_message(v : codec::Json) -> codec::Json {
 }
 
 ///|
-// moved to 00_init_order.pion: memory_mbui_viz_answer
+// moved to 00_init_order.pion: memory_widget_viz_answer
 
 ///|
-// moved to 00_init_order.pion: fixture_viz_memory_mbui
+// moved to 00_init_order.pion: fixture_viz_memory_widget
 
 ///|
-/// MBUI_FIXTURE=chat-image-coming: a last message's two pictures still coming from their station (fixture.mbt's
+/// STILLFAIL_FIXTURE=chat-image-coming: a last message's two pictures still coming from their station (fixture.mbt's
 /// `file`): a photograph (its ThumbHash's field a sky over a meadow), 8400 of its thumbnail's 24000 bytes heard, and a
 /// light screenshot (a report's, 780 × 2600, its ThumbHash's field the page's colour), 0 of its 13249.
 // moved to 00_init_order.pion: coming_screenshot
@@ -2290,7 +2298,7 @@ fn with_coming_screenshot(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-file-links: a last message naming two of its files by links within a sentence, written escaped
+/// STILLFAIL_FIXTURE=chat-file-links: a last message naming two of its files by links within a sentence, written escaped
 /// as the station sends them (`release%2Ehtml`), its Markdown tree with it (file_links_md).
 pub fn with_file_links(v : codec::Json) -> codec::Json {
   match v {
@@ -2309,7 +2317,7 @@ pub fn with_file_links(v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-service-link (-stopped: the service stopped; -long: its command a long one): a last message
+/// STILLFAIL_FIXTURE=chat-service-link (-stopped: the service stopped; -long: its command a long one): a last message
 /// naming the first chat's web service (j-web) by a link within a sentence, its capsule over it and, with a mouse
 /// resting on it, its hover card.
 pub fn with_service_link(v : codec::Json) -> codec::Json {
@@ -2342,7 +2350,7 @@ pub fn with_service_link(v : codec::Json) -> codec::Json {
 // moved to 00_init_order.pion: file_links_md
 
 ///|
-/// MBUI_FIXTURE=chat-table-images: a last message placing two of its pictures in a table's cells, a wide one and a
+/// STILLFAIL_FIXTURE=chat-table-images: a last message placing two of its pictures in a table's cells, a wide one and a
 /// tall one, escaped as the station sends them, its Markdown tree with it (table_images_md).
 pub fn with_table_images(v : codec::Json) -> codec::Json {
   match v {
@@ -2368,7 +2376,7 @@ pub fn with_table_images(v : codec::Json) -> codec::Json {
 // moved to 00_init_order.pion: table_images_md
 
 ///|
-/// MBUI_FIXTURE=chat-table-cells: a last message whose table holds what agents put in cells (files' paths, a bare link to
+/// STILLFAIL_FIXTURE=chat-table-cells: a last message whose table holds what agents put in cells (files' paths, a bare link to
 /// a chat, a formula, code with bars in it), its Markdown tree with it (table_cells_md) and the chat it links to titled.
 pub fn with_table_cells(v : codec::Json) -> codec::Json {
   match v {
@@ -2394,7 +2402,7 @@ pub fn with_table_cells(v : codec::Json) -> codec::Json {
 // moved to 00_init_order.pion: table_cells_md
 
 ///|
-/// MBUI_FIXTURE=chat-table-long: a last message of a table of 10 rows under its head and 9 columns, wider than a pane:
+/// STILLFAIL_FIXTURE=chat-table-long: a last message of a table of 10 rows under its head and 9 columns, wider than a pane:
 /// a block of the chat's list a few rows a piece (sf's markdown_pieces), scrolled across as one.
 fn table_long_cell(r : Int, c : Int) -> String {
   match c {
@@ -2428,12 +2436,12 @@ pub fn table_long_md() -> codec::Json {
 }
 
 ///|
-/// MBUI_FIXTURE=chat-viz's visualization: a fragment, as the viz skill has agents write them.
+/// STILLFAIL_FIXTURE=chat-viz's visualization: a fragment, as the viz skill has agents write them.
 // moved to 00_init_order.pion: fixture_viz_html
 
 ///|
-/// MBUI_FIXTURE=chat-mbui's native mbui widget (.mbui declarative JSON + embedded Wasm 1.0 sandbox controller).
-// moved to 00_init_order.pion: fixture_viz_mbui
+/// STILLFAIL_FIXTURE=chat-widget's native widget (.mbui declarative JSON + embedded Wasm 1.0 sandbox controller).
+// moved to 00_init_order.pion: fixture_viz_widget
 
 ///|
 pub fn with_md_message(v : codec::Json) -> codec::Json {
@@ -2853,7 +2861,7 @@ pub fn with_need(v : codec::Json) -> codec::Json {
 /// What chat-need's agent needs, as the chat's end says it (`stateText`, `stateLead`, `stateRest`).
 // moved to 00_init_order.pion: need_state
 
-// ── an agent at work on a long step (MBUI_FIXTURE=chat-working) ──────────
+// ── an agent at work on a long step (STILLFAIL_FIXTURE=chat-working) ──────────
 
 ///|
 /// What the agent of the first row's chat does now, as long as an agent's step may say it (its call's description).
@@ -2923,7 +2931,7 @@ pub fn with_working(v : codec::Json) -> codec::Json {
   }
 }
 
-// ── links to a station's screens and its 共享调试 (MBUI_FIXTURE=chat-screens) ──
+// ── links to a station's screens and its 共享调试 (STILLFAIL_FIXTURE=chat-screens) ──
 
 ///|
 /// An agent's answer last in the chat with a link of each kind a card shows over (peeks.mbt): a pull request on GitHub,
@@ -3161,6 +3169,7 @@ pub fn fixture_station_overview() -> codec::Json {
   o.set("processesText", codec::Json::String("2 个 agent 进程 · 1.1 GB"))
   // its profiles, as the workspace's list has them (the settings' fixture's)
   o.set("profiles", codec::Json::Array(settings::fixture_profiles()))
+  o.set("features", codec::Json::Array([codec::Json::String("plugins")]))
   o.set("updates", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("version", codec::Json::String("0.1.4765")), ("latest", codec::Json::String("0.1.4765")), ("newer", codec::Json::False), ("channel", codec::Json::String("stable")), ("auto", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("checkedAt", codec::Json::Number(Double::from_bits(0x427A14D67A300000UL.reinterpret_as_int64()), Option::None)), ("shownText", codec::Json::String("0.1.4765")), ("tipText", codec::Json::String("已是最新")), ("updatingText", codec::Json::String("正在更新")), ("failedText", codec::Json::String("更新失败"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("claude")), ("name", codec::Json::String("Claude Code")), ("installed", codec::Json::True), ("version", codec::Json::String("2.1.4")), ("latest", codec::Json::String("2.1.9")), ("newer", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("checkedAt", codec::Json::Number(Double::from_bits(0x427A14D67A300000UL.reinterpret_as_int64()), Option::None)), ("shownText", codec::Json::String("2.1.4")), ("tipText", codec::Json::String("")), ("updatingText", codec::Json::String("正在更新")), ("failedText", codec::Json::String("更新失败"))]))]))
   codec::Json::Object(o)
 }
@@ -3371,6 +3380,7 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
 fn fixture_moving_step(f : Fixture) -> Int {
   match f.mode {
     "chat-moving-film" | "home-move-held" => f.step
+    "chat-moving-held" => 4
     "chat-moving-turn" => 2
     "chat-moving-lost" => 3
     _ => 0
@@ -3389,12 +3399,18 @@ fn fixture_moving(f : Fixture, brief : Bool) -> Option[codec::Json] {
     ("held", if step == 4 { codec::Json::True } else { codec::Json::False }),
   ])
   if !brief {
-    let detail = match step {
+    if f.mode == "chat-moving" || f.mode == "chat-moving-paused" || f.mode == "chat-moving-held" {
+      o.set("canMove", codec::Json::True)
+      if step != 4 { o.set("canPause", codec::Json::True) }
+    }
+    let paused = f.mode == "chat-moving-paused"
+    if paused { o.set("paused", codec::Json::True) }
+    let detail = if paused { sf::t("web-pages.stations.move.paused") } else { match step {
       2 => if en { "Waiting for the current reply to finish before the handover" } else { "正在等待本轮回复结束，随后自动交接" }
       3 => if en { "The original station is offline. Checking the move status." } else { "连不上原 station，正在确认迁移状态" }
       4 => if en { "Waiting for the new station to open the chat" } else { "正在等待新站打开对话" }
       _ => if en { "Syncing workspace files to the destination station" } else { "正在同步工作区文件" }
-    }
+    } }
     o.set("detail", codec::Json::String(detail))
     if step <= 1 {
       let done = if step == 0 { 12 } else { 31 }

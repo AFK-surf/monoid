@@ -119,6 +119,10 @@ int32_t sth_open_thread_count(void);
 void *sth_build_info(int64_t *out_len);
 void sth_disable_thp(void);
 void sth_malloc_trim(void);
+/// The C heap as glibc's `mallinfo2` (2.33 on) counts it, all arenas: bytes its arenas span (`arena`, brk and the
+/// threads' heaps), in use (`uordblks`), free in them (`fordblks`) and held in mmap'd chunks (`hblkhd`). 1 where the
+/// running C library answers; 0, every count 0, elsewhere (macOS, Windows, musl, an older glibc).
+int32_t sth_malloc_stats(int64_t *out_arena, int64_t *out_uordblks, int64_t *out_fordblks, int64_t *out_hblkhd);
 void sth_free(void *ptr);
 
 #ifdef __cplusplus

@@ -49,9 +49,7 @@ fn w18s_dummy_move_handle(data : String) -> MoveHandle {
 }
 
 fn w18s_waiter_count(owner : TurnOwner, key : String) -> Int {
-  let m = owner.rooms.turn_waiters.lock()
-  let n = match m.get(key) { Some(xs) => xs.length(); None => 0 }
-  owner.rooms.turn_waiters.unlock()
+  let n = owner.rooms.turn_waiters.with_lock(fn(m) { match m.get(key) { Some(xs) => xs.length(); None => 0 } })
   n
 }
 
@@ -137,10 +135,10 @@ test "parity(chat-handover-told): HoldAllOrWait multi-key non-freezing, turnLate
 
   // 4. Cancel race closure + stale waiter pruning: stop_turn sets stopping before recv -> returns Err and prunes waiter.
   owner.active.set("c1", ssl_mk_running("t-cancel", 1L, "1"))
-  let st = mv.state.lock()
-  st.set("busy", "true")
-  st.set("turn_ws", "w1")
-  mv.state.unlock()
+  mv.state.with_lock(fn(st) {
+    st.set("busy", "true")
+    st.set("turn_ws", "w1")
+  })
   let mut cancelled_in_ask = false
   let stopped = mv.hold_all_for_move_with(
     w18s_en_words(), ["c1"],
@@ -176,9 +174,7 @@ test "parity(chat-handover-told): moveOn test hook gates MoveHandle, NOTICE_MARK
 
   // NOTICE_MARK filtering via connect_peer::is_told_bot_notice.
   let bots : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
-  let bm = bots.lock()
-  bm.set("station-a", ["UBOT"])
-  bots.unlock()
+  bots.with_lock(fn(bm) { bm.set("station-a", ["UBOT"]) })
   debug_assert(is_told_bot_notice(bots, "UBOT", "the chat stopped" + NOTICE_MARK), "reported bot notice with NOTICE_MARK is suppressed")
   debug_assert(!is_told_bot_notice(bots, "UBOT", "ordinary bot reply"), "ordinary bot message without NOTICE_MARK is taken")
   debug_assert(!is_told_bot_notice(bots, "UUSER", "person text" + NOTICE_MARK), "non-bot user message is not suppressed")

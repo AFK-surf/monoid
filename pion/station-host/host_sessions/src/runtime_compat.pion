@@ -7,7 +7,7 @@ import "station_common"
 // `stillfail-profile-services: 1` (1:1 port of `station/src/api/runtime-compat.ts` and
 // `station/src/read/runtime-view.ts`).
 
-let KNOWN_RUNTIME_KINDS : Array[String] = [
+let KNOWN_RUNTIME_KINDS : ImmArray[String] = [
   "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar",
 ]
 
@@ -489,7 +489,7 @@ fn normalize_profile_comparable(p : base_codec::Json, now~ : Option[Int64] = Non
 
 fn is_account_compat_path(path : String) -> Bool {
   let prefixes = [
-    "/profiles", "/logins", "/automatic-decisions", "/archiving", "/auto-chats",
+    "/profiles", "/logins", "/archiving", "/auto-chats",
     "/connects", "/slack", "/feishu", "/group", "/weixin", "/telegram", "/me/slack",
   ]
   for p in prefixes {
@@ -688,43 +688,43 @@ fn sse_frame_once(compat : RuntimeCompat, frame_text : String) -> String {
   let event = if ev_idx >= 0 { lines[ev_idx].slice(7, lines[ev_idx].length()) } else { "" }
   let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
   let cache_key = compat.vocabulary + "\u{0}" + event + "\u{0}" + raw_data
-  let cache = SSE_FRAME_CACHE.lock()
-  match cache.entries.get(cache_key) {
-    Some(had) => {
-      let out = if had.last_raw == frame_text {
-        had.last_out
-      } else {
-        sse_splice_frame(lines, ev_idx, data_idx, had.omit_session, had.data) + "\n\n"
+  SSE_FRAME_CACHE.with_lock(fn(cache) {
+    match cache.entries.get(cache_key) {
+      Some(had) => {
+        let out = if had.last_raw == frame_text {
+          had.last_out
+        } else {
+          sse_splice_frame(lines, ev_idx, data_idx, had.omit_session, had.data) + "\n\n"
+        }
+        out
       }
-      SSE_FRAME_CACHE.unlock()
-      return out
+      None => {
+        let named = raw_data.contains(IDENTITY_NEEDLE)
+        cache.parses += 1
+        let (omit_session, projected_data) = sse_project_payload(event, raw_data, named, compat)
+        let made = sse_splice_frame(lines, ev_idx, data_idx, omit_session, projected_data) + "\n\n"
+        let entry_bytes = cache_key.length() + projected_data.length() + frame_text.length() + made.length()
+        cache.entries.set(cache_key, CachedFrame::{
+          omit_session: omit_session,
+          data: projected_data,
+          last_raw: frame_text,
+          last_out: made,
+          bytes: entry_bytes,
+        })
+        cache.order.push(cache_key)
+        cache.total_bytes += entry_bytes
+        while cache.entries.length() > FRAMES_KEPT || (cache.total_bytes > FRAME_BYTES_KEPT && cache.entries.length() > 1) {
+          let oldest = match cache.order.pop() { Some(k) => k; None => break }
+          match cache.entries.get(oldest) {
+            Some(ev) => cache.total_bytes -= ev.bytes
+            None => ()
+          }
+          cache.entries.remove(oldest)
+        }
+        made
+      }
     }
-    None => ()
-  }
-  let named = raw_data.contains(IDENTITY_NEEDLE)
-  cache.parses += 1
-  let (omit_session, projected_data) = sse_project_payload(event, raw_data, named, compat)
-  let made = sse_splice_frame(lines, ev_idx, data_idx, omit_session, projected_data) + "\n\n"
-  let entry_bytes = cache_key.length() + projected_data.length() + frame_text.length() + made.length()
-  cache.entries.set(cache_key, CachedFrame::{
-    omit_session: omit_session,
-    data: projected_data,
-    last_raw: frame_text,
-    last_out: made,
-    bytes: entry_bytes,
   })
-  cache.order.push(cache_key)
-  cache.total_bytes += entry_bytes
-  while cache.entries.length() > FRAMES_KEPT || (cache.total_bytes > FRAME_BYTES_KEPT && cache.entries.length() > 1) {
-    let oldest = match cache.order.pop() { Some(k) => k; None => break }
-    match cache.entries.get(oldest) {
-      Some(ev) => cache.total_bytes -= ev.bytes
-      None => ()
-    }
-    cache.entries.remove(oldest)
-  }
-  SSE_FRAME_CACHE.unlock()
-  made
 }
 
 /// Projects a piece containing one or more `\n\n`-terminated SSE frames for `compat`.
@@ -760,9 +760,10 @@ fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
 }
 
 fn sse_cache_parses() -> Int {
-  let c = SSE_FRAME_CACHE.lock()
-  let n = c.parses
-  SSE_FRAME_CACHE.unlock()
+  let n = SSE_FRAME_CACHE.with_lock(fn(c) {
+    let n = c.parses
+    n
+  })
   n
 }
 

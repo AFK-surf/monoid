@@ -35,14 +35,12 @@ fn archiving_from_config(cfg : base_codec::Json) -> base_codec::Json {
     Some(Num(d, _)) => d
     _ => 7.0
   }
-  let reviewed = match base_codec::json_get(cfg, "autoArchiveReviewed") {
-    Some(Bool(b)) => b
-    _ => false
-  }
+  // (`reviewed` always false: archiving by a model's review is gone, and apps from before require it: overview.ts
+  // `archivingView`)
   base_codec::json_obj([
     ("days", base_codec::json_num(days)),
     ("slackDays", base_codec::json_num(slack_days)),
-    ("reviewed", base_codec::json_bool(reviewed)),
+    ("reviewed", base_codec::json_bool(false)),
   ])
 }
 
@@ -69,161 +67,22 @@ fn admin_put_archiving(w : World, data : String, body : String) -> host_http::Re
     Some(_) => return reply(400, "{\"error\":\"slackDays must be a number\"}")
     None => ()
   }
-  match base_codec::json_get(j, "reviewed") {
-    Some(Bool(b)) => base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(b))
-    Some(_) => return reply(400, "{\"error\":\"reviewed must be a boolean\"}")
-    None => ()
-  }
+  // (a `reviewed` an app from before still sends is passed over, and what it kept is let go: accounts/index.ts
+  // `putArchiving`)
   let saved = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     for kv in fields { let (k, v) = kv; base_codec::json_obj_set(cfg, k, v) }
+    let kept : Array[(String, base_codec::Json)] = []
+    for kv in cfg { if kv.0 != "autoArchiveReviewed" { kept.push(kv) } }
+    if kept.length() != cfg.length() {
+      cfg.clear()
+      for kv in kept { cfg.push(kv) }
+    }
     Ok(true)
   })
   if saved.is_err() {
     return reply(500, "{\"error\":\"cannot save config\"}")
   }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("archiving", read_archiving_json(w, data))])))
-}
-
-fn default_policy_json() -> (String, Array[base_codec::Json]) {
-  (
-    "Archive completed chats when nothing is left.",
-    [
-      base_codec::json_obj([
-        ("id", base_codec::json_str("archive")),
-        ("name", base_codec::json_str("Archive")),
-        ("rubric", base_codec::json_str("Work is finished")),
-        ("archive", base_codec::json_bool(true)),
-      ]),
-      base_codec::json_obj([
-        ("id", base_codec::json_str("keep")),
-        ("name", base_codec::json_str("Keep")),
-        ("rubric", base_codec::json_str("Work is still open")),
-        ("archive", base_codec::json_bool(false)),
-      ]),
-    ],
-  )
-}
-
-fn ensure_archive_policy_table(db : sql_db::Db) -> Unit {
-  let _ = db.run(
-    "CREATE TABLE IF NOT EXISTS archive_policy (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT)",
-    [],
-  )
-}
-
-fn policy_ws_key(w : World, data : String, ws : Option[String]) -> Option[String] {
-  let home = home_workspace(w, data)
-  match ws {
-    None => None
-    Some("") => None
-    Some(s) => match home {
-      Some(h) if h == s => None
-      _ => Some(s)
-    }
-  }
-}
-
-fn read_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> (String, Array[base_codec::Json]) {
-  ensure_archive_policy_table(db)
-  let key = policy_ws_key(w, data, ws)
-  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  let policy_sql = match station_store::has_legacy_archive_policy(db) {
-    Ok(true) => station_store::LEGACY_ARCHIVE_POLICY_SQL
-    _ => station_store::ARCHIVE_POLICY_SQL
-  }
-  match db.first(policy_sql, [ws_param]) {
-    Ok(Some(row)) => {
-      let raw = text_column(row, "policy")
-      match base_codec::json_parse(raw) {
-        Ok(j) => {
-          let ptext = field(j, "policy")
-          let opts = match base_codec::json_get(j, "options") {
-            Some(Arr(xs)) if xs.length() > 0 => xs
-            _ => default_policy_json().1
-          }
-          return (if ptext != "" { ptext } else { default_policy_json().0 }, opts)
-        }
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  default_policy_json()
-}
-
-fn save_decision_policy(
-  w : World,
-  db : sql_db::Db,
-  data : String,
-  ws : Option[String],
-  text : String,
-  options : Array[base_codec::Json],
-  author : base_codec::Json,
-  summary : String,
-) -> Bool {
-  ensure_archive_policy_table(db)
-  let key = policy_ws_key(w, data, ws)
-  let ws_param = match key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  let policy_json = base_codec::json_stringify(base_codec::json_obj([
-    ("policy", base_codec::json_str(text)),
-    ("options", base_codec::json_arr(options)),
-  ]))
-  let author_json = base_codec::json_stringify(author)
-  let now = clock_now_ms(w)
-  match db.run(
-    "INSERT INTO archive_policy(at, policy, author, summary, ws) VALUES(?1, ?2, ?3, ?4, ?5)",
-    [base_codec::json_int64(now), base_codec::json_str(policy_json), base_codec::json_str(author_json), base_codec::json_str(summary), ws_param],
-  ) {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
-fn validate_policy_options(raw : Array[base_codec::Json]) -> Result[Array[base_codec::Json], String] {
-  if raw.length() == 0 { return Err("options must not be empty") }
-  let out : Array[base_codec::Json] = []
-  for item in raw {
-    let id = field(item, "id").trim()
-    let name = field(item, "name").trim()
-    let rubric = field(item, "rubric").trim()
-    if id == "" || name == "" || rubric == "" { return Err("each option requires id, name, and rubric") }
-    let arch = match base_codec::json_get(item, "archive") { Some(Bool(b)) => b; _ => false }
-    out.push(base_codec::json_obj([
-      ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(name)),
-      ("rubric", base_codec::json_str(rubric)),
-      ("archive", base_codec::json_bool(arch)),
-    ]))
-  }
-  Ok(out)
-}
-
-fn admin_put_decision_policy(w : World, db : sql_db::Db, data : String, ws : Option[String], body : String) -> host_http::Reply {
-  let j = match base_codec::json_parse(body) {
-    Ok(Obj(fs)) => base_codec::json_obj(fs)
-    _ => return reply(400, "{\"error\":\"invalid JSON\"}")
-  }
-  let policy = field(j, "policy").trim()
-  if policy == "" { return reply(400, "{\"error\":\"policy must not be empty\"}") }
-  let raw_opts = match base_codec::json_get(j, "options") {
-    Some(Arr(xs)) => xs
-    _ => return reply(400, "{\"error\":\"options must be a non-empty array\"}")
-  }
-  let opts = match validate_policy_options(raw_opts) {
-    Ok(o) => o
-    Err(e) => return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-  }
-  let author = base_codec::json_obj([("kind", base_codec::json_str("person")), ("email", base_codec::json_str("local-admin"))])
-  if !save_decision_policy(w, db, data, ws, policy, opts, author, "policy updated") {
-    return reply(500, "{\"error\":\"cannot save policy\"}")
-  }
-  reply(200, base_codec::json_stringify(base_codec::json_obj([
-    ("ok", base_codec::json_bool(true)),
-    ("policy", base_codec::json_obj([
-      ("text", base_codec::json_str(policy)),
-      ("options", base_codec::json_arr(opts)),
-    ])),
-  ])))
 }
 
 fn is_rig_station(w : World, data : String) -> Bool {
@@ -237,44 +96,6 @@ fn is_rig_station(w : World, data : String) -> Bool {
     }
     Err(_) => false
   }
-}
-
-fn mcp_archive_policy(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
-  let (cur_text, cur_opts) = read_decision_policy(w, db, data, workspace)
-  let new_text_opt = match base_codec::json_get(args, "policy") {
-    Some(Str(s)) => Some(s.trim())
-    Some(Null) | None => None
-    _ => return text_result("policy must be a string", true)
-  }
-  let new_opts_opt = match base_codec::json_get(args, "options") {
-    Some(Arr(xs)) => Some(xs)
-    Some(Null) | None => None
-    _ => return text_result("options must be an array", true)
-  }
-  if new_text_opt.is_none() && new_opts_opt.is_none() {
-    return text_result(base_codec::json_stringify(base_codec::json_obj([
-      ("policy", base_codec::json_str(cur_text)),
-      ("options", base_codec::json_arr(cur_opts)),
-    ])), false)
-  }
-  let next_text = match new_text_opt {
-    Some("") => return text_result("policy must not be empty", true)
-    Some(s) => s
-    None => cur_text
-  }
-  let next_opts = match new_opts_opt {
-    Some(xs) => match validate_policy_options(xs) { Ok(o) => o; Err(e) => return text_result(e, true) }
-    None => cur_opts
-  }
-  let same_opts = base_codec::json_stringify(base_codec::json_arr(cur_opts)) == base_codec::json_stringify(base_codec::json_arr(next_opts))
-  if next_text == cur_text && same_opts {
-    return text_result("Nothing changed: the policy is already so.", false)
-  }
-  let author = base_codec::json_obj([("kind", base_codec::json_str("agent")), ("session", base_codec::json_str(session))])
-  if !save_decision_policy(w, db, data, workspace, next_text, next_opts, author, "policy updated") {
-    return text_result("cannot save archive policy", true)
-  }
-  text_result("Saved (" + next_opts.length().to_string() + " options).", false)
 }
 
 let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
@@ -333,10 +154,11 @@ fn expire_archived_step(
   if waits.empty_inflight.load() != 0 { return None }
   if waits.empty_finished.load() != 0 {
     waits.empty_finished.store(0)
-    let p = waits.archive.lock()
-    let step = p.step
-    p.step = None
-    waits.archive.unlock()
+    let step = waits.archive.with_lock(fn(p) {
+      let step = p.step
+      p.step = None
+      step
+    })
     match step {
       Some(Done(due)) => return due
       Some(Retry) => return Some(now + ARCHIVE_RETRY_MS)
@@ -345,9 +167,9 @@ fn expire_archived_step(
   }
   let age = (days() * 86400000.0).to_int64()
   if age <= 0L {
-    let p = waits.archive.lock()
-    p.scan = None
-    waits.archive.unlock()
+    waits.archive.with_lock(fn(p) {
+      p.scan = None
+    })
     return None
   }
   if waits.try_submit_archive(owner, now, age) { None } else { Some(now + ARCHIVE_RETRY_MS) }
@@ -402,17 +224,12 @@ fn session_is_pinned_for_archive(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn autoarchive_config(w : World, data : String) -> (Double, Bool) {
+fn autoarchive_config(w : World, data : String) -> Double {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
-  let days = match base_codec::json_get(cfg, "autoArchiveDays") {
+  match base_codec::json_get(cfg, "autoArchiveDays") {
     Some(Num(d, _)) if d > 0.0 => d
     _ => 0.0
   }
-  let reviewed = match base_codec::json_get(cfg, "autoArchiveReviewed") {
-    Some(Bool(b)) => b
-    _ => false
-  }
-  (days, reviewed)
 }
 
 fn enqueue_autoarchive_prep_with_cancel(db : sql_db::Db, cancel : host_runtime::CancelToken) -> Bool {
@@ -423,8 +240,8 @@ fn enqueue_autoarchive_prep_with_cancel(db : sql_db::Db, cancel : host_runtime::
   }
 }
 
-fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, reviewed : Bool, now : Int64) -> Unit {
-  autoarchive_pass_with_hooks(db, jobs, owner, days, reviewed, now, fn() -> Unit {
+fn autoarchive_pass_with_days(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, days : Double, now : Int64) -> Unit {
+  autoarchive_pass_with_hooks(db, jobs, owner, days, now, fn() -> Unit {
     if !archive_pin_index_ready(db) {
       enqueue_archive_marks()
     } else {
@@ -438,11 +255,10 @@ pub fn autoarchive_pass_with_hooks(
   jobs : station_jobs::JobManager,
   owner : TurnOwner,
   days : Double,
-  reviewed : Bool,
   now : Int64,
   on_need_bindings : () -> Unit,
 ) -> Unit {
-  let _ = autoarchive_pass_core(db, jobs, owner, days, reviewed, now, on_need_bindings)
+  let _ = autoarchive_pass_core(db, jobs, owner, days, now, on_need_bindings)
 }
 
 fn archive_marks_handover_open() -> Bool {
@@ -465,11 +281,10 @@ fn autoarchive_pass_core(
   jobs : station_jobs::JobManager,
   owner : TurnOwner,
   days : Double,
-  reviewed : Bool,
   now : Int64,
   on_need_prep : () -> Unit,
 ) -> Bool {
-  if days <= 0.0 || reviewed { return false }
+  if days <= 0.0 { return false }
   if !archive_pin_index_ready(db) {
     if !archive_marks_handover_open() {
       on_need_prep()

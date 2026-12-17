@@ -17,12 +17,17 @@ Verifies:
    exit 1 (NEVER shift onto the adjacent passing test).
 9. Allowlisted known-fail tests run in 1-test chunks, never splitting normal batches.
 10. `--fps 60,120` parses positive ints, rejects invalid values (exit 2), and passes
-    `MBUI_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
+    `INVAR_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
 11. `--weights-file` LPT sharding, heavy-singleton isolation, invalid weight rejection.
-12. `--save-testbin` / `--reuse-testbin` round-trip and fail-closed metadata checks.
+12. Build-only and normal save/reuse round-trips and fail-closed metadata checks.
 13. The testbin comes from `pionc test --release --no-run --json -o <tmp>/testbin` (a stand-in
     `pionc`): its env reaches the testbin, and a failed build, non-JSON output, `ok` not true,
     zero or two binaries, a binary elsewhere or not executable, or a test list out of order exits 2.
+14. Unified single-pool `--motion-fps` mode: runs normal + motion 60/120fps in one worker pool on
+    one linked testbin, strips `INVAR_TEST_MOTION`/`INVAR_TEST_FPS` from normal pass, passes
+    `INVAR_TEST_MOTION=judge` + `INVAR_TEST_FPS=<fps>` to motion passes, attributes motion-only
+    failures with `[motion <fps>fps]`, honors `--motion-known-fail-file` and `--motion-shard`,
+    and rejects invalid `--motion-*` flags (exit 2).
 """
 from __future__ import annotations
 import json
@@ -31,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -303,7 +309,7 @@ def main() -> int:
             return 1
         print("PASS 9/12: known-fail tests isolated into 1-test chunks without splitting normal batches")
 
-        # 10) --fps parsing, CLI validation (exit 2), and per-pass MBUI_TEST_FPS env propagation
+        # 10) --fps parsing, CLI validation (exit 2), and per-pass INVAR_TEST_FPS env propagation
         if runner_mod.parse_fps_list(None) != [None] or runner_mod.parse_fps_list("60, 120") != [60, 120]:
             sys.stderr.write("CASE 10 FAILED: parse_fps_list mismatch\n")
             return 1
@@ -324,7 +330,7 @@ def main() -> int:
             "import os, sys",
             "tok = sys.argv[2]",
             "ids = sys.argv[3:]",
-            "fps = os.environ.get('MBUI_TEST_FPS', '')",
+            "fps = os.environ.get('INVAR_TEST_FPS', '')",
             "if fps != '120':",
             "    print(f'wrong fps={fps}', file=sys.stderr)",
             "    sys.exit(1)",
@@ -333,12 +339,12 @@ def main() -> int:
             "    print(tok)",
         ]) + "\n")
         os.chmod(fake_bin, 0o755)
-        res_ok = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="120"))
-        res_bad = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="60"))
+        res_ok = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, INVAR_TEST_FPS="120"))
+        res_bad = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, INVAR_TEST_FPS="60"))
         if [(n, ok) for n, ok, _, _ in res_ok] != [("t0", True), ("t1", True)] or [(n, ok) for n, ok, _, _ in res_bad] != [("t0", False), ("t1", False)] or "wrong fps=60" not in res_bad[0][3]:
             sys.stderr.write(f"CASE 10 FAILED: res_ok={res_ok} res_bad={res_bad}\n")
             return 1
-        print("PASS 10/12: --fps parses/validates and propagates MBUI_TEST_FPS per pass (batch & fallback)")
+        print("PASS 10/12: --fps parses/validates and propagates INVAR_TEST_FPS per pass (batch & fallback)")
 
         # 11) --weights-file LPT partitioning (exact disjoint union), heavy-singleton isolation, and invalid weight rejection
         w_file = os.path.join(tmp, "weights.json")
@@ -377,6 +383,28 @@ def main() -> int:
         print("PASS 11/12: --weights-file LPT sharding, heavy-singleton isolation, and invalid weight rejection")
 
         # 12) --save-testbin and --reuse-testbin round-trip + fail-closed mismatch/exclusivity checks
+        build = [exact_pkg, "--shard", "1/1", "--build-only"]
+        built_bin = os.path.join(tmp, "built.testbin")
+        save = ["--save-testbin", built_bin]
+        reuse = ["--reuse-testbin", built_bin]
+        for flags, message in [([], "requires --save-testbin"), (save + reuse, "mutually exclusive")]:
+            invalid = run_runner(build + flags, env)
+            if invalid.returncode != 2 or message not in invalid.stderr:
+                sys.stderr.write(f"CASE 12-build flags {flags} FAILED: {invalid.stderr}\n")
+                return 1
+        # The package includes a test that panics. Building must run none of them.
+        built = run_runner(build + save, env)
+        if built.returncode != 0 or "passed=" in built.stdout:
+            sys.stderr.write(f"CASE 12-build FAILED:\n{built.stdout}\n{built.stderr}\n")
+            return 1
+        reused = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "beta_test.pion"] + reuse,
+            dict(env, PIONC="must-not-rebuild"),
+        )
+        if reused.returncode != 0 or "passed=1" not in reused.stdout:
+            sys.stderr.write(f"CASE 12-build-reuse FAILED:\n{reused.stdout}\n{reused.stderr}\n")
+            return 1
+
         saved_bin = os.path.join(tmp, "saved", "exact.testbin")
         r12_save = run_runner(
             [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--save-testbin", saved_bin],
@@ -451,7 +479,7 @@ def main() -> int:
             "mode = os.environ['STUB_MODE']",
             "if args[:5] != ['test', '--release', '--no-run', '--json', '-o'] or len(args) != 7:",
             "    print(f'unexpected pionc args {args}', file=sys.stderr); sys.exit(9)",
-            "if 'MBUI_TEST_MOTION' in os.environ or 'MBUI_TEST_FPS' in os.environ:",
+            "if 'INVAR_TEST_MOTION' in os.environ or 'INVAR_TEST_FPS' in os.environ:",
             "    print('motion/fps env leaked into the build', file=sys.stderr); sys.exit(9)",
             "out = args[5]",
             "if mode == 'rc':",
@@ -479,7 +507,7 @@ def main() -> int:
             "print(json.dumps({'ok': mode != 'notok', 'no_run': True, 'binaries': bins}))",
         ]) + "\n")
         os.chmod(stub_pionc, 0o755)
-        stub_env = dict(env, PIONC=stub_pionc, MBUI_TEST_MOTION="judge")
+        stub_env = dict(env, PIONC=stub_pionc, INVAR_TEST_MOTION="judge")
         r13_ok = run_runner(
             [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--fps", "60,120"],
             dict(stub_env, STUB_MODE="ok"),
@@ -516,10 +544,130 @@ def main() -> int:
             if r13.returncode != 2 or needle not in r13.stderr:
                 sys.stderr.write(f"CASE 13-{mode} FAILED (expected rc=2 with {needle!r}, got {r13.returncode}):\n{r13.stdout}\n{r13.stderr}\n")
                 return 1
-        print("PASS 13/13: pionc test --no-run --json testbin contract (env carried through save/reuse, 8 fail-closed answers exit 2)")
+        print("PASS 13/14: pionc test --no-run --json testbin contract (env carried through save/reuse, 8 fail-closed answers exit 2)")
 
-    print("OK: all 13 ci_run_sharded_tests.py self-tests passed")
+        # 14) Unified single-pool --motion-fps mode (stub pionc verifying exact env per pass,
+        # independent pass counts, motion-only failure attribution, --motion-known-fail-file,
+        # --motion-shard, and fail-closed CLI validation)
+        motion_stub_pionc = os.path.join(tmp, "motion_stub_pionc.py")
+        open(motion_stub_pionc, "w").write("\n".join([
+            "#!/usr/bin/env python3",
+            "import json, os, sys",
+            "args = sys.argv[1:]",
+            "out = args[5]",
+            "open(out, 'w').write('\\n'.join([",
+            "    '#!/usr/bin/env python3',",
+            "    'import os, sys',",
+            "    'tok = sys.argv[2]',",
+            "    'ids = [int(x) for x in sys.argv[3:]]',",
+            "    'motion = os.environ.get(\"INVAR_TEST_MOTION\", \"\")',",
+            "    'fps = os.environ.get(\"INVAR_TEST_FPS\", \"\")',",
+            "    'fail_fps = os.environ.get(\"STUB_FAIL_MOTION_FPS\", \"\")',",
+            "    'if motion == \"\":',",
+            "    '    if fps != \"\":',",
+            "    '        print(f\"leaked fps={fps} into normal pass\", file=sys.stderr); sys.exit(1)',",
+            "    'elif motion == \"judge\":',",
+            "    '    if fps not in (\"60\", \"120\"):',",
+            "    '        print(f\"bad motion fps={fps}\", file=sys.stderr); sys.exit(1)',",
+            "    '    if fail_fps and fps == fail_fps and 0 in ids:',",
+            "    '        print(\"pion panic at motion.pion:9: motion jitter at \" + fps + \"fps\", file=sys.stderr); sys.exit(1)',",
+            "    'else:',",
+            "    '    print(f\"unexpected motion={motion}\", file=sys.stderr); sys.exit(1)',",
+            "    'print(tok)',",
+            "    'for _ in ids: print(tok)',",
+            "]) + '\\n')",
+            "os.chmod(out, 0o755)",
+            "names = ['exact_alpha', 'exact_beta', 'extra_alpha_must_not_run']",
+            "entry = {'package': 'pkg_exact', 'binary': out, 'env': {'PION_TEST_PKG_DIR': '/stub/pkg'}, 'tests': names, 'selected': [0, 1, 2]}",
+            "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+        ]) + "\n")
+        os.chmod(motion_stub_pionc, 0o755)
+        # Deliberately set ambient INVAR_TEST_MOTION=judge & INVAR_TEST_FPS=99 to verify normal pass strips them!
+        m_env = dict(env, PIONC=motion_stub_pionc, INVAR_TEST_MOTION="judge", INVAR_TEST_FPS="99")
+        r14_ok = run_runner(
+            [
+                exact_pkg,
+                "--shard", "1/1",
+                "--include-file", "alpha_test.pion",
+                "--include-file", "beta_test.pion",
+                "--chunk-size", "2",
+                "--jobs", "2",
+                "--motion-fps", "60,120",
+                "--motion-shard", "1/1",
+                "--motion-include-file", "alpha_test.pion",
+                "--motion-chunk-size", "1",
+            ],
+            m_env,
+        )
+        if (
+            r14_ok.returncode != 0
+            or "Shard 1/1 done in " not in r14_ok.stdout
+            or "passed=2, expected_upstream_red=0, unexpected_failed=0" not in r14_ok.stdout
+            or "Shard 1/1 [motion 60fps] done in " not in r14_ok.stdout
+            or "Shard 1/1 [motion 120fps] done in " not in r14_ok.stdout
+            or r14_ok.stdout.count("passed=1, expected_upstream_red=0, unexpected_failed=0") != 2
+        ):
+            sys.stderr.write(f"CASE 14-ok FAILED (rc={r14_ok.returncode}):\n{r14_ok.stdout}\n{r14_ok.stderr}\n")
+            return 1
+        # Motion-only 120fps failure must be attributed to [motion 120fps] while normal & 60fps stay green
+        r14_fail = run_runner(
+            [
+                exact_pkg,
+                "--shard", "1/1",
+                "--include-file", "alpha_test.pion",
+                "--motion-fps", "60,120",
+                "--motion-include-file", "alpha_test.pion",
+            ],
+            dict(m_env, STUB_FAIL_MOTION_FPS="120"),
+        )
+        if (
+            r14_fail.returncode != 1
+            or "::error::FAIL [motion 120fps]: exact_alpha" not in r14_fail.stdout
+            or "Shard 1/1 [motion 60fps] done in " not in r14_fail.stdout
+            or "unexpected_failed=1" not in r14_fail.stdout
+        ):
+            sys.stderr.write(f"CASE 14-fail FAILED (rc={r14_fail.returncode}):\n{r14_fail.stdout}\n{r14_fail.stderr}\n")
+            return 1
+        # --motion-known-fail-file matches motion-only failure cleanly
+        m_kf = os.path.join(tmp, "motion_kf.json")
+        json.dump({"tests": {"exact_alpha": {"expected_lines": ["motion jitter at 120fps"]}}}, open(m_kf, "w"))
+        r14_kf = run_runner(
+            [
+                exact_pkg,
+                "--shard", "1/1",
+                "--include-file", "alpha_test.pion",
+                "--motion-fps", "120",
+                "--motion-include-file", "alpha_test.pion",
+                "--motion-known-fail-file", m_kf,
+            ],
+            dict(m_env, STUB_FAIL_MOTION_FPS="120"),
+        )
+        if r14_kf.returncode != 0 or "expected_upstream_red=1, unexpected_failed=0" not in r14_kf.stdout:
+            sys.stderr.write(f"CASE 14-kf FAILED (rc={r14_kf.returncode}):\n{r14_kf.stdout}\n{r14_kf.stderr}\n")
+            return 1
+        # Fail-closed checks: --motion-* without --motion-fps, unmatched --motion-include-file, bad --motion-shard
+        for bad_args, needle in (
+            ([exact_pkg, "--shard", "1/1", "--motion-include-file", "alpha_test.pion"], "require --motion-fps"),
+            ([exact_pkg, "--shard", "1/1", "--motion-fps", "60", "--motion-include-file", "nope_test.pion"], "nope_test.pion"),
+            ([exact_pkg, "--shard", "1/1", "--motion-fps", "60", "--motion-shard", "3/2"], "invalid --motion-shard"),
+            ([exact_pkg, "--shard", "1/1", "--motion-fps", "0"], "invalid --motion-fps"),
+        ):
+            r14_bad = run_runner(bad_args, m_env)
+            if r14_bad.returncode != 2 or needle not in r14_bad.stderr:
+                sys.stderr.write(
+                    f"CASE 14-bad FAILED ({bad_args}, expected rc=2 with {needle!r}, got {r14_bad.returncode}):\n"
+                    f"{r14_bad.stdout}\n{r14_bad.stderr}\n"
+                )
+                return 1
+        print("PASS 14/14: unified single-pool --motion-fps (env isolation, per-pass attribution, known-fail, fail-closed CLI)")
+
+    print("OK: all 14 ci_run_sharded_tests.py self-tests passed")
     return 0
+
+
+class ShardedRunnerTests(unittest.TestCase):
+    def test_runner(self) -> None:
+        self.assertEqual(main(), 0)
 
 
 if __name__ == "__main__":

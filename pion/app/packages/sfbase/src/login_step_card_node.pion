@@ -78,11 +78,11 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
       sf::style_node(card, fn() {
         match (in_sheet, use_glass, marked) {
           (true, _, true) => sf::look_style(login_card_body_marked, sf::card_corner).then(lc_card_across())
-          (true, _, false) => sf::look_style(login_card_body, sf::card_corner).then(lc_card_across())
+          (true, _, false) => login_card_body_now().then(lc_card_across())
           (false, true, true) => login_card_body_glass_marked()
           (false, true, false) => login_card_body_glass()
           (false, false, true) => sf::look_style(login_card_body_marked, sf::card_corner)
-          (false, false, false) => sf::look_style(login_card_body, sf::card_corner)
+          (false, false, false) => login_card_body_now()
         }
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       if in_sheet {
@@ -135,7 +135,7 @@ fn login_cancel_node(h : view::View, busy : () -> Bool, press : () -> Unit) -> U
   sf::action_box_node(h, fn() { sf::t("web-main.logins.cancelWhat") }, fn(_) { press() }, disabled=fn() { busy() }, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel }
+      let base = if sf::lit_node(b) && !busy() { lc_cancel_lit() } else { login_cancel() }
       if in_sheet { base.then(lc_cancel_sheet()) } else { base }
     }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
     b.pick(busy, fn(m, spins) {
@@ -235,7 +235,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
           foot(if in_sheet { look.then(lc_step_mx_sheet()) } else { look })
         }
         if comma_made {
-          step.then(ui::style(radius=.Exact(sf::comma_control_corner)))
+          step.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner })))
         } else {
           step.then(login_inner_round)
         }
@@ -283,7 +283,7 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
       }, fn(m) {
         sf::style_node(m, fn() {
           let base = if sf::lit_node(m) { lc_more_lit() } else { login_more }
-          if comma_made { base.then(ui::style(radius=.Exact(sf::comma_control_corner))) } else { base.then(login_inner_round) }
+          if comma_made { base.then(ui::style(radius=.Exact(if in_sheet { sf::comma_control_corner } else { sf::comma_icon_key_corner }))) } else { base.then(login_inner_round) }
         }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
         if comma_made {
           m
@@ -291,7 +291,8 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
             let t = sf::theme()
             if sf::lit_node(m) { if t.dark { t.p.raised } else { t.p.paper } } else { t.p.canvas }
           }), loc="src/sfbase/login_step_card_node.pion@stillfail")
-          .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
+          // (its key's outline a control's, a point: sf::comma_control_edge_w)
+          .edge(.By(fn() { (sf::comma_control_edge_w, sf::theme().p.line) }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           .shadow(.By(fn() { sf::comma_shadow_xs() }), loc="src/sfbase/login_step_card_node.pion@stillfail")
           |> ignore
         }
@@ -392,7 +393,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
         |> ignore
         h.show(goes, fn(b) {
-          sf::style_node(b, fn() { login_cancel }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          sf::style_node(b, fn() { login_cancel() }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
           sf::icon_node(b, "chevron-right", login_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -563,7 +564,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
 
 ///|
 /// A step's button (cardStep): the card's width, 32 high, 8 under what is above it, 12 in, its corner the card's less
-/// its padding; the ink at 5% (the pointer's over it, mbui ui/hand_moves.mbt), solid (the primary's, a step towards
+/// its padding; the ink at 5% (the pointer's over it, Invar's ui/hand_moves.pion), solid (the primary's, a step towards
 /// the page under the pointer) while it is the next thing to do; its words 13 medium, a spinner or ↗ 6 beside them.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: login_step

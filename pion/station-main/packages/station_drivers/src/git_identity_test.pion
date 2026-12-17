@@ -94,7 +94,7 @@ test "git_identity: codex thread config and kiro launch inject commit identity o
     Ok(s) => s
     Err(e) => abort("kiro launch failed: " + e)
   }
-  match env_get(klaunch.env, "GIT_CONFIG_VALUE_0") {
+  match klaunch.env_var("GIT_CONFIG_VALUE_0") {
     Some(v) => if v != "Alice Dev" { abort("kiro missing git user.name") }
     None => abort("kiro missing GIT_CONFIG_VALUE_0")
   }

@@ -287,7 +287,7 @@ fn ClientCore::stars_mark(self : ClientCore, ws : String, id : String, list : St
   if on {
     next.push(id)
   }
-  let _ = store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, list, present::ch_str_arr(next))))
+  let _ = self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, list, present::ch_str_arr(next))))
 }
 
 /// `starsHeld` of what is kept (`ws:<ws>:liked`) as a star map: a list from before as each starred once; none where
@@ -572,7 +572,7 @@ fn ClientCore::presets_take(self : ClientCore, ws : String, given : Array[base_c
     return false
   }
   let kept = views::records_kept_json(base_codec::json_obj(existing))
-  let _ = store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept)))
+  let _ = self.put_workspace_pref_soon(ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept)))
   self.choose_changed()
   true
 }

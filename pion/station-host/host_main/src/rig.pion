@@ -384,12 +384,16 @@ fn serve_rig(
               }
             })
             // (rig/main.ts `Upkeep`: its logs, runners, jobs' and remote tasks' upkeep, its files; no sessions)
-            let rig_patrol = fn() -> host_upkeep::Patrol { host_upkeep::Patrol::{
-              sessions: None,
-              jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
-              remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
-              error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
-            } }
+            let rig_patrol = fn(s : Scope, worker : host_upkeep::PatrolWorker) -> Unit {
+              spawn(s, fn() -> Unit {
+                (move worker).run(host_upkeep::Patrol::{
+                  sessions: None,
+                  jobs: fn() -> Unit { host_sessions::ask_job_upkeep(job_notices) },
+                  remote: fn(task : host_upkeep::RemoteMaintenance) -> Unit { host_sessions::ask_remote_upkeep(job_notices, task) },
+                  error: fn(e : String) -> Unit { host_upkeep::station_log_warn(w, "upkeep", e) },
+                })
+              })
+            }
             match host_upkeep::start_patrol(w, owners, data, data + "/stillfail.db", Mutex::new(0), token, rig_patrol) {
               Err(e) => host_upkeep::station_log_error(w, "upkeep", "upkeep patrol failed", [("error", base_codec::json_str(e))])
               Ok(_) => ()
@@ -403,6 +407,9 @@ fn serve_rig(
             spawn(owners, fn() -> Unit { run_rig_duplex_dispatcher(w, data, assets, station_id, move duplex_devices, duplex_queue) })
             spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
             spawn(owners, fn() -> Unit { run_rig_release_watcher(w, data, plane, token) })
+            // (the machine sampled as a station's is, rig/main.ts `remote.setLoad`: what `describe`, `rig.describe`,
+            // `rig.hello` and `rig.changed` say of how busy it is; none before this, `first sample pending`)
+            spawn(owners, fn() -> Unit { host_sessions::run_host_load(w, data, plane, token) })
             let rig_status_events = boxes[2]
             let rig_status_roster = host_mesh::RosterLatch::new()
             if plane.watch_rosters_latch(rig_status_roster) {

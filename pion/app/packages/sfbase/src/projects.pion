@@ -192,6 +192,7 @@ pub fn projects_reset() -> Unit {
   projects_collapse_tick.set(0)
   projects_proposal_tick.set(0)
   projects_prefs_tick.set(0)
+  folders_reset()
 }
 
 // ── Capability & List Grouping Preference ──
@@ -252,6 +253,20 @@ pub fn list_group_by(src : Source, ws : String) -> String {
   // (the capability read only where the list is to be grouped: what reads the grouping all along (the app's root, as it
   // keeps the list's query) holds no list of chats for it, told each station's change on every page)
   if raw == "project" && projects_cap(src, ws) == On { "project" } else { "" }
+}
+
+///|
+/// Whether the list is the Arc sidebar (实验性功能's `arcSidebar`): its pinned chats and its folders mixed at its top,
+/// what is not sorted yet below them (`groupBy: "arc"`), in place of the list grouped or not.
+pub fn arc_sidebar_on(src : Source) -> Bool {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  settings::feature_from(prefs, "arcSidebar")
+}
+
+///|
+/// Whether list query `q` is grouped (by project, or the Arc sidebar's).
+pub fn query_grouped(q : ListQuery) -> Bool {
+  q.group_by == "project" || q.group_by == "arc"
 }
 
 ///|
@@ -485,7 +500,8 @@ pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery 
   }
   let pf = project_filter_of(ws)
   let group_by = match pf {
-    ProjectFilter::All => list_group_by(src, ws)
+    // (the Arc sidebar in place of the list grouped or not, where every project is shown)
+    ProjectFilter::All => if arc_sidebar_on(src) { "arc" } else { list_group_by(src, ws) }
     _ => ""
   }
   ListQuery::{
@@ -733,12 +749,17 @@ fn commit_group_collapse(src : Source, ws : String, next_raw : CollapseState) ->
 
 ///|
 pub fn group_collapsed(src : Source, ws : String, group_key : String) -> Bool {
+  // (a pinned chat of the Arc sidebar's top is a group of its own with no heading: never closed)
+  if group_key == "unclassified" || group_key.starts_with("pin:") {
+    return false
+  }
   let st = collapse_state_of(src, ws)
   st.def != collapse_state_has_exc(st, group_key)
 }
 
 ///|
 pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> Unit {
+  if group_key == "unclassified" { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let next_exc : Array[String] = []
   let mut had = false
@@ -757,6 +778,7 @@ pub fn toggle_group_collapsed(src : Source, ws : String, group_key : String) -> 
 
 ///|
 pub fn set_group_collapsed(src : Source, ws : String, group_key : String, collapsed : Bool) -> Unit {
+  if group_key == "unclassified" { return }
   let cur = signals::untracked(fn() { collapse_state_of(src, ws) })
   let want_exc = cur.def != collapsed
   let had = collapse_state_has_exc(cur, group_key)
@@ -794,7 +816,7 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
     return (extra, 0)
   }
   let st = collapse_state_of(src, ws)
-  let expanded = fn(k : String) { st.def == collapse_state_has_exc(st, k) }
+  let expanded = fn(k : String) { k == "unclassified" || k.starts_with("pin:") || st.def == collapse_state_has_exc(st, k) }
   let mut loaded = 0
   for group in raw.days {
     if expanded(group.key) {
@@ -811,19 +833,19 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
 }
 
 ///|
-/// True iff every group in `group_keys` is currently collapsed (or `def` when empty).
+/// Whether every collapsible group is closed, or `def` when none can collapse.
 pub fn all_groups_collapsed(src : Source, ws : String, group_keys : Array[String]) -> Bool {
   let st = collapse_state_of(src, ws)
-  if group_keys.is_empty() {
-    return st.def
-  }
+  let mut any = false
   for gk in group_keys {
+    if gk == "unclassified" || gk.starts_with("pin:") { continue }
+    any = true
     let exc = collapse_state_has_exc(st, gk)
     if st.def == exc {
       return false
     }
   }
-  true
+  if any { true } else { st.def }
 }
 
 ///|
@@ -970,6 +992,8 @@ pub struct ProjectRow {
   pub has_note : Bool
   pub refs_count : Int
   pub stations : Array[String]
+  /// Its own mark (`glyph:<name>[:<colour>]`, else an emoji; "" a folder's).
+  pub icon : String
 }
 
 ///|
@@ -987,6 +1011,8 @@ pub struct TagRow {
 pub struct ProjectDetail {
   pub name : String
   pub note : String
+  /// Its own mark (`glyph:<name>[:<colour>]`, else an emoji; "" a folder's).
+  pub icon : String
   pub refs : Array[String]
   pub updated_at : Option[Double]
   pub info_revision : String
@@ -1045,6 +1071,7 @@ fn project_row_of(j : codec::Json) -> ProjectRow {
         _ => Option::None
       }
     }),
+    icon: settings::text(s, "icon"),
   }
 }
 
@@ -1782,6 +1809,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
     return ProjectDetail::{
       name: self.name,
       note: "",
+      icon: "",
       refs: [],
       updated_at: Option::None,
       info_revision: "",
@@ -1800,6 +1828,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
   let note_buf = StringBuilder()
   let refs : Array[String] = []
   let mut updated_at : Option[Double] = Option::None
+  let mut icon = ""
   let mut shown = self.name
   let mut first_rev = ""
   let mut rev_ok = true
@@ -1833,6 +1862,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
           if current != "" { shown = current }
           first_rev = rev
           updated_at = opt_number(v, "updatedAt")
+          icon = settings::text(v, "icon")
           chat_count = settings::number(v, "chatCount").to_int()
           running_count = settings::number(v, "runningCount").to_int()
           waiting_count = settings::number(v, "waitingCount").to_int()
@@ -1868,6 +1898,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
     return ProjectDetail::{
       name: self.name,
       note: "",
+      icon: "",
       refs: [],
       updated_at: Option::None,
       info_revision: "",
@@ -1899,6 +1930,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
   ProjectDetail::{
     name: shown,
     note: note_buf.to_string(),
+    icon: icon,
     refs: refs,
     updated_at: updated_at,
     info_revision: first_rev,
@@ -2201,7 +2233,7 @@ pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_
 /// - `project`: `Some(Some(name))` sets named project; `Some(Some(""))` sets cross-project/other;
 ///   `Some(None)` clears project (`null`); `None` omits `project`.
 /// - `tags`: `Some(arr)` sets tags (validated/deduped); `None` omits `tags`.
-pub fn chat_classify(src : Source, station : String, thread : Double, project? : Option[Option[String]], tags? : Option[Array[String]], on_done? : (ClassifyResult) -> Unit) -> Unit {
+pub fn chat_classify(src : Source, station : String, thread : Double, project? : Option[Option[String]], tags? : Option[Array[String]], place? : FolderPlace, on_done? : (ClassifyResult) -> Unit) -> Unit {
   let project = match project { Some(v) => v, None => Option::None }
   let tags = match tags { Some(v) => v, None => Option::None }
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
@@ -2230,6 +2262,11 @@ pub fn chat_classify(src : Source, station : String, thread : Double, project? :
       }
       Ok(valid) => params.set("tags", codec::Json::Array(collections::arr_map(valid, codec::Json::string)))
     }
+  }
+  // (where it goes by hand in its folder: made by the core with it, never sent its station)
+  match place {
+    Some(pl) => params.set("place", folder_place_json(pl))
+    Option::None => ()
   }
   let key = station + "\u{1}" + thread.to_int().to_string()
   let q = match collections::ordered_map_get_mapkey(classify_queues, key) {
@@ -2498,12 +2535,14 @@ fn project_receipt(raw : codec::Json, name : String) -> Option[(String, Array[St
   Some((note, refs))
 }
 
-/// Update project metadata (`note` and/or `refs`) in workspace `scope`.
+/// Update project metadata (`note`, `refs` and/or `icon`) in workspace `scope`.
 /// Sends ONLY changed fields (`Some(...)` writes the field; `None` omits it so concurrent edits to the other field
 /// are preserved). Explicit `Some("")` / `Some([])` clears the respective field.
 /// Callers MUST ensure `ProjectDetail.complete == true` before saving to avoid overwriting truncated content.
-pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], on_done? : (Result[Option[(String, Array[String])], String]) -> Unit) -> Unit {
+/// `create_only`: a folder made anew (`createOnly`), refused where one of that name is there.
+pub fn project_update_info(src : Source, scope_ : String, name : String, note? : Option[String], refs? : Option[Array[String]], icon? : Option[String], create_only? : Bool, on_done? : (Result[Option[(String, Array[String])], String]) -> Unit) -> Unit {
   let note = match note { Some(x) => x, None => Option::None }
+  let icon = match icon { Some(x) => x, None => Option::None }
   let refs = match refs { Some(x) => x, None => Option::None }
   let on_done = match on_done { Some(x) => x, None => fn(_) { } }
 
@@ -2522,6 +2561,15 @@ pub fn project_update_info(src : Source, scope_ : String, name : String, note? :
   match refs {
     Some(rs) => body.set("refs", codec::Json::Array(collections::arr_map(rs, codec::Json::string)))
     Option::None => ()
+  }
+  // (its own mark: "" lets it go, the folder's mark again; none said, left as it is)
+  match icon {
+    Some(ic) => body.set("icon", codec::Json::String(ic))
+    Option::None => ()
+  }
+  // (a folder made anew: refused where one of its name is there, never written over)
+  if create_only.unwrap_or(false) {
+    body.set("createOnly", codec::Json::True)
   }
   (src.call)("project.updateInfo", codec::Json::Object(body), fn(res) {
     match res {

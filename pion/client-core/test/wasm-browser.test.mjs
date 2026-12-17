@@ -1,4 +1,4 @@
-// Run with Node 24, root and client/core-ts pnpm dependencies, Chromium, esbuild and the same
+// Run with Node 24, the root pnpm dependencies, Chromium, esbuild and the same
 // PION_CORE_WASM_DIR as wasm-host.test.mjs. Set CHROMIUM and ESBUILD_BINARY_PATH for local tools.
 // The test serves only these artifacts, on a new loopback origin in a temporary browser profile.
 import assert from "node:assert/strict";
@@ -20,8 +20,6 @@ const session = execFileSync(process.env.ESBUILD_BINARY_PATH ?? "esbuild", [
 ], { maxBuffer: 16 * 1024 * 1024 });
 const opfs = execFileSync(process.env.ESBUILD_BINARY_PATH ?? "esbuild", [
   join(import.meta.dirname, "wasm-opfs.mjs"), "--bundle", "--format=esm", "--minify",
-  "--alias:@stillfail/core-ts/wasm-sql=" + join(import.meta.dirname, "../../../client/core-ts/src/hosts/wasm-sql.ts"),
-  "--alias:@stillfail/core-ts/web=" + join(import.meta.dirname, "../../../client/core-ts/src/hosts/web.ts"),
   "--alias:@sqlite.org/sqlite-wasm=/sqlite.mjs", "--external:/sqlite.mjs", "--external:/pion_wasm_rt.mjs",
 ], { maxBuffer: 48 * 1024 * 1024 });
 const js = "text/javascript";

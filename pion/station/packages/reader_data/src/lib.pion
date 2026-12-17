@@ -14,7 +14,7 @@ import "sql_db"
 import "sqlite_ffi"
 
 /// Result of a single read operation inside a snapshot: either a `base_codec::Json` value
-/// or a lossless pre-serialized JSON string (used by `policyChecks` and `usage` to preserve
+/// or a lossless pre-serialized JSON string (used by `usage` to preserve
 /// lone surrogates, JS numeric-key ordering, and exact formatting without lossy roundtrip).
 pub enum ReadResult {
   JsonVal(base_codec::Json)
@@ -80,12 +80,12 @@ pub fn Reader::close(self : Reader) -> Unit {
   }
 }
 
-/// The 55 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
-let MOVED_OPS : Array[String] = [
+/// The 54 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
+let MOVED_OPS : ImmArray[String] = [
   "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard",
   "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid",
   "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork",
-  "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
+  "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
   "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
   "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
   "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
@@ -198,7 +198,7 @@ pub fn Reader::checkpoint(
 }
 
 /// Execute one read inside an already-opened snapshot transaction, returning either
-/// `ReadResult::JsonVal` or lossless `ReadResult::PreSerialized` (`policyChecks`, `usage`).
+/// `ReadResult::JsonVal` or lossless `ReadResult::PreSerialized` (`usage`).
 pub fn Reader::answer_in_result(
   self : Reader,
   db : sql_db::Db,
@@ -208,12 +208,6 @@ pub fn Reader::answer_in_result(
 ) -> Result[ReadResult, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   match op {
-    "policyChecks" => {
-      match readops_core::policy_checks_json_str(db, args) {
-        Ok(s) => Ok(ReadResult::PreSerialized(s))
-        Err(e) => Err(e)
-      }
-    }
     "usage" => {
       match readops_usage::usage_page_json_str(db, self.state, self.data, ask) {
         Ok(s) => Ok(ReadResult::PreSerialized(s))
@@ -248,7 +242,7 @@ pub fn Reader::answer_in_result(
 }
 
 /// Internal read dispatcher inside an already-opened snapshot transaction for `base_codec::Json` ops
-/// (used by `answer_in_result` and `changed` recursion; lossless `policyChecks` / `usage` are
+/// (used by `answer_in_result` and `changed` recursion; lossless `usage` is
 /// handled directly by `answer_in_result` without any lossy re-parse).
 fn Reader::answer_in(
   self : Reader,
@@ -276,7 +270,6 @@ fn Reader::answer_in(
     "machineSessions" => readops_local::machine_sessions(db, self.client, self.sep, args)
     "machineSession" => readops_local::machine_session(db, self.client, self.sep, args)
     "sessionsAtWork" => readops_core::sessions_at_work(db, args)
-    "policyChecks" => Err(readops_core::ReadError::App("use answer_in_result for lossless policyChecks"))
     "recentConnectPeople" => readops_core::recent_connect_people(db, args)
     "usageTurns" => readops_local::usage_turns(db, args)
     "usageCalls" => readops_local::usage_calls(db, args)
@@ -392,7 +385,7 @@ pub fn Reader::read_result(
 }
 
 /// Execute a read in a snapshot and serialize its response to wire JSON text (preserving
-/// lossless pre-serialized responses for `policyChecks` and `usage`).
+/// lossless pre-serialized responses for `usage`).
 pub fn Reader::read_text(
   self : Reader,
   op : String,
@@ -408,7 +401,7 @@ pub fn Reader::read_text(
 
 /// Lossless read entrypoint for `W7-G` (`--serve`): executes `op` in a read snapshot,
 /// discards `ReadSignals` (not used by `--serve`), and returns the exact wire JSON string
-/// without any lossy re-parse of `policyChecks` or `usage`.
+/// without any lossy re-parse of `usage`.
 pub fn Reader::read_text_for_serve(
   self : Reader,
   op : String,

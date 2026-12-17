@@ -293,6 +293,8 @@ fn wt_live_ops_fs() -> station_ops::OpsFs {
         None => Err(station_ops::FsErr::NotFound)
       }
     },
+    read_range: fn(p : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] { station_ops::ops_read_range_native(p, at, len) },
+    append_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] { station_ops::ops_append_native(p, data, mode) },
     rotate_in_place_native: None,
   }
 }

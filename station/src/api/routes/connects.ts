@@ -409,7 +409,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       // workspace has verified now takes it; one it had stands, so the rest of it is never refused for it.
       const visibility = i.defaultVisibility === undefined ? (defaultVisibilityOf(existing?.defaultVisibility) ?? null) : i.defaultVisibility;
       if (visibility !== null && visibility !== "show" && visibility !== "hide" && visibility !== "auto") throw new Refused(400, "defaultVisibility must be show, hide, auto or null");
-      if (visibility === "auto" && existing?.defaultVisibility !== "auto" && (deps.decisionModels?.(autoWs) ?? []).length === 0) throw new Refused(400, tr(lang, "station.connect.visibilityNeedsModel"));
+      if (visibility === "auto" && existing?.defaultVisibility !== "auto" && (deps.decisionModels?.(autoWs) ?? []).length === 0) throw new Refused(400, tr(lang, "station.connect.visibilityNeedsAccount"));
       if (visibility === "hide" || visibility === "auto") next.defaultVisibility = visibility;
       // What this station does not know of it is kept (but its kind's part, and the part of a kind it was).
       const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "workerBind", "defaultVisibility", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
@@ -419,7 +419,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       else connects.push(next);
     });
     if (hub !== undefined && follow.session !== undefined && follow.run !== undefined) {
-      await configure(hub, follow.session, follow.run, r.lang);
+      await configure(hub, follow.session, follow.run, r.lang, false, idOf(r.viewer));
       log.info("admin", "single-session connect's session follows its run", { connect: id, session: follow.session });
     }
     return overview(r);

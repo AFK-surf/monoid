@@ -827,6 +827,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       None => ()
     }
     "vault-joins-changed" => self.vault_read_joins(address, fn() -> Unit { () })
+    "vault-grants-changed" => self.vault_grants_read(address)
     "vault-item" =>
     match (vj_field(d, "vault"), vj_field(d, "id")) {
       (Some(vid), Some(iid)) => {
@@ -899,6 +900,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
       }
       let status = vj_text(d, "status")
       if status == "granted" || status == "denied" {
+        if !self.vault.settled.contains(id) { self.vault_keep_asking_chat(ws, id) }
         if vj_is_obj(base_codec::json_get(d, "cross")) {
           self.vault_read_cross_uses(address)
         } else if vj_text(d, "vault").length() > 0 {
@@ -939,6 +941,10 @@ fn ClientCore::vault_deleted_here(self : ClientCore, ws : String, id : String) -
 
 /// A request answered here, never shown as waiting again (`markSettled`, `SETTLED_KEEP` of them).
 fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
+  if self.workspace_marks.note_vault_settled(id) {
+    self.device_touch("workspaceMarks")
+    self.push_topic_changes("workspaceMarks")
+  }
   if self.vault.settled.contains(id) {
     return
   }
@@ -957,6 +963,6 @@ fn ClientCore::vault_mark_settled(self : ClientCore, id : String) -> Unit {
 
 /// Whether `name` is a station's event of the vault (`heard`'s names).
 fn is_vault_event(name : String) -> Bool {
-  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-item" ||
+  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-item" ||
   name == "vault-box" || name == "vault-ask" || name == "vault-plain" || name == "vault-request"
 }

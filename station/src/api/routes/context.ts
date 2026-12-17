@@ -6,7 +6,7 @@
 // zero instead means every expired cache, even when its price is unknown.
 // The overview says the settings to members; owners and admins may PUT any of them to /context/settings.
 import { type Answer, type Request, error, genericError, json, saidError } from "../request.ts";
-import { afreshThreshold, DEFAULT_AFRESH_ABOVE } from "../../../../shared/cache-policy.ts";
+import { afreshAfterCompactions, afreshThreshold, DEFAULT_AFRESH_ABOVE, DEFAULT_AFRESH_AFTER_COMPACTIONS } from "../../../../shared/cache-policy.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -14,8 +14,7 @@ import { log } from "../../ops/log.ts";
 
 export type ContextDeps = { config: ConfigFile; changed?: () => void };
 
-export const afreshAfterCompactions = (raw: unknown): number =>
-  typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= 2147483647 ? raw : 0;
+export { afreshAfterCompactions, DEFAULT_AFRESH_AFTER_COMPACTIONS };
 
 /// The setting as the overview says it.
 export const contextView = (raw: unknown): { afreshWhenCold: boolean; afreshAbove: number; agyColdAfterHour: boolean; resumeAfterCrash: boolean; afreshAfterCompactions: number } => {
@@ -66,7 +65,8 @@ export const routes = ({ config, changed }: ContextDeps): Route[] => [
           else delete raw.resumeAfterCrash;
         }
         if (afterCompactions !== undefined) {
-          if (afterCompactions === 0) delete raw.afreshAfterCompactions;
+          // the default is not written; 0 is, as turning it off
+          if (afterCompactions === DEFAULT_AFRESH_AFTER_COMPACTIONS) delete raw.afreshAfterCompactions;
           else raw.afreshAfterCompactions = afterCompactions;
         }
       });

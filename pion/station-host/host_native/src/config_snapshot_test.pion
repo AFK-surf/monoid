@@ -123,8 +123,7 @@ test "snapshot: home generation uses the host projection without changing merge 
   let file = station_cloud::state_path(dir)
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mesh")
   debug_assert(station_sys::write_file_atomic(file, "{\"homeGen\":14}".to_bytes()), "cloud")
-  station_cloud::set_home_gen_reader(Some(cloud_home_gen))
-  debug_assert(station_cloud::home_workspace_gen(dir) == 14L, "read generation")
+  debug_assert(home_workspace_gen(dir) == 14L, "read generation")
   let injected = station_cloud::CloudFs::{
     read_text: fn(path : String) -> Result[Option[String], String] {
       debug_assert(path == file, "injected path")
@@ -138,10 +137,9 @@ test "snapshot: home generation uses the host projection without changing merge 
     with_lock: None,
   }
   debug_assert(station_cloud::home_workspace_gen(dir, fs=Some(injected)) == 99L, "injected filesystem wins")
-  debug_assert(station_cloud::home_workspace_gen(dir) == 14L, "injected read did not publish")
+  debug_assert(home_workspace_gen(dir) == 14L, "injected read did not publish")
   let _ = station_sys::unlink(file)
-  debug_assert(station_cloud::home_workspace_gen(dir) == 0L, "read did not change memory")
-  station_cloud::set_home_gen_reader(None)
+  debug_assert(home_workspace_gen(dir) == 0L, "read did not change memory")
   let _ = station_sys::rmdir(dir + "/mesh")
   let _ = station_sys::rmdir(dir)
 }

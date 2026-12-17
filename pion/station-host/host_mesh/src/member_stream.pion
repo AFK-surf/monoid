@@ -366,16 +366,18 @@ pub fn[T] DuplexQueue::new(cap : Int, max_active : Int) -> DuplexQueue[T] {
 
 pub fn[T] DuplexQueue::try_push(self : DuplexQueue[T], item : T) -> Bool {
   if self.closed.load() != 0 { return false }
-  let arr = self.items.lock()
-  if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
-    self.items.unlock()
-    return false
-  }
-  arr.push(move item)
-  let _ = self.active.fetch_add(1)
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  let accepted = self.items.with_lock(fn(arr) {
+    if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
+      None
+    } else {
+      arr.push(move item)
+      let _ = self.active.fetch_add(1)
+      let need_wake = self.wake_pending.load() == 0
+      if need_wake { self.wake_pending.store(1) }
+      Some(need_wake)
+    }
+  })
+  let need_wake = match accepted { Some(wake) => wake; None => return false }
   if need_wake {
     let _ = self.wake.send(true)
   }
@@ -385,14 +387,14 @@ pub fn[T] DuplexQueue::try_push(self : DuplexQueue[T], item : T) -> Bool {
 // Reserves a worker + queue slot without blocking so callers can defer FD/mailbox allocation until admitted.
 pub fn[T] DuplexQueue::try_reserve(self : DuplexQueue[T]) -> Bool {
   if self.closed.load() != 0 { return false }
-  let arr = self.items.lock()
-  if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
-    self.items.unlock()
-    return false
-  }
-  let _ = self.active.fetch_add(1)
-  self.items.unlock()
-  true
+  self.items.with_lock(fn(arr) {
+    if self.closed.load() != 0 || arr.length() >= self.cap || self.active.load() >= self.max_active {
+      false
+    } else {
+      let _ = self.active.fetch_add(1)
+      true
+    }
+  })
 }
 
 pub fn[T] DuplexQueue::cancel_reserve(self : DuplexQueue[T]) -> Unit {
@@ -400,11 +402,12 @@ pub fn[T] DuplexQueue::cancel_reserve(self : DuplexQueue[T]) -> Unit {
 }
 
 pub fn[T] DuplexQueue::push_reserved(self : DuplexQueue[T], item : T) -> Unit {
-  let arr = self.items.lock()
-  arr.push(move item)
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  let need_wake = self.items.with_lock(fn(arr) {
+    arr.push(move item)
+    let need_wake = self.wake_pending.load() == 0
+    if need_wake { self.wake_pending.store(1) }
+    need_wake
+  })
   if need_wake {
     let _ = self.wake.send(true)
   }
@@ -412,20 +415,14 @@ pub fn[T] DuplexQueue::push_reserved(self : DuplexQueue[T], item : T) -> Unit {
 
 pub fn[T] DuplexQueue::recv(self : DuplexQueue[T]) -> Option[T] {
   while true {
-    let arr = self.items.lock()
-    match arr.pop() {
-      Some(first) => {
-        self.items.unlock()
-        return Some(first)
-      }
-      None => ()
-    }
-    if self.closed.load() != 0 {
-      self.items.unlock()
-      return None
-    }
-    self.wake_pending.store(0)
-    self.items.unlock()
+    let mut next : Option[T] = None
+    let wait = self.items.with_lock(fn(arr) {
+      next = arr.pop()
+      let wait = next.is_none() && self.closed.load() == 0
+      if wait { self.wake_pending.store(0) }
+      wait
+    })
+    if !wait { return next }
     match self.wake.recv() {
       None => if self.closed.load() != 0 { return None }
       Some(_) => ()

@@ -9,6 +9,7 @@ import "sffixture"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // Line A unit & UI tests for PR 3 Chat Classification System:
 // - Grouped chats decode & collision-free keys (named project literally "已固定" vs pinned)
@@ -256,12 +257,12 @@ test "wire payloads: presetId, proposal entryN+accept->accepted, project_update_
 test "settings Projects and Project detail UI audit across widths and en locale" {
   for cfg in [(390.0, 2, "zh"), (1024.0, 0, "zh"), (390.0, 2, "en-US")] {
     let (w, platform, loc) = cfg
-    let t = setting_tester(.Projects, w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
+    let t = setting_tester(.Projects, w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("STILLFAIL_LOCALE", loc)])
     let warns = t.audit()
     if !(warns.length() == 0) { panic("assert_eq failed at projects_wbtest.mbt:360: Projects audit failed at w=\{dmath::format_double_shortest(w)} loc=\{loc}: " + warns.join("; ")) }
     if !(t.find("monoid") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:361: Projects list should render monoid at w=\{dmath::format_double_shortest(w)} loc=\{loc}") }
 
-    let td = setting_tester(.Project("monoid"), w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
+    let td = setting_tester(.Project("monoid"), w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("STILLFAIL_LOCALE", loc)])
     let dwarns = td.audit()
     if !(dwarns.length() == 0) { panic("assert_eq failed at projects_wbtest.mbt:371: Project detail audit failed at w=\{dmath::format_double_shortest(w)} loc=\{loc}: " + dwarns.join("; ")) }
   }
@@ -880,7 +881,7 @@ test "sidebar hover: a collapsed project keeps the active chat visible without r
   sfbase::set_group_collapsed(src_grp, "ws1", "project:monoid", true)
   t_side.run_for(ui::move_most_ms)
   if collections::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }) { panic("assertion failed at projects_wbtest.mbt:1119: re-collapsing group must immediately drop hidden siblings from listed.val") }
-  if !(t_side.audit() == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") }
+  if !(collections::arr_filter(t_side.audit(), fn(f) { !folder_line_room(f) }) == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") }
   // Another chat opened in its place (as a row pressed on 中屏/大屏 replaces it, no page sliding) lets the kept row
   // go as a row gone does (its line closing over a motion), not at once
   sfbase::app.nav.replace(.Chat({ station: "ws1/st1", session: "s-other", title: "别的对话", station_name: "Willow" }))
@@ -1007,8 +1008,15 @@ test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persi
   if sfbase::group_collapsed(src, ws, "project:monoid") { panic("assertion failed at projects_wbtest.mbt:1257: expected false") }
   if sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]) { panic("assertion failed at projects_wbtest.mbt:1258: expected false") }
 
+  let fixed = [["unclassified"], ["pin:st1/c1", "unclassified"]]
+  for keys in fixed {
+    if sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default open") }
+  }
   // Collapse all -> existing AND future (near_foot) groups are collapsed, and persisted to prefs.groupCollapsed!
   sfbase::set_all_groups_collapsed(src, ws, true)
+  for keys in fixed {
+    if !sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default closed") }
+  }
   if !(sfbase::group_collapsed(src, ws, "project:monoid")) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") }
   if !(sfbase::group_collapsed(src, ws, "project:farview")) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") }
   if !(sfbase::group_collapsed(src, ws, "project:future_loaded")) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") }
@@ -1179,7 +1187,7 @@ test "PR2 W1: grouped chat list curtain collapse/expand, disclosure header ancho
   if sfbase::grouped_collapse_all_collapsed(src, ws) { panic("assertion failed at projects_wbtest.mbt:1486: expected false") }
   if !(t.find("Monoid Chat 1") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1487: expected true") }
   if !(t.find("Farview Chat 1") is Some(_)) { panic("assertion failed at projects_wbtest.mbt:1488: expected true") }
-  let warns_end = t.audit()
+  let warns_end = collections::arr_filter(t.audit(), fn(f) { !folder_line_room(f) })
   if !(warns_end.length() == 0) { panic("assert_eq failed at projects_wbtest.mbt:1490: post-curtain grouped list audit failed: " + warns_end.join("; ")) }
   sffixture::fx_projects_reset()
   sfbase::reset()
@@ -1294,7 +1302,9 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
     alert_count: 0,
     asking_count: 0,
     unread_count: 0,
+    collapsed: false,
     day_breaks: [(0, "今天"), (1, "昨天")],
+    group_icon: "",
     items: [a, b, c],
   }]
   // Initial unheld display
@@ -1623,4 +1633,496 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
   sfbase::projects_reset()
   sfbase::reset()
   reset()
+}
+
+///|
+/// A project group as the core says it under `core_def`/`core_x` (its collapsed set): a closed group may keep one chat and
+/// says `collapsed`; an open one shows `n` of its `count`.
+fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Bool, kept? : Int) -> codec::Json {
+  let group = m3_group(proj, title, proj, count, if collapsed && kept is None { 0 } else { n })
+  match group {
+    codec::Json::Object(o) => {
+      if collapsed {
+        o.set("collapsed", codec::Json::True)
+        if kept is Some(i) { o.set("items", codec::Json::Array([settings::items(Some(group), "items")[i]])) }
+      }
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+}
+
+///|
+/// A grouped sidebar over a core that answers only as `core_def`/`core_x` change, with the pointer on it through `hovered`.
+fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = false, menus~ : Bool = false, kept? : Int, remaining~ : Int = 0) -> (ui::Tester, sfbase::Source) {
+  let is_closed = fn(k : String) -> Bool { core_def.get() != core_x.get().contains(k) }
+  let base_src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      let xs = collections::arr_map(core_x.get(), fn(k) { "\"" + k + "\"" }).join(",")
+      let raw = "{\"d\":" + (if core_def.get() { "true" } else { "false" }) + ",\"x\":[" + xs + "]}"
+      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", if arc { codec::Json::True } else { codec::Json::False })])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("project"))]))), ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(raw))])))])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String(if arc { "arc" } else { "project" })) {
+        let groups = [hg_group("top", "T", 2, 2, is_closed("project:top")), hg_group("mid", "M", mid_count + remaining, if arc { mid_count } else { 2 }, is_closed("project:mid"), kept?=kept), hg_group("low", "L", 2, 2, is_closed("project:low"))]
+        Some(codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))])))
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_obj : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "Hover WS", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: if kept is Some(_) { .Whole } else { .Side },
+      watched: fn() { true },
+      section_rows: fn() { (2, 2) },
+      section_chrome_bottom: fn() { 0.0 },
+      section_chrome_suppress: fn() { false },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(o, base_src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
+    }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+    |> ignore
+    if menus { sf::presented_nodes(root) }
+  }, w=320.0, h=900.0, platform=if kept is Some(_) { 2 } else { 0 }, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+  (t, base_src)
+}
+
+///|
+test "grouped hover: expanding a collapsed middle group shows its rows while hovered, keeps the groups below, and never shows 还有 N" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-hover-expand"
+  let core_def = signals::signal(false)
+  let core_x = signals::signal(["project:mid"])
+  let hovered = signals::signal(false)
+  let (t, _) = hg_tester(ws, core_def, core_x, hovered, 3)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Option::None) { panic("mid collapsed") }
+  if !(t.find("L Chat 1") is Some(_)) { panic("the group below shows") }
+  let more = sf::t("web-main.projects.group_more", args=[("n", "1")])
+  hovered.set(true)
+  t.run_for(ui::move_most_ms)
+  let h = collections::opt_unwrap(t.find("mid"))
+  t.tap(h.0, h.1)
+  // the press is alone: the core has not answered, so nothing of mid shows and no link flashes in its place
+  for _ in 0..<12 {
+    t.run_for(ui::frame_period_default)
+    if t.find("还有") is Some(_) { panic("a 还有 line flashed between the press and the core's answer") }
+    if !(t.find("low") is Some(_)) || !(t.find("top") is Some(_)) { panic("a header went between the press and the answer") }
+  }
+  core_x.set([])
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Some(_)) || !(t.find("M Chat 1") is Some(_)) { panic("the rows of the group opened under the pointer did not show while hovered") }
+  if !(t.find("low") is Some(_)) || !(t.find("L Chat 1") is Some(_)) { panic("the groups below lost their header or rows") }
+  if !(t.find(more) is Some(_)) { panic("the opened group's 还有 1 个对话 link did not show while hovered") }
+  sffixture::fx_projects_reset()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "grouped hover: collapse-all then expand-all under hover" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-hover-all"
+  let core_def = signals::signal(true)
+  let core_x : signals::Signal[Array[String]] = signals::signal([])
+  let hovered = signals::signal(false)
+  let (t, src) = hg_tester(ws, core_def, core_x, hovered, 2)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Option::None) { panic("collapsed at the start") }
+  hovered.set(true)
+  t.run_for(ui::move_most_ms)
+  for round in 0..<2 {
+    sfbase::trigger_all_groups_collapse(src, ws, false)
+    core_def.set(false)
+    for _ in 0..<12 {
+      t.run_for(ui::frame_period_default)
+      if t.find("还有") is Some(_) { panic("a 还有 line flashed on expand-all, round \{round}") }
+    }
+    t.run_for(ui::move_most_ms)
+    if !(t.find("top") is Some(_)) || !(t.find("mid") is Some(_)) || !(t.find("low") is Some(_)) { panic("a header went on expand-all, round \{round}") }
+    if !(t.find("T Chat 1") is Some(_)) || !(t.find("M Chat 1") is Some(_)) || !(t.find("L Chat 1") is Some(_)) { panic("the rows did not come back while hovered, round \{round}") }
+    sfbase::trigger_all_groups_collapse(src, ws, true)
+    core_def.set(true)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("top") is Some(_)) || !(t.find("mid") is Some(_)) || !(t.find("low") is Some(_)) { panic("a header went on collapse-all, round \{round}") }
+    if !(t.find("M Chat 0") is Option::None) || !(t.find("L Chat 0") is Option::None) || !(t.find("T Chat 0") is Option::None) { panic("a collapsed group kept rows under the pointer, round \{round}") }
+  }
+  sffixture::fx_projects_reset()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+/// Whether audit fault `f` is a folder's line's key's room: a line of the tree 26 high (Arc's sidebar, the owner's
+/// choice), its keys (+, ···, 一键整理) with that room alone, under a pointer's 36 (sfapp's sticky_groups too).
+fn folder_line_room(f : String) -> Bool {
+  f.starts_with("room: ") && f.contains("stillfail/src/sfpages/folder_heading_node.pion")
+}
+
+///|
+fn arc_curtain_probe(count : Int, reverse~ : Bool = false, cancel~ : Bool = false, reduced~ : Bool = false) -> Unit {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-curtain"
+  let closed = signals::signal(["project:mid"])
+  let hover = signals::signal(false)
+  let (t, src) = hg_tester(ws, signals::signal(false), closed, hover, count, arc=true)
+  t.run_for(ui::move_most_ms)
+  let at = fn(label : String) -> Double {
+    for word in t.words() {
+      if word.0 == label && word.5 > 0.5 { return word.2 }
+    }
+    panic("missing " + label)
+  }
+  let h = collections::opt_unwrap(t.find("mid"))
+  hover.set(true)
+  t.move_to(h.0, h.1)
+  t.run_for(ui::move_most_ms)
+  let anchor = at("mid")
+  let below = fn() {
+    if (at("mid") - anchor).abs() > 0.5 { panic("pressed heading moved") }
+    at("low")
+  }
+  let start = below()
+  let tap = fn() { t.tap(h.0, h.1) }
+  if reduced { t.set_reduce_motion(true) }
+  tap()
+  t.run_for(32.0)
+  // A distinct snapshot with the same collapsed group may precede the answer.
+  closed.set(["project:mid", "project:other"])
+  t.run_for(33.0)
+  if sfbase::group_collapsed(src, ws, "project:mid") || below() != start { panic("changed rows before the reply") }
+  if cancel { tap() }
+  closed.set([])
+  t.draw()
+  let first = below()
+  if cancel {
+    t.run_for(ui::move_most_ms)
+    if !sfbase::group_collapsed(src, ws, "project:mid") || first != start || below() != start || t.find("M Chat 0") is Some(_) {
+      panic("a cancelled answer exposed rows")
+    }
+  } else if reduced {
+    t.run_for(ui::move_most_ms)
+    if first <= start || below() != first { panic("reduced motion did not settle immediately") }
+    t.set_reduce_motion(false)
+  } else {
+    let period = ui::frame_period_default
+    let sample = fn(ms : Double) { t.sample_frames(ms, step=period, fn(_, _) { below() }) }
+    let opening = sample(4.0 * period)
+    let part = opening[4].1
+    let child = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "M Chat 0" }) }
+    let during = child()
+    if reverse {
+      // Compare the step on each press with the preceding frame. The spring may keep its
+      // velocity briefly, but the press must not restart at the opposite endpoint.
+      let turn = fn(frames : Array[(Double, Double)]) {
+        let n = frames.length()
+        let y = frames[n - 1].1
+        let step = (y - frames[n - 2].1).abs()
+        let at_press = t.time()
+        tap()
+        let on_press = below()
+        t.run_for(period)
+        let after = below()
+        if (on_press - y).abs() > 0.5 || (after - y).abs() > step + 1.0 {
+          panic("at \{at_press}ms: y=\{y},\{on_press},\{after} after step \{step}")
+        }
+      }
+      turn(opening)
+      let closing = sample(8.0 * period)
+      if !(closing[8].1 < closing[7].1 && closing[8].1 > start) { panic("no return before reopening") }
+      turn(closing)
+    }
+    t.run_for(ui::move_most_ms)
+    let finish = below()
+    if count == 3 && !reverse {
+      let last = child()[0]
+      if during.length() != 1 { panic("first row absent at y=\{part}, final y=\{finish}") }
+      let w = during[0]
+      if part - start < (finish - start) / 3.0 || w.5 <= 0.5 || w.1 != last.1 || w.2 < anchor || w.2 + w.4 > part || w.3 != last.3 || w.4 != last.4 {
+        panic("first row at y=\{part}, x=\{w.1} y=\{w.2} w=\{w.3} h=\{w.4} alpha=\{w.5}, settled x=\{last.1} y=\{last.2} w=\{last.3} h=\{last.4} alpha=\{last.5}")
+      }
+    }
+    if !(start <= first && first < part && part < finish) {
+      panic("rows=\{count} y=\{start},\{first},\{part},\{finish}")
+    }
+  }
+  if !cancel && count > 0 && t.find("M Chat 2") is None { panic("missing last chat") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "Arc curtain: a delayed group moves the following heading" {
+  arc_curtain_probe(3)
+}
+
+///|
+test "Arc curtain: opening an empty folder makes room for the hint" {
+  arc_curtain_probe(0)
+}
+
+///|
+test "Arc curtain: reverse and reopen under the pointer" {
+  arc_curtain_probe(3, reverse=true)
+}
+
+///|
+test "Arc curtain: reverse an empty hint" {
+  arc_curtain_probe(0, reverse=true)
+}
+
+///|
+test "Arc curtain: a second press cancels a late answer" {
+  arc_curtain_probe(3, cancel=true)
+}
+
+///|
+test "Arc curtain: reduced motion places late rows immediately" {
+  arc_curtain_probe(3, reduced=true)
+}
+
+///|
+fn arc_retained_chat(active : Bool, remaining~ : Int = 0) -> Unit {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-retained"
+  let kept = if active { 1 } else { 13 }
+  let label = "M Chat " + kept.to_string()
+  if active {
+    sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid1", title: label, station_name: "S1" })])
+  }
+  let closed = signals::signal(["project:mid"])
+  let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), if active { 3 } else { 35 }, arc=true, kept=kept, remaining=remaining)
+  t.run_for(ui::move_most_ms)
+  let y = fn(label : String) {
+    for w in t.words() {
+      if w.0 == label && w.5 > 0.5 { return w.2 }
+    }
+    panic("missing " + label)
+  }
+  let anchor = y("mid")
+  let below = y("low")
+  let press = collections::opt_unwrap(t.find("mid"))
+  let original = if active { y(label) } else { 0.0 }
+  let unchanged = fn() {
+    if active && y(label) != original { panic("the open chat moved while waiting") }
+    if (!active && t.find(label) is Some(_)) || y("low") != below || y("mid") != anchor {
+      panic("a retained chat moved the next folder before the open snapshot")
+    }
+  }
+  unchanged()
+  t.tap(press.0, press.1)
+  if sfbase::group_collapsed(src, ws, "project:mid") { panic("press did not open the folder") }
+  unchanged()
+  t.run_for(90.0)
+  unchanged()
+  closed.set([])
+  t.draw()
+  if !active {
+    let words = t.words()
+    for i in kept..<35 {
+      let later = "M Chat " + i.to_string()
+      if collections::arr_iter(words).any(fn(w) { w.0 == later && w.5 > 0.0 }) {
+        panic("a later row appeared ahead of the curtain: " + later)
+      }
+    }
+  }
+  if y("mid") != anchor || y("low") < below { panic("the opening moved its heading or the next folder up") }
+  t.run_for(ui::move_most_ms)
+  let first = y("M Chat 0")
+  let second = y("M Chat 1")
+  if first <= anchor || second <= first || y("mid") != anchor { panic("folder opened out of order") }
+  t.frame()
+  if y("M Chat 0") != first || y("M Chat 1") != second { panic("rows moved after opening") }
+  if active {
+    let opened = y("low")
+    t.tap(press.0, press.1)
+    if !sfbase::group_collapsed(src, ws, "project:mid") || y("low") > opened || y("mid") != anchor {
+      panic("closing pushed the next folder down or moved the heading")
+    }
+    closed.set(["project:mid"])
+    t.draw()
+    if y("low") > opened { panic("the folded snapshot pushed the next folder down") }
+    t.run_for(ui::move_most_ms)
+    unchanged()
+    t.tap(press.0, press.1)
+    closed.set([])
+    t.draw()
+    let period = ui::frame_period_default
+    let opening = t.sample_frames(4.0 * period, step=period, fn(_, _) { y("low") })
+    let part = opening[4].1
+    let step = (part - opening[3].1).abs()
+    t.tap(press.0, press.1)
+    if (y("low") - part).abs() > 0.5 { panic("the next heading jumped on reversal") }
+    t.run_for(period)
+    if (y("low") - part).abs() > step + 1.0 { panic("the next heading jumped after reversal") }
+    closed.set(["project:mid"])
+    t.run_for(ui::move_most_ms)
+    unchanged()
+  }
+  t.dispose()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "Arc curtain: a retained chat outside this window waits for its folder" {
+  arc_retained_chat(false)
+}
+
+///|
+test "Arc curtain: the active chat stays in place while waiting for its folder" {
+  arc_retained_chat(true)
+}
+
+///|
+test "Arc curtain: the gap after the active chat changes smoothly with a load-more row" {
+  arc_retained_chat(true, remaining=2)
+}
+
+///|
+test "Arc curtain: opening around the active fourteenth chat keeps the tail behind the curtain" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-active-long"
+  let label = "M Chat 13"
+  sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid13", title: label, station_name: "S1" })])
+  let closed = signals::signal(["project:mid"])
+  let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), 35, arc=true, kept=13)
+  t.run_for(ui::move_most_ms)
+  let press = collections::opt_unwrap(t.find("mid"))
+  let active = collections::opt_unwrap(t.find(label))
+  let below = collections::opt_unwrap(t.find("low"))
+  t.tap(press.0, press.1)
+  t.run_for(90.0)
+  if sfbase::group_collapsed(src, ws, "project:mid") || t.find(label) != Some(active) || t.find("low") != Some(below) {
+    panic("the active row and next heading must stay put while waiting")
+  }
+  closed.set([])
+  t.draw()
+  let first = t.words()
+  if !collections::arr_iter(first).any(fn(w) { w.0 == label && w.5 > 0.5 }) { panic("lost the active chat") }
+  for i in 14..<35 {
+    let later = "M Chat " + i.to_string()
+    if collections::arr_iter(first).any(fn(w) { w.0 == later && w.5 > 0.0 }) {
+      panic("a later row appeared ahead of the curtain: " + later)
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if t.find("M Chat 0") is None || t.find("M Chat 1") is None { panic("missing first rows") }
+  t.dispose()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "Arc folder keeps both actions and its ground while the pointer enters More" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let (t, _) = hg_tester("ws-arc-menu", signals::signal(false), signals::signal([]), signals::signal(true), 3, arc=true, menus=true)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("mid"))
+  t.move_to(x, y)
+  t.run_for(ui::move_most_ms)
+  let more_label = sf::t("web-main.folders.more")
+  let plus_label = sf::t("web-main.folders.new_chat_in")
+  let actions = fn() { (t.all(.Button, label=more_label).length(), t.all(.Button, label=plus_label).length()) }
+  if actions() != (1, 1) { panic("missing folder actions on hover") }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let heading = fn() -> view::View {
+    for d in tree.drawn() {
+      if d.ground == sf::theme().p.hover && d.w > 200.0 && y >= d.y && y < d.y + d.h {
+        return collections::opt_unwrap(tree.view_of(d.id))
+      }
+    }
+    panic("missing highlighted heading")
+  }
+  let row = heading()
+  // The modal menu hides the background from accessibility queries. Keep the two buttons by node id.
+  let action = fn(label : String) -> view::View {
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    for d in tree.drawn() {
+      if tree.holds(row.id(), d.id) && (d.x - x).abs() < 1.0 && (d.y - y).abs() < 1.0 && (d.w - w).abs() < 1.0 && (d.h - h).abs() < 1.0 {
+        return collections::opt_unwrap(tree.view_of(d.id))
+      }
+    }
+    panic("missing folder action " + label)
+  }
+  let plus = action(plus_label)
+  let key = action(more_label)
+  t.click(.Button, label=more_label)
+  t.run_for(ui::move_most_ms)
+  let (mx, my) = collections::opt_unwrap(t.find(sf::t("web-main.folders.rename")))
+  t.move_to(mx, my)
+  t.run_for(ui::move_most_ms)
+  if !key.opener_active() { panic("folder menu lost its opener") }
+  if !row.opener_active_in() { panic("folder lost its active child") }
+  if heading().id() != row.id() { panic("highlight moved to another folder") }
+  for button in [plus, key] {
+    if !button.alive() || !collections::arr_iter(tree.drawn()).any(fn(d) { d.id == button.id() && d.alpha > 0.0 && tree.group_alpha_of(d.id) > 0.0 && tree.holds(row.id(), d.id) }) {
+      panic("folder action disappeared during pointer transfer")
+    }
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  if key.opener_active() || row.opener_active_in() || sf::lit_in_node(row) || actions() != (0, 0) { panic("folder stayed active after dismissal") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+test "a tag renamed then deleted can be asked again before the first answer, with each refusal delivered" {
+  let calls : Array[String] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let errors : Array[String] = []
+  let src = proj_test_source(fn(_, _) { Option::None }, call=fn(name, body, done) {
+    calls.push(name + ":" + settings::text(Some(body), "from"))
+    replies.push(done)
+  })
+  let finish = fn(r : Result[(Int, Int), String]) {
+    match r { Err(e) => errors.push(e); Ok(_) => () }
+  }
+  sfbase::tag_retag(src, "ws", "ui", Some("design"), on_done=finish)
+  sfbase::tag_retag(src, "ws", "design", Option::None, on_done=finish)
+  if calls != ["tag.rename:ui", "tag.delete:design"] { panic("a later tag change was blocked") }
+  replies[0](Ok(codec::Json::Object(collections::ordered_map_new())))
+  replies[1](Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("refused"))]))))
+  if errors != ["refused"] { panic("lost the refusal") }
 }

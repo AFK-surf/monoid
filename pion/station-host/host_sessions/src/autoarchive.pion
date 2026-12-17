@@ -352,6 +352,7 @@ fn autoarchive_hide_own_threads(
         Ok(n > 0)
       })
       if hid is Ok(true) {
+        told_rows(owner, [comma_thread_row(sql_db::int64_to_json(tid))])
         count += 1
       }
     }
@@ -393,7 +394,7 @@ pub fn AutoArchiveTimer::fire(
   if self.stopped { return }
   self.next_delay_ms = None
   let mut needed = false
-  let more = autoarchive_pass_core(db, jobs, owner, days, false, now, fn() -> Unit { needed = true })
+  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true })
   if needed && !self.prep_in_flight {
     if start_prep(self.cancel) {
       self.prep_in_flight = true

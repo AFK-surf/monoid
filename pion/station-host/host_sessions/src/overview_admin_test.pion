@@ -16,7 +16,7 @@ fn overview_copies_round_trip(w : World) -> Unit {
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   debug_assert(session_counts_worker_step(db) is Ok(true), "empty session index")
-  let admin = host_mesh::Viewer::{
+  let admin = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "admin", workspace: "w",
     device: "d", home: true, lock_base: None, lock_proof: None,
   }

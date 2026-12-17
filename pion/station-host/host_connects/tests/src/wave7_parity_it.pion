@@ -324,8 +324,6 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
     let sess_ready : Channel[Bool] = Channel::new(1)
     let http_ready : Channel[Bool] = Channel::new(1)
 
-    let routes = host_http::Routes::new()
-    host_sessions::register(routes, sess_box, true, data=dir)
     let rib = host_sessions::ReadIndexBuilder::start(w, s, dir + "/stillfail.db", stop)
     let cleanup = fn() -> Unit {
       rib.stop()
@@ -336,7 +334,9 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
       let _ = host_sessions::run(w, dir, "", http_port, admin_box, events_box, sess_box, sess_ready, stop)
     })
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, stop, http_listener, host_http::Door::Admin, admin_box, fn() -> String { "{\"ok\":true}" }, http_ready, move routes)
+      let routes = host_http::Routes::new()
+      host_sessions::register(routes, sess_box, true, data=dir)
+      let _ = host_http::serve_routes(w, None, stop, http_listener, host_http::Door::Admin, admin_box, fn() -> String { "{\"ok\":true}" }, http_ready, routes)
     })
     let _ = sess_ready.recv_timeout(5000L)
     let _ = http_ready.recv_timeout(5000L)

@@ -33,13 +33,18 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let stations_now : signals::Computed[Option[Array[codec::Json]]] = signals::computed(fn(_) {
     match topic().value {
       Some(codec::Json::Array(a)) => {
-        let here = collections::arr_filter(a, fn(st) { settings::is_this_machine(Some(st)) })
-        Some(if here.length() == 0 { a } else { collections::arr_concat(here, collections::arr_filter(a, fn(st) { !settings::is_this_machine(Some(st)) })) })
+        let here_id = settings::this_machine_id()
+        let here = collections::arr_filter(a, fn(st) { settings::is_this_machine_of(Some(st), here_id) })
+        Some(if here.length() == 0 { a } else { collections::arr_concat(here, collections::arr_filter(a, fn(st) { !settings::is_this_machine_of(Some(st), here_id) })) })
       }
       _ => Option::None
     }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   let stations = fn() { stations_now.get() }
+  // (how many of them safe mode leaves out, for the strip over them: their rows say `unprotected`)
+  let unprotected_now : signals::Computed[Int] = signals::computed(fn(_) {
+    collections::arr_iter(stations().unwrap_or([])).filter(fn(st) { settings::flag(Some(st), "unprotected") }).count()
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
   // (station addresses in stable order—this machine first, then workspace join order—compared by value so online/offline
   // flapping and metric/name updates update in place without jumping rows or re-running other rows' card-piece bindings)
   let addresses_now : signals::Computed[Array[String]] = signals::computed(fn(_) {
@@ -117,7 +122,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         let out : Array[String] = if a.length() == 0 && rigs.is_empty() {
           ["first"]
         } else {
-          let xs : Array[String] = ["overview"]
+          let xs : Array[String] = if unprotected_now.get() > 0 { ["unprotected", "overview"] } else { ["overview"] }
           if hub() is Some(_) {
             xs.push("hub")
           }
@@ -162,6 +167,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }, loc="src/sfpages/stations_list.pion@stillfail")
       "first" => stations_first_scene_node(b, core, here, add, adding)
+      "unprotected" => safe_mode_list_banner_node(b, core, here, fn() { unprotected_now.get() })
       "overview" => {
         let summed = signals::computed(fn(_) {
           stations_overview_summary(stations().unwrap_or([]), rigs_now.get(), ws_view=settings::workspace_view(core, here()).value)
@@ -382,7 +388,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       if !sample {
         match lit {
           Some(g) => g.bind_top(key, row)
@@ -538,7 +544,7 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
       }, fn(btn, live) {
         btn.transitions_only() |> ignore
         sf::style_node(btn, fn() { sf::list_row_style_own(btn, sl_protect_row()) }, loc="src/sfpages/stations_list.pion@stillfail")
-        btn.radius(.Is(sf::list_row_corner_own(btn, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+        btn.radius(.Is(sf::list_row_corner_own(btn, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         match lit {
           Some(g) => g.bind_bot(key, btn, live)
           Option::None => ()
@@ -883,7 +889,7 @@ fn sl_rig_row_node(b : view::View, r : () -> Option[codec::Json], piece : () -> 
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()
@@ -929,7 +935,7 @@ fn sl_device_row_node(b : view::View, d : () -> Option[codec::Json], piece : () 
     card.box(fn(row) {
       row.transitions_only() |> ignore
       sf::style_node(row, fn() { sf::list_row_style_own(row, sl_row_multi()) }, loc="src/sfpages/stations_list.pion@stillfail")
-      row.radius(.Is(sf::list_row_corner_own(row, sf::look_corner(sf::row_corner))), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+      row.radius(.Is(sf::list_row_corner_own(row, sf::row_corner)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
       match lit {
         Some(g) => g.bind_top(key, row)
         Option::None => ()

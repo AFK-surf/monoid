@@ -20,6 +20,12 @@
  *     a domain-separated reset receipt (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`, tagged `'lock_reset'`)
  *     with its own Ed25519 identity key before clearing `lock.json`: neither an untrusted control plane nor cross-protocol
  *     station signatures (enroll/connect) can forge a receipt or replay one across workspaces or geneses.
+ *   - a moved workspace goes back to a linear chain (Wave B): an owner's device signs `succeed` of the moved chain's
+ *     genesis and the new chain's (in the workspace, `ws`; its own tag `'ws_succeed'` here, a statement its person's
+ *     log commits to there), and a station pinned to the moved chain switches only on such a word by a key of an
+ *     owner its roster still has (removed owners and revoked devices are no longer in it), then archives the old genesis
+ *     and never pins it again. Geneses are public names here: the model does not lean on a genesis hash naming its
+ *     workspace, so the binding of the workspace and of the old genesis are each checked on their own.
  * Each step is proved on its own (the lemmas below); the whole chain follows by induction on it, outside the tool,
  * which does not end searching the chain itself: the first key in a lock that is no device's own came by a step whose
  * signer is a device's own key, so (each_key_taken_as_its_signer_approved) that device approved it, which it does only
@@ -142,6 +148,46 @@ rule Reveal_Box:
 rule Reveal_Station:
     [ !StationKey(~st) ] --[ RevealStation(pk(~st)) ]-> [ Out(~st) ]
 
+restriction Neq:
+  "All x y #i. Neq(x, y) @ i ==> not (x = y)"
+
+// A genesis a station archived (a moved chain it left) is never pinned by it again.
+restriction not_archived:
+  "All st ws g #i. NotArchived(st, ws, g) @ i ==> not (Ex #j. Archived(st, ws, g) @ j & j < i)"
+
+// A station pinned to the moved chain of genesis `$old` of workspace `$ws`, an owner of which is a device's key (one key
+// may be an owner of several workspaces and moved chains); its roster's owners as `StOwner`.
+rule Moved_Pinned:
+    [ !Signer(~o), Fr(~st) ]
+  --[ PinnedTo(~st, $ws, $old), NotArchived(~st, $ws, $old) ]->
+    [ !OwnerOf($ws, $old, ~o), StOwner(~st, $ws, $old, pk(~o)), Pinned(~st, $ws, $old) ]
+
+// An owner's device says the moved chain `old` of `ws` goes on as the chain of genesis `new`.
+rule Owner_Succeed:
+    [ !OwnerOf(ws, old, ~o), In(new) ]
+  --[ OwnerSucceed(ws, old, new, pk(~o)) ]->
+    [ Out(<'ws_succeed', ws, old, new, pk(~o), sign(<'ws_succeed', ws, old, new>, ~o)>) ]
+
+// The owner removed, or the device revoked from their person's log: the station's roster no longer has the key.
+rule Owner_Removed:
+    [ StOwner(st, ws, old, k) ]
+  --[ OwnerRemoved(st, ws, old, k) ]->
+    [ ]
+
+// A station pinned to `old` takes `new` on a succession signed by an owner its roster has: it archives `old`.
+rule Station_Accept_Return:
+    [ Pinned(st, ws, old), StOwner(st, ws, old, pk(o)),
+      In(<'ws_succeed', ws, old, new, pk(o), sign(<'ws_succeed', ws, old, new>, o)>) ]
+  --[ Neq(old, new), AcceptReturn(st, ws, old, new, pk(o)), Archived(st, ws, old), PinnedTo(st, ws, new),
+      NotArchived(st, ws, new) ]->
+    [ Pinned(st, ws, new), StOwner(st, ws, old, pk(o)) ]
+
+// A station pins another chain by any other way (a reset, another enrolment): never one it archived.
+rule Station_Repin:
+    [ Pinned(st, ws, g), In(g2) ]
+  --[ NotArchived(st, ws, g2), PinnedTo(st, ws, g2) ]->
+    [ Pinned(st, ws, g2) ]
+
 // ── what runs at all ─────────────────────────────────────────────────────────────────────────────────────────────
 
 lemma a_device_can_be_approved_in: exists-trace
@@ -157,6 +203,9 @@ lemma a_reset_receipt_can_be_accepted: exists-trace
   "Ex ws st gen at #h #j #i.
       HonestStation(st) @ h & StationReset(ws, st, gen, at) @ j & AcceptedReset(ws, st, gen, at) @ i
     & not (Ex s #r. RevealStation(s) @ r)"
+
+lemma a_moved_return_can_be_accepted: exists-trace
+  "Ex st ws old new k #i. AcceptReturn(st, ws, old, new, k) @ i & not (Ex d #r. Reveal(d) @ r)"
 
 // ── what holds ───────────────────────────────────────────────────────────────────────────────────────────────────
 // Each step of the lock's chain on its own (a chain of them follows by induction, outside the tool: Tamarin does not
@@ -196,5 +245,17 @@ lemma vault_key_secret:
 lemma reset_receipt_is_stations:
   "All ws st gen at #i. AcceptedReset(ws, st, gen, at) @ i & (Ex #h. HonestStation(st) @ h) ==>
       (Ex #j. StationReset(ws, st, gen, at) @ j & j < i) | (Ex #r. RevealStation(st) @ r & r < i)"
+
+// A station leaves a moved chain for another only on a succession of that very workspace and moved chain, signed by an
+// owner its roster still had, unless the adversary took that owner's key; a removed owner's or revoked device's key
+// moves nothing after.
+lemma moved_return_only_by_active_owner:
+  "All st ws old new k #i. AcceptReturn(st, ws, old, new, k) @ i ==>
+      ((Ex #j. OwnerSucceed(ws, old, new, k) @ j & j < i) | (Ex #r. Reveal(k) @ r & r < i))
+    & not (Ex #r. OwnerRemoved(st, ws, old, k) @ r & r < i)"
+
+// A moved chain a station left is never pinned by it again.
+lemma moved_return_no_rollback:
+  "All st ws old new k #i #j. AcceptReturn(st, ws, old, new, k) @ i & PinnedTo(st, ws, old) @ j & i < j ==> F"
 
 end

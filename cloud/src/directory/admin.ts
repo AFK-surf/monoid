@@ -2,13 +2,19 @@ import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
+import { workspaceLatestSeen } from "./schema";
 import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
 
 const ADMIN_KEYS_MAX = 50;
+/** How many moved workspaces adminLocks lists. */
+const MOVED_LISTED = 200;
+/** Each existing workspace's kept chain's last entry (`l`) with the workspace (`w`): a FROM clause, then WHERE. */
+const LOCK_HEADS = `FROM (SELECT workspace, MAX(seq) AS seq FROM lock_entries GROUP BY workspace) h
+  JOIN lock_entries l ON l.workspace = h.workspace AND l.seq = h.seq JOIN workspaces w ON w.id = h.workspace WHERE 1`;
 /** How often the cron's minute keeps what this object counted (keepCounts), in seconds: the console's read keeps it at once. */
 const KEEP_COUNTS_INTERVAL = 600;
 
@@ -173,6 +179,7 @@ export class DirectoryAdmin {
   auditName(ref: string): string {
     const [kind, id] = [ref.slice(0, ref.indexOf(":")), ref.slice(ref.indexOf(":") + 1)];
     if (kind === "user") return (this.#db.one("SELECT email FROM users WHERE sub = ?", id)?.email as string | undefined) ?? id;
+    if (kind === "org") return (this.#db.one("SELECT name FROM orgs WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "workspace") return (this.#db.one("SELECT name FROM workspaces WHERE id = ?", id)?.name as string | undefined) ?? id;
     if (kind === "feedback") {
       const n = this.#db.one("SELECT number FROM feedback WHERE id = ?", id)?.number;
@@ -316,10 +323,10 @@ export class DirectoryAdmin {
   }
 
   /** The operator removes a workspace as its owner would; one made for a company may have no owner signed in yet. */
-  async adminDeleteWorkspace(id: string): Promise<void> {
+  async adminDeleteWorkspace(id: string, actor: string): Promise<void> {
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", id)) fail(404, "workspace_not_found");
     // (the operator's delete goes past serverless stations: directory/l4es.ts managedGuard)
-    this.#host.removeWorkspace(id, true);
+    this.#host.removeWorkspace(id, true, actor);
     await this.#host.delivered();
   }
 
@@ -456,14 +463,15 @@ export class DirectoryAdmin {
     // As workspaceCaps has it, in the same reads.
     const steps = allReferralSteps(this.#db, ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string));
     const caps = (w: Row) => {
+      if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
-      LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
+      LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
       name: w.name as string,
       created_at: w.created_at as number,
@@ -481,6 +489,39 @@ export class DirectoryAdmin {
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));
+  }
+
+  /**
+   * How many workspaces' kept lock chains end in `moved`, in `disable` or in anything else (linear), and the moved ones
+   * themselves (at most MOVED_LISTED): what deciding how moved chains retire needs. Each chain's head read by its
+   * primary key, two aggregates of SQLite's; nothing of a lock's body, nor any member's email, is read out.
+   */
+  adminLocks(): AdminLocksInventory {
+    const now = nowSeconds();
+    workspaceLatestSeen(this.#db);
+    const since = Math.max(0, now - 7 * 86_400);
+    const c = this.#db.one(`SELECT COALESCE(SUM(kind = 'moved'), 0) AS moved, COALESCE(SUM(kind = 'disable'), 0) AS disabled,
+      COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable'), 0) AS linear,
+      COALESCE(SUM(kind = 'moved' AND active), 0) AS active_moved, COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable' AND active), 0) AS active_linear
+      FROM (SELECT json_extract(l.entry, '$.kind') AS kind, (w.latest_seen > ?) AS active ${LOCK_HEADS})`, since)!;
+    const moved = this.#db.rows(`SELECT w.id, w.name, w.latest_seen, json_extract(l.entry, '$.at') AS moved_at,
+      (SELECT COUNT(*) FROM members m WHERE m.workspace = w.id) AS members,
+      (SELECT COUNT(*) FROM station_members sm WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)) AS stations
+      ${LOCK_HEADS} AND json_extract(l.entry, '$.kind') = 'moved'
+      ORDER BY w.latest_seen DESC, moved_at DESC, w.id ASC LIMIT ${MOVED_LISTED}`);
+    return {
+      now,
+      linear: c.linear as number, moved: c.moved as number, disabled: c.disabled as number,
+      active7d_linear: c.active_linear as number, active7d_moved: c.active_moved as number,
+      moved_workspaces: moved.map((r) => {
+        const seen = (r.latest_seen as number | null) ?? 0;
+        const at = r.moved_at;
+        return {
+          id: r.id as string, name: r.name as string, active7d: seen > since, latest_seen: seen > 0 ? seen : null,
+          members: r.members as number, stations: r.stations as number, moved_at: typeof at === "number" ? at : null,
+        };
+      }),
+    };
   }
 
   /**

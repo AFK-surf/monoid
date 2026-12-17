@@ -35,8 +35,7 @@ fn s3_close_completed(in_flight : Bool) -> Unit {
     stamps=stamp,
   )
   debug_assert(result.is_some(), "local deletion export completed")
-  let pending = c.handle.s3.pending.lock().copy()
-  c.handle.s3.pending.unlock()
+  let pending = c.handle.s3.pending.with_lock(fn(items) { items.to_imm() }).to_array()
   let _ = remove_tree_under_root(parent, data)
   debug_assert(pending.length() == 2 && pending[0] == "urgent", "completed deletion head was not handed to S3")
   let offered = json_of(pending[1])
@@ -44,8 +43,7 @@ fn s3_close_completed(in_flight : Bool) -> Unit {
 }
 
 fn s3_close_pending(c : Copies) -> Array[String] {
-  let pending = c.handle.s3.pending.lock().copy()
-  c.handle.s3.pending.unlock()
+  let pending = c.handle.s3.pending.with_lock(fn(items) { items.to_imm() }).to_array()
   pending
 }
 

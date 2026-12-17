@@ -75,6 +75,7 @@ pub enum ShareMsg {
   // config as `parse_pool_config` normalized it).
   PoolState(host_http::Pending)
   PoolConfig(String,host_http::Pending)
+  PoolProfileOpsApplied(String)
   // Manager routes for workspace trusted pool hosts (`GET/PUT/DELETE /pool/hosts`).
   PoolHostsList(String,host_http::Pending)
   PoolHostsPut(String,String,host_http::Pending)
@@ -229,8 +230,9 @@ struct Sharing {
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
-fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
-  match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
+// The language the station says its own words in (`config.json`'s, read where they are said).
+fn said_lang(w : Option[World], data : String) -> station_ops::Lang {
+  match sh_read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
@@ -238,8 +240,6 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
   let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
-  sharing.pool_reach()
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit {
@@ -249,7 +249,14 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
       }
     }
   })
-  spawn(s,fn() -> Unit { (move sharing).run(Some(w),h) })
+  let ready : Channel[Bool] = Channel::new(1)
+  spawn(s,fn() -> Unit {
+    let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new()}
+    sharing.pool_reach()
+    let _ = ready.send(true)
+    sharing.run(Some(w),h)
+  })
+  let _ = ready.recv()
   let _ = plane.serve(["share."],base_codec::json_obj([("shares",base_codec::json_int(1))]),h.peers,0L)
   let _ = plane.watch_rosters_latch(h.roster_latch)
   h
@@ -279,6 +286,10 @@ fn take_peer_if_live(req : host_mesh::PeerRequest) -> Option[host_mesh::PeerRequ
 }
 
 pub fn ShareHandle::send(self : ShareHandle, msg : ShareMsg) -> Bool { self.input.send(move msg) }
+
+pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[String]) -> Unit {
+  if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
+}
 
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
@@ -340,6 +351,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
       Ok(Some(PoolState(done))) => self.pool_asked(w,None,done)
       Ok(Some(PoolConfig(text,done))) => self.pool_asked(w,Some(text),done)
+      Ok(Some(PoolProfileOpsApplied(joined))) => self.record_applied_profile_ops(w,joined.split("\n"))
       Ok(Some(PoolHostsList(as_ws,done))) => { let _ = done.send(self.pool_hosts_get_reply(as_ws)) }
       Ok(Some(PoolHostsPut(as_ws,body,done))) => { let _ = done.send(self.put_pool_host(w,as_ws,body)) }
       Ok(Some(PoolHostsDelete(as_ws,st,done))) => { let _ = done.send(self.delete_pool_host(w,as_ws,st)) }
@@ -731,7 +743,7 @@ fn profile_policy_copy(data : String, share_id : String) -> Bool {
 }
 
 fn share_request(method : String, id : String) -> base_codec::Json {
-  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", MODEL_POLICY_CAPS)])
+  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", model_policy_caps())])
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {

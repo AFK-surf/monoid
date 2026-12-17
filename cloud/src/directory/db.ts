@@ -1,10 +1,11 @@
+import { parseCaps } from "./orgs";
 import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import type { AccountEvent, OrgStationCap, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
 /** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
@@ -188,10 +189,57 @@ export class DirectoryDb {
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
+  managedStation(station: string): boolean {
+    return !!this.one("SELECT 1 FROM org_stations WHERE station = ?", station);
+  }
+
+  stationHasOrgOneway(station: string): boolean {
+    return this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps === "org-oneway";
+  }
+
+  recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
+    const changed = this.stationHasOrgOneway(station) !== (caps === "org-oneway");
+    this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
+    if (!changed) return false;
+    for (const r of this.rows(`SELECT m.workspace FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      JOIN org_stations os ON os.station = m.station AND os.org = w.org
+      WHERE m.station = ? AND m.access = 'oneway'`, station)) host.changed(r.workspace as string, false, [], null, "none");
+    for (const r of this.rows(`SELECT DISTINCT p.station FROM station_members m JOIN station_members p ON p.workspace = m.workspace
+      WHERE m.station = ? AND m.access = 'oneway' AND p.rig IS NULL AND p.access IS NOT 'oneway'`, station)) host.sendState(r.station as string, true);
+    return true;
+  }
+
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
-  rigsTold(workspace: string): { rigs?: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version">[] } {
+  rigsTold(workspace: string): { rigs?: (Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version"> & { managed?: "org"; caps?: OrgStationCap[] })[] } {
     const rigs = this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
+    for (const r of this.rows(`SELECT m.station, m.name, m.caps, s.version, o.id, o.name AS org_name FROM station_members m
+      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
+      JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
+      JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
+      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
+      const caps = parseCaps(r.caps);
+      if (!caps.length) continue;
+      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
+        version: r.version as string | null, managed: "org" as const, caps };
+      rigs.push(rig);
+    }
     return rigs.length ? { rigs } : {};
+  }
+
+  orgOnewayRigViews(workspace: string): RigView[] {
+    const rigs: RigView[] = [];
+    for (const r of this.rows(`SELECT m.station, m.name, m.caps, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name FROM station_members m
+      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
+      JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
+      JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
+      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
+      const caps = parseCaps(r.caps);
+      if (!caps.length) continue;
+      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
+        enrolled_at: r.enrolled_at as number, last_seen: r.last_seen as number | null, version: r.version as string | null, managed: "org" as const, caps };
+      rigs.push(rig);
+    }
+    return rigs;
   }
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
@@ -199,7 +247,7 @@ export class DirectoryDb {
     const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
       FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
-      WHERE m.rig = 1${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
+      WHERE m.rig = 1 AND m.access IS NOT 'oneway'${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
     return (typeof workspace !== "string" ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
@@ -229,12 +277,12 @@ export interface DirectoryHost {
   tellAll(event: AccountEvent, station: StationEvent | null, how?: { ephemeral?: boolean }): void;
   tellStations(event: StationEvent): void;
   sendPrimaryAccount(sub: string, event: AccountEvent): void;
-  deliver(kind: "account" | "station", key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
+  deliver(kind: OutboxKind, key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
   delivered(): Promise<void>;
-  send(kind: "account" | "station", key: string, body: Delivery): Promise<{ live: boolean }>;
+  send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }>;
   opened(kind: "account" | "station", key: string): number;
   presence(station: string): WebSocket[];
-  sendState(station: string, urgent?: boolean): void;
+  sendState(station: string, urgent?: boolean, capsChanged?: boolean): void;
   disconnect(station: string): void;
   frame(station: string): string | null;
   said(station: string, message: string, send: (frame: string) => void): Promise<void>;
@@ -254,7 +302,9 @@ export interface DirectoryHost {
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
   /** `force`: its serverless stations' records go with it (directory/l4es.ts `managedGuard`). */
-  removeWorkspace(id: string, force?: boolean): void;
+  removeWorkspace(id: string, force?: boolean, actor?: string): void;
+  orgWorkspaceDeletedTx(id: string, ws: string, name: string, actor: string): void;
+  orgWorkspaceRemoved(id: string): void;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   activateReferral(invitee: string, station: string): string[];
@@ -285,6 +335,8 @@ export interface DirectoryHost {
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
+  /** The moved chain the kept chain of genesis `genesis` followed and the owner's `succeed` body (directory/locks.ts). */
+  movedReturn(workspace: string, genesis: string): { from: string; body: unknown; log?: unknown[] } | null;
   appendLockInternal(workspace: string, raw: unknown): Promise<LockHead | null>;
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
@@ -296,5 +348,19 @@ export interface DirectoryHost {
   /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */
   managedEnrolled(enrollment: string, station: string): void;
   managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
-  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  /** Hub on or off for a workspace (hub.ts `setWorkspaceHub`). */
+  setWorkspaceHub(workspace: string, enabled: boolean): void;
+  /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */
+  redeemOrgEnrollment(hash: string, station: string, version: string | null): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
+  /** A station enrolled into a workspace by an org's token: the org's (directory/orgs.ts `orgEnrolled`). */
+  orgEnrolled(org: string, station: string, name: string, by: string): void;
+  /** An account signed in with an email added to orgs (directory/orgs.ts `joinOrgAdded`). */
+  joinOrgAdded(sub: string, email: string): void;
+  /** An account about to be deleted: refused while it is an org's last active owner (directory/orgs.ts `orgAccountGoing`). */
+  orgAccountGoing(sub: string): void;
+  /** An account deleted, inside its transaction: out of every org, the orgs it left (directory/orgs.ts `orgAccountGoneTx`). */
+  orgAccountGoneTx(sub: string, email: string | null): string[];
+  /** The orgs an account left told so (directory/orgs.ts `orgsTold`). */
+  orgsTold(orgs: string[]): void;
 }

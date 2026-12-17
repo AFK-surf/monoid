@@ -29,14 +29,14 @@ Standalone sibling Pion workspace (`pion.toml`) holding the 23 shared station do
 Review and PR rules:
 
 - Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common`. Never write a private copy; delete the copies you touch.
-- Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
+- Put new platform IO in `client/shell` (Rust) rather than new large C11 (local-only exceptions: `station_cow.h`, `station_dedup.h`).
 - Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
 
 ## Packages
 
 ### `packages/station_sys`
 
-Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/station_sys/src/station_sys.pion`) over `host_shim`'s event queue. Native C sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, test `packages/station_sys/native/station_sys_test.c`. Filesystem, nofollow walker, `flock`, atomic write, CoW clone, streaming RO/RW handles, and async fsync/publish primitives live in Rust `client/shell/src/station_fs.rs` (tests in `client/shell/src/station_fs_tests.rs`).
+System primitives for the `host_shim` queue use `packages/station_sys/src/station_sys.pion`. Native C sources: `packages/station_sys/native/station_sys.h`, `packages/station_sys/native/station_sys.c`, `packages/station_sys/native/station_js_lower.h`, `packages/station_sys/native/station_sqlite_ext.c`, `packages/station_sys/native/station_cow.h` (`worktree_warm` CoW), test `packages/station_sys/native/station_sys_test.c`. Other filesystem primitives stay in `client/shell/src/station_fs.rs` (tests in `client/shell/src/station_fs_tests.rs`).
 
 - `sts_js_lower_utf8` and deterministic SQLite `js_lower(x)` auto-extension registration.
 - Non-recursive, single-file `fs.watch` (`FsChangeKind::Rename`, `Change`, `Overflow`, `Error`). macOS watches by path (CoreServices `FSEvents`), Linux by inode (`inotify`), Windows with `ReadDirectoryChangesW`.
@@ -85,7 +85,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
   - Cloud-Channel (`packages/station_connects/src/cloud_channel.pion`): generic WS `channel_inbound` / `channel_inbound_ack` / `channel_outbound` / `channel_outbound_ack` + `cmft_turn_usage` / `cmft_draft` (token usage from `usage_totals` turn deltas, the turn's model and Fast those of the `(runtime, model, fast)` bucket it added most to; a report its socket refused is kept, bounded, and sent again under the same `id` before the next and on the tick with backoff) for headless managed stations, reusing the presence socket (gated by `ProviderSpec.control_plane && unlocked` plus explicit local opt-in `STILLFAIL_MANAGED_PROFILES=1` or `"managedProfiles": true`), mapping each `thread_key` to `channel:<thread_key>` (or `channel:c:<connect_id>:<thread_key>` on `/v1/connect`) with SQLite-backed `cloud_channel_sessions` (`thread_key`, `outbound_mode` with `mcp_only` skipping `cloud_channel_outbox_after_entry` and `chat_post` outbox, non-monotonic `context_rev`, `system_instructions` injected via `session_instructions` with `actor_changed(restart=true)` on update, per-session isolated `session_mcp_json` with pending-wake readiness gate, `transport`, `connect_id`), dedupe-first `cloud_channel_inbound` / `cloud_channel_outbox` persistence, active-turn steer-union `_meta.source_message_ids` binding (only for managed MCP servers), and reconnect outbox flush. The `/v1/station` managed cloud-channel path is Pion-station-only; `/v1/connect` BYO CMFT v2 (`cmft_v2: 1`, `session_scoped_mcp: 1`, `cmft.dispatch`, `cmft.usage`, `cmft.draft`) is mirrored in the default Node station (`station/src/comma/cmft.ts`).
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.
-- `packages/station_sessions`: session hub (`hub`), turn actor state machine (`actor`: `all_done`/`need_human`/`waiting`, FIFO steer queue), archive policy (`archive`), image-size/path helpers (`files_links`), model-tier/fallback selection (`config_models`), skill discovery and invocation parsing (`skills`, `skill_invocations`).
+- `packages/station_sessions`: session hub (`hub`), turn actor state machine (`actor`: `all_done`/`need_human`/`waiting`, FIFO steer queue), image-size/path helpers (`files_links`), model-tier/fallback selection (`config_models`), skill discovery and invocation parsing (`skills`, `skill_invocations`).
 - `packages/station_drivers`: the 12 coding-agent runtime drivers, `instructions`, `migrations`, `providers`, `accounts` with workspace profile isolation, `runner` adoption. A `served` source (Portato, `station/src/agents/model-servers.ts`) is listed with its endpoints, runtimes, share refusal and check rule. Production wiring must inject an OS CSPRNG `next_uuid` through `OpenOptions::new`.
 
 ### `packages/station_sessions_host`
@@ -106,7 +106,7 @@ In-process sessions host driving `reader_sessions::SessionsApp` directly inside 
 
 ## Scripts
 
-- `scripts/gen-i18n.mjs`: runs the repository's `scripts/gen-pion-i18n.mjs --station`, which generates `packages/station_ops/src/i18n_catalog.pion` (one `catalog_entries` arm per key carrying all five languages) from `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
+- `scripts/gen-i18n.mjs`: runs the repository's `scripts/gen-pion-i18n.mjs --station`, which generates `packages/station_ops/src/i18n_catalog.pion` (one packed row per key) from `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
 
 ## Borrowed Copilot subscriptions
 

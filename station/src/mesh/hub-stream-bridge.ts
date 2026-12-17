@@ -172,7 +172,7 @@ export class HubStreamBridge {
     }
     if (!this.#members.up()) return refused(HUB_RESET.STATION_OFFLINE, "station is starting");
     const path = hubAdminPath(meta.path);
-    if (!path.startsWith("/") || path.startsWith("//") || path.includes("..") || hubIrohOnlyPath(path)) {
+    if (!path.startsWith("/") || path.startsWith("//") || path.includes("..") || hubIrohOnlyPath(path, meta.method)) {
       return refused(HUB_RESET.UNSUPPORTED, "route requires direct iroh");
     }
     const events = meta.method.toUpperCase() === "GET" && path.split("?", 1)[0] === "/events";

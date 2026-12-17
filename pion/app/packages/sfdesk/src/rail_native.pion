@@ -474,16 +474,16 @@ fn native_side_now() -> Unit {
 }
 
 ///|
-/// Whether the column's cards are logged as they change (MBUI_NAV_LOG=1).
+/// Whether the column's cards are logged as they change (STILLFAIL_NAV_LOG=1).
 fn nav_logged() -> Bool {
   if nav_log_on.v < 0 {
-    { let r = nav_log_on; r.v = (if ui::env("MBUI_NAV_LOG") == "1" { 1 } else { 0 }) }
+    { let r = nav_log_on; r.v = (if ui::env("STILLFAIL_NAV_LOG") == "1" { 1 } else { 0 }) }
   }
   nav_log_on.v == 1
 }
 
 ///|
-/// MBUI_NAV_LOG as the process was given it, asked once (-1: not yet).
+/// STILLFAIL_NAV_LOG as the process was given it, asked once (-1: not yet).
 // kept across runs: the process's environment, the same for each
 // moved to 00_init_order.pion: nav_log_on
 
@@ -988,7 +988,7 @@ fn bar_gap_now() -> Double {
 }
 
 ///|
-/// What MBUI_NAV_LOG said last of the page's actions (a probe: said again only as they change).
+/// What STILLFAIL_NAV_LOG said last of the page's actions (a probe: said again only as they change).
 // moved to 00_init_order.pion: nav_log_was
 
 ///|

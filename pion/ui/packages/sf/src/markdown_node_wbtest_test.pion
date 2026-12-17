@@ -712,6 +712,14 @@ test "web service links inside a markdown table cell render as live capsules wit
 }
 
 ///|
+fn first_cluster_with(rl : ui::RichLayout, cu : Int) -> Int {
+  for c in 0..<rl.cluster_count() {
+    if rl.cluster_cu_at(c) == cu { return c }
+  }
+  panic("missing code unit \{cu}")
+}
+
+///|
 /// The widths from 20 to 139 at which `runs`, laid out at size 10, leave their `@` on another line than the `巡`
 /// after it, and how many of those widths put the `@` past the first line.
 fn torn_at(runs : Array[text::Run]) -> (Array[Int], Int) {
@@ -720,12 +728,12 @@ fn torn_at(runs : Array[text::Run]) -> (Array[Int], Int) {
   for w in 20..<140 {
     let t = ui::Tester::new(fn(c) { c.column(w=.Px(w.to_double()), fn() { c.rich(runs, size=10.0) |> ignore }) |> ignore }, w=300.0, h=300.0, loc="src/controls/markdown_node_wbtest.mbt:833:13-837:6@ui")
     let (rl, _, _) = collections::opt_unwrap(t.rich_of("巡检"))
-    let at = collections::opt_unwrap(collections::arr_search(rl.cu, 64))
-    let first = collections::opt_unwrap(collections::arr_search(rl.cu, '巡'.to_int()))
-    if rl.line_of[at] != rl.line_of[first] {
+    let at = first_cluster_with(rl, '@'.to_int())
+    let first = first_cluster_with(rl, '巡'.to_int())
+    if rl.cluster_line_of(at) != rl.cluster_line_of(first) {
       torn.push(w)
     }
-    if rl.line_of[at] > 0 {
+    if rl.cluster_line_of(at) > 0 {
       wrapped += 1
     }
   }
@@ -1029,6 +1037,8 @@ test "Markdown cell conversion keeps one text run and follows changes to styles 
     on_link_shown: None,
     link_cards: None,
     chat_title: fn(_) { Some(title.get()) },
+    chat_agents: fn(_) { [] },
+    station_mark: fn(_) { ("", "", false) },
     code: fn(_) { None },
     files: fn(_) { Some(PlacedNode::{ draw: fn(_) { }, image: Some((0.5, fn(_, _) { })) }) },
     places: true,
@@ -1317,5 +1327,19 @@ test "Markdown 25-block quote single-frame entry cost drops sharply with slicing
   ui::log("QUOTE_25_AB unsliced=(made=\{a_made},laid=\{a_laid},measured=\{a_meas},bound=\{a_bound}) sliced=(made=\{b_made},laid=\{b_laid},measured=\{b_meas},bound=\{b_bound})")
   if !(b_made * 4 < a_made && b_laid * 4 < a_laid && b_meas * 4 < a_meas) {
     panic("expected >4x reduction: unsliced=(\{a_made},\{a_laid},\{a_meas}) sliced=(\{b_made},\{b_laid},\{b_meas})")
+  }
+}
+
+///|
+test "Markdown station mention leads with its device icon and link without an external arrow" {
+  let href = "https://app.example.com/w/ws1/s/st1"
+  let runs : Array[text::Run] = []
+  let to = LinkTo::{ ..no_link_to, station: "ws1/st1" }
+  runs_of([MdInline::Link(href, [MdInline::Text("Maple")], to)], runs, false, false, false, "", 0x2563EBFFL, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if runs.length() != 2 || runs[0].drawing.is_none() || runs[0].text != "" || runs[1].text != "Maple" {
+    panic("expected a station device icon before its name")
+  }
+  for run in runs {
+    if run.link != href { panic("unexpected station link") }
   }
 }

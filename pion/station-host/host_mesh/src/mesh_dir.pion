@@ -49,41 +49,44 @@ fn HydrateSlot::new(alive : Bool) -> HydrateSlot {
 
 fn HydrateSlot::enqueue(self : HydrateSlot, sid : String, nodes_csv : String) -> Bool {
   if self.alive.load() == 0 { return false }
-  let p = self.pending.lock()
-  if self.alive.load() == 0 {
-    self.pending.unlock()
-    return false
-  }
-  let need_wake = p.length() == 0
-  p.set(sid, nodes_csv)
-  self.pending.unlock()
+  let queued = self.pending.with_lock(fn(p) {
+    if self.alive.load() == 0 {
+      None
+    } else {
+      let need_wake = p.length() == 0
+      p.set(sid, nodes_csv)
+      Some(need_wake)
+    }
+  })
+  let need_wake = match queued { Some(wake) => wake; None => return false }
   if need_wake { let _ = self.wake.send(true) }
   true
 }
 
 fn HydrateSlot::take_pending(self : HydrateSlot) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let p = self.pending.lock()
-  for sid in p.keys() { out.push((sid, p[sid])) }
-  p.clear()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    for sid in p.keys() { out.push((sid, p[sid])) }
+    p.clear()
+  })
   out
 }
 
 fn HydrateSlot::put_done(self : HydrateSlot, sid : String, recs_json : String) -> Bool {
-  let d = self.done.lock()
-  let need_wake = d.length() == 0
-  d.set(sid, recs_json)
-  self.done.unlock()
+  let need_wake = self.done.with_lock(fn(d) {
+    let need_wake = d.length() == 0
+    d.set(sid, recs_json)
+    need_wake
+  })
   need_wake
 }
 
 fn HydrateSlot::take_done(self : HydrateSlot) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let d = self.done.lock()
-  for sid in d.keys() { out.push((sid, d[sid])) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for sid in d.keys() { out.push((sid, d[sid])) }
+    d.clear()
+  })
   out
 }
 
@@ -138,6 +141,8 @@ struct MeshDir {
   watchers : Map[Int64, RelayWatcher]
   cache : AnnouncementCache
   hydrate : HydrateSlot
+  records_cache : Map[String, KeptAnnouncements]
+  mut records_gen : Int64
   mut next : Int64
   mut active : Int
   mut configuring : Bool
@@ -223,7 +228,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
-      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
+      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), records_gen: 1L, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
       last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false,
     }
     dir.run(w, h)
@@ -440,6 +445,10 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   self.scopes.clear()
   self.by_ws.clear()
   for sid in next.keys() { self.scopes.set(sid, next[sid]); self.by_ws.set(next[sid].workspace, sid) }
+  self.records_gen += 1L
+  let dropped : Array[String] = []
+  for sid in self.records_cache.keys() { if !self.scopes.contains(sid) { dropped.push(sid) } }
+  for sid in dropped { self.records_cache.remove(sid) }
   let live_scopes : Map[String, Array[String]] = Map::new()
   for sid in self.scopes.keys() { live_scopes.set(sid, self.scopes[sid].nodes) }
   self.cache.retain_scopes(live_scopes)
@@ -469,4 +478,5 @@ fn MeshDir::on_hydrated(self : MeshDir, sid : String, recs : Array[SignedRecord]
   let live_scopes : Map[String, Array[String]] = Map::new()
   for k in self.scopes.keys() { live_scopes.set(k, self.scopes[k].nodes) }
   self.cache.hydrate(sid, recs, live_scopes)
+  self.records_gen += 1L
 }

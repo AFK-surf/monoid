@@ -269,7 +269,7 @@ test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits
   let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
   let pool = WaitPool::new(host_plugins::HOOK_THREADS, host_plugins::HOOK_QUEUE_MOST)
   let feed = HookFeed::new()
-  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ feed, tools, data: dir, key })) }, "ws1")
+  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ queue: feed.queue, tools, data: dir, key })) }, "ws1")
   // (no thread takes them here: what waits stays waiting)
   for i in 0..<(host_plugins::HOOK_QUEUE_MOST + 6) {
     feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "CHAT/" + i.to_string(), turn: "t" + i.to_string() })
@@ -284,7 +284,7 @@ test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits
   // (a pool that refuses a key: it is dropped, never waits)
   let p2 = WaitPool::new(1, 1)
   let f2 = HookFeed::new()
-  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ feed: f2, tools, data: dir, key })) }, "ws1")
+  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ queue: f2.queue, tools, data: dir, key })) }, "ws1")
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "A", turn: "a" })
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "B", turn: "b" })
   hk_ck(f2.queue.waiting() == 1 && f2.queue.dropped.load() == 1, "refused by the full pool, dropped")

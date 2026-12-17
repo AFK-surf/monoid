@@ -367,15 +367,15 @@ test "security: zero third-party managed MCP secrets & MallocSpaceEfficient stri
     Ok(s) => s
     Err(e) => panic("claude launch failed: " + e)
   }
-  expect(!opt_str_is_some(env_get(spec.env, "MallocSpaceEfficient")), "MallocSpaceEfficient stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MESH_FRONT")), "STILLFAIL_MESH_FRONT stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MANAGED_MCP_SECRET")), "managed MCP secret stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "MANAGED_MCP_GITHUB_TOKEN")), "MANAGED_MCP_* stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MCP_SERVERS")), "STILLFAIL_MCP_SERVERS stripped")
-  expect(!opt_str_is_some(env_get(spec.env, "STILLFAIL_MANAGED_MCP_KEY")), "station managed MCP key stripped")
-  expect(opt_str_eq(env_get(spec.env, "SAFE_USER_VAR"), Some("ok")), "safe var preserved")
-  expect(opt_str_eq(env_get(spec.env, "STILLFAIL_MCP_TOKEN"), Some("tok-session-1")), "per-session bearer token injected")
-  let no_proxy = match env_get(spec.env, "NO_PROXY") {
+  expect(!opt_str_is_some(spec.env_var("MallocSpaceEfficient")), "MallocSpaceEfficient stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MESH_FRONT")), "STILLFAIL_MESH_FRONT stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MANAGED_MCP_SECRET")), "managed MCP secret stripped")
+  expect(!opt_str_is_some(spec.env_var("MANAGED_MCP_GITHUB_TOKEN")), "MANAGED_MCP_* stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MCP_SERVERS")), "STILLFAIL_MCP_SERVERS stripped")
+  expect(!opt_str_is_some(spec.env_var("STILLFAIL_MANAGED_MCP_KEY")), "station managed MCP key stripped")
+  expect(opt_str_eq(spec.env_var("SAFE_USER_VAR"), Some("ok")), "safe var preserved")
+  expect(opt_str_eq(spec.env_var("STILLFAIL_MCP_TOKEN"), Some("tok-session-1")), "per-session bearer token injected")
+  let no_proxy = match spec.env_var("NO_PROXY") {
     Some(v) => v
     None => ""
   }
@@ -419,7 +419,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(s_cl.program == "claude", "claude program")
   expect(s_cl.silent_subagents_enabled, "claude silent subagents enabled")
-  expect(opt_str_eq(env_get(s_cl.env, "IS_SANDBOX"), Some("1")), "claude root IS_SANDBOX=1")
+  expect(opt_str_eq(s_cl.env_var("IS_SANDBOX"), Some("1")), "claude root IS_SANDBOX=1")
   let cl_settings = match s_cl.settings_json {
     Some(s) => s
     None => ""
@@ -435,7 +435,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_cl_tui.pty_mode && is_claude_tui_runner_args(s_cl_tui.args), "claude TUI bridge args")
+  expect(s_cl_tui.pty_mode && is_claude_tui_runner_args(s_cl_tui.args.to_array()), "claude TUI bridge args")
 
   // 2) Codex
   let p_codex = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
@@ -445,7 +445,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_cx.program == "codex" && s_cx.args[0] == "app-server", "codex app-server")
-  expect(opt_str_eq(env_get(s_cx.env, "CODEX_HOME"), Some("/homes/cx")), "CODEX_HOME")
+  expect(opt_str_eq(s_cx.env_var("CODEX_HOME"), Some("/homes/cx")), "CODEX_HOME")
   let cx_cfg = match s_cx.mcp_config_json {
     Some(s) => s
     None => ""
@@ -468,9 +468,9 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_agy.program == "agy" && s_agy.args[0] == "acp", "agy acp")
-  expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
+  expect(opt_str_eq(s_agy.env_var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some("1")), "agy file tokens")
   // (agy takes only the word "true": "1" left its updater on, FB-152; every other start of agy says the same constants)
-  expect(opt_str_eq(env_get(s_agy.env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true")), "agy updates off")
+  expect(opt_str_eq(s_agy.env_var("AGY_CLI_DISABLE_AUTO_UPDATE"), Some("true")), "agy updates off")
   expect(AGY_NO_UPDATES_VAR == "AGY_CLI_DISABLE_AUTO_UPDATE" && AGY_NO_UPDATES_VALUE == "true", "agy updates off everywhere")
   expect(opt_str_eq(agy_variant("gemini-4-neon", Some("medium"), ["gemini-4-neon-low", "gemini-4-neon-medium"]), Some("gemini-4-neon-medium")), "agy variant")
 
@@ -482,7 +482,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(station_common::str_has_suffix(s_cur.args[0], "cursor-bridge.mjs"), "cursor bridge")
-  expect(opt_str_eq(env_get(s_cur.env, "CURSOR_API_KEY"), Some("cur_k")), "cursor key")
+  expect(opt_str_eq(s_cur.env_var("CURSOR_API_KEY"), Some("cur_k")), "cursor key")
 
   // 5) Copilot (with subagent refusal SILENT)
   let p_cop = Profile::default("p-cop", Some(RuntimeKind::Copilot), "/homes/cop")
@@ -493,7 +493,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   }
   expect(station_common::str_has_suffix(s_cop.args[0], "copilot-bridge.mjs"), "copilot bridge")
   expect(s_cop.silent_subagents_enabled, "copilot silent subagent refusal enabled")
-  expect(!opt_str_is_some(env_get(s_cop.env, "GH_TOKEN")), "GH_TOKEN scrubbed")
+  expect(!opt_str_is_some(s_cop.env_var("GH_TOKEN")), "GH_TOKEN scrubbed")
   let cop_setup = match s_cop.setup_json {
     Some(s) => s
     None => ""
@@ -506,9 +506,9 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(spec) => spec
     Err(e) => panic(e)
   }
-  expect(env_get(borrowed_spec.env, "GITHUB_TOKEN").is_none(), "borrowed launch strips profile credentials")
-  expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_TOKEN").is_none(), "borrower uses the local door")
-  expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_SDK").is_some(), "SDK remains available")
+  expect(borrowed_spec.env_var("GITHUB_TOKEN").is_none(), "borrowed launch strips profile credentials")
+  expect(borrowed_spec.env_var("STILLFAIL_COPILOT_TOKEN").is_none(), "borrower uses the local door")
+  expect(borrowed_spec.env_var("STILLFAIL_COPILOT_SDK").is_some(), "SDK remains available")
   match borrowed_spec.setup_json {
     Some(setup) => expect(station_common::str_contains(setup, "\"borrowed\"") && station_common::str_contains(setup, "chat:c-5"), "session-bound SDK configuration")
     None => panic("missing SDK launch message")
@@ -521,8 +521,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_pi.program == "pi" && station_common::str_array_contains(s_pi.args, "--thinking"), "pi rpc + thinking")
-  expect(opt_str_eq(env_get(s_pi.env, "PI_TELEMETRY"), Some("0")), "pi telemetry off")
+  expect(s_pi.program == "pi" && s_pi.args.to_array().contains("--thinking"), "pi rpc + thinking")
+  expect(opt_str_eq(s_pi.env_var("PI_TELEMETRY"), Some("0")), "pi telemetry off")
 
   // 7) ACP shared frame
   let rpc = acp_rpc_frame("init", "initialize", base_codec::json_obj([]))
@@ -535,7 +535,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dsh.program == "dsh" && station_common::str_array_contains(s_dsh.args, "--patch"), "dsh --patch")
+  expect(s_dsh.program == "dsh" && s_dsh.args.to_array().contains("--patch"), "dsh --patch")
   let patch = match s_dsh.patch_yaml {
     Some(p) => p
     None => ""
@@ -549,7 +549,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dev.program == "devin" && station_common::str_array_contains(s_dev.args, "swe-2-max"), "devin variant arg")
+  expect(s_dev.program == "devin" && s_dev.args.to_array().contains("swe-2-max"), "devin variant arg")
 
   // 10) Grok
   let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
@@ -558,8 +558,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_grok.program == "grok" && station_common::str_array_contains(s_grok.args, "--reasoning-effort"), "grok args")
-  expect(opt_str_eq(env_get(s_grok.env, "GROK_CLAUDE_MCPS_ENABLED"), Some("false")), "grok disables claude mcps")
+  expect(s_grok.program == "grok" && s_grok.args.to_array().contains("--reasoning-effort"), "grok args")
+  expect(opt_str_eq(s_grok.env_var("GROK_CLAUDE_MCPS_ENABLED"), Some("false")), "grok disables claude mcps")
 
   // 11) Hermes (strict allowlist)
   let p_herm = Profile::default("p-herm", Some(RuntimeKind::Hermes), "/homes/herm")
@@ -569,8 +569,8 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Err(e) => panic(e)
   }
   expect(s_herm.program == "hermes" && s_herm.args[0] == "acp", "hermes acp")
-  expect(!opt_str_is_some(env_get(s_herm.env, "SECRET_LEAK")), "hermes allowlist drops arbitrary station vars")
-  expect(opt_str_eq(env_get(s_herm.env, "HERMES_HOME"), Some("/homes/herm/hermes")), "hermes home")
+  expect(!opt_str_is_some(s_herm.env_var("SECRET_LEAK")), "hermes allowlist drops arbitrary station vars")
+  expect(opt_str_eq(s_herm.env_var("HERMES_HOME"), Some("/homes/herm/hermes")), "hermes home")
 }
 
 // ---------------------------------------------------------------------------
@@ -698,18 +698,18 @@ test "review P0 & P1: Claude and Pi generate distinct valid RFC 4122 UUID v4 ses
     Ok(s) => s
     Err(e) => panic(e)
   }
-  let id1 = match env_get(s1.env, "STILLFAIL_RUNTIME_SESSION_ID") {
+  let id1 = match s1.env_var("STILLFAIL_RUNTIME_SESSION_ID") {
     Some(v) => v
     None => ""
   }
-  let id2 = match env_get(s2.env, "STILLFAIL_RUNTIME_SESSION_ID") {
+  let id2 = match s2.env_var("STILLFAIL_RUNTIME_SESSION_ID") {
     Some(v) => v
     None => ""
   }
   expect(is_valid_uuid_v4(id1), "claude session id 1 must be valid UUID v4, got: " + id1)
   expect(is_valid_uuid_v4(id2), "claude session id 2 must be valid UUID v4, got: " + id2)
   expect(id1 != id2, "two launches for same key must not collide on session id")
-  expect(station_common::str_array_contains(s1.args, "--session-id") && station_common::str_array_contains(s1.args, id1), "claude --session-id passes UUID v4")
+  expect(s1.args.to_array().contains("--session-id") && s1.args.to_array().contains(id1), "claude --session-id passes UUID v4")
 
   // Pi also uses non-deterministic UUID v4 (not pi-<hash>.jsonl)
   let p_pi = make_profile("p-pi", Some(RuntimeKind::Pi), "/homes/pi", true, false, Some("deepseek-r2"), AccessKind::OpencodeGo, "ocg-key", None, None, [], None)
@@ -758,7 +758,7 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
   expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/subagent-hook.mjs'"), "subagent-hook uses hook_node()")
   expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "repo-rules-hook uses hook_node()")
   expect(station_common::str_contains(settings, "\"skillOverrides\"") && station_common::str_contains(settings, "\"anthropic-skills:computer-use\":\"off\""), "claude skillOverrides included")
-  expect(station_common::str_array_contains(s_cl.args, "--effort"), "claude preserves explicit --effort even when empty string")
+  expect(s_cl.args.to_array().contains("--effort"), "claude preserves explicit --effort even when empty string")
 
   let tui_opts = OpenOptions::{ ..opts, tui: true }
   let s_tui = match build_claude_launch(tui_opts) {
@@ -791,7 +791,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 96, "all 96 notes 121..216 present")
+  expect(notes.length() == 97, "all 97 notes 121..217 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -816,7 +816,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[93].0 == 214 && station_common::str_contains(notes[93].1, "In Pi sessions") && station_common::str_contains(notes[93].1, "tool_search"), "note 214 present")
   expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
   expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
-  expect(latest_told(true) == 216, "latest_told(true) == 216")
+  expect(notes[96].0 == 217 && station_common::str_contains(notes[96].1, "The archive_policy tool is gone"), "note 217 present")
+  expect(latest_told(true) == 217, "latest_told(true) == 217")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -961,17 +962,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10118, "out1 byte length must match TS 10118, got " + len1.to_string())
+  expect(len1 == 10099, "out1 byte length must match TS 10099, got " + len1.to_string())
   expect(
-    sha1 == "6b5d95aa70643d868a41124e3afdf3950581ab9597e88262195ffe97629ef708",
+    sha1 == "b0e8364f1d60224c70cdd74810a72c47c503c1c681647b76f6cf92717c8521e5",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8992, "out2 byte length must match TS 8992, got " + len2.to_string())
+  expect(len2 == 8973, "out2 byte length must match TS 8973, got " + len2.to_string())
   expect(
-    sha2 == "42cb17900aa2356a7acd5aba40f7a898e46e14ee7e5889acbd3e3fbbcfaeda17",
+    sha2 == "916d50ff5f63f409637db114c7fc8fec1a701de3135b07749df3813acf5a70d6",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -1000,9 +1001,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8088, "out_cm byte length must match TS 8088, got " + len_cm.to_string())
+  expect(len_cm == 8069, "out_cm byte length must match TS 8069, got " + len_cm.to_string())
   expect(
-    sha_cm == "4d7f3e00eadecac7b948413d8a318c144b18350826af4aa6384e27815f651e58",
+    sha_cm == "f7c2765f9fc4587a3bfb57c506f406ef1b28213d23ce945b60af279771b9adec",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1024,9 +1025,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8038, "out_cm_empty byte length must match TS 8038, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8019, "out_cm_empty byte length must match TS 8019, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "0945b9b293d648435a0e018f171c5b1f4e7e7f986f6a4b421eedc2f5e89b2b51",
+    sha_cm_empty == "1019e3f98efb69745b25b255410b50e755ea8b3c5be313775e251c371a3c3de1",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1045,9 +1046,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10043, "out_norm byte length must match TS 10043, got " + len_norm.to_string())
+  expect(len_norm == 10024, "out_norm byte length must match TS 10024, got " + len_norm.to_string())
   expect(
-    sha_norm == "3fc523c012a29c5b18cd04db607ace33f3331ddc7bfe362198e1c7e1ee70e9ed",
+    sha_norm == "c809272891c2aa20fc89bb83193ab8ea4ef620575a00c38efbea9079e437c435",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -1075,9 +1076,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s_hm.env, "HERMES_HOME"), Some("/home/tester/orig-hermes")), "resumed hermes uses transcript hermesHome expanded via home_dir")
-  expect(opt_str_eq(env_get(s_hm.env, "CLAUDE_CONFIG_DIR"), Some("/home/tester/orig-hermes/claude")), "resumed hermes derives CLAUDE_CONFIG_DIR from resumed HERMES_HOME")
-  expect(opt_str_eq(env_get(s_hm.env, "CODEX_HOME"), Some("/home/tester/orig-hermes/codex")), "resumed hermes derives CODEX_HOME from resumed HERMES_HOME")
+  expect(opt_str_eq(s_hm.env_var("HERMES_HOME"), Some("/home/tester/orig-hermes")), "resumed hermes uses transcript hermesHome expanded via home_dir")
+  expect(opt_str_eq(s_hm.env_var("CLAUDE_CONFIG_DIR"), Some("/home/tester/orig-hermes/claude")), "resumed hermes derives CLAUDE_CONFIG_DIR from resumed HERMES_HOME")
+  expect(opt_str_eq(s_hm.env_var("CODEX_HOME"), Some("/home/tester/orig-hermes/codex")), "resumed hermes derives CODEX_HOME from resumed HERMES_HOME")
 
   // Legacy transcript without hermesHome falls back to profile's private home, not new profile HERMES_HOME
   let hm_legacy = OpenOptions::{
@@ -1089,7 +1090,7 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s_hm_legacy.env, "HERMES_HOME"), Some("/homes/hm/hermes")), "legacy resumed hermes falls back to private home")
+  expect(opt_str_eq(s_hm_legacy.env_var("HERMES_HOME"), Some("/homes/hm/hermes")), "legacy resumed hermes falls back to private home")
 
   // Resume without transcript header fails
   let hm_missing = OpenOptions::{
@@ -1764,38 +1765,38 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  match env_get(spec_norm.env, "STILLFAIL_AGY_STATE_DIR") {
+  match spec_norm.env_var("STILLFAIL_AGY_STATE_DIR") {
     Some(dir) => {
       expect(station_common::str_contains(dir, "/run/agy-state/agy-"), "normal agy launch sets STILLFAIL_AGY_STATE_DIR")
-      expect(station_common::str_array_contains(spec_norm.args, "--log-file"), "normal agy launch passes --log-file")
-      expect(station_common::str_array_contains(spec_norm.args, agy_log_file(dir, "/")), "normal agy launch points --log-file inside stateDir")
+      expect(spec_norm.args.to_array().contains("--log-file"), "normal agy launch passes --log-file")
+      expect(spec_norm.args.to_array().contains(agy_log_file(dir, "/")), "normal agy launch points --log-file inside stateDir")
     }
     None => panic("normal agy launch must set STILLFAIL_AGY_STATE_DIR")
   }
-  expect(station_common::str_array_contains(spec_norm.args, "--dangerously-skip-permissions"), "normal agy launch passes --dangerously-skip-permissions")
+  expect(spec_norm.args.to_array().contains("--dangerously-skip-permissions"), "normal agy launch passes --dangerously-skip-permissions")
   let opts_text = OpenOptions::{ ..opts_norm, text_only: true }
   let spec_text = match build_agy_launch(opts_text) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_text.args, "--dangerously-skip-permissions"), "text_only agy omits --dangerously-skip-permissions")
-  expect(!station_common::str_array_contains(spec_text.args, "--log-file"), "text_only agy omits --log-file")
-  expect(env_get(spec_text.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(!spec_text.args.to_array().contains("--dangerously-skip-permissions"), "text_only agy omits --dangerously-skip-permissions")
+  expect(!spec_text.args.to_array().contains("--log-file"), "text_only agy omits --log-file")
+  expect(spec_text.env_var("STILLFAIL_AGY_STATE_DIR").is_none(), "text_only agy omits STILLFAIL_AGY_STATE_DIR")
   expect(spec_text.mcp_config_json == Some("[]"), "text_only agy sends empty mcpServers")
   let opts_probe = OpenOptions::{ ..opts_norm, probe: true }
   let spec_probe = match build_agy_launch(opts_probe) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_probe.args, "--log-file"), "probe agy omits --log-file")
-  expect(env_get(spec_probe.env, "STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
+  expect(!spec_probe.args.to_array().contains("--log-file"), "probe agy omits --log-file")
+  expect(spec_probe.env_var("STILLFAIL_AGY_STATE_DIR").is_none(), "probe agy omits STILLFAIL_AGY_STATE_DIR")
   expect(spec_probe.mcp_config_json == Some("[]"), "probe agy sends empty mcpServers")
   let p_agy_api = Profile::{ ..p_agy, access_kind: AccessKind::ApiProvider, access_provider: Some("google"), access_key: "gemini-key" }
   let spec_api = match build_agy_launch(OpenOptions::{ ..opts_norm, profile: p_agy_api }) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(spec_api.args, "--log-file"), "api-provider agy omits --log-file")
+  expect(!spec_api.args.to_array().contains("--log-file"), "api-provider agy omits --log-file")
   expect(agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"consumer\"}"), "consumer token accepted")
   expect(agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"oauth\"}"), "legacy oauth token accepted")
   expect(!agy_is_consumer_token("{\"token\":{\"access_token\":\"ya29.x\"},\"auth_method\":\"gcp\",\"project_id\":\"acme\"}"), "gcp company token rejected")
@@ -1953,13 +1954,13 @@ test "claude keeps its temporary files in the session's own room when given one"
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s.env, "CLAUDE_CODE_TMPDIR"), Some("/data/sessions/chat/k/tmp")), "CLAUDE_CODE_TMPDIR is the session's tmp/")
+  expect(opt_str_eq(s.env_var("CLAUDE_CODE_TMPDIR"), Some("/data/sessions/chat/k/tmp")), "CLAUDE_CODE_TMPDIR is the session's tmp/")
   let terminal = test_opts("chat:t2", p_cl, "/home/me/project", "http://127.0.0.1:9000/mcp", "tok-1")
   let s2 = match build_claude_launch(terminal) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(opt_str_eq(env_get(s2.env, "CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
+  expect(opt_str_eq(s2.env_var("CLAUDE_CODE_TMPDIR"), None), "none for a session continued from a terminal")
 }
 
 test "api key priority ordering and 402 credit classification" {
@@ -2393,9 +2394,9 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(station_common::str_array_contains(s.args, "--append-system-prompt-file"), "passes --append-system-prompt-file")
-  expect(station_common::str_array_contains(s.args, expected), "passes deterministic instructions file path")
-  expect(!station_common::str_array_contains(s.args, "--append-system-prompt"), "does not pass inline --append-system-prompt")
+  expect(s.args.to_array().contains("--append-system-prompt-file"), "passes --append-system-prompt-file")
+  expect(s.args.to_array().contains(expected), "passes deterministic instructions file path")
+  expect(!s.args.to_array().contains("--append-system-prompt"), "does not pass inline --append-system-prompt")
   for i in 0..<s.args.length() {
     expect(!station_common::str_contains(s.args[i], "\n") && !station_common::str_contains(s.args[i], "\r"), "claude argv has no CR/LF")
   }
@@ -2409,14 +2410,14 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(station_common::str_array_contains(s_tui.args, "--append-system-prompt-file") && station_common::str_array_contains(s_tui.args, expected), "claude TUI passes --append-system-prompt-file")
+  expect(s_tui.args.to_array().contains("--append-system-prompt-file") && s_tui.args.to_array().contains(expected), "claude TUI passes --append-system-prompt-file")
 
   let empty = OpenOptions::{ ..multiline, instructions: "" }
   let s_empty = match build_claude_launch(empty) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!station_common::str_array_contains(s_empty.args, "--append-system-prompt-file") && !station_common::str_array_contains(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
+  expect(!s_empty.args.to_array().contains("--append-system-prompt-file") && !s_empty.args.to_array().contains("--append-system-prompt"), "empty instructions omit flag")
   expect(opt_str_eq(s_empty.opening_meta_json, None), "empty instructions omit opening_meta_json")
 }
 
@@ -2429,7 +2430,7 @@ test "kiro macos: build_kiro_launch isolates HOME for live sessions and probes, 
   }
   let home_of = fn(res : Result[DriverLaunchSpec, String]) -> Option[String] {
     match res {
-      Ok(spec) => env_get(spec.env, "HOME")
+      Ok(spec) => spec.env_var("HOME")
       Err(e) => {
         expect(false, "unexpected launch error: " + e)
         None
@@ -3430,7 +3431,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("default claude spec failed: " + e)
   }
   expect(!spec_on.settings_json.unwrap_or("").contains("\"enableArtifact\""), "default ON omits enableArtifact")
-  expect(env_get(spec_on.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "default ON omits CLAUDE_CODE_DISABLE_ARTIFACT")
+  expect(spec_on.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "default ON omits CLAUDE_CODE_DISABLE_ARTIFACT")
 
   let p_off = Profile::{ ..p_on, claude_artifacts: false }
   let opts_off = OpenOptions::{ ..opts_on, key: "s-off", profile: p_off }
@@ -3439,7 +3440,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("off claude spec failed: " + e)
   }
   expect(spec_off.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "-p off sets enableArtifact:false")
-  expect(env_get(spec_off.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "-p off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  expect(spec_off.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "-p off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
 
   let opts_tui = OpenOptions::{ ..opts_off, tui: true }
   let spec_tui = match build_claude_launch(opts_tui) {
@@ -3447,7 +3448,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("tui off claude spec failed: " + e)
   }
   expect(spec_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "TUI off sets enableArtifact:false")
-  expect(env_get(spec_tui.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "TUI off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  expect(spec_tui.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "TUI off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
 
   let opts_term = OpenOptions::{ ..opts_off, instructions: "" }
   let spec_term = match build_claude_launch(opts_term) {
@@ -3455,7 +3456,7 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
     Err(e) => panic("terminal claude spec failed: " + e)
   }
   expect(!spec_term.settings_json.unwrap_or("").contains("\"enableArtifact\""), "terminal session leaves enableArtifact unset")
-  expect(env_get(spec_term.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
+  expect(spec_term.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
 }
 
 test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpoint" {
@@ -3519,8 +3520,8 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
   expect(wrapped.program == "/opt/stillfail/station/stillfail-station-pion", "wraps via stillfail-station-pion without Node")
   expect(wrapped.args[0] == "agy-upstream-proxy", "subcommand first")
   expect(wrapped.args[1] == "--verified" && wrapped.args[2] == "--" && wrapped.args[3] == "agy" && wrapped.args[4] == "acp", "passes --verified and forwards agy acp")
-  expect(station_common::str_array_contains(wrapped.args, "--log-file"), "proxied subscription launch preserves --log-file")
-  expect(!station_common::str_array_contains(wrapped.args, "--cloud_code_endpoint"), "no endpoint in argv")
+  expect(wrapped.args.to_array().contains("--log-file"), "proxied subscription launch preserves --log-file")
+  expect(!wrapped.args.to_array().contains("--cloud_code_endpoint"), "no endpoint in argv")
   expect(wrapped.bridge_script == Some("/opt/stillfail/station/stillfail-station-pion"), "bridge_script recorded")
   let wrapped_mcp = wrapped.mcp_config_json.unwrap_or("")
   expect(wrapped_mcp.contains("unix:///var/stillfail/run/mcp.sock"), "proxied launch routes station MCP over unix://<data>/run/mcp.sock")
@@ -3542,7 +3543,7 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
     agent_env: [("NODE_DEBUG", "http")],
   }) { Ok(s) => s; Err(e) => panic(e) }
   expect(direct_diag.program == "agy", "direct launch")
-  expect(env_get(direct_diag.env, "NODE_DEBUG") == Some("http"), "diagnostic env kept when proxy inactive")
+  expect(direct_diag.env_var("NODE_DEBUG") == Some("http"), "diagnostic env kept when proxy inactive")
   expect(direct_diag.mcp_config_json.unwrap_or("").contains("http://127.0.0.1:9000/mcp"), "direct launch uses HTTP MCP URL")
 
   // config.json agent_env override must disable wrapper (effective launch env check).
@@ -3601,9 +3602,9 @@ test "agy upstream proxy launch wraps consumer subscriptions and respects effect
     ],
   }) { Ok(s) => s; Err(e) => panic(e) }
   expect(diag_spec.program == "/opt/stillfail/station/stillfail-station-pion", "diag env still wraps")
-  expect(env_get(diag_spec.env, "NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
-  expect(env_get(diag_spec.env, "NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
-  expect(env_get(diag_spec.env, "NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")
+  expect(diag_spec.env_var("NODE_DEBUG") is None, "NODE_DEBUG scrubbed")
+  expect(diag_spec.env_var("NODE_OPTIONS") is None, "NODE_OPTIONS scrubbed")
+  expect(diag_spec.env_var("NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/corp-ca.pem"), "NODE_EXTRA_CA_CERTS preserved")
 }
 
 test "no_local_tools: an external user's chat runs Claude Code with no shell or file tool and only its threads' MCP tools; other runtimes refuse" {
@@ -3626,7 +3627,7 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   expect(!s.pty_mode && !s.silent_subagents_enabled, "no TUI, no subagents")
   let settings = match s.settings_json { Some(x) => x; None => "" }
   expect(!station_common::str_contains(settings, "repo-rules-hook") && !station_common::str_contains(settings, "\"disableAllHooks\":false"), "no hooks")
-  expect(env_get(s.env, "IS_SANDBOX").is_none(), "not told it is sandboxed as root")
+  expect(s.env_var("IS_SANDBOX").is_none(), "not told it is sandboxed as root")
   for k in [RuntimeKind::Codex, RuntimeKind::Agy, RuntimeKind::Cursor, RuntimeKind::Copilot, RuntimeKind::Pi, RuntimeKind::Dsh, RuntimeKind::Devin, RuntimeKind::Grok, RuntimeKind::Hermes, RuntimeKind::Kiro] {
     match build_driver_launch(k, opts) {
       Err(e) => expect(e == NO_LOCAL_TOOLS_REFUSAL, "refused: " + e)
@@ -3635,7 +3636,7 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   }
   // (a member's chat as before)
   let member = match build_driver_launch(RuntimeKind::Claude, OpenOptions::{ ..opts, no_local_tools: false }) { Ok(s) => s; Err(e) => panic(e) }
-  expect(station_common::str_array_contains(member.args, "--dangerously-skip-permissions") && !station_common::str_array_contains(member.args, "--allowedTools"), "a member's chat unchanged")
+  expect(member.args.to_array().contains("--dangerously-skip-permissions") && !member.args.to_array().contains("--allowedTools"), "a member's chat unchanged")
 }
 
 test "claude MCP server split mounts stillfail on /mcp/core and each external server on sf-<server> -> /mcp/x/<mount>" {
@@ -3720,6 +3721,20 @@ test "a Codex subscription's speed changed alone changes the tier its turns ask,
   let key = make_profile("p-cx-key", Some(RuntimeKind::Codex), "/homes/cxk", true, false, None, AccessKind::Env, "", None, None, [], None)
   let keyed = match build_codex_launch(OpenOptions::{ ..test_opts("chat:t-key", key, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), speed: Some("fast") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(keyed.codex_turn_tier is None, "a key's turn asks none")
+}
+
+test "codex.ts open: a context cap sets Codex's window and compacts at 90% of it; none leaves both unset" {
+  let p = make_profile("p-cx-ctx", Some(RuntimeKind::Codex), "/homes/cxc", true, false, None, AccessKind::Subscription, "", None, None, [], None)
+  let base = OpenOptions::{ ..test_opts("chat:t-ctx", p, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), model: Some("gpt-6.2-sol") }
+  let cfg = fn(context : Option[Int]) -> String {
+    match build_codex_launch(OpenOptions::{ ..base, context: context }) { Ok(s) => s.mcp_config_json.unwrap_or(""); Err(e) => panic(e) }
+  }
+  let small = cfg(Some(200000))
+  debug_assert(small.contains("\"model_context_window\":200000") && small.contains("\"model_auto_compact_token_limit\":180000"), "200K: " + small)
+  let wide = cfg(Some(500000))
+  debug_assert(wide.contains("\"model_context_window\":500000") && wide.contains("\"model_auto_compact_token_limit\":450000"), "500K: " + wide)
+  let none = cfg(None)
+  debug_assert(!none.contains("model_context_window") && !none.contains("model_auto_compact_token_limit"), "none: " + none)
 }
 
 test "agy mounts stillfail and each third-party server apart, by path over HTTP and by X-Stillfail-Mcp-Scope over unix://" {

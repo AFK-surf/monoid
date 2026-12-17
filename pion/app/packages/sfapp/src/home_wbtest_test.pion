@@ -344,7 +344,7 @@ test "the filter: 我参与的 shows only the chats the viewer is in" {
 ///|
 test "a row archived from its menu: what it uncovers stays in its place with 撤销, the rows under it still; its time out, the line closes shrinking and fading, the row under coming up whole" {
   // (2026-11-13: the archive's 撤销 where the row was, what its swipe uncovers, not a toast at the window's foot; once
-  // that is over its line closes as a row gone does, the rows under it coming up as it closes, mbui's
+  // that is over its line closes as a row gone does, the rows under it coming up as it closes, Invar's
   // view/list_motion.mbt)
   let t = tester("home")
   let under = "把旧的截图都换成新的"
@@ -687,7 +687,8 @@ test "a row's menu: 复制会话链接 copies its link, 固定 pins it (chat.pin
   hold_row(t, "夜里的构建又失败了")
   open_share(t)
   t.tap_text("复制链接")
-  if !(t.clipboard().starts_with("[夜里的构建又失败了](")) { panic("assertion failed at home_wbtest.mbt:670: expected true") }
+  if !(t.clipboard().starts_with("http") && !t.clipboard().contains("[")) { panic("assertion failed at home_wbtest.mbt:670: the bare link: " + t.clipboard()) }
+  if !(t.clipboard_html() == "<a href=\"" + t.clipboard() + "\">夜里的构建又失败了</a>") { panic("assertion failed at home_wbtest.mbt:670: the title as a link: " + t.clipboard_html()) }
   hold_row(t, "夜里的构建又失败了")
   match t.find("固定") {
     Some(_) => {
@@ -884,7 +885,7 @@ test "a row's state line tapped while it names a message opens the chat there; i
 ///|
 test "a row's state line in red while a message of the viewer's in it did not go (Home.kt StateLine alert)" {
   new_run()
-  // (the theme as the app's frame has it: its palette, and mbui's roles over it)
+  // (the theme as the app's frame has it: its palette, and Invar's roles over it)
   let red = signals::ref_new(0L)
   let muted = signals::ref_new(0L)
   let t = ui::Tester::new(fn(c) { red.v = sf::begin(c).p.red }, tree=fn(root) {
@@ -1825,8 +1826,7 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
 }
 
 ///|
-/// On 小屏 a project group's header lines up with its chats: its name where their titles start, its chevron centred in
-/// the column their last marks stand in (not a time heading's 20 in on both sides).
+/// On 小屏 a child mark lines up with the project name. The child title starts one column later.
 test "home grouped by project: group headers line up with their chat rows" {
   let src = fixture_app("projects-grouped")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1867:11-1867:100@stillfail")
@@ -1835,11 +1835,13 @@ test "home grouped by project: group headers line up with their chat rows" {
   let at = fn(s : String) { collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == s })) }
   let head = at("board")
   let title = at("和 Ana 一起看新版的引导页")
-  if !(head.1 == title.1) { panic("assert_eq failed at home_wbtest.mbt:1873") }
-  // (its count, the header's gap, then the chevron centred in the end column: as the rows' station marks are)
-  let count = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == "2" && w.2 == head.2 }))
-  let chevron_mid = count.1 + count.3 + ui::Space::S1_5.px() + 6.0
-  if !(chevron_mid == (390.0 - sf::list_end_column(.Whole))) { panic("assert_eq failed at home_wbtest.mbt:1877") }
+  if !(head.1 == sf::phone_row_in.px() + 18.0 + 4.0) { panic("its name past its mark: \{head.1}") }
+  if !(title.1 == head.1 + 20.0) { panic("expected a 20pt indent: \{head.1} vs \{title.1}") }
+  // (the unclassified's chats at the list's start, under no folder)
+  let loose = at("盯着 CI，绿了告诉我")
+  if !(loose.1 == sf::phone_row_in.px()) { panic("the unclassified's at the start: \{loose.1}") }
+  // (open: no count at its end, its chats there to see)
+  if collections::arr_iter(words).any(fn(w) { w.0 == "2" && ((w.2 + w.4 / 2.0) - (head.2 + head.4 / 2.0)).abs() <= 3.0 }) { panic("no count while it is open") }
   if !(t.audit() == []) { panic("assert_eq failed at home_wbtest.mbt:1878") }
 }
 
@@ -2401,8 +2403,8 @@ test "sidebar hover: a project set from a row's menu moves the row to its group 
   if t.find("分类") is None { panic("no 分类 in \{title}'s menu: " + words()) }
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
-  if t.find("设置项目") is None { panic("no 设置项目 under 分类: " + words()) }
-  t.tap_text("设置项目")
+  if t.find("移至项目…") is None { panic("no 移至项目… under 分类: " + words()) }
+  t.tap_text("移至项目…")
   t.run_for(ui::move_most_ms)
   let (px, py) = match t.find_last(to) {
     Some(p) => p

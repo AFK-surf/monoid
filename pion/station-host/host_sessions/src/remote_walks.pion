@@ -17,11 +17,11 @@ fn TreeWaiters::new() -> TreeWaiters {
 }
 
 fn TreeWaiters::drain(self : TreeWaiters) -> Unit {
-  let q = self.done.lock()
   let items : Array[(Int64, Result[Int64, String])] = []
-  for item in q { items.push(item) }
-  q.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(q) {
+    for item in q { items.push(item) }
+    q.clear()
+  })
   for item in items {
     if let Some(cb) = self.pending.get(item.0) {
       let _ = self.pending.remove(item.0)
@@ -50,9 +50,9 @@ struct RemoteTreeJob {
 }
 
 fn RemoteTreeJob::deliver(self : RemoteTreeJob, res : Result[Int64, String]) -> Unit {
-  let q = self.done.lock()
-  q.push((self.token, res))
-  self.done.unlock()
+  self.done.with_lock(fn(q) {
+    q.push((self.token, res))
+  })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
 }

@@ -239,6 +239,18 @@ def _pkg_of(relp: str) -> str:
     return ""
 
 
+_STRUCT_DEF_RE = re.compile(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{")
+_STRUCT_FIELD_RE = re.compile(r"(?m)^\s*(?:pub\s+)?(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)")
+_ENUM_DEF_RE = re.compile(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Z]\w*\s*\{")
+_ENUM_VAR_RE = re.compile(r"(?m)^\s*([A-Z]\w*)\(([^)\n]+)\)")
+_CONST_ARR_RE = re.compile(r"(?m)^(?:pub\s+)?let\s+([A-Z_][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*\[")
+_POOL_ARM_RE = re.compile(r"(?m)^\s*Some\((\w+)\(([^)]*)\)\)\s*=>\s*(.+)$")
+_MATCH_RE = re.compile(r"\bmatch\s+([^{]+)\{")
+_MATCH_VAR_RE = re.compile(r"(?:(\w+)::)?([A-Z]\w*)\s*\(")
+_CODEC_FIELD_RE = re.compile(r'json_(?:obj_)?get\(\s*\w+\s*,\s*"([A-Za-z0-9_]+)"\s*\)')
+_PARAM_TY_RE = re.compile(r"^(?:mut\s+)?([a-z_]\w*)\s*:\s*([^=]+)")
+
+
 def _fn_typed_params(sig: str) -> list[tuple[str, str]]:
     """Return `(param_name, type_short)` pairs from `fn.sig`, splitting only at top-level commas."""
     lpar = sig.find("(")
@@ -249,7 +261,7 @@ def _fn_typed_params(sig: str) -> list[tuple[str, str]]:
         return []
     out: list[tuple[str, str]] = []
     for part in _split_args(sig[lpar + 1:rpar]):
-        m = re.match(r"^(?:mut\s+)?([a-z_]\w*)\s*:\s*([^=]+)", part)
+        m = _PARAM_TY_RE.match(part)
         if not m:
             continue
         raw_ty = m.group(2).strip().split("[", 1)[0].strip()
@@ -270,23 +282,26 @@ def _parse_handler_file(
     tuple[tuple[str, str, str, str], ...],
 ]:
     sf: list[tuple[str, str, str]] = []
-    for sm in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{", raw):
-        sname = sm.group(1)
-        sb = sm.end() - 1
-        sbody = raw[sb + 1:match_close(raw, sb) - 1]
-        for fm in re.finditer(r"(?m)^\s*(?:pub\s+)?(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)", sbody):
-            sf.append((sname, fm.group(1), fm.group(2)))
+    if "struct " in raw:
+        for sm in _STRUCT_DEF_RE.finditer(raw):
+            sname = sm.group(1)
+            sb = sm.end() - 1
+            sbody = raw[sb + 1:match_close(raw, sb) - 1]
+            for fm in _STRUCT_FIELD_RE.finditer(sbody):
+                sf.append((sname, fm.group(1), fm.group(2)))
     ev: list[tuple[str, tuple[str, ...]]] = []
-    for em in re.finditer(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?enum\s+[A-Z]\w*\s*\{", raw):
-        eb = em.end() - 1
-        ebody = raw[eb + 1:match_close(raw, eb) - 1]
-        for vm in re.finditer(r"(?m)^\s*([A-Z]\w*)\(([^)\n]+)\)", ebody):
-            vtypes = tuple(part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(","))
-            ev.append((vm.group(1), vtypes))
+    if "enum " in raw:
+        for em in _ENUM_DEF_RE.finditer(raw):
+            eb = em.end() - 1
+            ebody = raw[eb + 1:match_close(raw, eb) - 1]
+            for vm in _ENUM_VAR_RE.finditer(ebody):
+                vtypes = tuple(part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(","))
+                ev.append((vm.group(1), vtypes))
     ca: list[tuple[str, str]] = []
-    for cm in re.finditer(r"(?m)^(?:pub\s+)?let\s+([A-Z_][A-Z0-9_]*)\s*(?::[^=\n]+)?=\s*\[", raw):
-        cb = cm.end() - 1
-        ca.append((cm.group(1), raw[cb:match_close(raw, cb)]))
+    if "[" in raw:
+        for cm in _CONST_ARR_RE.finditer(raw):
+            cb = cm.end() - 1
+            ca.append((cm.group(1), raw[cb:match_close(raw, cb)]))
     fns: list[tuple[str, str, str, str, tuple[tuple[str, str], ...]]] = []
     for fn in pion_functions(relp, raw):
         owner = fn.name.split("::", 1)[0] if "::" in fn.name else ""
@@ -294,18 +309,19 @@ def _parse_handler_file(
         fns.append((owner, fn.name, fn.short, fn.body, tparams))
     pa: list[tuple[str, str, str]] = []
     if Path(relp).name == "pool.pion":
-        for m in re.finditer(r"(?m)^\s*Some\((\w+)\(([^)]*)\)\)\s*=>\s*(.+)$", raw):
+        for m in _POOL_ARM_RE.finditer(raw):
             pa.append((m.group(1), m.group(2).strip(), m.group(3)))
     aa: list[tuple[str, str, str, str]] = []
-    for m in re.finditer(r"\bmatch\s+([^{]+)\{", raw):
-        b = m.end() - 1
-        end = match_close(raw, b)
-        for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
-            for vm in re.finditer(r"(?:(\w+)::)?([A-Z]\w*)\s*\(", pat):
-                enum_n, var_n = vm.group(1) or "", vm.group(2)
-                if var_n in ("Some", "Ok", "Err"):
-                    continue
-                aa.append((enum_n, var_n, pat, body))
+    if "match " in raw:
+        for m in _MATCH_RE.finditer(raw):
+            b = m.end() - 1
+            end = match_close(raw, b)
+            for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
+                for vm in _MATCH_VAR_RE.finditer(pat):
+                    enum_n, var_n = vm.group(1) or "", vm.group(2)
+                    if var_n in ("Some", "Ok", "Err"):
+                        continue
+                    aa.append((enum_n, var_n, pat, body))
     return (tuple(sf), tuple(ev), tuple(ca), tuple(fns), tuple(pa), tuple(aa))
 
 
@@ -315,21 +331,30 @@ def _parse_codec_fields_file(relp: str, raw: str) -> tuple[tuple[str, frozenset[
     for fn in pion_functions(relp, raw):
         if fn.name.endswith("::_from_json_at"):
             tname = fn.name.split("::", 1)[0]
-            out.append((tname, frozenset(re.findall(r'json_(?:obj_)?get\(\s*\w+\s*,\s*"([A-Za-z0-9_]+)"\s*\)', fn.body))))
+            out.append((tname, frozenset(_CODEC_FIELD_RE.findall(fn.body))))
     return tuple(out)
 
 
-def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[str, Any]:
-    dirs = [
-        "pion/station-host/host_sessions/src", "pion/station-host/host_vault/src", "pion/station-host/host_passwords/src",
-        "pion/station-host/host_connects/src", "pion/station-host/host_devices/src", "pion/station-host/host_upkeep/src",
-        "pion/station-host/host_mesh/src", "pion/station-main/packages/station_jobs/src", "pion/station-main/packages/station_tools/src",
-        "pion/station/packages/sessions_remote/src",
-    ]
-    overrides = overrides or {}
-    # Unqualified free functions per package: (pkg, short) -> [(pkg, owner, qname, body, typed_params)]
+_HANDLER_DIRS = (
+    "pion/station-host/host_sessions/src", "pion/station-host/host_vault/src", "pion/station-host/host_passwords/src",
+    "pion/station-host/host_connects/src", "pion/station-host/host_devices/src", "pion/station-host/host_upkeep/src",
+    "pion/station-host/host_mesh/src", "pion/station-main/packages/station_jobs/src", "pion/station-main/packages/station_tools/src",
+    "pion/station/packages/sessions_remote/src",
+)
+_CODEC_DIRS = (
+    "pion/station-host/host_connects/proto",
+    "pion/station-host/host_devices/proto",
+    "pion/station-host/host_sessions/src",
+)
+_BASE_HANDLER_CACHE: dict[Path, tuple[list[tuple[str, str, tuple[Any, ...]]], dict[str, set[str]], dict[str, Any], list[str], dict[str, int]]] = {}
+
+
+def _build_handler_index(
+    file_records: list[tuple[str, str, tuple[Any, ...]]],
+    codec_fields: dict[str, set[str]],
+    overrides: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
     free_by_pkg: dict[tuple[str, str], list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
-    # Methods by (pkg, short) and globally by short (only crossed when raw args are forwarded and receiver type is unknown).
     meth_by_pkg: dict[tuple[str, str], list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
     meth_global: dict[str, list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
     qidx: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {}
@@ -338,56 +363,207 @@ def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[
     const_arrays: dict[str, str] = {}
     pool_arms: dict[str, tuple[str, str]] = {}
     actor_arms: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-    all_bodies: list[str] = []
-    for d in dirs:
-        for p in walk_files(repo / d, (".pion",)):
-            if p.name.endswith("_test.pion") or "schema" in p.name:
-                continue
-            relp = rel(repo, p)
-            raw = overrides.get(relp, read_text(p))
-            pkg = _pkg_of(relp)
-            sf, ev, ca, fns, pa, aa = _parse_handler_file(relp, raw)
-            for sname, fname, ftype in sf:
-                struct_fields[(sname, fname)] = ftype
-            for vname, vtypes in ev:
-                enum_variants[vname] = list(vtypes)
-            for cname, cbody in ca:
-                const_arrays[cname] = cbody
-            for owner, fname, fshort, fbody, tparams_t in fns:
-                tparams = list(tparams_t)
-                entry = (pkg, owner, fname, fbody, tparams)
-                qidx[fname] = (pkg, owner, fbody, tparams)
-                all_bodies.append(fbody)
+    file_bodies: list[str] = []
+    ov = overrides or {}
+    for relp, pkg, parsed in file_records:
+        if relp in ov:
+            parsed = _parse_handler_file(relp, ov[relp])
+        sf, ev, ca, fns, pa, aa = parsed
+        for sname, fname, ftype in sf:
+            struct_fields[(sname, fname)] = ftype
+        for vname, vtypes in ev:
+            enum_variants[vname] = list(vtypes)
+        for cname, cbody in ca:
+            const_arrays[cname] = cbody
+        fb: list[str] = []
+        for owner, fname, fshort, fbody, tparams_t in fns:
+            tparams = list(tparams_t)
+            entry = (pkg, owner, fname, fbody, tparams)
+            qidx[fname] = (pkg, owner, fbody, tparams)
+            fb.append(fbody)
+            if fshort not in _NOISE_CALLS:
+                if owner:
+                    meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
+                    meth_global.setdefault(fshort, []).append(entry)
+                else:
+                    free_by_pkg.setdefault((pkg, fshort), []).append(entry)
+        file_bodies.append("\n".join(fb))
+        for arm_name, bind, rhs in pa:
+            pool_arms[arm_name] = (bind, rhs)
+        for enum_n, var_n, pat, body in aa:
+            actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
+            if enum_n:
+                actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
+    hidx = {
+        "free_by_pkg": free_by_pkg, "meth_by_pkg": meth_by_pkg, "meth_global": meth_global,
+        "qidx": qidx, "struct_fields": struct_fields, "enum_variants": enum_variants,
+        "const_arrays": const_arrays, "pool_arms": pool_arms, "actor_arms": actor_arms,
+        "codec_fields": codec_fields, "everywhere": "\n".join(b for b in file_bodies if b),
+    }
+    return hidx, file_bodies
+
+
+def _patch_handler_index(
+    file_records: list[tuple[str, str, tuple[Any, ...]]],
+    base_hidx: dict[str, Any],
+    base_file_bodies: list[str],
+    relp_to_idx: dict[str, int],
+    overrides: dict[str, str],
+) -> dict[str, Any]:
+    ov_idxs = {relp_to_idx[r]: _parse_handler_file(r, txt) for r, txt in overrides.items() if r in relp_to_idx}
+    if not ov_idxs:
+        return base_hidx
+
+    dirty_sf: set[tuple[str, str]] = set()
+    dirty_ev: set[str] = set()
+    dirty_ca: set[str] = set()
+    dirty_qidx: set[str] = set()
+    dirty_free: set[tuple[str, str]] = set()
+    dirty_meth_pkg: set[tuple[str, str]] = set()
+    dirty_meth_glob: set[str] = set()
+    dirty_pa: set[str] = set()
+    dirty_aa: set[tuple[str, str]] = set()
+
+    for idx, new_parsed in ov_idxs.items():
+        _, pkg, old_parsed = file_records[idx]
+        for parsed in (old_parsed, new_parsed):
+            sf, ev, ca, fns, pa, aa = parsed
+            for sname, fname, _ in sf:
+                dirty_sf.add((sname, fname))
+            for vname, _ in ev:
+                dirty_ev.add(vname)
+            for cname, _ in ca:
+                dirty_ca.add(cname)
+            for owner, fname, fshort, _, _ in fns:
+                dirty_qidx.add(fname)
                 if fshort not in _NOISE_CALLS:
                     if owner:
-                        meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
-                        meth_global.setdefault(fshort, []).append(entry)
+                        dirty_meth_pkg.add((pkg, fshort))
+                        dirty_meth_glob.add(fshort)
                     else:
-                        free_by_pkg.setdefault((pkg, fshort), []).append(entry)
-            for arm_name, bind, rhs in pa:
-                pool_arms[arm_name] = (bind, rhs)
-            for enum_n, var_n, pat, body in aa:
-                actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
+                        dirty_free.add((pkg, fshort))
+            for arm_name, _, _ in pa:
+                dirty_pa.add(arm_name)
+            for enum_n, var_n, _, _ in aa:
+                dirty_aa.add((enum_n, var_n))
                 if enum_n:
+                    dirty_aa.add(("", var_n))
+
+    free_by_pkg = dict(base_hidx["free_by_pkg"])
+    meth_by_pkg = dict(base_hidx["meth_by_pkg"])
+    meth_global = dict(base_hidx["meth_global"])
+    qidx = dict(base_hidx["qidx"])
+    struct_fields = dict(base_hidx["struct_fields"])
+    enum_variants = dict(base_hidx["enum_variants"])
+    const_arrays = dict(base_hidx["const_arrays"])
+    pool_arms = dict(base_hidx["pool_arms"])
+    actor_arms = dict(base_hidx["actor_arms"])
+
+    for k in dirty_sf:
+        struct_fields.pop(k, None)
+    for k in dirty_ev:
+        enum_variants.pop(k, None)
+    for k in dirty_ca:
+        const_arrays.pop(k, None)
+    for k in dirty_qidx:
+        qidx.pop(k, None)
+    for k in dirty_free:
+        free_by_pkg.pop(k, None)
+    for k in dirty_meth_pkg:
+        meth_by_pkg.pop(k, None)
+    for k in dirty_meth_glob:
+        meth_global.pop(k, None)
+    for k in dirty_pa:
+        pool_arms.pop(k, None)
+    for k in dirty_aa:
+        actor_arms.pop(k, None)
+
+    for idx, (_relp, pkg, base_parsed) in enumerate(file_records):
+        parsed = ov_idxs.get(idx, base_parsed)
+        sf, ev, ca, fns, pa, aa = parsed
+        if dirty_sf:
+            for sname, fname, ftype in sf:
+                if (sname, fname) in dirty_sf:
+                    struct_fields[(sname, fname)] = ftype
+        if dirty_ev:
+            for vname, vtypes in ev:
+                if vname in dirty_ev:
+                    enum_variants[vname] = list(vtypes)
+        if dirty_ca:
+            for cname, cbody in ca:
+                if cname in dirty_ca:
+                    const_arrays[cname] = cbody
+        if dirty_qidx or dirty_free or dirty_meth_pkg or dirty_meth_glob:
+            for owner, fname, fshort, fbody, tparams_t in fns:
+                need_q = fname in dirty_qidx
+                need_m = bool(owner) and fshort not in _NOISE_CALLS and ((pkg, fshort) in dirty_meth_pkg or fshort in dirty_meth_glob)
+                need_f = (not owner) and fshort not in _NOISE_CALLS and ((pkg, fshort) in dirty_free)
+                if not (need_q or need_m or need_f):
+                    continue
+                tparams = list(tparams_t)
+                if need_q:
+                    qidx[fname] = (pkg, owner, fbody, tparams)
+                if need_m:
+                    entry = (pkg, owner, fname, fbody, tparams)
+                    if (pkg, fshort) in dirty_meth_pkg:
+                        meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
+                    if fshort in dirty_meth_glob:
+                        meth_global.setdefault(fshort, []).append(entry)
+                if need_f:
+                    free_by_pkg.setdefault((pkg, fshort), []).append((pkg, owner, fname, fbody, tparams))
+        if dirty_pa:
+            for arm_name, bind, rhs in pa:
+                if arm_name in dirty_pa:
+                    pool_arms[arm_name] = (bind, rhs)
+        if dirty_aa:
+            for enum_n, var_n, pat, body in aa:
+                if (enum_n, var_n) in dirty_aa:
+                    actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
+                if enum_n and ("", var_n) in dirty_aa:
                     actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
-    codec_fields: dict[str, set[str]] = {}
-    for d in ("pion/station-host/host_connects/proto", "pion/station-host/host_devices/proto", "pion/station-host/host_sessions/src"):
-        base = repo / d
-        if not base.exists():
-            continue
-        for p in walk_files(base, (".pion",)):
-            if not p.name.endswith("_codec_gen.pion"):
-                continue
-            for tname, fset in _parse_codec_fields_file(rel(repo, p), read_text(p)):
-                codec_fields[tname] = set(fset)
+
+    file_bodies = list(base_file_bodies)
+    for idx, new_parsed in ov_idxs.items():
+        file_bodies[idx] = "\n".join(fbody for _, _, _, fbody, _ in new_parsed[3])
+
     return {
         "free_by_pkg": free_by_pkg, "meth_by_pkg": meth_by_pkg, "meth_global": meth_global,
         "qidx": qidx, "struct_fields": struct_fields, "enum_variants": enum_variants,
         "const_arrays": const_arrays, "pool_arms": pool_arms, "actor_arms": actor_arms,
-        "codec_fields": codec_fields, "everywhere": "\n".join(all_bodies),
+        "codec_fields": base_hidx["codec_fields"], "everywhere": "\n".join(b for b in file_bodies if b),
     }
 
 
+def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[str, Any]:
+    cached = _BASE_HANDLER_CACHE.get(repo)
+    if cached is None:
+        file_records: list[tuple[str, str, tuple[Any, ...]]] = []
+        for d in _HANDLER_DIRS:
+            for p in walk_files(repo / d, (".pion",)):
+                if p.name.endswith("_test.pion") or "schema" in p.name:
+                    continue
+                relp = rel(repo, p)
+                file_records.append((relp, _pkg_of(relp), _parse_handler_file(relp, read_text(p))))
+        codec_fields: dict[str, set[str]] = {}
+        for d in _CODEC_DIRS:
+            base = repo / d
+            if not base.exists():
+                continue
+            for p in walk_files(base, (".pion",)):
+                if not p.name.endswith("_codec_gen.pion"):
+                    continue
+                for tname, fset in _parse_codec_fields_file(rel(repo, p), read_text(p)):
+                    codec_fields[tname] = set(fset)
+        base_hidx, file_bodies = _build_handler_index(file_records, codec_fields)
+        relp_to_idx = {relp: i for i, (relp, _, _) in enumerate(file_records)}
+        cached = (file_records, codec_fields, base_hidx, file_bodies, relp_to_idx)
+        _BASE_HANDLER_CACHE[repo] = cached
+    if not overrides:
+        return cached[2]
+    return _patch_handler_index(cached[0], cached[2], cached[3], cached[4], overrides)
+
+
+@functools.lru_cache(maxsize=1024)
 def _station_tool_branch(body: str, tool_name: str) -> str:
     """Extract only the branch of `StationTool::run` that handles `tool_name` (plus prelude bindings it uses)."""
     first_if = re.search(r"(?m)^[ \t]*if\s+", body)
@@ -409,11 +585,12 @@ def _station_tool_branch(body: str, tool_name: str) -> str:
     return ("\n".join(kept_prelude) + "\n" + chosen) if kept_prelude else chosen
 
 
+@functools.lru_cache(maxsize=1024)
 def _match_tool_arm(body: str, tool_name: str) -> str:
     """Extract match arms inside `body` whose pattern names `tool_name` (plus prelude bindings they use)."""
     out: list[str] = []
     first_match = -1
-    for mm in re.finditer(r"\bmatch\s+[^{]+\{", body):
+    for mm in _MATCH_RE.finditer(body):
         b = mm.end() - 1
         for pat, _guard, arm_body, _off in _arms(body[b + 1:match_close(body, b) - 1]):
             if f'"{tool_name}"' in pat:
@@ -432,6 +609,7 @@ def _match_tool_arm(body: str, tool_name: str) -> str:
     return ("\n".join(kept) + "\n" + chosen) if kept else chosen
 
 
+@functools.lru_cache(maxsize=1024)
 def _slice_remote_tool_k(body: str, tool_name: str) -> str:
     """Slice `RemoteCtx::tool_k` so `station_file` does not inherit `station_task`-only branches (and vice versa)."""
     if tool_name == "station_task":
@@ -646,6 +824,45 @@ def _fn_returns_taint(
     return _expr_taint(tail, ivars, free_by_pkg, pkg, depth) if tail else None
 
 
+_IDENT_RE = re.compile(r"[a-z_]\w*")
+_NAMED_ARG_RE = re.compile(r"^([a-z_]\w*)\s*=(?!=)\s*(.+)$", re.S)
+_STRUCT_LIT_RE = re.compile(r"(?:[a-z_]\w*::)?[A-Z]\w*::\{")
+_MATCH_HEAD_RE = re.compile(r"^match\s+([^{]+)\{")
+_CALL_HEAD_RE = re.compile(r"^(?:([a-z_]\w*)::)?([a-z_]\w*)\(")
+_OK_OBJ_PAT_RE = re.compile(r"^(?:[a-z_]\w*::)*(?:Ok|Obj)\(\s*([a-z_]\w*)\s*\)$")
+_LET_BIND_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*(?::[^=\n]+)?=\s*")
+_MATCH_SINGLE_LINE_RE = re.compile(r"^match\s+[^{]+\{\s*$")
+_FROM_JSON_RE = re.compile(r"\b([A-Z]\w*)::from_json(?:_value)?\(")
+_OBJ_BIND_RE = re.compile(r"\bObj\(\s*([a-z_]\w*)\s*\)")
+_OK_BIND_RE = re.compile(r"\bOk\(\s*([a-z_]\w*)\s*\)")
+_FOR_IN_RE = re.compile(r"\bfor\s+([a-z_]\w*)\s+in\s+([a-z_]\w*)\s*\{")
+_FOR_RANGE_RE = re.compile(r"\bfor\s+([a-z_]\w*)\s+in\s+0\s*\.\.<\s*([a-z_]\w*)\.length\(\)\s*\{")
+_PKG_CALL_RE = re.compile(r"\b([a-z_]\w*)::([a-z_]\w*)\(")
+_LET_TYPED_RE = re.compile(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)")
+_ARM_PAT_RE = re.compile(r"\b([A-Z]\w*)\(([^)\n]+)\)\s*=>")
+_METH_CALL_RE = re.compile(r"(?:\b(self)\.([a-z_]\w*)|\b([a-z_]\w*))\.([a-z_]\w*)\(")
+_FREE_CALL_RE = re.compile(r"(?<![.\w:])([a-z_]\w*)\(")
+_SUBMIT_VAR_RE = re.compile(r"\.submit\(\s*(?:Job::)?([A-Z]\w*)\(")
+_SUBMIT_IDENT_RE = re.compile(r"\.submit\(\s*([a-z_]\w*)\s*\)")
+_GRANT_SUB_RE = re.compile(r"\b(List|Run|Ask|Mutate|Cancel|Browse|Reask)\(")
+_PW_SUB_RE = re.compile(r"\b(PwAsk|PwRun|PwList|PwCancel)\(")
+_ACTOR_SEND_RE = re.compile(r"\.(?:try_)?send\(\s*([A-Z]\w*)::([A-Z]\w*)\(")
+_REMOTE_TOOL_RE = re.compile(r"\.remote\.tool\(")
+_RNODE_SF_RE = re.compile(r'\brnode_k\(\s*"stationFile"\s*,\s*\[')
+_PEER_TOOL_RE = re.compile(r"\bpeer_tool\(")
+_FIELD_ACCESS_RE = re.compile(r"\b([A-Za-z_]\w*)\.(?=([A-Za-z0-9_]+)\b)")
+_STR_LIT_RE = re.compile(r'"([A-Za-z0-9_]+)"')
+_STR_START_RE = re.compile(r'^"([A-Za-z0-9_]+)"')
+_CLOSURE_RE = re.compile(r"\blet\s+([a-z_]\w*)\s*=\s*fn\(\s*([a-z_]\w*)\s*:\s*String\s*\)[^{]*\{")
+_LET_ARR_RE = re.compile(r"\blet\s+([a-z_]\w*)\s*=\s*\[")
+_FOR_ARR_RE = re.compile(r"\bfor\s+([a-z_]\w*)\s+in\s+(?:(\[)|([A-Za-z_]\w*))\s*")
+_PAT_VAR_CALL_RE = re.compile(r"\b([A-Z]\w*)\s*\(")
+_HEADLESS_STUB_1 = re.compile(r'\btext_result\(\s*"[^"]*unavailable on headless[^"]*"\s*,\s*true\s*\)')
+_HEADLESS_STUB_2 = re.compile(
+    r'\blet\s+_\s*=\s*args\s+text_result\(\s*"This station is not a Mac; macOS Helper permissions do not apply\."\s*,\s*false\s*\)'
+)
+
+
 def _expr_taint(
     expr: str,
     ivars: dict[str, frozenset[str]],
@@ -660,50 +877,134 @@ def _expr_taint(
     if s in ivars:
         return ivars[s]
     # 1. `match <scrut> { ... }`: inspect actual arm return expressions (never header-only allowlists).
-    mm = re.match(r"^match\s+([^{]+)\{", s)
-    if mm:
-        brace = mm.end() - 1
-        end = match_close(s, brace)
-        if end == len(s):
-            scrut = mm.group(1).strip()
-            scrut_exc = _expr_taint(scrut, ivars, free_by_pkg, pkg, depth)
-            joined: frozenset[str] | None = None
-            for pat, _guard, arm_body, _off in _arms(s[brace + 1:end - 1]):
-                arm_ivars = dict(ivars)
-                if scrut_exc is not None:
-                    bm = re.match(r"^(?:[a-z_]\w*::)*(?:Ok|Obj)\(\s*([a-z_]\w*)\s*\)$", pat.strip())
-                    if bm and bm.group(1) != "_":
-                        arm_ivars[bm.group(1)] = scrut_exc
-                if any(kw in arm_body for kw in ("let ", "for ", "match ")):
-                    arm_ivars, _, _ = _propagate_ivars(arm_body, arm_ivars, {}, free_by_pkg, pkg, depth)
-                tail = _tail_expr(arm_body)
-                arm_exc = _expr_taint(tail, arm_ivars, free_by_pkg, pkg, depth) if tail else None
-                if arm_exc is not None:
-                    joined = arm_exc if joined is None else (joined & arm_exc)
-            return joined
+    if s.startswith("match"):
+        mm = _MATCH_HEAD_RE.match(s)
+        if mm:
+            brace = mm.end() - 1
+            end = match_close(s, brace)
+            if end == len(s):
+                scrut = mm.group(1).strip()
+                scrut_exc = _expr_taint(scrut, ivars, free_by_pkg, pkg, depth)
+                joined: frozenset[str] | None = None
+                for pat, _guard, arm_body, _off in _arms(s[brace + 1:end - 1]):
+                    arm_ivars = dict(ivars)
+                    if scrut_exc is not None:
+                        bm = _OK_OBJ_PAT_RE.match(pat.strip())
+                        if bm and bm.group(1) != "_":
+                            arm_ivars[bm.group(1)] = scrut_exc
+                    if any(kw in arm_body for kw in ("let ", "for ", "match ")):
+                        arm_ivars, _, _ = _propagate_ivars(arm_body, arm_ivars, {}, free_by_pkg, pkg, depth)
+                    tail = _tail_expr(arm_body)
+                    arm_exc = _expr_taint(tail, arm_ivars, free_by_pkg, pkg, depth) if tail else None
+                    if arm_exc is not None:
+                        joined = arm_exc if joined is None else (joined & arm_exc)
+                return joined
     # 2. Function call `fn(a0, a1, ...)` spanning the entire expression.
-    cm = re.match(r"^(?:([a-z_]\w*)::)?([a-z_]\w*)\(", s)
-    if cm and match_close(s, cm.end() - 1) == len(s):
-        cpkg, cname = cm.group(1) or pkg, cm.group(2)
-        cargs = _split_args(s[cm.end():len(s) - 1])
-        # Primitive 1-arg wire codecs (`json_stringify`, `json_parse`, `json_obj`): never matches compound literals.
-        if cname in _WIRE_CODECS:
-            return _expr_taint(cargs[0], ivars, free_by_pkg, pkg, depth) if len(cargs) == 1 else None
-        # Application helpers: inspect the actual function body (bounded recursion, zero hardcoded helper names).
-        if free_by_pkg is not None and depth < 2 and cargs:
-            tainted_pos: list[tuple[int, frozenset[str]]] = []
-            for i, a in enumerate(cargs):
-                a_exc = _expr_taint(a, ivars, free_by_pkg, pkg, depth)
-                if a_exc is not None:
-                    tainted_pos.append((i, a_exc))
-            if tainted_pos:
-                for entry in free_by_pkg.get((cpkg, cname), []):
-                    tparams = entry[4]
-                    fseeds = {tparams[i][0]: exc for i, exc in tainted_pos if i < len(tparams)}
-                    ret_exc = _fn_returns_taint(entry[3], fseeds, free_by_pkg, entry[0], depth + 1)
-                    if ret_exc is not None:
-                        return ret_exc
+    if "(" in s and s.endswith(")"):
+        cm = _CALL_HEAD_RE.match(s)
+        if cm and match_close(s, cm.end() - 1) == len(s):
+            cpkg, cname = cm.group(1) or pkg, cm.group(2)
+            cargs = _split_args(s[cm.end():len(s) - 1])
+            # Primitive 1-arg wire codecs (`json_stringify`, `json_parse`, `json_obj`): never matches compound literals.
+            if cname in _WIRE_CODECS:
+                return _expr_taint(cargs[0], ivars, free_by_pkg, pkg, depth) if len(cargs) == 1 else None
+            # Application helpers: inspect the actual function body (bounded recursion, zero hardcoded helper names).
+            if free_by_pkg is not None and depth < 2 and cargs:
+                tainted_pos: list[tuple[int, frozenset[str]]] = []
+                for i, a in enumerate(cargs):
+                    a_exc = _expr_taint(a, ivars, free_by_pkg, pkg, depth)
+                    if a_exc is not None:
+                        tainted_pos.append((i, a_exc))
+                if tainted_pos:
+                    for entry in free_by_pkg.get((cpkg, cname), []):
+                        tparams = entry[4]
+                        fseeds = {tparams[i][0]: exc for i, exc in tainted_pos if i < len(tparams)}
+                        ret_exc = _fn_returns_taint(entry[3], fseeds, free_by_pkg, entry[0], depth + 1)
+                        if ret_exc is not None:
+                            return ret_exc
     return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _scan_body_propagate(
+    body: str,
+) -> tuple[
+    tuple[tuple[str, tuple[tuple[str, str | None], ...]], ...],
+    tuple[tuple[str, str, str, str], ...],
+    tuple[tuple[str, tuple[str, ...], str, str, tuple[str, ...]], ...],
+    tuple[tuple[str, str, frozenset[str]], ...],
+]:
+    let_structs: list[tuple[str, tuple[tuple[str, str | None], ...]]] = []
+    let_normals: list[tuple[str, str, str, str]] = []
+    for lm in _LET_BIND_RE.finditer(body):
+        lhs = lm.group(1)
+        rhs_start = lm.end()
+        sm = _STRUCT_LIT_RE.match(body, rhs_start)
+        if sm:
+            b = sm.end() - 1
+            sbody = body[b + 1:match_close(body, b) - 1]
+            fields: list[tuple[str, str | None]] = []
+            for fpair in _split_args(sbody):
+                if ":" in fpair:
+                    fk, fv = fpair.split(":", 1)
+                    fk = fk.strip()
+                    if _IDENT_RE.fullmatch(fk):
+                        fields.append((fk, fv))
+                elif _IDENT_RE.fullmatch(fpair):
+                    fields.append((fpair, None))
+            if fields:
+                let_structs.append((lhs, tuple(fields)))
+            continue
+        nl = body.find("\n", rhs_start)
+        rhs = body[rhs_start:] if nl < 0 else body[rhs_start:nl]
+        if _MATCH_SINGLE_LINE_RE.match(rhs.strip()):
+            mb = body.find("{", rhs_start)
+            if mb >= 0:
+                rhs = body[rhs_start:match_close(body, mb)]
+        fj_ty, fj_arg = "", ""
+        if "from_json" in rhs:
+            cm = _FROM_JSON_RE.search(rhs)
+            if cm:
+                call_idx = rhs_start + cm.end() - 1
+                fj_ty = cm.group(1)
+                fj_arg = body[call_idx + 1:match_close(body, call_idx) - 1]
+        let_normals.append((lhs, rhs, fj_ty, fj_arg))
+
+    match_items: list[tuple[str, tuple[str, ...], str, str, tuple[str, ...]]] = []
+    for mm in _MATCH_RE.finditer(body):
+        scrut = mm.group(1).strip()
+        mb = mm.end() - 1
+        mbody = body[mb + 1:match_close(body, mb) - 1]
+        obj_vars = tuple(_OBJ_BIND_RE.findall(mbody))
+        fj_ty, fj_arg, ok_vars = "", "", ()
+        if "from_json" in scrut:
+            cm = _FROM_JSON_RE.search(scrut)
+            if cm:
+                call_idx = mm.start(1) + cm.end() - 1
+                fj_ty = cm.group(1)
+                fj_arg = body[call_idx + 1:match_close(body, call_idx) - 1]
+                ok_vars = tuple(_OK_BIND_RE.findall(mbody))
+        if obj_vars or fj_ty:
+            match_items.append((scrut, obj_vars, fj_ty, fj_arg, ok_vars))
+
+    for_loops: list[tuple[str, str, frozenset[str]]] = []
+    if "for " in body:
+        for fm in _FOR_IN_RE.finditer(body):
+            el, src = fm.group(1), fm.group(2)
+            lb = fm.end() - 1
+            lbody = body[lb + 1:match_close(body, lb) - 1]
+            res = _copy_loop_target(lbody, el, {f"{el}.0"})
+            if res is not None:
+                for_loops.append((src, res[0], res[1]))
+        for fm in _FOR_RANGE_RE.finditer(body):
+            idx_v, src = fm.group(1), fm.group(2)
+            lb = fm.end() - 1
+            lbody = body[lb + 1:match_close(body, lb) - 1]
+            item = f"{src}[{idx_v}]"
+            res = _copy_loop_target(lbody, item, {f"{item}.0"})
+            if res is not None:
+                for_loops.append((src, res[0], res[1]))
+    return tuple(let_structs), tuple(let_normals), tuple(match_items), tuple(for_loops)
 
 
 def _propagate_ivars(
@@ -733,99 +1034,42 @@ def _propagate_ivars(
             base, fld = iv.split(".", 1)
             _merge_taint(struct_tainted.setdefault(base, {}), fld, exc)
 
+    let_structs, let_normals, match_items, for_loops = _scan_body_propagate(body)
     for _ in range(4):
         changed = False
-        # 1. `let lhs = rhs` propagation (including struct literals `Type::{ f: expr, ... }` and `Type::from_json(expr)`).
-        for lm in re.finditer(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*(?::[^=\n]+)?=\s*", body):
-            lhs = lm.group(1)
-            rhs_start = lm.end()
-            # Handle multi-line struct literal `Type::{ ... }` or single-line RHS.
-            sm = re.match(r"(?:[a-z_]\w*::)?[A-Z]\w*::\{", body[rhs_start:])
-            if sm:
-                b = rhs_start + sm.end() - 1
-                sbody = body[b + 1:match_close(body, b) - 1]
-                for fpair in _split_args(sbody):
-                    if ":" in fpair:
-                        fk, fv = fpair.split(":", 1)
-                        fk = fk.strip()
-                        if re.fullmatch(r"[a-z_]\w*", fk):
-                            fexc = _expr_taint(fv, ivars, free_by_pkg, pkg, depth)
-                            if fexc is not None:
-                                if _merge_taint(struct_tainted.setdefault(lhs, {}), fk, fexc):
-                                    changed = True
-                                if _merge_taint(ivars, f"{lhs}.{fk}", fexc):
-                                    changed = True
-                    elif re.fullmatch(r"[a-z_]\w*", fpair) and fpair in ivars:
-                        fexc = ivars[fpair]
-                        if _merge_taint(struct_tainted.setdefault(lhs, {}), fpair, fexc):
-                            changed = True
-                        if _merge_taint(ivars, f"{lhs}.{fpair}", fexc):
-                            changed = True
-                continue
-            nl = body.find("\n", rhs_start)
-            rhs = body[rhs_start:] if nl < 0 else body[rhs_start:nl]
-            # Handle multi-line `let top = match raw_args {\n  base_codec::Json::Obj(f) => f ... }`
-            if re.match(r"^match\s+[^{]+\{\s*$", rhs.strip()):
-                mb = body.find("{", rhs_start)
-                if mb >= 0:
-                    rhs = body[rhs_start:match_close(body, mb)]
-            # Codecgen decode: `let r = CodecType::from_json(tainted)`
-            cm = re.search(r"\b([A-Z]\w*)::from_json(?:_value)?\(", rhs)
-            if cm and cm.group(1) in codec_fields:
-                call_idx = rhs_start + cm.end() - 1
-                carg = body[call_idx + 1:match_close(body, call_idx) - 1]
-                cexc = _expr_taint(carg, ivars, free_by_pkg, pkg, depth)
-                if cexc is not None and decoded_vars.get(lhs) != (cm.group(1), cexc):
-                    decoded_vars[lhs] = (cm.group(1), cexc)
+        for lhs, fields in let_structs:
+            for fk, fv in fields:
+                fexc = _expr_taint(fv, ivars, free_by_pkg, pkg, depth) if fv is not None else ivars.get(fk)
+                if fexc is not None:
+                    if _merge_taint(struct_tainted.setdefault(lhs, {}), fk, fexc):
+                        changed = True
+                    if _merge_taint(ivars, f"{lhs}.{fk}", fexc):
+                        changed = True
+        for lhs, rhs, fj_ty, fj_arg in let_normals:
+            if fj_ty and fj_ty in codec_fields:
+                cexc = _expr_taint(fj_arg, ivars, free_by_pkg, pkg, depth)
+                if cexc is not None and decoded_vars.get(lhs) != (fj_ty, cexc):
+                    decoded_vars[lhs] = (fj_ty, cexc)
                     changed = True
             rexc = _expr_taint(rhs, ivars, free_by_pkg, pkg, depth)
             if rexc is not None and _merge_taint(ivars, lhs, rexc):
                 changed = True
-        # 2. `match <ivar> { Obj(fields) => ... }` and `match ... CodecType::from_json(tainted) { Ok(req) => ... }` bindings.
-        for mm in re.finditer(r"\bmatch\s+([^{]+)\{", body):
-            scrut = mm.group(1).strip()
-            if scrut in ivars:
-                mb = mm.end() - 1
-                mbody = body[mb + 1:match_close(body, mb) - 1]
-                for om in re.finditer(r"\bObj\(\s*([a-z_]\w*)\s*\)", mbody):
-                    if _merge_taint(ivars, om.group(1), ivars[scrut]):
+        for scrut, obj_vars, fj_ty, fj_arg, ok_vars in match_items:
+            if obj_vars and scrut in ivars:
+                sexc = ivars[scrut]
+                for ov in obj_vars:
+                    if _merge_taint(ivars, ov, sexc):
                         changed = True
-            cm = re.search(r"\b([A-Z]\w*)::from_json(?:_value)?\(", scrut)
-            if cm and cm.group(1) in codec_fields:
-                call_idx = mm.start(1) + cm.end() - 1
-                carg = body[call_idx + 1:match_close(body, call_idx) - 1]
-                cexc = _expr_taint(carg, ivars, free_by_pkg, pkg, depth)
+            if fj_ty and fj_ty in codec_fields:
+                cexc = _expr_taint(fj_arg, ivars, free_by_pkg, pkg, depth)
                 if cexc is not None:
-                    mb = mm.end() - 1
-                    mbody = body[mb + 1:match_close(body, mb) - 1]
-                    for om in re.finditer(r"\bOk\(\s*([a-z_]\w*)\s*\)", mbody):
-                        if decoded_vars.get(om.group(1)) != (cm.group(1), cexc):
-                            decoded_vars[om.group(1)] = (cm.group(1), cexc)
+                    for ov in ok_vars:
+                        if decoded_vars.get(ov) != (fj_ty, cexc):
+                            decoded_vars[ov] = (fj_ty, cexc)
                             changed = True
-        # 3. Element-copy loops with strict fail-closed filter verification.
-        for fm in re.finditer(r"\bfor\s+([a-z_]\w*)\s+in\s+([a-z_]\w*)\s*\{", body):
-            el, src = fm.group(1), fm.group(2)
-            if src not in ivars:
-                continue
-            lb = fm.end() - 1
-            lbody = body[lb + 1:match_close(body, lb) - 1]
-            res = _copy_loop_target(lbody, el, {f"{el}.0"})
-            if res is not None:
-                dst, loop_exc = res
-                if _merge_taint(ivars, dst, ivars[src] | loop_exc):
-                    changed = True
-        for fm in re.finditer(r"\bfor\s+([a-z_]\w*)\s+in\s+0\s*\.\.<\s*([a-z_]\w*)\.length\(\)\s*\{", body):
-            idx_v, src = fm.group(1), fm.group(2)
-            if src not in ivars:
-                continue
-            lb = fm.end() - 1
-            lbody = body[lb + 1:match_close(body, lb) - 1]
-            item = f"{src}[{idx_v}]"
-            res = _copy_loop_target(lbody, item, {f"{item}.0"})
-            if res is not None:
-                dst, loop_exc = res
-                if _merge_taint(ivars, dst, ivars[src] | loop_exc):
-                    changed = True
+        for src, dst, loop_exc in for_loops:
+            if src in ivars and _merge_taint(ivars, dst, ivars[src] | loop_exc):
+                changed = True
         if not changed:
             break
     return ivars, struct_tainted, decoded_vars
@@ -839,10 +1083,14 @@ def _struct_literal_tainted_fields(
     pkg: str = "",
 ) -> dict[str, frozenset[str]]:
     """Extract `{field_name: excluded_keys}` from a struct literal `Type::{ f: expr, ... }` or a variable in `stainted`."""
+    if not ivars and not stainted:
+        return {}
     s = expr.strip()
     if s in stainted:
         return dict(stainted[s])
-    sm = re.search(r"(?:[a-z_]\w*::)?[A-Z]\w*::\{", s)
+    if "::{" not in s or not ivars:
+        return {}
+    sm = _STRUCT_LIT_RE.search(s)
     if not sm:
         return {}
     b = sm.end() - 1
@@ -852,18 +1100,18 @@ def _struct_literal_tainted_fields(
         if ":" in fpair:
             fk, fv = fpair.split(":", 1)
             fk = fk.strip()
-            if re.fullmatch(r"[a-z_]\w*", fk):
+            if _IDENT_RE.fullmatch(fk):
                 fexc = _expr_taint(fv, ivars, free_by_pkg, pkg)
                 if fexc is not None:
                     _merge_taint(out, fk, fexc)
-        elif re.fullmatch(r"[a-z_]\w*", fpair) and fpair in ivars:
+        elif _IDENT_RE.fullmatch(fpair) and fpair in ivars:
             _merge_taint(out, fpair, ivars[fpair])
     return out
 
 
 def _bind_call_taints(
     tparams: list[tuple[str, str]],
-    call_args: list[str],
+    call_args: tuple[str, ...] | list[str],
     is_method: bool,
     recv_name: str,
     caller_ivars: dict[str, frozenset[str]],
@@ -873,6 +1121,8 @@ def _bind_call_taints(
     pkg: str = "",
 ) -> tuple[dict[str, frozenset[str]], dict[str, tuple[str, frozenset[str]]]]:
     """Map tainted actual arguments at a call site to the callee's formal parameter names."""
+    if not caller_ivars and not caller_struct_tainted and not caller_decoded:
+        return {}, {}
     seeds: dict[str, frozenset[str]] = {}
     dec_seeds: dict[str, tuple[str, frozenset[str]]] = {}
     formals = tparams[1:] if (is_method and tparams and tparams[0][0] == "self") else tparams
@@ -885,7 +1135,7 @@ def _bind_call_taints(
     pos = 0
     for arg in call_args:
         # Handle named arguments `param=expr` (not `==`).
-        nm = re.match(r"^([a-z_]\w*)\s*=(?!=)\s*(.+)$", arg, re.S)
+        nm = _NAMED_ARG_RE.match(arg) if "=" in arg else None
         if nm:
             fname, fexpr = nm.group(1), nm.group(2).strip()
             aexc = _expr_taint(fexpr, caller_ivars, free_by_pkg, pkg)
@@ -903,8 +1153,10 @@ def _bind_call_taints(
                 _merge_taint(seeds, fname, aexc)
             for fld, fexc in _struct_literal_tainted_fields(arg, caller_ivars, caller_struct_tainted, free_by_pkg, pkg).items():
                 _merge_taint(seeds, f"{fname}.{fld}", fexc)
-            if arg.strip() in caller_decoded:
-                dec_seeds[fname] = caller_decoded[arg.strip()]
+            if caller_decoded:
+                sarg = arg.strip()
+                if sarg in caller_decoded:
+                    dec_seeds[fname] = caller_decoded[sarg]
         pos += 1
     return seeds, dec_seeds
 
@@ -912,14 +1164,14 @@ def _bind_call_taints(
 def _pat_typed_bindings(pat: str, enum_variants: dict[str, list[str]]) -> list[tuple[str, str]]:
     """Infer `(var_name, type_short)` pairs from an enum match pattern `Variant(a, b, ...)`."""
     out: list[tuple[str, str]] = []
-    for pm in re.finditer(r"\b([A-Z]\w*)\s*\(", pat):
+    for pm in _PAT_VAR_CALL_RE.finditer(pat):
         vtypes = enum_variants.get(pm.group(1), [])
         if not vtypes:
             continue
         pargs = _split_args(pat[pm.end():match_close(pat, pm.end() - 1) - 1])
         for vname, vtype in zip(pargs, vtypes):
             vname = vname.strip()
-            if re.fullmatch(r"[a-z_]\w*", vname) and vname != "_":
+            if _IDENT_RE.fullmatch(vname) and vname != "_":
                 out.append((vname, vtype))
     return out
 
@@ -927,13 +1179,15 @@ def _pat_typed_bindings(pat: str, enum_variants: dict[str, list[str]]) -> list[t
 def _bind_variant_taints(
     pat: str,
     var_n: str,
-    ctor_args: list[str],
+    ctor_args: tuple[str, ...] | list[str],
     caller_ivars: dict[str, frozenset[str]],
     caller_struct_tainted: dict[str, dict[str, frozenset[str]]],
     free_by_pkg: dict[tuple[str, str], list[tuple[str, str, str, str, list[tuple[str, str]]]]] | None = None,
     pkg: str = "",
 ) -> dict[str, frozenset[str]]:
     """Map tainted constructor args of `Variant(a0, a1, ...)` to pattern bindings `Variant(p0, p1, ...)`."""
+    if not caller_ivars and not caller_struct_tainted:
+        return {}
     seeds: dict[str, frozenset[str]] = {}
     pm = re.search(rf"\b{re.escape(var_n)}\s*\(", pat)
     if not pm:
@@ -942,7 +1196,7 @@ def _bind_variant_taints(
     pvars = _split_args(pat[pm.end():end - 1])
     for a, pv in zip(ctor_args, pvars):
         pv = pv.strip()
-        if not re.fullmatch(r"[a-z_]\w*", pv) or pv == "_":
+        if not _IDENT_RE.fullmatch(pv) or pv == "_":
             continue
         aexc = _expr_taint(a, caller_ivars, free_by_pkg, pkg)
         if aexc is not None:
@@ -950,6 +1204,100 @@ def _bind_variant_taints(
             for fld, fexc in caller_struct_tainted.get(a.strip(), {}).items():
                 _merge_taint(seeds, f"{pv}.{fld}", fexc)
     return seeds
+
+
+@functools.lru_cache(maxsize=4096)
+def _scan_body_calls(t: str) -> tuple[Any, ...]:
+    has_dot = "." in t
+    has_paren = "(" in t
+    field_accesses = frozenset(_FIELD_ACCESS_RE.findall(t)) if has_dot else frozenset()
+    pkg_calls = (
+        tuple(
+            (cm.group(1), cm.group(2), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
+            for cm in _PKG_CALL_RE.finditer(t)
+            if cm.group(2) not in _NOISE_CALLS
+        )
+        if has_paren and "::" in t
+        else ()
+    )
+    let_types = tuple((lm.group(1), lm.group(2)) for lm in _LET_TYPED_RE.finditer(t)) if "let " in t else ()
+    arm_pats = (
+        tuple(
+            (pm.group(1), tuple(x.strip() for x in pm.group(2).split(",")))
+            for pm in _ARM_PAT_RE.finditer(t)
+        )
+        if "=>" in t
+        else ()
+    )
+    meth_calls = (
+        tuple(
+            (
+                cm.group(1) == "self",
+                cm.group(2) if cm.group(1) == "self" else cm.group(3),
+                cm.group(4),
+                tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])),
+            )
+            for cm in _METH_CALL_RE.finditer(t)
+            if cm.group(4) not in _NOISE_CALLS
+        )
+        if has_dot and has_paren
+        else ()
+    )
+    free_calls = (
+        tuple(
+            (cm.group(1), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
+            for cm in _FREE_CALL_RE.finditer(t)
+            if cm.group(1) not in _NOISE_CALLS
+        )
+        if has_paren
+        else ()
+    )
+    submitted_list: list[tuple[str, tuple[str, ...]]] = []
+    if ".submit(" in t:
+        for m in _SUBMIT_VAR_RE.finditer(t):
+            submitted_list.append((m.group(1), tuple(_split_args(t[m.end():match_close(t, m.end() - 1) - 1]))))
+        for m in _SUBMIT_IDENT_RE.finditer(t):
+            bm = re.search(rf"\blet\s+{re.escape(m.group(1))}\s*=\s*(?:Job::)?([A-Z]\w*)\(", t)
+            if bm:
+                submitted_list.append((bm.group(1), tuple(_split_args(t[bm.end():match_close(t, bm.end() - 1) - 1]))))
+    submitted = tuple(submitted_list)
+    grant_subs = (
+        tuple((sm.group(1), tuple(_split_args(t[sm.end():match_close(t, sm.end() - 1) - 1]))) for sm in _GRANT_SUB_RE.finditer(t))
+        if any(v == "Grant" for v, _ in submitted)
+        else ()
+    )
+    pw_subs = (
+        tuple((sm.group(1), tuple(_split_args(t[sm.end():match_close(t, sm.end() - 1) - 1]))) for sm in _PW_SUB_RE.finditer(t))
+        if any(v == "Password" for v, _ in submitted)
+        else ()
+    )
+    actor_sends = (
+        tuple(
+            (am.group(1), am.group(2), tuple(_split_args(t[am.end():match_close(t, am.end() - 1) - 1])))
+            for am in _ACTOR_SEND_RE.finditer(t)
+        )
+        if "send(" in t
+        else ()
+    )
+    remote_tools = (
+        tuple(tuple(_split_args(t[rm.end():match_close(t, rm.end() - 1) - 1])) for rm in _REMOTE_TOOL_RE.finditer(t))
+        if ".remote.tool(" in t
+        else ()
+    )
+    rnode_sfs = (
+        tuple(tuple(_split_args(t[fm.end():match_close(t, fm.end() - 1) - 1])) for fm in _RNODE_SF_RE.finditer(t))
+        if '"stationFile"' in t
+        else ()
+    )
+    peer_tools = (
+        tuple(tuple(_split_args(t[pm.end():match_close(t, pm.end() - 1) - 1])) for pm in _PEER_TOOL_RE.finditer(t))
+        if "peer_tool(" in t
+        else ()
+    )
+    return (
+        field_accesses, pkg_calls, let_types, arm_pats, meth_calls, free_calls,
+        submitted, grant_subs, pw_subs, actor_sends, remote_tools, rnode_sfs, peer_tools,
+    )
 
 
 def _reach(
@@ -969,6 +1317,7 @@ def _reach(
     pool_arms = hidx["pool_arms"]
     actor_arms = hidx["actor_arms"]
     codec_fields = hidx["codec_fields"]
+    const_arrays = hidx.get("const_arrays")
 
     # Map node_key -> (seen_seeds, seen_decoded_map) so new taint (or fewer excluded keys) re-queues the node.
     seen_taints: dict[str, tuple[dict[str, frozenset[str]], dict[str, tuple[str, frozenset[str]]]]] = {}
@@ -993,24 +1342,35 @@ def _reach(
     ) -> None:
         prev = seen_taints.get(key)
         if prev is not None:
+            if not seeds and not dec_seeds:
+                return
             prev_s, prev_d = prev
-            merged_s = dict(prev_s)
             s_changed = False
             for k, exc in seeds.items():
-                if _merge_taint(merged_s, k, exc):
+                old_exc = prev_s.get(k)
+                if old_exc is None or (old_exc & exc) != old_exc:
                     s_changed = True
-            merged_d = dict(prev_d)
+                    break
             d_changed = False
             for k, (ty, exc) in dec_seeds.items():
-                old = merged_d.get(k)
-                if old is None:
-                    merged_d[k] = (ty, exc)
+                old = prev_d.get(k)
+                if old is None or (old[0] == ty and (old[1] & exc) != old[1]):
                     d_changed = True
-                elif old[0] == ty and (old[1] & exc) != old[1]:
-                    merged_d[k] = (ty, old[1] & exc)
-                    d_changed = True
+                    break
             if not s_changed and not d_changed:
                 return
+            merged_s = dict(prev_s)
+            if s_changed:
+                for k, exc in seeds.items():
+                    _merge_taint(merged_s, k, exc)
+            merged_d = dict(prev_d)
+            if d_changed:
+                for k, (ty, exc) in dec_seeds.items():
+                    old = merged_d.get(k)
+                    if old is None:
+                        merged_d[k] = (ty, exc)
+                    elif old[0] == ty and (old[1] & exc) != old[1]:
+                        merged_d[k] = (ty, old[1] & exc)
             seen_taints[key] = (merged_s, merged_d)
             nxt.append((key, pkg, owner, body, tparams, merged_s, merged_d))
             return
@@ -1038,94 +1398,74 @@ def _reach(
             ivars, stainted, dec_vars = _propagate_ivars(t, seed_ivars, codec_fields, free_by_pkg, pkg)
             for k, v in seed_decoded.items():
                 dec_vars.setdefault(k, v)
+            (
+                field_accesses, pkg_calls, let_types, arm_pats, meth_calls, free_calls,
+                submitted, grant_subs, pw_subs, actor_sends, remote_tools, rnode_sfs, peer_tools,
+            ) = _scan_body_calls(t)
 
             # Record proven input reads & receiver-bound codecgen field accesses in this node (honoring excluded_keys).
-            proven_params.update(_reads_from_inputs(t, ivars, hidx.get("const_arrays")))
+            if ivars:
+                proven_params.update(_reads_from_inputs(t, ivars, const_arrays))
             for pname, (ptype, pexc) in dec_vars.items():
                 for p in codec_fields.get(ptype, ()):
-                    if p not in pexc and re.search(rf"\b{re.escape(pname)}\.{re.escape(p)}\b", t):
+                    if p not in pexc and (pname, p) in field_accesses:
                         proven_params.add(p)
 
             # 1a. Package-qualified calls `other_pkg::fn(args...)`.
-            for cm in re.finditer(r"\b([a-z_]\w*)::([a-z_]\w*)\(", t):
-                cpkg, cname = cm.group(1), cm.group(2)
-                if cname in _NOISE_CALLS:
-                    continue
-                cargs = _split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])
-                for entry in free_by_pkg.get((cpkg, cname), []):
+            for cpkg, cname, cargs in pkg_calls:
+                for entry in free_by_pkg.get((cpkg, cname), ()):
                     cs, cd = _bind_call_taints(entry[4], cargs, False, "", ivars, stainted, dec_vars, free_by_pkg, pkg)
                     enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
 
             # 1b. Method calls `self.field.method(args...)` or `recv.method(args...)`.
-            local_types: dict[str, str] = dict(tparams)
-            for lm in re.finditer(r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*:\s*(?:Option\[)?(?:[a-z_]\w*::)?([A-Z]\w*)", t):
-                local_types[lm.group(1)] = lm.group(2)
-            for pm in re.finditer(r"\b([A-Z]\w*)\(([^)\n]+)\)\s*=>", t):
-                vtypes = enum_variants.get(pm.group(1), [])
-                if vtypes:
-                    for vname, vtype in zip([x.strip() for x in pm.group(2).split(",")], vtypes):
-                        if re.fullmatch(r"[a-z_]\w*", vname) and vname != "_":
-                            local_types[vname] = vtype
-            for cm in re.finditer(r"(?:\b(self)\.([a-z_]\w*)|\b([a-z_]\w*))\.([a-z_]\w*)\(", t):
-                is_self_field = cm.group(1) == "self"
-                recv = cm.group(2) if is_self_field else cm.group(3)
-                mname = cm.group(4)
-                if mname in _NOISE_CALLS:
-                    continue
-                cargs = _split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])
-                if not is_self_field and recv == "self" and owner:
-                    qn = f"{owner}::{mname}"
-                    info = qidx.get(qn)
-                    if info is not None:
-                        cs, cd = _bind_call_taints(info[3], cargs, True, "self", ivars, stainted, dec_vars, free_by_pkg, pkg)
-                        enqueue_qname(qn, cs, cd, nxt)
-                    continue
-                rtype = ""
-                if is_self_field and owner:
-                    rtype = struct_fields.get((owner, recv), "")
-                elif not is_self_field:
-                    rtype = local_types.get(recv, "")
-                recv_key = f"self.{recv}" if is_self_field else recv
-                if rtype and f"{rtype}::{mname}" in qidx:
-                    info = qidx[f"{rtype}::{mname}"]
-                    cs, cd = _bind_call_taints(info[3], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
-                    enqueue_qname(f"{rtype}::{mname}", cs, cd, nxt)
-                    continue
-                same_pkg = meth_by_pkg.get((pkg, mname), [])
-                if same_pkg:
-                    for entry in same_pkg:
-                        cs, cd = _bind_call_taints(entry[4], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
-                        enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
-                elif any(_expr_taint(a, ivars, free_by_pkg, pkg) is not None for a in cargs):
-                    for entry in meth_global.get(mname, []):
-                        cs, cd = _bind_call_taints(entry[4], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
-                        enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
+            if meth_calls:
+                local_types: dict[str, str] = dict(tparams)
+                for lvar, lty in let_types:
+                    local_types[lvar] = lty
+                for vname, raw_vars in arm_pats:
+                    vtypes = enum_variants.get(vname, ())
+                    if vtypes:
+                        for vn, vt in zip(raw_vars, vtypes):
+                            if _IDENT_RE.fullmatch(vn) and vn != "_":
+                                local_types[vn] = vt
+                for is_self_field, recv, mname, cargs in meth_calls:
+                    if not is_self_field and recv == "self" and owner:
+                        qn = f"{owner}::{mname}"
+                        info = qidx.get(qn)
+                        if info is not None:
+                            cs, cd = _bind_call_taints(info[3], cargs, True, "self", ivars, stainted, dec_vars, free_by_pkg, pkg)
+                            enqueue_qname(qn, cs, cd, nxt)
+                        continue
+                    rtype = ""
+                    if is_self_field and owner:
+                        rtype = struct_fields.get((owner, recv), "")
+                    elif not is_self_field:
+                        rtype = local_types.get(recv, "")
+                    recv_key = f"self.{recv}" if is_self_field else recv
+                    if rtype and f"{rtype}::{mname}" in qidx:
+                        info = qidx[f"{rtype}::{mname}"]
+                        cs, cd = _bind_call_taints(info[3], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
+                        enqueue_qname(f"{rtype}::{mname}", cs, cd, nxt)
+                        continue
+                    same_pkg = meth_by_pkg.get((pkg, mname), ())
+                    if same_pkg:
+                        for entry in same_pkg:
+                            cs, cd = _bind_call_taints(entry[4], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
+                            enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
+                    elif ivars and any(_expr_taint(a, ivars, free_by_pkg, pkg) is not None for a in cargs):
+                        for entry in meth_global.get(mname, ()):
+                            cs, cd = _bind_call_taints(entry[4], cargs, True, recv_key, ivars, stainted, dec_vars, free_by_pkg, pkg)
+                            enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
 
             # 1c. Unqualified free calls `fn(args...)` within the same package ONLY.
-            for cm in re.finditer(r"(?<![.\w:])([a-z_]\w*)\(", t):
-                cname = cm.group(1)
-                if cname in _NOISE_CALLS:
-                    continue
-                cargs = _split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])
-                for entry in free_by_pkg.get((pkg, cname), []):
+            for cname, cargs in free_calls:
+                for entry in free_by_pkg.get((pkg, cname), ()):
                     cs, cd = _bind_call_taints(entry[4], cargs, False, "", ivars, stainted, dec_vars, free_by_pkg, pkg)
                     enqueue(f"{entry[0]}::{entry[2]}", entry[0], entry[1], entry[3], entry[4], cs, cd, nxt)
 
             # 2. WaitPool `.submit(Variant(a0, ...))` or `.submit(ident)` with `let ident = Variant(a0, ...)`.
-            submitted: list[tuple[str, list[str]]] = []
-            for m in re.finditer(r"\.submit\(\s*(?:Job::)?([A-Z]\w*)\(", t):
-                vname = m.group(1)
-                vargs = _split_args(t[m.end():match_close(t, m.end() - 1) - 1])
-                submitted.append((vname, vargs))
-            for m in re.finditer(r"\.submit\(\s*([a-z_]\w*)\s*\)", t):
-                var_ident = m.group(1)
-                bm = re.search(rf"\blet\s+{re.escape(var_ident)}\s*=\s*(?:Job::)?([A-Z]\w*)\(", t)
-                if bm:
-                    vargs = _split_args(t[bm.end():match_close(t, bm.end() - 1) - 1])
-                    submitted.append((bm.group(1), vargs))
             for var, vargs in submitted:
                 if var == "Tool" and "StationTool::run" in qidx:
-                    # Only taint `self.args` if the submitted `call` carries tainted `args`.
                     t_seeds: dict[str, frozenset[str]] = {}
                     if vargs:
                         cname_arg = vargs[0].strip()
@@ -1135,26 +1475,20 @@ def _reach(
                             _merge_taint(t_seeds, "self.args", ivars[cname_arg])
                     enqueue_qname("StationTool::run", t_seeds, {}, nxt, _station_tool_branch(qidx["StationTool::run"][2], tool_name), f":{tool_name}")
                 elif var == "Grant" and "VaultRuns::run" in qidx:
-                    # `Grant(VaultJob::{ ..., op: Mutate(...) })` or `let op = Mutate(...); ... Grant(...)`
-                    for sm in re.finditer(r"\b(List|Run|Ask|Mutate|Cancel|Browse|Reask)\(", t):
-                        sub = sm.group(1)
-                        sub_args = _split_args(t[sm.end():match_close(t, sm.end() - 1) - 1])
-                        for i, (apkg, apat, ab) in enumerate(actor_arms.get(("", sub), [])):
+                    for sub, sub_args in grant_subs:
+                        for i, (apkg, apat, ab) in enumerate(actor_arms.get(("", sub), ())):
                             specific = _match_tool_arm(ab, tool_name) if sub == "Mutate" else ab
                             if specific:
                                 p_seeds = _bind_variant_taints(apat, sub, sub_args, ivars, stainted, free_by_pkg, pkg)
                                 pt = _pat_typed_bindings(apat, enum_variants)
                                 enqueue(f"VaultRuns::{sub}:{tool_name}#{i}", apkg, "VaultRuns", specific, pt, p_seeds, {}, nxt)
                 elif var == "Password" and "PasswordJob::run" in qidx:
-                    for sm in re.finditer(r"\b(PwAsk|PwRun|PwList|PwCancel)\(", t):
-                        sub = sm.group(1)
-                        sub_args = _split_args(t[sm.end():match_close(t, sm.end() - 1) - 1])
-                        for i, (apkg, apat, ab) in enumerate(actor_arms.get(("", sub), [])):
+                    for sub, sub_args in pw_subs:
+                        for i, (apkg, apat, ab) in enumerate(actor_arms.get(("", sub), ())):
                             p_seeds = _bind_variant_taints(apat, sub, sub_args, ivars, stainted, free_by_pkg, pkg)
                             pt = _pat_typed_bindings(apat, enum_variants)
                             enqueue(f"PasswordJob::{sub}#{i}", apkg, "PasswordJob", ab, pt, p_seeds, {}, nxt)
                 else:
-                    # Generic WaitPool job: propagate struct fields / positional payload to `<Var>::run` or `pool.pion` arm.
                     j_seeds: dict[str, frozenset[str]] = {}
                     tainted_flds: dict[str, frozenset[str]] = {}
                     if vargs:
@@ -1172,7 +1506,7 @@ def _reach(
                     if arm_info:
                         pvar, arm = arm_info
                         arm_seeds: dict[str, frozenset[str]] = {}
-                        if pvar and re.fullmatch(r"[a-z_]\w*", pvar):
+                        if pvar and _IDENT_RE.fullmatch(pvar):
                             for fld, fexc in tainted_flds.items():
                                 _merge_taint(arm_seeds, f"{pvar}.{fld}", fexc)
                             if vargs:
@@ -1182,35 +1516,28 @@ def _reach(
                         enqueue(f"pool::{var}", "host_sessions", "", arm, [], arm_seeds, {}, nxt)
 
             # 3. Actor channel `.send(Enum::Variant(a0, ...))` / `.try_send(Enum::Variant(a0, ...))`.
-            for am in re.finditer(r"\.(?:try_)?send\(\s*([A-Z]\w*)::([A-Z]\w*)\(", t):
-                enum_n, var_n = am.group(1), am.group(2)
-                cargs = _split_args(t[am.end():match_close(t, am.end() - 1) - 1])
-                for i, (apkg, apat, ab) in enumerate(actor_arms.get((enum_n, var_n)) or actor_arms.get(("", var_n), [])):
+            for enum_n, var_n, cargs in actor_sends:
+                for i, (apkg, apat, ab) in enumerate(actor_arms.get((enum_n, var_n)) or actor_arms.get(("", var_n), ())):
                     p_seeds = _bind_variant_taints(apat, var_n, cargs, ivars, stainted, free_by_pkg, pkg)
                     pt = _pat_typed_bindings(apat, enum_variants)
                     enqueue(f"actor::{enum_n}::{var_n}#{i}", apkg, "", ab, pt, p_seeds, {}, nxt)
 
             # 4. `h.remote.tool(session, tool, args, ...)` -> per-tool slice of `RemoteCtx::tool_k` (tainted ONLY if `args` arg is tainted).
-            for rm in re.finditer(r"\.remote\.tool\(", t):
-                if "RemoteCtx::tool_k" in qidx:
-                    rargs = _split_args(t[rm.end():match_close(t, rm.end() - 1) - 1])
-                    info = qidx["RemoteCtx::tool_k"]
-                    # `h.remote.tool(session, name, args, ...)` -> `args` is passed into `RemoteCtx::tool_k`'s `args` formal.
+            if remote_tools and "RemoteCtx::tool_k" in qidx:
+                info = qidx["RemoteCtx::tool_k"]
+                sliced = _slice_remote_tool_k(info[2], tool_name)
+                for rargs in remote_tools:
                     rs: dict[str, frozenset[str]] = {}
                     for a in rargs:
                         aexc = _expr_taint(a, ivars, free_by_pkg, pkg)
                         if aexc is not None:
                             _merge_taint(rs, "args", aexc)
-                    sliced = _slice_remote_tool_k(info[2], tool_name)
                     enqueue_qname("RemoteCtx::tool_k", rs, {}, nxt, sliced, f":{tool_name}")
 
             # 5. `self.rnode_k("stationFile", [station, req_obj, args_expr, root], ...)` -> `Remoting::station_file`.
-            if tool_name == "station_file" and "Remoting::station_file" in qidx:
-                for fm in re.finditer(r'\brnode_k\(\s*"stationFile"\s*,\s*\[', t):
-                    arr_end = match_close(t, fm.end() - 1)
-                    elems = _split_args(t[fm.end():arr_end - 1])
+            if tool_name == "station_file" and rnode_sfs and "Remoting::station_file" in qidx:
+                for elems in rnode_sfs:
                     sf_seeds: dict[str, frozenset[str]] = {}
-                    # Element 1 -> `request`, Element 2 -> `args` in `Remoting::station_file(self, station, request, args, root, reply)`.
                     if len(elems) > 1:
                         e1 = _expr_taint(elems[1], ivars, free_by_pkg, pkg)
                         if e1 is not None:
@@ -1222,12 +1549,11 @@ def _reach(
                     enqueue_qname("Remoting::station_file", sf_seeds, {}, nxt)
 
             # 6. `peer_tool(...)` -> only the branch for `tool_name` with real actual-to-formal taint.
-            for pm in re.finditer(r"\bpeer_tool\(", t):
-                if "peer_tool" in qidx:
-                    pargs = _split_args(t[pm.end():match_close(t, pm.end() - 1) - 1])
-                    info = qidx["peer_tool"]
-                    specific = _match_tool_arm(info[2], tool_name)
-                    if specific:
+            if peer_tools and "peer_tool" in qidx:
+                info = qidx["peer_tool"]
+                specific = _match_tool_arm(info[2], tool_name)
+                if specific:
+                    for pargs in peer_tools:
                         ps, pd = _bind_call_taints(info[3], pargs, False, "", ivars, stainted, dec_vars, free_by_pkg, pkg)
                         enqueue_qname("peer_tool", ps, pd, nxt, specific, f":{tool_name}")
 
@@ -1262,72 +1588,118 @@ def _split_first_arg(arg_src: str) -> tuple[str, str]:
     return first, (arg_src[comma + 1:].strip() if comma >= 0 else "")
 
 
-def _reads_from_inputs(body: str, ivars: dict[str, frozenset[str]], const_arrays: dict[str, str] | None = None) -> set[str]:
+@functools.lru_cache(maxsize=4096)
+def _scan_body_reads(
+    body: str,
+) -> tuple[
+    tuple[tuple[str, tuple[str, ...]], ...],
+    tuple[tuple[tuple[str, ...], tuple[str, ...]], ...],
+    dict[str, tuple[str, ...]],
+    tuple[tuple[tuple[str, ...] | None, str, tuple[str, ...]], ...],
+]:
+    direct: list[tuple[str, tuple[str, ...]]] = []
+    for m in _CALL_IDENT_RE.finditer(body):
+        if m.group(1) not in _EXPLICIT_READERS:
+            continue
+        end = match_close(body, m.end() - 1)
+        obj_expr, rest = _split_first_arg(body[m.end():end - 1])
+        km = _STR_START_RE.match(rest)
+        if km:
+            direct.append((obj_expr, (km.group(1),)))
+        elif len(rest) < 200:
+            qs = tuple(_STR_LIT_RE.findall(rest))
+            if qs:
+                direct.append((obj_expr, qs))
+
+    closures: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    if "fn(" in body:
+        for cm in _CLOSURE_RE.finditer(body):
+            cname, kparam = cm.group(1), cm.group(2)
+            cbody = body[cm.end() - 1:match_close(body, cm.end() - 1)]
+            kpat = re.compile(rf"^{re.escape(kparam)}\b")
+            objs: list[str] = []
+            for rm in _CALL_IDENT_RE.finditer(cbody):
+                if rm.group(1) not in _EXPLICIT_READERS:
+                    continue
+                rend = match_close(cbody, rm.end() - 1)
+                obj_expr, rest = _split_first_arg(cbody[rm.end():rend - 1])
+                if kpat.match(rest):
+                    objs.append(obj_expr)
+            if objs:
+                called_keys = tuple(re.findall(rf'\b{re.escape(cname)}\(\s*"([A-Za-z0-9_]+)"\s*\)', body))
+                if called_keys:
+                    closures.append((tuple(objs), called_keys))
+
+    local_arrs: dict[str, tuple[str, ...]] = {}
+    for_reads: list[tuple[tuple[str, ...] | None, str, tuple[str, ...]]] = []
+    if "for " in body:
+        for am in _LET_ARR_RE.finditer(body):
+            ab = am.end() - 1
+            local_arrs[am.group(1)] = tuple(_STR_LIT_RE.findall(body[ab:match_close(body, ab)]))
+        for fm in _FOR_ARR_RE.finditer(body):
+            kvar = fm.group(1)
+            if fm.group(2) == "[":
+                arr_end = match_close(body, fm.start(2))
+                inline_keys: tuple[str, ...] | None = tuple(_STR_LIT_RE.findall(body[fm.start(2):arr_end]))
+                arr_name = ""
+                brace = body.find("{", arr_end)
+            else:
+                inline_keys = None
+                arr_name = fm.group(3)
+                brace = body.find("{", fm.end())
+            if brace < 0:
+                continue
+            lbody = body[brace:match_close(body, brace)]
+            kpat = re.compile(rf"^{re.escape(kvar)}\b")
+            objs = []
+            for rm in _CALL_IDENT_RE.finditer(lbody):
+                if rm.group(1) not in _EXPLICIT_READERS:
+                    continue
+                rend = match_close(lbody, rm.end() - 1)
+                obj_expr, rest = _split_first_arg(lbody[rm.end():rend - 1])
+                if kpat.match(rest):
+                    objs.append(obj_expr)
+            if objs:
+                for_reads.append((inline_keys, arr_name, tuple(objs)))
+    return tuple(direct), tuple(closures), local_arrs, tuple(for_reads)
+
+
+def _reads_from_inputs(body: str, ivars: dict[str, frozenset[str]] | set[str], const_arrays: dict[str, str] | None = None) -> set[str]:
     """Return parameter names genuinely read from `ivars` via `_EXPLICIT_READERS` in `body` (skipping excluded keys)."""
     if not ivars:
         return set()
+    is_map = isinstance(ivars, dict)
     found: set[str] = set()
-    # 1. Direct explicit reader calls: `reader(obj, "p" ...)` or `reader(obj, match ... => "p")`.
-    for m in _CALL_IDENT_RE.finditer(body):
-        fname = m.group(1)
-        if fname not in _EXPLICIT_READERS:
-            continue
-        end = match_close(body, m.end() - 1)
-        arg_src = body[m.end():end - 1]
-        obj_expr, rest = _split_first_arg(arg_src)
-        if obj_expr not in ivars:
-            continue
-        exc = ivars[obj_expr]
-        km = re.match(r'^"([A-Za-z0-9_]+)"', rest)
-        if km:
-            if km.group(1) not in exc:
-                found.add(km.group(1))
-        elif len(rest) < 200:
-            for q in re.findall(r'"([A-Za-z0-9_]+)"', rest):
-                if q not in exc:
-                    found.add(q)
-    # 2. Local reader closures `let text = fn(k : String) { ... reader(obj, k) ... }` where `obj in ivars`.
-    for cm in re.finditer(r"\blet\s+([a-z_]\w*)\s*=\s*fn\(\s*([a-z_]\w*)\s*:\s*String\s*\)[^{]*\{", body):
-        cname, kparam = cm.group(1), cm.group(2)
-        cbody = body[cm.end() - 1:match_close(body, cm.end() - 1)]
-        exc_for_closure: frozenset[str] | None = None
-        for rm in _CALL_IDENT_RE.finditer(cbody):
-            if rm.group(1) not in _EXPLICIT_READERS:
-                continue
-            rend = match_close(cbody, rm.end() - 1)
-            obj_expr, rest = _split_first_arg(cbody[rm.end():rend - 1])
-            if obj_expr in ivars and re.match(rf"^{re.escape(kparam)}\b", rest):
-                exc_for_closure = ivars[obj_expr]
+    direct, closures, local_arrs, for_reads = _scan_body_reads(body)
+    for obj_expr, keys in direct:
+        if obj_expr in ivars:
+            exc = ivars[obj_expr] if is_map else _EMPTY_EXC
+            for k in keys:
+                if k not in exc:
+                    found.add(k)
+    for objs, called_keys in closures:
+        for obj_expr in objs:
+            if obj_expr in ivars:
+                exc = ivars[obj_expr] if is_map else _EMPTY_EXC
+                for p in called_keys:
+                    if p not in exc:
+                        found.add(p)
                 break
-        if exc_for_closure is not None:
-            for p in re.findall(rf'\b{re.escape(cname)}\(\s*"([A-Za-z0-9_]+)"\s*\)', body):
-                if p not in exc_for_closure:
-                    found.add(p)
-    # 3. Loops `for k in [...]` / `for k in keys` where loop body calls an explicit reader on `obj in ivars` with `k`.
-    key_arrays: dict[str, str] = dict(const_arrays or {})
-    for am in re.finditer(r"\blet\s+([a-z_]\w*)\s*=\s*\[", body):
-        ab = am.end() - 1
-        key_arrays[am.group(1)] = body[ab:match_close(body, ab)]
-    for fm in re.finditer(r"\bfor\s+([a-z_]\w*)\s+in\s+(?:(\[)|([A-Za-z_]\w*))\s*", body):
-        kvar = fm.group(1)
-        if fm.group(2) == "[":
-            arr_end = match_close(body, fm.start(2))
-            arr_src = body[fm.start(2):arr_end]
-            brace = body.find("{", arr_end)
+    for inline_keys, arr_name, objs in for_reads:
+        if inline_keys is not None:
+            arr_keys = inline_keys
+        elif arr_name in local_arrs:
+            arr_keys = local_arrs[arr_name]
+        elif const_arrays and arr_name in const_arrays:
+            arr_keys = tuple(_STR_LIT_RE.findall(const_arrays[arr_name]))
         else:
-            arr_src = key_arrays.get(fm.group(3), "")
-            brace = body.find("{", fm.end())
-        if not arr_src or brace < 0:
             continue
-        lbody = body[brace:match_close(body, brace)]
-        for rm in _CALL_IDENT_RE.finditer(lbody):
-            if rm.group(1) not in _EXPLICIT_READERS:
-                continue
-            rend = match_close(lbody, rm.end() - 1)
-            obj_expr, rest = _split_first_arg(lbody[rm.end():rend - 1])
-            if obj_expr in ivars and re.match(rf"^{re.escape(kvar)}\b", rest):
-                exc = ivars[obj_expr]
-                for p in re.findall(r'"([A-Za-z0-9_]+)"', arr_src):
+        if not arr_keys:
+            continue
+        for obj_expr in objs:
+            if obj_expr in ivars:
+                exc = ivars[obj_expr] if is_map else _EMPTY_EXC
+                for p in arr_keys:
                     if p not in exc:
                         found.add(p)
                 break
@@ -1336,17 +1708,29 @@ def _reads_from_inputs(body: str, ivars: dict[str, frozenset[str]], const_arrays
 
 def _headless_stub(handler: str) -> bool:
     """Recognize the legacy hard-coded replies in the reachable dispatcher."""
-    if re.search(r'\btext_result\(\s*"[^"]*unavailable on headless[^"]*"\s*,\s*true\s*\)', handler):
+    if "unavailable on headless" in handler and _HEADLESS_STUB_1.search(handler):
         return True
     # The old permissions handler discarded its arguments and never checked the OS.
-    return bool(re.search(r'\blet\s+_\s*=\s*args\s+text_result\(\s*"This station is not a Mac; macOS Helper permissions do not apply\."\s*,\s*false\s*\)', handler))
+    if "This station is not a Mac; macOS Helper permissions do not apply." in handler:
+        return bool(_HEADLESS_STUB_2.search(handler))
+    return False
+
+
+_NODE_TOOLS_CACHE: dict[Path, list[dict[str, Any]]] = {}
+_PION_SIDES_CACHE: dict[Path, dict[str, Any]] = {}
 
 
 def audit_mcp_tools(repo: Path, overrides: dict[str, str] | None = None, only_tools: set[str] | None = None) -> dict[str, Any]:
-    node = node_tools_of([(rel(repo, p), read_text(p)) for p in ts_prod_files(repo, "station/src")])
+    node = _NODE_TOOLS_CACHE.get(repo)
+    if node is None:
+        node = node_tools_of([(rel(repo, p), read_text(p)) for p in ts_prod_files(repo, "station/src")])
+        _NODE_TOOLS_CACHE[repo] = node
     if only_tools is not None:
         node = [t for t in node if t["name"] in only_tools]
-    side = _pion_mcp_sides(repo)
+    side = _PION_SIDES_CACHE.get(repo)
+    if side is None:
+        side = _pion_mcp_sides(repo)
+        _PION_SIDES_CACHE[repo] = side
     hidx = _handler_index(repo, overrides=overrides)
     everywhere = hidx["everywhere"]
     rows: list[dict[str, Any]] = []

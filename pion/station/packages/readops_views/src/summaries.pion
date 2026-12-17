@@ -545,9 +545,9 @@ fn summary_with_row(
   let rt = readops_core::field(row, "runtime")
   let ctx_actions = if readops_chats::mb_json_eq(rt, base_codec::json_str("claude")) ||
   readops_chats::mb_json_eq(rt, base_codec::json_str("codex")) {
-    base_codec::json_arr([base_codec::json_str("compact"), base_codec::json_str("clear")])
+    base_codec::json_arr([base_codec::json_str("compact"), base_codec::json_str("clear"), base_codec::json_str("afresh")])
   } else {
-    base_codec::json_arr([base_codec::json_str("clear")])
+    base_codec::json_arr([base_codec::json_str("clear"), base_codec::json_str("afresh")])
   }
   readops_chats::obj_set(v, "contextActions", ctx_actions)
   match l.watches.get(key) {

@@ -227,24 +227,26 @@ fn TranscriptLengthsReader::new(sep~ : String = transcript_path_sep()) -> Transc
 
 fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, session : String) -> Int64 {
   let ver = lengths.bump_version(session)
-  let p = self.pending.lock()
-  let notify = !p.wake_pending
-  if notify { p.wake_pending = true }
-  p.items.set(session, ver)
-  self.pending.unlock()
+  let notify = self.pending.with_lock(fn(p) {
+    let notify = !p.wake_pending
+    if notify { p.wake_pending = true }
+    p.items.set(session, ver)
+    notify
+  })
   if notify { let _ = self.wake.send(true) }
   ver
 }
 
 fn TranscriptLengthsReader::drain_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> Array[(String, Int64)] {
-  let p = self.pending.lock()
-  let out : Array[(String, Int64)] = []
-  for k in p.items.keys() {
-    match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
-    let _ = p.items.remove(k)
-  }
-  if clear_wake { p.wake_pending = false }
-  self.pending.unlock()
+  let out = self.pending.with_lock(fn(p) {
+    let out : Array[(String, Int64)] = []
+    for k in p.items.keys() {
+      match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
+      let _ = p.items.remove(k)
+    }
+    if clear_wake { p.wake_pending = false }
+    out
+  })
   out
 }
 
@@ -278,49 +280,51 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
 }
 
 fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  match m.get(session) {
-    Some((prev_ver, _)) if prev_ver > ver => ()
-    _ => m.set(session, (ver, n))
-  }
-  self.undelivered.unlock()
+  self.undelivered.with_lock(fn(m) {
+    match m.get(session) {
+      Some((prev_ver, _)) if prev_ver > ver => ()
+      _ => m.set(session, (ver, n))
+    }
+  })
 }
 
 fn TranscriptLengthsReader::has_undelivered(self : TranscriptLengthsReader) -> Bool {
-  let m = self.undelivered.lock()
-  let has = m.length() > 0
-  self.undelivered.unlock()
+  let has = self.undelivered.with_lock(fn(m) {
+    let has = m.length() > 0
+    has
+  })
   has
 }
 
 fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, box : host_runtime::Mailbox[Request]) -> Unit {
-  let m = self.undelivered.lock()
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => {
-        if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
-          wake()
-          let _ = m.remove(session)
+  self.undelivered.with_lock(fn(m) {
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => {
+          if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
+            wake()
+            let _ = m.remove(session)
+          }
         }
+        None => ()
       }
-      None => ()
     }
-  }
-  self.undelivered.unlock()
+  })
 }
 
 /// Handover drain: apply any latest completed reads still waiting for mailbox space directly into `lengths` before flushing SQLite.
 fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  let items : Array[(String, Int64, Int64)] = []
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => items.push((session, ver, n))
-      None => ()
+  let items = self.undelivered.with_lock(fn(m) {
+    let items : Array[(String, Int64, Int64)] = []
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => items.push((session, ver, n))
+        None => ()
+      }
+      let _ = m.remove(session)
     }
-    let _ = m.remove(session)
-  }
-  self.undelivered.unlock()
+    items
+  })
   for it in items {
     let _ = lengths.apply_read(db, it.0, it.1, it.2, now_mono)
   }

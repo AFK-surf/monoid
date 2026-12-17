@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
+import { applyKeyed } from "../../../client/delta-apply.ts";
 import { formerAccountCases } from "./former-account-cases.mjs";
 
 export function registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, viewOf, untilFile, WS, STATION_ID, BUILD }) {

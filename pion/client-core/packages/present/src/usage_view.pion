@@ -544,8 +544,7 @@ pub fn usage_view_core(
           } else if chat_key == USAGE_CMFT_MANAGED {
             UsageItem::{ key: chat_key, title: i18n::tr(lang, "core-views.usage.cmft_managed"), sub: None, plan: None, deleted: false, extra: [("chat", base_codec::Json::Null)], sum: uv_new_sum() }
           } else {
-            let kt = cj_string(known, "title").unwrap_or("")
-            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
             let arch = cj_true(known, "archived")
             let sub_parts : Array[String] = []
             match place { Some(pl) => sub_parts.push(pl); None => () }
@@ -852,8 +851,7 @@ pub fn usage_view_core(
               let c_item = match c_item_opt {
                 Some(ci) => ci
                 None => {
-                  let kt = cj_string(rc, "title").unwrap_or("")
-                  let c_title = if kt == "" { i18n::tr(lang, "core-views.new_chat") } else { kt }
+                  let c_title = views::chat_title_or_new(cj_string(rc, "title"), lang)
                   let sub_parts : Array[String] = []
                   match place { Some(pl) => sub_parts.push(pl); None => () }
                   let win_managed = match first_session { Some(s) => s.starts_with(USAGE_CMFT_SESSION); None => cj_true(rc, "managed") }

@@ -7,11 +7,13 @@ import "drive_io_proto"
 import "group_proto"
 import "host_connects"
 import "host_runtime"
+import "host_sessions"
 import "host_upkeep"
 import "net"
 import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
+import "station_sys"
 
 extern "C" fn getpid() -> Int
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
@@ -268,7 +270,7 @@ fn extract_first_event_json(body : String) -> Result[String, String] {
 }
 
 fn run_interop_emit(w : World) -> Int {
-  let base = "/tmp/host_connects_interop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host_connects_interop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   let _ = fs_mkdir_p(w, base)
   let mut err_msg : Option[String] = None
   let mut post_ev_json = ""
@@ -333,7 +335,7 @@ fn run_interop_emit(w : World) -> Int {
     }
     edit_ev_id = host_connects::group_event_id(edit_frame)
   })
-  let _ = host_upkeep::remove_tree_under_root("/tmp", base)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), base)
   match err_msg {
     Some(e) => return fail(w, e)
     None => ()
@@ -439,6 +441,16 @@ pub fn main(w : World) -> Int {
 }
 
 fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
+  if args.length() >= 2 && args[1] == "--telegram-call-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_call_stop_e2e", test_telegram_call_stop_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
+  if args.length() >= 2 && args[1] == "--telegram-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_download_stop_e2e", test_telegram_download_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_send_stop_e2e", test_telegram_send_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_connect_stop_e2e", test_telegram_connect_stop_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")
@@ -448,6 +460,11 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
+    // CI pairs two independent contracts with the read lane. Keep --read-lane focused on member reads.
+    if args[1] == "--read-lane-only" {
+      if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+      if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+    }
     return 0
   }
   if args.length() >= 2 && args[1] == "--agy-version-probe" {
@@ -504,6 +521,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--account-profile" {
+    match test_account_profile_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: account_profile_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--login-sibling" {
+    match test_login_sibling_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: login_sibling_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 { if let Some(rc) = run_q_parity_flag(w, base, args[1]) { return rc } }
   if args.length() >= 2 && args[1] == "--jobs-actor" {
     match test_jobs_actor_e2e(w, base) {
@@ -524,10 +553,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--wave7b" {
-    let w7b_base = "/tmp/host-connects-w7b-" + getpid().to_string()
+    let w7b_base = station_sys::tmpdir() + "/host-connects-w7b-" + getpid().to_string()
     let _ = fs_mkdir_p(w, w7b_base)
     let res = test_wave7b_cc_feishu_failover_e2e(w, w7b_base)
-    let _ = host_upkeep::remove_tree_under_root("/tmp", w7b_base)
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), w7b_base)
     match res {
       Ok(_) => { io_println(w, "PASS: wave7b_cc_feishu_failover_e2e"); return 0 }
       Err(e) => return fail(w, e)
@@ -568,14 +597,14 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
     return run_terminal_hub_tail(w, base)
   }
-  let core_only = args.length() >= 2 && (args[1] == "--core-only" || args[1] == "--terminal-hub-core")
+  let ci_core = args.length() >= 2 && args[1] == "--core-only"
+  let core_only = ci_core || (args.length() >= 2 && args[1] == "--terminal-hub-core")
   let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core")
   let shares_only = args.length() >= 2 && args[1] == "--shares"
+  if !hub_only && !ci_core {
+    if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+  }
   if !hub_only {
-    match run_skills_share(w, base) {
-      Ok(_) => io_println(w, "PASS: skills_shared_between_stations")
-      Err(e) => return fail(w, e)
-    }
     match run_profile_reset(w, base) {
       Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
       Err(e) => return fail(w, e)
@@ -693,6 +722,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: telegram_download_stop_e2e")
     Err(e) => return fail(w, e)
   }
+  match test_telegram_send_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_send_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_connect_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_connect_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_call_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_call_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
   let without_comma_ws = args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws"
   if !without_comma_ws {
     match test_comma_ws_inflight_and_surface_scope(w, base) {
@@ -712,9 +753,8 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
     Err(e) => return fail(w, e)
   }
-  match test_wave7b_cc_feishu_failover_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
-    Err(e) => return fail(w, e)
+  if !ci_core {
+    if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
   }
   if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
@@ -724,6 +764,8 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "wave11_signin_interleaved_waitpool_e2e", test_wave11_signin_interleaved_waitpool_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "login_sibling_e2e", test_login_sibling_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)

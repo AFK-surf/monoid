@@ -1,6 +1,6 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"step":"drive-photo 082940 renamed"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794104103}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/11-drive_delete/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794104103}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/11-drive_delete/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794103887859.474}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794103887860.009}
@@ -13,7 +13,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794103888153.596}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794103888172.499}
 {"step":"timeout 90000","w":1794103888172.53}
-{"step":"#env MBUI_PLATFORM=android","w":1794103888172.542}
+{"step":"#env INVAR_PLATFORM=android","w":1794103888172.542}
 {"step":"answered client.device","w":1794103888172.547}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WEPVRNJNW4JT9BP3ZCMPTP","name":"Dev","role":"owner","created_at":1794103799,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794103799000,"ago":"1 分钟前","full":"11/8 10:09:59","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794103888172.85}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794103888172.885}
@@ -39,7 +39,7 @@
 {"out":{"id":19,"subscribe":{"topic":"notify"},"keyed":true},"w":1794103888200.308}
 {"out":{"id":20,"subscribe":{"topic":"notify","workspace":"01M6WEPVRNJNW4JT9BP3ZCMPTP"},"keyed":true},"w":1794103888200.332}
 {"step":"#before drive-photo 082940 renamed","w":1794103888208.734}
-{"step":"#env MBUI_OPEN_PAGE=files","w":1794103888208.744}
+{"step":"#env STILLFAIL_OPEN_PAGE=files","w":1794103888208.744}
 {"step":"answered notify.permission","w":1794103888208.748}
 {"out":{"id":5,"unsubscribe":true},"w":1794103888208.781}
 {"in":{"id":13,"value":{"doing":[]}},"w":1794103888211.492}

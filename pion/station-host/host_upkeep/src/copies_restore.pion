@@ -91,12 +91,16 @@ pub fn CopiesHandle::restore_begins(self : CopiesHandle, data : String, ws : Str
 fn restore_reserve(data : String, ws : String, origin : String, gen : String) -> Result[Unit, String] {
   if !station_replica::is_station(origin) || !station_replica::is_gen(gen) || !station_replica::is_workspace(ws) { return Err("not a copy's name") }
   if has_chats(data) { return Err("this station has chats of its own: a copy is taken back only into a new one") }
-  let r = RESTORING.lock()
-  if r.length() > 0 { RESTORING.unlock(); return Err("a restore is under way") }
-  if station_sys::read_file_strict(ready_file(data)).is_ok() { RESTORING.unlock(); return Err("a restore is already staged and waiting for restart") }
-  r.push(origin)
-  RESTORING.unlock()
-  Ok(())
+  RESTORING.with_lock(fn(r) {
+    if r.length() > 0 {
+      Err("a restore is under way")
+    } else if station_sys::read_file_strict(ready_file(data)).is_ok() {
+      Err("a restore is already staged and waiting for restart")
+    } else {
+      r.push(origin)
+      Ok(())
+    }
+  })
 }
 
 // The copy brought (copies.ts `#bring`), after `restore_begins` said it may; `restart` asks for the start that puts it
@@ -110,9 +114,9 @@ pub fn CopiesHandle::restore_bring(self : CopiesHandle, w : World, data : String
       io_eprintln(w, "copies: a copy not brought (" + origin + " from " + from + "): " + why)
       let is_s3 = from.starts_with("s3:")
       let _ = self.history.record(ws, clock_now_ms(w), "restore", if is_s3 { "s3" } else { "station" }, if is_s3 { from.slice(3, from.length()) } else { from }, from_name, false, (0, 0, 0, 0L), reason, Some(why))
-      let m = RESTORING.lock()
-      m.clear()
-      RESTORING.unlock()
+      RESTORING.with_lock(fn(m) {
+        m.clear()
+      })
     }
   }
 }

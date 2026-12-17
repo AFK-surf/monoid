@@ -1,0 +1,21 @@
+[workspace]
+members = ["packages/org_console", "packages/org_console_web", "packages/org_console_film"]
+
+[workspace.dependencies]
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/codec" }
+signals = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/signals" }
+hostapi = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/hostapi" }
+view = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/view" }
+ui = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/ui" }
+motion = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/motion" }
+host = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/host" }
+film = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/film" }
+host_web = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/host_web" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/collections" }
+time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1.0", subdir = "packages/time" }
+ui_svg = { git = "https://github.com/AFK-surf/invar.git", rev = "88e1db2d8edc8bedb4a8ceeff5e8fceb6835f1b0", subdir = "packages/ui_svg" }
+comma_tokens = { git = "https://github.com/AFK-surf/invar-comma.git", rev = "bda5dd25ace39a5bc45a365a78807aaad0c7017c", subdir = "packages/comma_tokens" }
+comma_icons = { git = "https://github.com/AFK-surf/invar-comma.git", rev = "bda5dd25ace39a5bc45a365a78807aaad0c7017c", subdir = "packages/comma_icons" }
+comma_ui = { git = "https://github.com/AFK-surf/invar-comma.git", rev = "bda5dd25ace39a5bc45a365a78807aaad0c7017c", subdir = "packages/comma_ui" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.3", subdir = "packages/url" }
+markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.6.0", subdir = "packages/markdown" }

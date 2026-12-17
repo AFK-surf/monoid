@@ -77,16 +77,17 @@ pub fn PlaneInbox::set_host_account_summary(self : PlaneInbox, said : String) ->
 // read its queue, whether or not it gives slots now (so a station given them later says what holds them at once): a
 // change is said to peers and the hub at once where it gives slots, the same again tells nobody (true: it changed).
 pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : Int) -> Bool {
-  let was = self.task_slots.lock()
-  let changed = was.length() != 2 || was[0] != busy || was[1] != queued
-  if changed { self.task_slots.set([busy, queued]) }
-  self.task_slots.unlock()
+  let mut changed = false
+  self.task_slots.update(fn(was) {
+    changed = was.length() != 2 || was[0] != busy || was[1] != queued
+    if changed { [busy, queued] } else { was }
+  })
   let said = changed && base_codec::json_get(self.host_scheduling(),"taskCpuSlots") is Some(Num(_,_))
   if said { let _ = self.description_generation.fetch_add(1) }
   said
 }
 
-let HOST_SCHEDULING_COUNTED : Array[String] = ["accountSummary","activeSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
+let HOST_SCHEDULING_COUNTED : ImmArray[String] = ["accountSummary","activeSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
 
 // `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots, caps and
 // screen) with, where it gives task CPU slots and the sessions actor read its queue, those held and free now
@@ -100,11 +101,10 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
   let mut any = false
   match self.host_scheduling() {
     // (never a count this describe says itself below: a config.json that says one too would say it twice)
-    Obj(sched) => { any = true; for kv in sched { if !HOST_SCHEDULING_COUNTED.contains(kv.0) { fields.push(kv) } } }
+    Obj(sched) => { any = true; for kv in sched { if !base_codec::string_in(HOST_SCHEDULING_COUNTED, kv.0) { fields.push(kv) } } }
     _ => ()
   }
-  let held = self.task_slots.lock()
-  self.task_slots.unlock()
+  let held = self.task_slots.with_lock(fn(slots) { slots.to_imm() })
   match base_codec::json_obj_get(fields,"taskCpuSlots") {
     Some(Num(n,_)) if held.length() == 2 => {
       let free = n.to_int() - held[0]
@@ -158,6 +158,20 @@ pub fn load_pending() -> base_codec::Json {
 
 pub fn PlaneInbox::host_load(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending())
+}
+
+// How busy the machine is as the sampler last said it, for a rig to say beside how it is (`rig.describe`, `rig.hello`,
+// `rig.changed`: Node rig/module.ts `RigDeps.load`): none before its first sample or where it says it is unavailable.
+pub fn PlaneInbox::host_load_said(self : PlaneInbox) -> Option[base_codec::Json] {
+  load_said(self.host_load())
+}
+
+// A load that says the machine (an object, not `{ unavailable }`), else none.
+pub fn load_said(load : base_codec::Json) -> Option[base_codec::Json] {
+  match load {
+    Obj(_) if base_codec::json_get(load,"unavailable").is_none() => Some(load)
+    _ => None
+  }
 }
 
 // The machine as members read it, as the sampler last made it: null before its first.

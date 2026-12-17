@@ -202,7 +202,7 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   "( set +e; sh \"$2/install.sh\" 9>&-; rc=$?; printf '%s\\n' \"$rc\" > \"$2/update.exit.writing\" && mv -- \"$2/update.exit.writing\" \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
   let child = match proc::child_spawn(w,["/bin/sh","-c",shell,"sh",plan.script,dir,plan.app,plan.current.to_string(),started],opts) {
     Ok(child) => child
-    Err(e) => { if held { undo_hold(w,data,current)? }; return Err(e) }
+    Err(e) => { if held { undo_hold(w,data,current)? }; return Err(e.to_string()) }
   }
   let status = proc::child_wait(w,child)
   proc::child_close(w,child)

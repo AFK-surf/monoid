@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -14,7 +15,7 @@ import "view"
 // it sits is its frame's (⌘K's panel over the window, the phone's page over Home's list: sfdesk's switcher.mbt, sfapp's
 // search.mbt). What a few words find in the workspace is the core's `search` (its chats, the messages
 // that have them, what every station finds besides, each kind under its heading, a few of each; 查看更多 that kind
-// alone, 全部结果 back to all), and what can be done here by its name the core's `commands.find` of what the frame
+// alone, the 全部 tab back to all), and what can be done here by its name the core's `commands.find` of what the frame
 // offers. With nothing typed, the latest chats where the frame says so (⌘K), then what can be done. One line for all it
 // finds (its sizes the theme's: @sf.Found); where the screen has keys, ↑ / ↓ choose and Enter opens, a press anywhere.
 
@@ -51,7 +52,6 @@ struct Listed {
 /// A line of the list (SearchPage's rows, and the headings and words between).
 enum FindLine {
   Head(String)
-  Back
   More(String)
   Command(Listed, Offered)
   Chat(sfbase::FoundChat)
@@ -68,7 +68,6 @@ impl Eq for FindLine {
   fn equal(a : FindLine, b : FindLine) -> Bool {
     match (a, b) {
       (FindLine::Head(x), FindLine::Head(y)) | (More(x), More(y)) | (FindLine::Note(x), FindLine::Note(y)) | (.Said(x), .Said(y)) => x == y
-      (.Back, .Back) => true
       (Command(l, o), Command(m, p)) => l == m && o.id == p.id && o.icon == p.icon && o.keys == p.keys
       (FindLine::Chat(x), FindLine::Chat(y)) => x == y
       (Message(x), Message(y)) => x == y
@@ -88,6 +87,63 @@ impl Eq for FindLine {
 /// as last shown (what Enter opens) and those of them to choose; how many times ↑ ↓ chose a line (the one chosen
 /// brought into view then) and the list was sent back to its top (into one kind or out of it). Each a signal: what
 /// shows it follows it. `idle_order`: the latest chats' keys in the order this opening first showed them (idle_steady).
+#derive(Eq)
+struct SearchFilterKey {
+  query : String
+  kind : String
+  archived : Bool
+  only_here : Bool
+  station : String
+  project : Option[String]
+}
+
+fn finder_default_key() -> SearchFilterKey {
+  SearchFilterKey::{ query: "", kind: "", archived: true, only_here: false, station: "", project: None }
+}
+
+// Keep the choices while switching scope. Only effective constraints enter the
+// topic, reset key, summary and pill strip.
+struct FinderFilters {
+  archived : Bool
+  project : Bool
+  station : Bool
+  here : Bool
+  implied : Bool
+}
+
+fn finder_effective_filters(kind : String, multi_ws : Bool, projects_on : Bool) -> FinderFilters {
+  let chats = kind == "" || kind == "chat"
+  let threads = chats || kind == "message"
+  FinderFilters::{
+    archived: threads,
+    project: threads && projects_on,
+    station: kind != "command",
+    here: chats && multi_ws && finder.station.get() == "",
+    implied: chats && multi_ws && finder.station.get() != "",
+  }
+}
+
+fn finder_filter_key(query : String) -> SearchFilterKey {
+  let kind = finder.kind.get()
+  let project = finder.project.get()
+  let here = finder.only_here.get()
+  // Avoid subscribing to workspace capabilities for an unfiltered search.
+  let opts = match finder_src.v {
+    Some(src) if here || project.is_some() => {
+      let (ws, all, _, _) = sfbase::workspace_in_view(src)
+      finder_effective_filters(kind, all.length() > 1, project.is_some() && (match ws { Some(w) => sfbase::workspace_projects_on(src, w.id); None => false }))
+    }
+    _ => finder_effective_filters(kind, false, false)
+  }
+  SearchFilterKey::{
+    query, kind,
+    archived: !opts.archived || finder.archived.get(),
+    only_here: opts.here && here,
+    station: if opts.station { finder.station.get() } else { "" },
+    project: if opts.project { project } else { None },
+  }
+}
+
 struct Finder {
   kind : signals::Signal[String]
   chosen : signals::Signal[Int]
@@ -95,7 +151,7 @@ struct Finder {
   field : ui::Field
   mut query : String
   kept : signals::Signal[Option[sfbase::SearchView]]
-  kept_of : signals::Signal[(Int, String, String)]
+  mut kept_of : (Int, SearchFilterKey)
   failed : signals::Signal[Bool]
   asked : signals::Signal[String]
   listed : sf::LiveArray[Listed]
@@ -103,7 +159,18 @@ struct Finder {
   lines : signals::Signal[Array[FindLine]]
   picks : signals::Signal[Array[Int]]
   keyed : signals::Signal[Int]
-  to_top : signals::Signal[Int]
+  archived : signals::Signal[Bool]
+  only_here : signals::Signal[Bool]
+  station : signals::Signal[String]
+  project : signals::Signal[Option[String]]
+  released : signals::Signal[Bool]
+  open_gen : signals::Signal[Int]
+  mut pending_reset : Option[SearchFilterKey]
+  mut pointer_lock : Bool
+  mut pointer : (Double, Double)
+  mut several : Bool
+  mut commands_on : Bool
+  labels : Array[Listed]
   mut held : Option[collections::OrderedMap[String, codec::Json]]
   idle_order : Array[String]
 }
@@ -117,6 +184,7 @@ struct Finder {
 
 ///|
 fn finder_reset() -> Unit {
+  finder.labels.clear()
   finder_cleared()
   finder.asked.set("")
   finder.listed.clear(loc="src/sfpages/switcher.pion@stillfail")
@@ -126,13 +194,30 @@ fn finder_reset() -> Unit {
 ///|
 /// What one opening of the search leaves behind, put back as it closes (its frame says when): the `search` topic it
 /// read last let go of.
-pub fn finder_cleared() -> Unit {
+pub fn finder_release() -> Unit {
+  finder.released.set(true)
+  finder_unsubscribe()
+  finder.query = ""
+}
+
+fn finder_unsubscribe() -> Unit {
   match finder_leave.v {
     Some(leave) => leave()
     Option::None => ()
   }
   finder_leave.v = Option::None
   finder.held = Option::None
+}
+
+pub fn finder_cleared() -> Unit {
+  finder_release()
+  finder.released.set(false)
+  finder.archived.set(true)
+  finder.only_here.set(false)
+  finder.station.set("")
+  finder.project.set(None)
+  finder.pending_reset = None
+  finder.pointer_lock = false
   finder.idle_order.clear()
   finder.kind.set("")
   finder.chosen.set(0)
@@ -150,8 +235,9 @@ pub fn finder_cleared() -> Unit {
       finder.picks.set([])
     }
   })
-  finder.kept_of.set((-1, "", ""))
+  finder.kept_of = (-1, finder_default_key())
   finder.failed.set(false)
+  finder.open_gen.set(finder.open_gen.untracked() + 1)
 }
 
 ///|
@@ -188,7 +274,8 @@ pub fn finder_query() -> String {
 pub fn finder_typed(words : String) -> Unit {
   if words != finder.query {
     finder.query = words
-    finder.chosen.set(if finder.kind.untracked() != "" { 1 } else { 0 })
+    if words == "" { finder.kind.set("") }
+    finder.chosen.set(0)
   }
 }
 
@@ -205,14 +292,13 @@ pub fn finder_escape() -> Bool {
 }
 
 ///|
-/// In one kind's list, back to all of them (全部结果, back, and Esc with nothing typed). Whether it went back.
+/// In one kind's list, back to all of them (the 全部 tab, back, and Esc with nothing typed). Whether it went back.
 pub fn finder_back() -> Bool {
   if finder.kind.untracked() == "" {
     return false
   }
   finder.kind.set("")
   finder.chosen.set(0)
-  finder.to_top.set(finder.to_top.untracked() + 1)
   true
 }
 
@@ -230,7 +316,12 @@ pub fn finder_enter(close : () -> Unit) -> Unit {
 /// What the `search` topic is asked for `query` over workspace `scope`, of the kind looked at alone where there is one.
 fn search_params(scope_ : String, query : String) -> collections::OrderedMap[String, codec::Json] {
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(scope_)), ("query", codec::Json::String(query))])
-  let kind = finder.kind.untracked()
+  let key = finder_filter_key(query)
+  if !key.archived { params.set("archived", codec::Json::False) }
+  if key.only_here { params.set("elsewhere", codec::Json::False) }
+  if key.station != "" { params.set("station", codec::Json::String(key.station)) }
+  match key.project { Some(name) => params.set("project", codec::Json::String(name)); None => () }
+  let kind = key.kind
   if kind != "" {
     params.set("kind", codec::Json::String(kind))
   }
@@ -258,10 +349,10 @@ fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
   finder.failed.set(topic.error is Some(_))
   match topic.value {
     Some(v) => {
-      let of = (topic.version, query, finder.kind.untracked())
-      if finder.kept_of.untracked() != of || finder.kept.untracked() is Option::None {
+      let of = (topic.version, signals::untracked(fn() { finder_filter_key(query) }))
+      if finder.kept_of != of || finder.kept.untracked() is Option::None {
+        finder.kept_of = of
         finder.kept.set(Some(idle_steady(sfbase::search_view(v), query)))
-        finder.kept_of.set(of)
       }
     }
     Option::None => ()
@@ -308,30 +399,36 @@ fn search_of(src : sfbase::Source, scope_ : String, query : String) -> Option[sf
 }
 
 ///|
-/// The list's lines (Finder, SearchPage): one kind alone, 全部结果 first; with words, what can be done first, then the
+/// The list's lines (Finder, SearchPage): one kind alone or all kinds; with words, what can be done first, then the
 /// chats (查看更多 under them), the messages (查看更多), each kind the stations found under its heading (查看更多),
 /// none found, the stations still answering or failing, what the core says of the rest. With none typed, the latest
 /// chats where `idle_chats` (⌘K's), then what can be done.
 fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, commands : Array[(Listed, Offered)]) -> Array[FindLine] {
   let lines : Array[FindLine] = []
   let kind = finder.kind.get()
-  let actions = if kind != "" { [] } else { commands }
+  let actions = if kind == "" || kind == "command" { commands } else { [] }
   let add_actions = fn() {
     for k, x in actions {
+      if typed && kind == "" && k == 3 {
+        lines.push(.More("command"))
+        break
+      }
       if k == 0 || actions[k - 1].0.group != x.0.group {
         lines.push(FindLine::Head(x.0.heading))
       }
       lines.push(.Command(x.0, x.1))
     }
   }
-  if kind != "" && typed {
-    lines.push(FindLine::Back)
-  }
   if typed && view is Option::None && finder.failed.get() {
     lines.push(FindLine::Note(sf::t("android-chat.search.update")))
   }
   if typed {
     add_actions()
+  }
+  if kind == "command" {
+    if !typed { add_actions() }
+    if actions.is_empty() { lines.push(FindLine::Note(sf::t("web-main.switcher.noMatch"))) }
+    return lines
   }
   let chats = match view {
     Some(v) if typed || idle_chats => v.chats
@@ -347,7 +444,7 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
     lines.push(FindLine::Chat(ch))
   }
   match view {
-    Some(v) if typed && kind == "" && v.chats_more => lines.push(FindLine::More("chat"))
+    Some(v) if typed && kind == "" && v.chats_more && !chats.is_empty() => lines.push(FindLine::More("chat"))
     _ => ()
   }
   if !typed {
@@ -361,11 +458,12 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
       for m in v.messages {
         lines.push(FindLine::Message(m))
       }
-      if kind == "" && v.messages_more {
+      if kind == "" && v.messages_more && !v.messages.is_empty() {
         lines.push(FindLine::More("message"))
       }
       for g in v.groups {
-        lines.push(FindLine::Head(g.title))
+        if g.items.is_empty() { continue }
+        if g.kind != kind || (kind != "file" && kind != "job") { lines.push(FindLine::Head(g.title)) }
         for it in g.items {
           lines.push(FindLine::Item(it))
         }
@@ -400,18 +498,16 @@ fn lines_of(view : Option[sfbase::SearchView], typed : Bool, idle_chats : Bool, 
 
 ///|
 /// A line picked (Enter, a press): a command done, a chat opened (a message at it, its words marked), something else
-/// where the core says it opens, each after `close`; 查看更多 its kind alone, 全部结果 all again.
+/// where the core says it opens, each after `close`; 查看更多 its kind alone, the 全部 tab all again.
 fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
   let words = match finder.kept.untracked() {
     Some(v) => v.words
     Option::None => []
   }
   match line {
-    FindLine::Back => ignore(finder_back())
     .More(kind) => {
       finder.kind.set(kind)
-      finder.chosen.set(1)
-      finder.to_top.set(finder.to_top.untracked() + 1)
+      finder.chosen.set(0)
     }
     .Command(_, o) => {
       close()
@@ -451,7 +547,6 @@ fn pickable(l : FindLine) -> Bool {
 fn finder_key(line : FindLine) -> String {
   match line {
     FindLine::Head(w) => "h/" + w
-    FindLine::Back => "back"
     .More(k) => "more/" + k
     .Command(l, _) => "cmd/" + l.id
     FindLine::Chat(ch) => "c/" + ch.item.station + "/" + ch.item.id
@@ -477,14 +572,26 @@ fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
 }
 
 ///|
-/// A line's height at the system's size of words (finder_h's, grown as its words are by `grown`: FoundGrown).
-fn finder_line_h(l : FindLine, f : sf::Found, grown : FoundGrown, stacked : Bool) -> Double {
+/// A line's height at the system's size of words (finder_h's, grown as its words are by `grown`: FoundGrown), a line
+/// to choose with the room under it its list keeps between its rows where it stands (`at`: finder_apart).
+fn finder_line_h(l : FindLine, f : sf::Found, grown : FoundGrown, stacked : Bool, at : sf::ListAt) -> Double {
   finder_h(l, f, stacked) +
   (match l {
     FindLine::Head(_) => grown.head
     _ if finder_two(l, stacked) => grown.two
     _ => 0.0
-  })
+  }) +
+  (if pickable(l) { finder_apart(at) } else { 0.0 })
+}
+
+///|
+/// The room under a line to choose (found_line_node's), where its list stands: a list's rows' (sf::list_more), so the
+/// one chosen and the one under the pointer never touch and read as one block.
+fn finder_apart(at : sf::ListAt) -> Double {
+  match sf::list_more(at).base.pb {
+    Some(s) => s.px()
+    Option::None => 0.0
+  }
 }
 
 ///|
@@ -505,8 +612,9 @@ fn FoundGrown::at(f : sf::Found, scale : Double) -> FoundGrown {
 fn finder_two(l : FindLine, stacked : Bool) -> Bool {
   match l {
     .Message(_) => true
-    FindLine::Item(it) => it.text != "" || stacked
-    FindLine::Chat(ch) => ch.found is Some(_) || stacked
+    FindLine::Item(it) => it.text != "" || (stacked && (it.ago != "" || (it.kind != "station" && finder.several && it.station_name != "")))
+    FindLine::Chat(ch) => ch.found is Some(_) || (stacked && (ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""))
+    .Command(_, o) => stacked && o.keys != ""
     _ => false
   }
 }
@@ -528,8 +636,44 @@ pub fn found_stacked(width : Double) -> Bool {
 ///|
 /// ↓ and ↑ in node `v`, which holds the search's field and its list (⌘K's panel, the search's page): each chooses the
 /// line after or before the one chosen, at its key's moment, and brings it into view (finder_list_node).
-pub fn finder_keys_node(v : view::View) -> Unit {
+fn finder_lock() -> Unit {
+  let (x, y, _) = signals::untracked(fn() { ui::current().pointer() })
+  finder.pointer = (x, y)
+  finder.pointer_lock = true
+}
+
+fn finder_extra_tab() -> String {
+  match finder.kind.get() {
+    "member" => "member"
+    "station" => "station"
+    _ => ""
+  }
+}
+
+fn finder_tabs() -> Array[String] {
+  let tabs = ["", "chat", "message", "file", "job"]
+  if finder.commands_on { tabs.push("command") }
+  let extra = finder_extra_tab()
+  if extra != "" { tabs.push(extra) }
+  tabs
+}
+
+pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
+  match escape {
+    Some(close) => v.on_key(fn(k) { if k.code == ui::key_escape { close(); true } else { false } }) |> ignore
+    None => ()
+  }
+  let cycle = fn(back : Bool) {
+    let tabs = finder_tabs()
+    let mut i = 0
+    for j, t in tabs { if finder.kind.untracked() == t { i = j } }
+    finder_lock()
+    finder.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
+    true
+  }
+  v.on_action("finder.next", fn(_) { cycle(false) }).on_action("finder.previous", fn(_) { cycle(true) }) |> ignore
   let step = fn(by : Int) -> Bool {
+    finder_lock()
     let at = finder.chosen.untracked() + by
     if at >= 0 && at < finder.picks.untracked().length() {
       finder.chosen.set(at)
@@ -542,7 +686,7 @@ pub fn finder_keys_node(v : view::View) -> Unit {
 
 ///|
 /// What the search is to the keys and a screen reader, in node `v` that holds its field (⌘K's search box, the search
-/// page's): the library's search combobox (`@sf.search_combo_node`, mbui's headless combobox in `v` itself), called
+/// page's): the library's search combobox (`@sf.search_combo_node`, Invar's headless combobox in `v` itself), called
 /// `label`, its options the lines to choose (pickable, by their keys: finder_key), the one active the one chosen, read
 /// out selected where the screen has keys (as it is shown so). ↓ and ↑ from the field (the keymap's: @sf's
 /// combobox_bindings) choose the line after or before it, no further than the ends, and bring it into view
@@ -607,7 +751,7 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 /// in and rounded so. `foot_in`: room after its last line (⌘K's panel). Each line a block of the list by its key, made
 /// only while it shows (View::scrolls_window), what it shows told it by that key (View::keyed_by). Its list the listbox
 /// of `combo` (finder_combobox_node), its lines to choose its options.
-pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], stacked : () -> Bool, idle_chats? : Bool, most? : () -> Option[Double], at? : sf::ListAt, foot_in? : Double) -> Unit {
+pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], stacked : () -> Bool, idle_chats? : Bool, most? : () -> Option[Double], at? : sf::ListAt, foot_in? : Double, refocus? : () -> Unit) -> Unit {
   let idle_chats = match idle_chats { Some(v2) => v2, None => false }
   let most = match most { Some(v2) => v2, None => fn() { Option::None } }
   let at = match at { Some(v2) => v2, None => .Side }
@@ -617,23 +761,35 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
   v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
   let query = signals::computed(fn(_) { utf16::trim(finder.field.text(), chars=" \t\n\r\u{3000}") }, loc="src/sfpages/switcher.pion@stillfail")
-  // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes; none
-  // until it has answered these words
+  // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
+  // while pending, match the offered commands against the last resolved labels
+  finder_src.v = Some(src)
+  let filter = fn() { finder_filter_key(query.get()) }
+  let focus_field = match refocus { Some(f) => f; None => fn() { } }
+  finder_filters_node(v, src, workspace, offered, at, focus_field, most().is_some())
   let asked = signals::computed(fn(_) { commands_params(query.get(), offered()).stringify() }, loc="src/sfpages/switcher.pion@stillfail")
-  v.reacts(fn() { asked.get() }, fn(a) {
-    if offered().is_empty() || finder.asked.untracked() == a {
+  v.reacts(fn() { (finder.open_gen.get(), asked.get()) }, fn(request) {
+    let (gen, a) = request
+    if finder.released.untracked() || offered().is_empty() {
       return
     }
     finder.asked.set(a)
     let params = match codec::parse_json(a) { Ok(v3) => v3, Err(_) => codec::Json::Null }
     (src.call)("commands.find", params, fn(res) {
       match res {
-        Ok(v) if finder.asked.untracked() == a => {
+        Ok(v) if !finder.released.untracked() && finder.open_gen.untracked() == gen && finder.asked.untracked() == a => {
           let listed : Array[Listed] = []
           for g in settings::items(Some(v), "groups") {
             let g = Some(g)
             for f in settings::items(g, "commands") {
               listed.push(Listed::{ id: settings::text(Some(f), "id"), group: settings::text(g, "group"), heading: settings::text(g, "title"), label: settings::text(Some(f), "label") })
+            }
+          }
+          if query.untracked() == "" { finder.labels.clear() }
+          for item in listed {
+            match collections::arr_search_by(finder.labels, fn(l) { l.id == item.id }) {
+              Some(index) => finder.labels[index] = item
+              None => finder.labels.push(item)
             }
           }
           finder.listed.replace(listed, loc="src/sfpages/switcher.pion@stillfail")
@@ -646,8 +802,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let commands = signals::computed_by(fn(_) {
     let out : Array[(Listed, Offered)] = []
     let all = offered()
-    if all.is_empty() || finder.listed_for.get() != asked.get() {
-      return out
+    if finder.listed_for.get() != asked.get() {
+      return finder_local_commands(query.get(), all)
     }
     { let it = (finder.listed).iter(); while true { match (it.next)() { Some(l) => {
       for o in all {
@@ -661,30 +817,58 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
   // what the words find: the `search` topic over the workspace (with none, the latest chats), the last view read kept
   // while the next is looked up; the one read held, the one before let go of (search_hold)
-  v.reacts(fn() {
+  let read_search = fn() {
+    if finder.released.get() { return None }
     match workspace() {
       Some(w) => {
-        finder.kind.get() |> ignore
+        if finder.kind.get() == "command" { return None }
         let params = search_params(w.id, query.get())
         Some((params, src.topic("search", params).get()))
       }
       Option::None => None
     }
-  }, fn(now) {
+  }
+  v.reacts(fn() { (finder.open_gen.get(), read_search()) }, fn(request) {
+    let (_, now) = request
+    if finder.released.untracked() { return }
     match now {
       Some((params, topic)) => {
         search_hold(src, params)
         search_took(topic, query.untracked())
       }
-      None => ()
+      None => finder_unsubscribe()
     }
   })
   // its lines, by their keys, each told what it is by its key; those to choose, and the one chosen
   let lines = signals::computed_by(fn(_) { lines_of(finder.kept.get(), query.get() != "", idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
   let place : view::ListPlace[String] = view::ListPlace::new()
   // (the words the lines were last made for: other words, the list from its top)
-  let made_for : signals::Ref[Option[String]] = signals::ref_new(Option::None)
-  v.reacts(fn() { lines.get() }, fn(ls) {
+  let mounted : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+  let viewport : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  // Include readiness and the filter in the comparison. A filter can keep
+  // every row unchanged and must still bring the first row back into view.
+  let previous_gen = signals::ref_new(-1)
+  let previous : signals::Ref[Option[SearchFilterKey]] = signals::ref_new(None)
+  v.reacts(fn() {
+    let key = filter()
+    let ls = lines.get()
+    let ready = if key.kind == "command" {
+      finder.listed_for.get() == asked.get()
+    } else {
+      finder.kept_of.1 == key && finder.kept.get().is_some()
+    }
+    (finder.open_gen.get(), key, ready, ls)
+  }, fn(rendered) {
+    let (gen, key, ready, ls) = rendered
+    if previous_gen.v != gen {
+      previous_gen.v = gen
+      previous.v = None
+    }
+    if previous.v != Some(key) {
+      if key.query != "" || previous.v.is_some() { finder_lock() }
+      previous.v = Some(key)
+      finder.pending_reset = Some(key)
+    }
     let picks : Array[Int] = []
     for i, l in ls {
       if pickable(l) {
@@ -702,16 +886,16 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       Some(s) => collections::opt_map(collections::arr_get(was, 0), finder_key) == Some(s.first) && s.into <= 0.5
       Option::None => true
     })
-    let first = if finder.kind.untracked() != "" { 1 } else { 0 }
-    // (the same first line: the list held by it stays at its top as it is, nothing asked of it)
-    let first_moved = collections::opt_map(collections::arr_get(was, 0), finder_key) != collections::opt_map(collections::arr_get(ls, 0), finder_key)
-    if made_for.v != Some(words) || (first_moved && at_top && finder.chosen.untracked() <= first) {
-      match collections::arr_get(ls, 0) {
-        Option::Some(l) => place.bring(finder_key(l))
-        Option::None => ()
-      }
+    let chosen = finder.chosen.untracked()
+    if finder.pending_reset == Some(key) && ready && !ls.is_empty() {
+      place.bring(finder_key(ls[0]), offset=0.0)
+      finder.chosen.set(0)
+      finder.pending_reset = None
+    } else if finder.pending_reset.is_none() && words != "" && chosen < finder.picks.untracked().length() {
+      finder_relocate(was, chosen, ls, picks)
+    } else if at_top && !ls.is_empty() && !was.is_empty() && finder_key(ls[0]) != finder_key(was[0]) && finder.pending_reset.is_none() {
+      place.bring(finder_key(ls[0]))
     }
-    made_for.v = Some(words)
     finder.lines.set(ls)
     finder.picks.set(picks)
     // (the one chosen kept among them)
@@ -751,10 +935,31 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // ↑ ↓: the line chosen brought into view only where it is not wholly in it, the list moved no further than that
   // (its top at the top where it lay over it, with its kind's heading over it where it is the first of its kind; its
   // foot at the foot, over the room that fades after the last line, where it lay under it); in view, the list stays
+  v.reacts(fn() { several.get() }, fn(on) { finder.several = on })
   v.reacts(fn() { finder.keyed.get() }, at_start=false, fn(_) {
     let ls = finder.lines.untracked()
     match collections::arr_get(finder.picks.untracked(), finder.chosen.untracked()) {
       Some(i) => {
+        if finder.chosen.untracked() == 0 && !ls.is_empty() {
+          place.bring(finder_key(ls[0]))
+          return
+        }
+        match (viewport.v, collections::ordered_map_get_mapkey(mounted, finder_key(ls[i])), place.sight_now()) {
+          (Some(list), Some(row), Some(s)) if finder_attached(row, list) => {
+            let (_, top, _, h) = list.placed_window_now()
+            let (_, y, _, rh) = row.placed_window_now()
+            if rh > 0.0 && h > 0.0 && y + rh > top && y < top + h {
+              let head = if i > 0 && ls[i - 1] is FindLine::Head(_) {
+                let f = theme().found
+                finder_line_h(ls[i - 1], f, FoundGrown::at(f, v.words_scale()), signals::untracked(stacked), at)
+              } else { 0.0 }
+              let delta = if y - head < top { y - head - top } else { sf::dmax(0.0, y + rh - (top + h - foot_in)) }
+              if delta.abs() > 0.5 { place.bring(s.first, offset=s.into + delta) }
+              return
+            }
+          }
+          _ => ()
+        }
         let f = theme().found
         let grown = FoundGrown::at(f, v.words_scale())
         let narrow = signals::untracked(stacked)
@@ -762,9 +967,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         let mut y = 0.0
         for line in ls {
           tops.push(y)
-          y = y + finder_line_h(line, f, grown, narrow)
+          y = y + finder_line_h(line, f, grown, narrow, at)
         }
-        let h = fn(j : Int) { finder_line_h(ls[j], f, grown, narrow) }
+        // (how far down a line shows: its own, not the room under it a line to choose keeps, finder_apart)
+        let h = fn(j : Int) { finder_line_h(ls[j], f, grown, narrow, at) - (if pickable(ls[j]) { finder_apart(at) } else { 0.0 }) }
         // (from its kind's heading where it is its first line; from the list's top where none is chosen over it)
         let from = if i > 0 && ls[i - 1] is FindLine::Head(_) { i - 1 } else { i }
         let mut over = false
@@ -805,65 +1011,12 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       Option::None => ()
     }
   })
-  v.reacts(fn() { finder.to_top.get() }, at_start=false, fn(_) {
-    match collections::arr_get(finder.lines.untracked(), 0) {
-      Some(l) => place.bring(finder_key(l))
-      Option::None => ()
-    }
-  })
   v.box(fn(l) {
-    // (as high as its lines come to at the system's size of words, `most` at most; else the room it is given)
-    let calc_h = fn() -> Option[Double] {
-      match most() {
-        Some(m) => {
-          let f = theme().found
-          let grown = FoundGrown::at(f, l.words_scale())
-          let narrow = stacked()
-          let est = collections::arr_fold(lines.get(), foot_in, fn(h, line) { h + finder_line_h(line, f, grown, narrow) })
-          Some(sf::dmin(m, est))
-        }
-        Option::None => Option::None
-      }
-    }
-    let init_h = signals::untracked(calc_h).unwrap_or(0.0)
-    let height_way = motion::NodeWay::new(init_h)
-    let height_ready = signals::ref_new(signals::untracked(most) is Some(_))
-    let last_layout = signals::ref_new((signals::untracked(most), signals::untracked(stacked), signals::untracked(fn() { l.words_scale() })))
-    l.reacts(at_start=false, fn() { (most(), stacked(), l.words_scale(), calc_h()) }, fn(quad) {
-      let (m_opt, narrow, scale, h_opt) = quad
-      match h_opt {
-        Some(h) => {
-          let was_ready = height_ready.v
-          let next_layout = (m_opt, narrow, scale)
-          let layout_changed = last_layout.v != next_layout
-          height_ready.v = true
-          last_layout.v = next_layout
-          if !was_ready || layout_changed {
-            height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put@stillfail")
-          } else {
-            let cur = height_way.value_at(l.cause_at())
-            if (h - cur).abs() > 0.5 {
-              height_way.go(l, h, sf::comma_move_px(points=(h - cur).abs()), loc="src/sfpages/switcher.pion:list_h_go@stillfail")
-            } else {
-              height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put_snap@stillfail")
-            }
-          }
-        }
-        Option::None => {
-          height_ready.v = false
-          last_layout.v = (Option::None, narrow, scale)
-        }
-      }
-    })
+    viewport.v = Some(l)
     l
     .grow(.By(fn() { if most() is Option::None { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
-    .height(.By(fn() {
-      match most() {
-        Some(_) => Some(height_way.shown(l))
-        Option::None => Option::None
-      }
-    }), loc="src/sfpages/switcher.pion@stillfail")
+    .height(.By(most), loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
     // (what scrolls past its foot fading out over the room after its last line: ⌘K's panel's curve)
     if foot_in > 0.0 {
@@ -874,10 +1027,12 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     // (a line's block taken by the next line of its make to show as it no more does, or as the words typed bring
     // others, its key that one's: finder_line_shape; the room under its last line the list's end_room, no block of it:
     // never what holds what shows, so lines told after it shows come in under the list's top)
-    l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { theme().found.row_h }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
+    l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { (if stacked() { theme().found.two_h } else { theme().found.row_h }) + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
+      // A new reply can rebuild unchanged lines. Compare only mounted blocks, and
+      // always keep their pick index current. Activation reads the live list.
       let held = signals::computed_by(fn(_) { collections::ordered_map_get_mapkey(of_key.get(), k()) }, same=fn(a, b) {
         match (a, b) {
-          (Some(x), Some(y)) => physical_equal(x.0, y.0) && x.1 == y.1
+          (Some(x), Some(y)) => x.1 == y.1 && (physical_equal(x.0, y.0) || x.0 == y.0)
           (None, None) => true
           _ => false
         }
@@ -886,7 +1041,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       // (what it is made as: its make, which never changes for a block, finder_line_shape's)
       match signals::untracked(line) {
         Some((first, pick)) if pick >= 0 =>
-        found_line_node(b, src, combo, first, line, k, lit, several, at, stacked)
+        found_line_node(b, src, combo, first, line, k, lit, several, at, stacked, mounted)
         Some((first, _)) => quiet_line_node(b, first, line, at)
         None => ()
       }
@@ -906,7 +1061,6 @@ fn finder_line_shape(held : Option[(FindLine, Int)]) -> Int {
     Some((Wait(_, false), _)) => 2
     Some((Wait(_, true), _)) => 3
     Some((.Said(_), _)) => 4
-    Some((.Back, _)) => 5
     Some((More(_), _)) => 6
     Some((Command(_, _), _)) => 7
     Some((FindLine::Chat(_), _)) => 8
@@ -957,6 +1111,7 @@ fn commands_params(query : String, offered : Array[Offered]) -> codec::Json {
 /// it as it is now.
 fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLine, Int)], at : sf::ListAt) -> Unit {
   let f = fn() { sf::theme().chat_list.found }
+  let inset = fn() { if at is sf::ListAt::Whole { ui::style(px=.S4) } else { sf::found_line_in(at) } }
   let words = fn() {
     match line() {
       Option::Some((FindLine::Head(w), _)) | Option::Some((FindLine::Note(w), _)) | Option::Some((Wait(w, _), _)) | Option::Some((.Said(w), _)) => w
@@ -966,23 +1121,34 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
   b.box(fn(q) {
     match first {
       FindLine::Head(_) => {
-        sf::style_node(q, fn() { f().head.then(sf::found_head_in(at)) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::style_node(q, fn() { f().head.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
         sf::words_node(q, words, fn() { f().head_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       FindLine::Note(_) => {
-        sf::style_node(q, fn() { f().quiet.then(sf::found_line_in(at)) }, loc="src/sfpages/switcher.pion@stillfail")
-        sf::words_node(q, words, fn() { f().quiet_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        sf::style_node(q, fn() { ui::style(w=.Full, py=sf::room_of(40.0), gap=.S2, align=.ACenter, justify=.JCenter).then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::icon_node(q, "search", 20.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        sf::words_node(q, words, fn() { f().quiet_words }, loc="src/sfpages/switcher.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       .Wait(_, false) => {
-        sf::style_node(q, fn() { f().wait.then(sf::found_line_in(at)) }, loc="src/sfpages/switcher.pion@stillfail")
-        sf::wait_line_node(q, words, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        sf::style_node(q, fn() { f().wait.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
+        let since = q.cause_at()
+        let ready = sf::waited_past_node(q, fn() { since }, sf::later_ms)
+        q.box(fn(line) {
+          sf::style_node(line, fn() { ui::style(row=true, gap=.S3) }, loc="src/sfpages/switcher.pion@stillfail")
+          line.alpha(.By(fn() { if ready() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          line.box(fn(mark) {
+            sf::style_node(mark, fn() { ui::style(w=.S5, h=.S5, align=.ACenter, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+            sf::spinner_node(mark, size=12.0, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          sf::words_node(line, words, fn() { ui::text_style(size=.Ui, leading=.L5, color=.Muted) }, loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       .Wait(_, true) => {
-        sf::style_node(q, fn() { f().wait_failing.then(sf::found_line_in(at)) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::style_node(q, fn() { f().wait_failing.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
         sf::words_node(q, words, fn() { f().quiet_words.then(sf::bad) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       FindLine::Said(_) => {
-        sf::style_node(q, fn() { f().wait.then(sf::found_line_in(at)) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::style_node(q, fn() { f().wait.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
         sf::words_node(q, words, fn() { f().said_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       _ => ()
@@ -996,11 +1162,10 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
 /// was made for and `line()` it as it is now: its mark, then what it is, or the words found in it (they bold, stroked
 /// under: @sf.found_words_node), with who, where and when at its first line's end, or under it where `stacked()`; where
 /// it is under that (its chat; an item's line with the words) where it says one. A chat its agent's maker, a message
-/// its chat's; a station its mark; something else its kind's icon; a command its icon, its keys at its end; 全部结果
-/// and 查看更多 in the link's ink. Chosen (`lit(k())`, where the screen has keys: the pointer over it chooses it too),
+/// its chat's; a station its mark; something else its kind's icon; a command its icon, its keys at its end; 查看更多 in the link's ink. Chosen (`lit(k())`, where the screen has keys: the pointer over it chooses it too),
 /// on the words' tint; an option of `combo`'s: pressed, rippled and opened as finder_combobox_node opens it.
 /// `several()`: more than one station, so where is said.
-fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo, first : FindLine, line : () -> Option[(FindLine, Int)], k : () -> String, lit : (String) -> Bool, several : signals::Computed[Bool], at : sf::ListAt, stacked : () -> Bool) -> Unit {
+fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo, first : FindLine, line : () -> Option[(FindLine, Int)], k : () -> String, lit : (String) -> Bool, several : signals::Computed[Bool], at : sf::ListAt, stacked : () -> Bool, mounted : collections::OrderedMap[String, view::View]) -> Unit {
   let f = fn() { sf::theme().chat_list.found }
   let keys = fn() { sf::theme().chat_list.keys }
   let now = fn() {
@@ -1039,10 +1204,19 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       _ => false
     }
   }
+  let ago = signals::computed(fn(_) {
+    match now() {
+      FindLine::Chat(ch) => ch.item.ago
+      .Message(m) => m.ago
+      FindLine::Item(it) => it.ago
+      _ => ""
+    }
+  }, loc="src/sfpages/switcher.pion@stillfail")
+  // Without a subtitle, the station takes the left column and time alone stays at the trailing edge.
+  let split_time = signals::computed(fn(_) { under_meta() && ago.get() != "" && !has_under() }, loc="src/sfpages/switcher.pion@stillfail")
   let two = signals::computed(fn(_) { under_meta() || has_under() }, loc="src/sfpages/switcher.pion@stillfail")
   let label = fn() {
     match now() {
-      FindLine::Back => sf::t("web-main.switcher.back")
       .More(_) => sf::t("web-main.switcher.more")
       .Command(l, _) => l.label
       FindLine::Chat(ch) => ch.item.title
@@ -1052,23 +1226,40 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     }
   }
   b.box(fn(row) {
-    // (in from its list's sides as found_row_in has it; in a side column round as a row of it is, @sf.row_corner)
+    // (in from its list's sides as found_row_in has it, the room of its list's rows under it (finder_apart); in a side
+    // column round as a sidebar's row of one line is, @sf.side_compact_corner)
     sf::style_node(row, fn() {
       (if two.get() { f().two } else { f().row }).then(match at {
-        sf::ListAt::Whole => sf::found_row_in(.Whole)
+        sf::ListAt::Whole => ui::style(px=.S4)
         .Side | sf::ListAt::Tape => found_side_in_node()
-      })
+      }).then(ui::style(mb?=sf::list_more(at).base.pb))
     }, loc="src/sfpages/switcher.pion@stillfail")
     if !(at is sf::ListAt::Whole) {
-      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      row.radius(.Is(sf::side_compact_corner()), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
     // (chosen by the keys: on the words' tint)
     row.ground(.By(fn() { if keys() && lit(k()) { ui::tree_theme().color(.Tint) } else { 0L } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     // (an option of the search's combobox: pressed, chosen and opened, finder_combobox_node; its key the line's now,
     // the block taken for another: View::scrolls_reused)
-    sf::ripple_option_node(row, combo, k, label, sf::row_corner, loc="src/sfpages/switcher.pion@stillfail")
+    sf::ripple_option_node(row, combo, k, label, if at is sf::ListAt::Whole { sf::row_corner } else { sf::side_compact_corner() }, loc="src/sfpages/switcher.pion@stillfail")
     // (the pointer moving onto it chooses it, as the keys do)
+    let bound = signals::ref_new("")
+    let forget = fn() {
+      match collections::ordered_map_get_mapkey(mounted, bound.v) {
+        Some(old) if physical_equal(old, row) => mounted.remove(bound.v) |> ignore
+        _ => ()
+      }
+    }
+    row.reacts(k, fn(key) { forget(); bound.v = key; mounted.set(key, row) })
+    row.owns(forget) |> ignore
     row.on_pointer_moved(fn() {
+      if finder.pointer_lock {
+        let (x, y, _) = signals::untracked(fn() { ui::current().pointer() })
+        let dx = x - finder.pointer.0
+        let dy = y - finder.pointer.1
+        if dx * dx + dy * dy < 4.0 { return }
+        finder.pointer_lock = false
+      }
       if signals::untracked(keys) {
         match signals::untracked(line) {
           Some((_, pick)) if pick >= 0 => finder.chosen.set(pick)
@@ -1083,7 +1274,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       match signals::untracked(now) {
         FindLine::Chat(ch) if ch.outside == "" && !ch.archived && row_menu_offered(ch.item) => {
           let from = sf::at_point(m.wx, m.wy)
-          sf::menu(chat_menu_items(src, ch.item, share_from=fn() { from }, asks_rename=true), from=from)
+          sf::menu(chat_menu_items(src, ch.item, share_from=fn() { from }), from=from)
         }
         _ => ()
       }
@@ -1123,8 +1314,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         }, loc="src/sfpages/switcher.pion@stillfail")
       }
       match first {
-        FindLine::Back => icon(fn() { "chevron-left" })
-        .More(_) => icon(fn() { "more" })
+        .More(_) => sf::icon_node(m, "chevron-right", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
         // (its icon as the line now says it: the block taken for another command)
         // (its icon as the line now says it: the block taken for another command)
         .Command(_, o) =>
@@ -1175,25 +1365,26 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       sf::style_node(col, fn() { f().column }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
       col.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       let said = fn(p : view::View) {
-        // (who and where leave the line before its words are cut to fewer than four of their size; when stays)
+        if first is FindLine::Command(_, _) && sf::theme().chat_list.keys {
+          let caps = signals::computed(fn(_) { sf::key_caps(collections::arr_get(parts.get(), 0).unwrap_or("")) }, loc="src/sfpages/switcher.pion@stillfail")
+          sf::style_node(p, fn() { ui::style(row=true, gap=.S1, align=.ACenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+          p.each(fn() { collections::arr_makei(caps.get().length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(e, index) {
+            finder_cap(e, fn() { collections::arr_get(caps.get(), index.get()).unwrap_or("") }, false)
+          }, loc="src/sfpages/switcher.pion@stillfail")
+          return
+        }
+        // Drop sender and station before cutting the time.
         p.box(fn(s) {
-          // (as wide as they are; beside where it is as far apart as what its line holds, at the first line's end one
-          // line of words, a space after each `·`, as the old view said them joined: @sf.join_meta)
           sf::style_node(s, fn() { f().second.then(if under_meta() { said_hug() } else { said_joined() }) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
           s.fits(.Is(true), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-          s.each(fn() { collections::arr_makei(parts.get().length(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(e, i) {
+          // A renamed chat can change its text without changing which slot displays the time.
+          let count = signals::computed(fn(_) { parts.get().length() - (if split_time.get() { 1 } else { 0 }) }, loc="src/sfpages/switcher.pion@stillfail")
+          s.each(fn() { collections::arr_makei(count.get(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(e, i) {
             let i = i.untracked()
             let words = fn() {
               let ps = parts.get()
               match collections::arr_get(ps, i) {
-                Option::Some(w) =>
-                if i + 1 >= ps.length() {
-                  w
-                } else if under_meta() {
-                  w + " ·"
-                } else {
-                  w + " · "
-                }
+                Option::Some(w) => w
                 Option::None => ""
               }
             }
@@ -1208,7 +1399,9 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 }
               })
             }
-            sf::words_node(e, words, fn() { f().meta }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            sf::words_node(e, words, fn() {
+              if ago.get() != "" && i + 1 == count.get() && !split_time.get() { f().meta.then(ui::text_style(color=.Subtle, tabular=true)) } else { f().meta }
+            }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           }, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
         |> ignore
@@ -1217,11 +1410,11 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         sf::style_node(top, fn() { f().first }, loc="src/sfpages/switcher.pion@stillfail")
         top.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
         match first {
-          FindLine::Back | .More(_) =>
-          sf::words_node(top, label, fn() { f().link }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          .More(_) =>
+          sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .Command(_, _) =>
           name_words_node(top, label, fn() { f().title })
-          FindLine::Chat(_) => {
+          FindLine::Chat(initial) => {
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
               match now() {
@@ -1229,22 +1422,25 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
                 _ => false
               }
             }
-            top.show(at_once=true, found, fn(fw) {
+            // A recycled excerpt can draw an unmarked title directly. Keep its
+            // text nodes when a new chat arrives above the viewport.
+            let rich = fn() { initial.found.is_some() || found() }
+            top.show(at_once=true, rich, fn(fw) {
               fw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
               sf::found_words_node(fw, fn() {
                 match now() {
                   FindLine::Chat(pos) if (match pos.found { Some(w) => true, _ => false }) => match pos.found { Some(w) => w, _ => panic("unreachable") }
-                  _ => ""
+                  _ => label()
                 }
               }, fn() {
                 match now() {
                   FindLine::Chat(c) => c.marks
                   _ => []
                 }
-              }, fn() { f().words }, fn() { sf::theme().p.text }, loc="src/sfpages/switcher.pion@stillfail")
+              }, fn() { if found() { f().words } else { f().title } }, fn() { sf::theme().p.text }, loc="src/sfpages/switcher.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/switcher.pion@stillfail")
-            top.show(at_once=true, fn() { !found() }, fn(nw) {
+            top.show(at_once=true, fn() { !rich() }, fn(nw) {
               nw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
               name_words_node(nw, label, fn() { f().title })
             }, loc="src/sfpages/switcher.pion@stillfail")
@@ -1302,7 +1498,14 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
           }, loc="src/sfpages/switcher.pion@stillfail")
           _ => ()
         }
-        second.show(at_once=true, fn() { under_meta() }, said, loc="src/sfpages/switcher.pion@stillfail")
+        second.show(at_once=true, under_meta, fn(meta) {
+          meta.grow(.By(fn() { if split_time.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          said(meta)
+        }, loc="src/sfpages/switcher.pion@stillfail")
+        second.show(at_once=true, fn() { split_time.get() }, fn(time) {
+          time.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          sf::words_node(time, fn() { ago.get() }, fn() { f().meta.then(ui::text_style(color=.Subtle, tabular=true)) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail")
       }, loc="src/sfpages/switcher.pion@stillfail")
     }, loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
@@ -1356,4 +1559,429 @@ fn found_outside_mark_node(e : view::View, ch : () -> Option[sfbase::FoundChat])
     }
     sf::workspace_badge_node(m, fn() { of(fn(c) { c.outside }) }, fn() { of(fn(c) { c.outside_emoji }) }, fn() { of(fn(c) { c.outside_icon }) }, ref_chip_icon, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
+}
+
+pub fn finder_escape_hint() -> String {
+  if finder.field.text() != "" { sf::t("web-main.switcher.hintClear") }
+  else if finder.kind.get() != "" { sf::t("common.back") }
+  else { sf::t("common.close") }
+}
+
+pub fn finder_cap(parent : view::View, name : () -> String, small : Bool) -> Unit {
+  let h = if small { 18.0 } else { 20.0 }
+  let pad = h / 4.0
+  parent.box(fn(cap) {
+    cap.words(.By(name), look=view::WordsLook::of(11.0, weight=500, line=14.0, wrap=false), loc="src/sfpages/switcher.pion@stillfail")
+    .words_centered(.Is(true), loc="src/sfpages/switcher.pion@stillfail").words_middle(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
+    .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail")
+    .height(.Is(Some(h)), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(if small { 20.0 } else { 24.0 })), loc="src/sfpages/switcher.pion@stillfail")
+    .padding(.Is((pad, 0.0, pad, 0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .ground(.By(fn() { ui::tree_theme().color(.Tint) }), loc="src/sfpages/switcher.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look() { 4.0 } else { h / 2.0 } }), loc="src/sfpages/switcher.pion@stillfail").edge(.By(fn() { (sf::rule_w, sf::theme().p.line) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+}
+
+fn finder_filter_count() -> Int {
+  let key = finder_filter_key("")
+  let mut n = 0
+  if !key.archived { n = n + 1 }
+  if key.only_here { n = n + 1 }
+  if key.station != "" { n = n + 1 }
+  if key.project.is_some() { n = n + 1 }
+  n
+}
+
+fn finder_filters_active() -> Bool {
+  finder_filter_count() > 0
+}
+
+fn finder_band_height(tabs : Bool) -> Double {
+  if sf::theme().chat_list.keys { if tabs { 40.0 } else { 38.0 } }
+  else { 44.0 }
+}
+
+pub fn finder_filters_height() -> Double {
+  finder_band_height(true) + (if finder_filters_active() { finder_band_height(false) } else { 0.0 })
+}
+
+fn finder_corner() -> Double {
+  if sf::comma_look() { sf::comma_control_corner } else { ui::tree_theme().corner(.Full) }
+}
+
+fn finder_edge() -> (Double, Int64) {
+  if sf::comma_look() { sf::control_edge(hot=false) } else { (sf::rule_w, sf::theme().p.line) }
+}
+
+fn finder_clear_button(parent : view::View, refocus : () -> Unit) -> Unit {
+  let label = fn() { sf::t("web-main.projects.filter_clear") }
+  sf::action_box_node(parent, label, fn(_) {
+    finder.archived.set(true)
+    finder.only_here.set(false)
+    finder.station.set("")
+    finder.project.set(None)
+    refocus()
+  }, fn(b) {
+    sf::style_node(b, fn() { ui::style(row=true, min_h=if sf::theme().chat_list.keys { .S7 } else { .S11 }, px=.S2_5, align=.ACenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+    b.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail").ground(.By(fn() {
+      if sf::lit_node(b) { sf::theme().p.hover } else { 0L }
+    }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    sf::words_node(b, label, fn() { ui::text_style(size=.Meta, color=.Muted, weight=.Medium, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+}
+
+fn finder_tab_name(k : String) -> String {
+  match k {
+    "chat" => sf::t("web-main.switcher.chats")
+    "message" => sf::t("web-main.switcher.messages")
+    "file" => sf::t("web-main.things.files")
+    "job" => sf::t("web-main.switcher.jobs")
+    "station" => sf::t("core-views.search.kind.station")
+    "member" => sf::t("core-views.search.kind.member")
+    "command" => sf::t("web-main.switcher.actions")
+    _ => sf::t("web-main.filter.all")
+  }
+}
+
+// Resolve names once per station snapshot, including when the panel filters a long list.
+fn finder_station_index(all : Array[sfbase::Station], index : collections::OrderedMap[String, Int]) -> Array[sfbase::Station] {
+  let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let seen : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let rows : Array[sfbase::Station] = []
+  index.clear()
+  for st in all {
+    counts.set(st.name, collections::ordered_map_get_mapkey(counts, st.name).unwrap_or(0) + 1)
+  }
+  for st in all {
+    let name = if st.name == "" || st.name == st.address {
+      sf::t("web-main.switcher.stationUnavailable")
+    } else if collections::ordered_map_get_mapkey(counts, st.name).unwrap_or(0) > 1 {
+      let ordinal = collections::ordered_map_get_mapkey(seen, st.name).unwrap_or(0) + 1
+      seen.set(st.name, ordinal)
+      "#" + ordinal.to_string() + " " + st.name
+    } else { st.name }
+    index.set(st.address, rows.length())
+    rows.push(sfbase::Station::{ ..st, name })
+  }
+  rows
+}
+
+fn finder_station_name(station : Option[sfbase::Station]) -> String {
+  match station { Some(st) => st.name; None => sf::t("web-main.switcher.stationUnavailable") }
+}
+
+fn finder_station_mark(b : view::View, station : () -> Option[sfbase::Station], size : Double, pill? : Bool) -> Unit {
+  let ink = fn() { sf::theme().p.muted }
+  b.pick(at_once=true, fn() {
+    match station() { Some(st) => (st.emoji, st.icon); None => ("", "") }
+  }, fn(mark, pair) {
+    if pair == ("", "") {
+      sf::icon_node(mark, "server", size, .By(ink), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    } else {
+      // User-selected glyph colours can fall below 3:1 on Neutral. Keep the glyph in the pill's ink.
+      let icon = if pill.unwrap_or(false) && pair.1.starts_with("glyph:") {
+        let rest = utf16::exact_view(pair.1, start=6)
+        match utf16::find(rest, ":") { Some(i) => "glyph:" + utf16::exact_view(rest, end=i); None => pair.1 }
+      } else { pair.1 }
+      sf::station_mark_node(mark, fn() { pair.0 }, fn() { icon }, size, ink, fn() { 0 }, loc="src/sfpages/switcher.pion@stillfail")
+    }
+  }, loc="src/sfpages/switcher.pion@stillfail")
+}
+
+fn finder_station_rows(parent : view::View, stations : () -> Array[sfbase::Station], lookup : (String) -> Option[sfbase::Station]) -> Unit {
+  let query = signals::signal("")
+  let many = fn() { stations().length() > 6 }
+  parent.show(at_once=true, many, fn(slot) {
+    sf::input_node(slot, ui::Field::new(), placeholder_by=fn() { sf::t("web-main.switcher.search") }, small=true, edited=fn(s) { query.set(utf16::to_lower(s.trim())) }) |> ignore
+    slot.owns(fn() { query.set("") }) |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail")
+  let keys = fn() {
+    let all = stations()
+    let selected = finder.station.get()
+    let out : Array[String] = []
+    if selected != "" && !collections::arr_iter(all).any(fn(st) { st.address == selected }) { out.push(selected) }
+    for st in all {
+      if all.length() <= 6 || query.get() == "" || utf16::to_lower(finder_station_name(lookup(st.address))).contains(query.get()) { out.push(st.address) }
+    }
+    out
+  }
+  parent.show(at_once=true, fn() { many() && keys().is_empty() }, fn(slot) {
+    sf::panel_note_node(slot, fn() { sf::t("web-main.switcher.noMatch") }, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail")
+  parent.each(keys, fn(k) { k }, at_once=true, fn(slot, sig) {
+    let address = sig.untracked()
+    let name = fn() { finder_station_name(lookup(address)) }
+    let selected = fn() { finder.station.get() == address }
+    sf::panel_said_row_node(slot, fn() { [text::span(name())] }, fn() {
+      finder.station.set(if finder.station.untracked() == address { "" } else { address })
+    }, name, chosen=selected, lead=fn(row, size) {
+      finder_station_mark(row, fn() { lookup(address) }, size)
+    }, end=fn() { if selected() { "✓" } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail")
+}
+
+fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], offered : () -> Array[Offered], at : sf::ListAt, refocus : () -> Unit, panel : Bool) -> Unit {
+  let whole = at is sf::ListAt::Whole
+  let pad = if whole { 16.0 } else { 12.0 }
+  let touch = fn() { !sf::theme().chat_list.keys }
+  // Align the visible glyphs and the clear label, allowing for the button padding.
+  let tab_right = if whole { 1.0 } else { 4.0 }
+  let clear_right = if whole { 6.0 } else { 2.0 }
+  let stations = fn() { match workspace() { Some(w) => sfbase::station_marks(src, w.id); None => [] } }
+  let effective = fn() { finder_filter_key("") }
+  let index : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let named = signals::computed(fn(_) { finder_station_index(stations(), index) })
+  let lookup = fn(address : String) {
+    let rows = named.get()
+    match collections::ordered_map_get_mapkey(index, address) { Some(i) => collections::arr_get(rows, i); None => None }
+  }
+  let station_name = fn() { finder_station_name(lookup(finder.station.get())) }
+  let project_name = fn() {
+    match finder.project.get() {
+      Some("") => sf::t("web-main.projects.unclassified")
+      Some(p) => p
+      None => ""
+    }
+  }
+  let opener = sf::Opener::new()
+  let project_menu = fn(anchor : view::View, step : Bool) {
+    guard workspace() is Some(w) else { return }
+    // The picker closes on selection. Keep its checkmark and counts still during exit.
+    let initial = finder.project.untracked()
+    open_project_filter_panel(src, w.id, .Node(anchor), along=.End, from_menu=step, current=fn() {
+      match initial { None => .All; Some("") => .Unclassified; Some(name) => .Named(name) }
+    }, choose=fn(next) {
+      finder.project.set(match next { .All => None; .Unclassified => Some(""); .Named(name) => Some(name) })
+    })
+    if !step { opener.mark() }
+  }
+  let archived = fn() { sf::t("web-main.switcher.hideArchived") }
+  let here = fn() { sf::t("web-main.switcher.onlyHere") }
+  let station_title = fn() { finder_tab_name("station") }
+  let project_title = fn() { sf::t("web-main.projects.filter_project") }
+  let label = fn() {
+    let key = effective()
+    let names : Array[String] = []
+    if !key.archived { names.push(archived()) }
+    if key.only_here { names.push(here()) }
+    if key.station != "" { names.push(station_title() + " " + station_name()) }
+    if key.project.is_some() { names.push(project_title() + " " + project_name()) }
+    if names.is_empty() { sf::t("web-main.attention.filter") }
+    else { sf::t("web-main.switcher.filterSummary", args=[("named", names.join(", "))]) }
+  }
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let expanded = fn() {
+    opener.open() |> ignore
+    match btn_ref.v { Some(b) => sf::presented_from(.Node(b)); None => false }
+  }
+  let multi = fn() { sfbase::workspace_in_view(src).1.length() > 1 }
+  let options = fn() {
+    finder_effective_filters(finder.kind.get(), multi(), match workspace() { Some(w) => sfbase::workspace_projects_on(src, w.id); None => false })
+  }
+  let station_visible = fn() { options().station && (stations().length() > 1 || finder.station.get() != "") }
+  let has_options = fn() {
+    let o = options()
+    o.archived || o.here || o.implied || o.project || station_visible()
+  }
+  let filters = fn(anchor : view::View) {
+    if sf::presented_from(.Node(anchor)) {
+      sf::close_presented()
+      return
+    }
+    sf::panel_nodes(sf::t("web-main.attention.filter"), fn(pv, close) {
+      // Returning from a project picker presents the parent with a fresh serial.
+      opener.mark()
+      pv.reacts(has_options, fn(any) {
+        if !any && sf::presented_from(.Node(anchor)) { sf::close_presented() }
+      }, at_start=false)
+      pv.box(fn(col) {
+        sf::style_node(col, fn() { ui::style(w=.Full, gap=.S1) }, loc="src/sfpages/switcher.pion@stillfail")
+        col.show(at_once=true, fn() { options().archived }, fn(slot) {
+          slot.on_press(fn() { finder.archived.set(!finder.archived.untracked()) }) |> ignore
+          sf::panel_switch_row_node(slot, archived, fn() { !finder.archived.get() }, fn(on) { finder.archived.set(!on) }, loc="src/sfpages/switcher.pion@stillfail")
+        }, loc="src/sfpages/switcher.pion@stillfail")
+        col.show(at_once=true, fn() { options().here || options().implied }, fn(slot) {
+          let implied = fn() { options().implied }
+          slot.on_press(fn() { if !implied() { finder.only_here.set(!finder.only_here.untracked()) } }) |> ignore
+          sf::panel_switch_row_node(slot, here, fn() { implied() || finder.only_here.get() }, fn(on) {
+            if !implied() { finder.only_here.set(on) }
+          }, disabled=implied, note=fn() { if implied() { sf::t("web-main.switcher.stationScope") } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
+        }, loc="src/sfpages/switcher.pion@stillfail")
+        col.show(at_once=true, fn() { options().project }, fn(slot) {
+          // The chevron has 4pt of clear space after its ink, unlike the switches above.
+          if !touch() { slot.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore }
+          sf::panel_row_opens_node(slot, project_title, fn(_) { close(); project_menu(anchor, true) }, icon=fn() { "folder" }, note=project_name, loc="src/sfpages/switcher.pion@stillfail")
+        }, loc="src/sfpages/switcher.pion@stillfail")
+        col.show(at_once=true, station_visible, fn(group) {
+          sf::panel_heading_node(group, station_title, loc="src/sfpages/switcher.pion@stillfail")
+          group.box(fn(rows) {
+            rows.gap(.Is(4.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            finder_station_rows(rows, stations, lookup)
+          }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail")
+      }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }, from=.Node(anchor), w=cvp_panel_w, along=.End, hugs=true)
+    opener.mark()
+  }
+  // Refocus after the presenter has restored the opener, including a project step.
+  v.reacts(fn() { opener.open() }, fn(drawn) {
+    if !drawn && !finder.released.untracked() {
+      v.at_moment(v.cause_at(), fn() { if !expanded() && !finder.released.untracked() { refocus() } }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }
+  }, at_start=false)
+  let band = fn(host : view::View, tabs : Bool) {
+    sf::style_node(host, fn() {
+      ui::style(w=.Full, row=true, pr=sf::room_of(if tabs { tab_right } else { clear_right }), h=.Fixed(finder_band_height(tabs)), align=.ACenter)
+    }, loc="src/sfpages/switcher.pion@stillfail")
+    host.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }
+  v.box(fn(bar) {
+    band(bar, true)
+    bar.box(fn(room) {
+      room.grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail").height(.By(fn() { Some(finder_band_height(true)) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      room.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(host) {
+        finder.commands_on = !signals::untracked(offered).is_empty()
+        host.pick(at_once=true, finder_extra_tab, fn(row, _) {
+          sf::style_node(row, fn() { ui::style(pl=sf::room_of(pad), pr=.S1, row=true, align=.ACenter, gap=.S1, h=.Fixed(finder_band_height(true))) }, loc="src/sfpages/switcher.pion@stillfail")
+          let chips : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+          sf::chip_tabs_node(row, fn() { sf::t("web-main.switcher.search") }, finder_tabs(), fn() { finder.kind.get() }, fn(k) { finder.kind.set(k); refocus() }, finder_tab_name, fn(c, k, item) {
+            let pill_h = fn() { finder_band_height(true) - 12.0 }
+            sf::style_node(c, fn() { ui::style(h=.Fixed(finder_band_height(true)), min_w=if touch() { .S11 } else { .S0 }, justify=.JCenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+            c.box(fn(face) {
+              sf::style_node(face, fn() { ui::style(h=.Fixed(pill_h()), px=.S2_5, justify=.JCenter) }, loc="src/sfpages/switcher.pion@stillfail")
+              face.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail")
+              .ground(.By(fn() {
+                if item.picked() { ui::tree_theme().color(.Neutral) }
+                else if item.lit() || c.press_shown() { sf::theme().p.hover }
+                else { 0L }
+              }), loc="src/sfpages/switcher.pion@stillfail").edge(.By(fn() { if item.picked() { finder_edge() } else { (0.0, 0L) } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+              sf::words_node(face, fn() { finder_tab_name(k) }, fn() {
+                ui::text_style(size=.Meta, color=if item.picked() { .Fg } else { .Muted }, weight=.Medium, wrap=false)
+              }, loc="src/sfpages/switcher.pion@stillfail").width(.By(fn() {
+                c.words_redone() |> ignore
+                Some(sf::node_words_w(finder_tab_name(k), sf::node_sp(c, sf::theme().t.meta), weight=500))
+              }), loc="src/sfpages/switcher.pion@stillfail").height(.By(fn() { Some(pill_h()) }), loc="src/sfpages/switcher.pion@stillfail").words_middle(.Is(true), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            sf::focus_ring_node(c)
+          }, on_item=fn(k, chip) { chips.set(k, chip) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          let reveal = fn(k : String) {
+            if collections::ordered_map_get_mapkey(chips, k) is Some(c) && c.alive() { c.tree.show_in_sight(c.id()) }
+          }
+          row.reacts(fn() { finder.kind.get() }, reveal, at_start=false)
+          row.at_moment(row.cause_at(), fn() { reveal(finder.kind.untracked()) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail")
+      }) |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    bar.show(at_once=true, has_options, fn(slot) {
+      slot.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      let btn = sf::action_box_node(slot, label, filters, expanded=expanded, fn(b) {
+        let size = fn() { if touch() { 44.0 } else { 28.0 } }
+        sf::style_node(b, fn() { ui::style(w=.Fixed(size()), h=.Fixed(size()), align=.ACenter, justify=.JCenter) }, loc="src/sfpages/switcher.pion@stillfail")
+        b.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        sf::hover_ground_node(b, extra=expanded)
+        sf::icon_node(b, "filter", 16.0, .By(fn() { if !finder_filters_active() { sf::theme().p.muted } else if sf::theme().dark && (sf::lit_node(b) || expanded()) { sf::theme().p.accent_text } else { sf::theme().p.accent } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        filter_dot_bind(b, finder_filters_active, size() / 2.0 + (if touch() { 1.0 } else { 0.0 }), size() / 2.0 - 14.0)
+        sf::tip_node(sf::window_tips(), b, label) |> ignore
+      }, loc="src/sfpages/switcher.pion@stillfail")
+      btn_ref.v = Some(btn)
+    }, loc="src/sfpages/switcher.pion@stillfail")
+  }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  v.show(at_once=true, finder_filters_active, fn(bar) {
+    band(bar, false)
+    // Give both tracks the same inset inside their full-height hit regions.
+    // Padding the scroll viewport itself clips the desktop press target to 32pt.
+    let track = fn() { ui::style(row=true, align=.ACenter, h=.Fixed(finder_band_height(false)), pb=if touch() { .S0 } else { .S1_5 }) }
+    bar.box(fn(rule) {
+      let x = if panel { -12.0 } else { 0.0 }
+      rule.over(.Is(true), edges=(Some(x), None, Some(x - clear_right), Some(0.0)), loc="src/sfpages/switcher.pion@stillfail").points(.Is(false))
+      .height(.Is(Some(sf::rule_w)), loc="src/sfpages/switcher.pion@stillfail").ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    bar.box(fn(room) {
+      room.grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail").height(.By(fn() { Some(finder_band_height(false)) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      room.by_room(fn(host, given) {
+        host.width_share(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").height(.By(fn() { Some(finder_band_height(false)) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+          sf::style_node(row, fn() { track().then(ui::style(pl=sf::room_of(pad), pr=.S1, gap=.S1_5)) }, loc="src/sfpages/switcher.pion@stillfail")
+          let max_w = fn() {
+            let avail = sf::dmax(0.0, given.width() - pad - 4.0)
+            Some(if finder_filter_count() > 1 { sf::dmin(avail, sf::dmax(150.0, avail * 0.62)) } else { avail })
+          }
+          let active = fn(visible : () -> Bool, words : () -> String, title : () -> String, lead : (view::View) -> Unit, open : (view::View) -> Unit, clear : () -> Unit) {
+            row.show(at_once=true, visible, fn(slot) {
+              slot.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail").max_width(.By(max_w), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+              let name = fn() { if title() == "" { words() } else { title() + " " + words() } }
+              sf::filter_pill_node(slot, words, open, label=name, lead=lead, chevron=false, clear=fn() { clear(); refocus() },
+                clear_label=fn() { sf::t("web-main.projects.filter_clear") + " " + name() }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            }, loc="src/sfpages/switcher.pion@stillfail")
+          }
+          let plain = fn() { "" }
+          let no_mark = fn(_ : view::View) { }
+          let restore = fn() { finder.archived.set(true) }
+          let everywhere = fn() { finder.only_here.set(false) }
+          active(fn() { !effective().archived }, archived, plain, no_mark, fn(_) { restore(); refocus() }, restore)
+          active(fn() { effective().only_here }, here, plain, no_mark, fn(_) { everywhere(); refocus() }, everywhere)
+          active(fn() { effective().station != "" }, station_name, station_title, fn(b) {
+            finder_station_mark(b, fn() { lookup(finder.station.get()) }, 13.0, pill=true)
+          }, fn(_) { if btn_ref.v is Some(b) { filters(b) } }, fn() { finder.station.set("") })
+          active(fn() { effective().project.is_some() }, project_name, project_title, fn(b) {
+            sf::icon_node(b, "folder", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          }, fn(pill) { project_menu(pill, false) }, fn() { finder.project.set(None) })
+        }) |> ignore
+      }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    bar.box(fn(actions) {
+      sf::style_node(actions, track, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+      actions.shrink(.Is(0.0), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      finder_clear_button(actions, refocus)
+    }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail")
+}
+
+fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed, Offered)] {
+  let out : Array[(Listed, Offered)] = []
+  let q = utf16::to_lower(query)
+  for o in all {
+    let l = match collections::arr_iter(finder.labels).find_first(fn(l) { l.id == o.id }) {
+      Some(label) => label
+      None if o.label != "" => Listed::{ id: o.id, group: o.group, heading: match o.group {
+        "chat" => sf::t("web-main.switcher.group.chat")
+        "global" => sf::t("web-main.switcher.group.global")
+        "settings" => sf::t("web-main.switcher.group.settings")
+        "workspace" => sf::t("web-main.switcher.group.workspace")
+        _ => sf::t("web-main.switcher.actions")
+      }, label: o.label }
+      _ => continue
+    }
+    if (q == "" && !o.typed) || (q != "" && (utf16::to_lower(l.label).contains(q) || utf16::to_lower(o.id).contains(q) || utf16::to_lower(o.words).contains(q))) {
+      out.push((l, o))
+    }
+  }
+  return out
+}
+
+// A pooled block can outlive its parent link and retain its old size.
+fn finder_attached(row : view::View, list : view::View) -> Bool {
+  if !row.alive() || !row.was_placed() || !list.was_placed() { return false }
+  let mut cursor = row
+  while true {
+    match cursor.parent() {
+      Some(parent) => {
+        if parent.id() == list.id() { return true }
+        cursor = parent
+      }
+      None => break
+    }
+  }
+  false
+}
+
+fn finder_relocate(was : Array[FindLine], chosen : Int, ls : Array[FindLine], picks : Array[Int]) -> Unit {
+  match collections::arr_get(finder.picks.untracked(), chosen) {
+    Some(old) if old < was.length() => {
+      let k = finder_key(was[old])
+      for j, i in picks {
+        if finder_key(ls[i]) == k { finder.chosen.set(j); break }
+      }
+    }
+    _ => ()
+  }
 }

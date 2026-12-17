@@ -326,7 +326,7 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
   debug_assert(st.dir.said.length() == 1, "second old-front refusal does not log again")
 
   // 2) Old peer from before directory exchange: no retry timer, marked done, no warning.
-  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange"] {
+  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange", "meshRelays.exchange is not open to other workspaces: only reading and writing in the chats shared with them"] {
     let j = DirJob::{ key: "old:" + refusal, workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
     st.dir.active = 1
     let before_said = st.dir.said.length()
@@ -334,6 +334,12 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
     debug_assert(j.done == Some("w") && j.wait == 0L, "old peer marked done without retry: " + refusal)
     debug_assert(st.dir.said.length() == before_said, "old peer logs no warning")
   }
+
+  // 2b) A missing blob or record is no station from before: tried again with the backoff.
+  let jn = DirJob::{ key: "notfound", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
+  st.dir.active = 1
+  st.dir.exchange_failed(jn, "blob not found", true, 1000L)
+  debug_assert(jn.done.is_none() && jn.wait == 5000L, "not found tried again")
 
   // 3) Unreachable peer: INFO message, backoff 5s -> 10s -> 20s -> 40s -> 80s -> 160s -> 320s -> 600s -> 600s.
   let expected_peer : Array[Int64] = [5000L, 10000L, 20000L, 40000L, 80000L, 160000L, 320000L, 600000L, 600000L]
@@ -472,7 +478,7 @@ test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementC
 
   // Pre-seed rev2 in DB, then construct a fresh MeshDir and call apply_rosters() so hydrate populates dir.cache!
   debug_assert(announcement_take(blocker, rev2, sid, [st.dir.id], 0L) == Ok(true), "pre-seed rev2 in DB")
-  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
+  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), records_cache: Map::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
   ldir.last_rosters = md_rosters([ldir.id])
   debug_assert(ldir.apply_rosters().is_ok(), "apply_rosters hydrates cache from DB")
   debug_assert(ldir.cache.entries.contains(cache_key(sid, ldir.id)), "apply_rosters hydrated rev2 into ldir.cache")
@@ -614,7 +620,7 @@ test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLit
   let p2_r1 = match sign_announcement(sid, p2, 1L, md_descriptor(st2.seed, sid, 2234L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
   let p2_r2 = match sign_announcement(sid, p2, 2L, md_descriptor(st2.seed, sid, 2235L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
   let rev3 = match sign_announcement(sid, node, 3L, md_descriptor(st.seed, sid, 1236L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
-  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
+  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), records_cache: Map::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
   ldir.last_rosters = md_rosters([node, p2])
   debug_assert(ldir.apply_rosters().is_ok(), "apply_rosters")
 

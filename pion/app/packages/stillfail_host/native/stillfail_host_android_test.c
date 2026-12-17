@@ -1,6 +1,6 @@
 /* Fake-JavaVM unit tests for stillfail_host_android.c:
  * exercises CoreHost lookup, pion_core_secure_android_use binding, sf_shell_init_android DNS init,
- * CoreHost.dataDir() (including UTF-8 and MBUI_CORE_DATA override), exception hygiene, local-ref
+ * CoreHost.dataDir() (including UTF-8 and STILLFAIL_CORE_DATA override), exception hygiene, local-ref
  * cleanup, worker-thread attach/detach, and fail-closed paths without an Android device; and the core started
  * alone (CoreHost.startAlone / stopAlone / running), the app taking it (stillfail_host_android_core_start / stop),
  * what it says routed to AdbCore.says or the app, AdbCore.send / bound, and Pion's constants set once whichever of
@@ -195,6 +195,7 @@ static size_t g_says_bytes_len = 0;
 static atomic_int g_enter_mt_calls = 0;
 static atomic_int g_init_consts_calls = 0;
 static atomic_int g_attach_runtime_calls = 0;
+static atomic_int g_sql_install_calls = 0;
 static atomic_int g_entry_calls = 0;
 static atomic_int g_order_bad = 0; /* init or attach before MT, or the entry before the core's constants */
 
@@ -208,8 +209,17 @@ void stillfail_core_runtime_init_consts(void) {
   }
   atomic_fetch_add(&g_init_consts_calls, 1);
 }
+/* `sql_native`'s: after the core's constants, before its driver is bound, under the same lock */
+void pion_sql_native_install(void) {
+  if (atomic_load(&g_init_consts_calls) == 0 || atomic_load(&g_attach_runtime_calls) != 0) atomic_store(&g_order_bad, 1);
+  if (pthread_mutex_trylock(&g_host_pion_lock) == 0) {
+    pthread_mutex_unlock(&g_host_pion_lock);
+    atomic_store(&g_order_bad, 1);
+  }
+  atomic_fetch_add(&g_sql_install_calls, 1);
+}
 void mb_core_attach_pion_runtime(void) {
-  if (atomic_load(&g_init_consts_calls) == 0) atomic_store(&g_order_bad, 1);
+  if (atomic_load(&g_init_consts_calls) == 0 || atomic_load(&g_sql_install_calls) == 0) atomic_store(&g_order_bad, 1);
   atomic_fetch_add(&g_attach_runtime_calls, 1);
 }
 int stillfail_pion_main(int argc, char **argv) {
@@ -659,7 +669,7 @@ static void reset_all(void) {
   g_shell_init_calls = 0;
   g_shell_init_vm = NULL;
   g_fake_shell_lookup_fn = fake_shell_init_android;
-  unsetenv("MBUI_CORE_DATA");
+  unsetenv("STILLFAIL_CORE_DATA");
   g_adb_missing = 0;
   g_adb_no_bound = 0;
   g_adb_bound_val = JNI_FALSE;
@@ -671,6 +681,7 @@ static void reset_all(void) {
   atomic_store(&g_enter_mt_calls, 0);
   atomic_store(&g_init_consts_calls, 0);
   atomic_store(&g_attach_runtime_calls, 0);
+  atomic_store(&g_sql_install_calls, 0);
   atomic_store(&g_entry_calls, 0);
   atomic_store(&g_order_bad, 0);
   atomic_store(&g_core_starts, 0);
@@ -803,12 +814,12 @@ int main(void) {
   assert(d1_again == d1);
   assert(g_data_dir_calls == 1);
 
-  /* 2. MBUI_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
+  /* 2. STILLFAIL_CORE_DATA overrides CoreHost.dataDir() and works even without a JVM. */
   reset_all();
   g_vm_present = 0;
   char dir2[512];
   snprintf(dir2, sizeof(dir2), "%s/env-override/core", base);
-  assert(setenv("MBUI_CORE_DATA", dir2, 1) == 0);
+  assert(setenv("STILLFAIL_CORE_DATA", dir2, 1) == 0);
   const char *d2 = stillfail_host_android_data_dir();
   assert(d2 != NULL && strcmp(d2, dir2) == 0);
   assert(dir_exists(dir2));
@@ -906,11 +917,11 @@ int main(void) {
   g_data_dir_val = dir10;
   char *argv10[] = {"stillfail", NULL};
   assert(invar_main(1, argv10) == 42);
-  assert(g_entry_calls == 1 && g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1);
+  assert(g_entry_calls == 1 && g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1 && g_sql_install_calls == 1);
   assert(g_order_bad == 0);
   jstring cloud10 = fk_string("https://app.still.fail");
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud10, JNI_FALSE) == JNI_TRUE);
-  assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1);
+  assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1 && g_sql_install_calls == 1);
   Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
   fk_delete_local_ref(&g_fake_env, cloud10);
   assert(g_live_locals == 0);
@@ -1094,7 +1105,7 @@ int main(void) {
     assert(pthread_create(&racers[1], NULL, race_alone, NULL) == 0);
     assert(pthread_create(&racers[2], NULL, race_alone, NULL) == 0);
     for (int i = 0; i < 3; i++) assert(pthread_join(racers[i], NULL) == 0);
-    assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1);
+    assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1 && g_sql_install_calls == 1);
     assert(g_entry_calls == 1 && g_order_bad == 0 && g_core_starts == 1);
     Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
     assert(g_core_stops == 0);

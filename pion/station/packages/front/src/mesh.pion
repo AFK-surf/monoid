@@ -72,6 +72,13 @@ pub fn mesh_stringify(j : base_codec::Json) -> String {
   base_codec::json_stringify(builders_core::normalize_json(j))
 }
 
+/// What a station is told when a stream on a connection could not be opened: a connection the shell
+/// let go of already (`conn.forget` ahead of the station hearing `conn.closed`) is a closed one, never
+/// the shell's own handle words, so the station drops it and dials again as for any closed connection.
+pub fn open_stream_err(msg : String) -> String {
+  if msg.starts_with("no handle ") { "the connection is closed" } else { msg }
+}
+
 pub fn listener_gone_msg(msg : String) -> Bool {
   msg.contains("no handle") || msg.contains("not a listening socket")
 }
@@ -2210,7 +2217,7 @@ fn MeshRunner::on_done(
           None => return
         }
         match builders_core::decode_shell_done(done) {
-          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(e.message))
+          Err(e) => self.reply(req.client_id, req.ask_id, req.op, Err(open_stream_err(e.message)))
           Ok((j_opt, _)) => {
             let got = match j_opt {
               Some(j) => j

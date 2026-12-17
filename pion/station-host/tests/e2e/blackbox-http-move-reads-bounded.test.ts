@@ -80,6 +80,10 @@ test("blackbox HTTP: GET /moved, GET /move & POST /move{,/stop,/back} enforce RB
     // 3. Read-only viewer is refused 403 on POST /move, /move/stop, /move/back.
     assert.equal((await ask(homeViewer, "POST", "/move", { to: "nope" })).status, 403);
     assert.equal((await ask(homeViewer, "POST", "/move/stop", {})).status, 403);
+    for (const path of ["/move/pause", "/move/resume"]) {
+      assert.equal((await ask(homeViewer, "POST", path, {})).status, 403);
+      assert.equal((await ask(homeOwner, "POST", path, {})).status, 409);
+    }
     assert.equal((await ask(homeViewer, "POST", "/move/back", {})).status, 403);
 
     // 4. POST /move with invalid JSON or unknown target station -> 400.

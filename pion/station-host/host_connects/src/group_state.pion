@@ -134,10 +134,10 @@ fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String
 }
 
 fn GroupWorkerState::sync_spaces_snapshot(self : GroupWorkerState) -> Unit {
-  let snap = self.spaces_snapshot.lock()
-  snap.clear()
-  for k in self.space_rows.keys() { snap.push(k) }
-  self.spaces_snapshot.unlock()
+  self.spaces_snapshot.with_lock(fn(snap) {
+    snap.clear()
+    for k in self.space_rows.keys() { snap.push(k) }
+  })
 }
 
 fn GroupWorkerState::cursor(self : GroupWorkerState, space : String) -> Int64 {

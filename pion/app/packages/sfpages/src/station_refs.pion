@@ -1,0 +1,97 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "utf16"
+import "view"
+
+#derive(Eq)
+enum RefOffer {
+  ChatRefRow(codec::Json)
+  StationRefRow(sfbase::Station)
+}
+
+fn ref_offer_key(x : RefOffer) -> String {
+  match x {
+    ChatRefRow(row) => "chat/" + settings::text(Some(row), "station") + "\t" + settings::text(Some(row), "id")
+    StationRefRow(s) => "station/" + s.address
+  }
+}
+
+fn ref_offer_title(x : RefOffer) -> String {
+  match x {
+    ChatRefRow(row) => sfbase::chat_item(row).title
+    StationRefRow(s) => s.name
+  }
+}
+
+// Only current rows in the composer's workspace can appear in its station section.
+fn station_ref_offers(rows : sfbase::TopicState, ws : String, query : String) -> Array[RefOffer] {
+  let offers : Array[RefOffer] = []
+  if ws == "" { return offers }
+  if !rows.kept() && rows.error is None {
+    for s in sfbase::stations_of(rows.value) {
+      if settings::workspace_of(s.address) == ws && s.name != "" && (query == "" || utf16::to_lower(s.name).contains(query)) {
+        offers.push(StationRefRow(s))
+      }
+    }
+  }
+  offers
+}
+
+// Read the whole row for mayMove and match the core's local target ID to the full station address.
+// A retained answer can name a station but never authorize a move.
+fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String) -> Option[(sfbase::ChatItem, String, String)] {
+  guard !src.read_only && r.session != "" && !r.session.starts_with("new:") && address != r.station && !sfbase::chat_move_asked(r.station, r.session) else { return None }
+  let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
+  guard !row.kept() && row.error is None && row.value is Some(x) else { return None }
+  let item = sfbase::chat_item(x)
+  guard item.may_move && item.station == r.station && item.session == r.session && item.offline is None && item.moving is None else { return None }
+  let targets = src.topic("stationMove", chat_move_params(r.station)).get()
+  guard !targets.kept() && targets.error is None else { return None }
+  let ws = settings::workspace_of(r.station)
+  for target in settings::items(targets.value, "targets") {
+    let id = settings::text(Some(target), "station")
+    if id != "" && ws + "/" + id == address {
+      return Some((item, id, settings::text(Some(target), "why")))
+    }
+  }
+  None
+}
+
+fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, station : () -> Option[sfbase::Station]) -> Unit {
+  let address = fn() { collections::opt_map(station(), fn(s) { s.address }).unwrap_or("") }
+  sfbase::station_mark_at_node(row, address, fn() { collections::opt_map(station(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_refs.pion@stillfail")
+  sf::words_node(row, fn() { collections::opt_map(station(), fn(s) { s.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail")
+  .grow(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail")
+  |> ignore
+  row.pick(fn() {
+    if address() == "" { return None }
+    if address() == r.station {
+      return Some(sf::t("web-main.chatRef.stationCurrent"))
+    }
+    collections::opt_map(station_ref_move(src, r, address()), fn(m) { m.2 })
+  }, at_once=true, fn(cell, action) {
+    match action {
+      Some("") => {
+        sf::panel_link_button_node(cell, fn() { sf::t("web-main.chatRef.stationMove") }, fn() {
+          signals::untracked(fn() {
+            guard station() is Some(s) && station_ref_move(src, r, s.address) is Some((item, id, "")) else { return }
+            sfbase::refs_close(w.key)
+            chat_move_to(src, item, id, s.name)
+          })
+        }, loc="src/sfpages/station_refs.pion@stillfail")
+        |> ignore
+      }
+      Some(why) => {
+        cell.shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+        sf::words_node(cell, fn() { why }, fn() { ref_time }, loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+      }
+      None => ()
+    }
+  }, loc="src/sfpages/station_refs.pion@stillfail")
+}

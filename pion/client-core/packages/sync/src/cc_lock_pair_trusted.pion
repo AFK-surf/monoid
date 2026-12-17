@@ -1093,6 +1093,8 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
     }
     s.beat += 1
     self.pair_serve_say(s, pair_approved_frame(a, ws_json, failed_json, handed))
+    // (approved: its pairing kept handled in 待处理 as its prompt goes, though no view of it is made)
+    self.inbox_sys_prime("lockPrompt.hide", base_codec::json_obj([("device", base_codec::json_str(if a.device.length() > 0 { a.device } else { a.code }))]))
     self.pair_serve_over(s)
   })
 }

@@ -26,7 +26,7 @@
 //   console paused (`role` none and no `workspace_trusted_hosts` said) borrows from no console's record (`paused`).
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
-import { parsePoolLoginDirective, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
+import { parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused } from "./pool-login.ts";
 
 type Json = any;
 
@@ -49,11 +49,18 @@ export const ZONE = "*";
 export const isZone = (t: PoolTarget) => t.station === ZONE;
 export type PoolLease = { lease_id?: string; profile_id: string; share_id: string | null; targets: PoolTarget[] };
 export type PoolHostEntry = { station: string; workspace: string; name?: string; consumer_workspace?: string };
+export const POOL_PROFILE_OPS_MOST = 64;
+export const POOL_PROFILE_OPS_KEPT = 256;
+export const POOL_PROFILE_NAME_MOST = 200;
+export const POOL_APPLIED_OPS_STATE_MOST = 64;
+export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
+
 /// The desired state the machine's agent puts (DESIGN-CONTRACT §2.2): `trusted_hosts` this station's own alone,
 /// `workspace_trusted_hosts` (none: not said) those its whole workspace trusts as console
-/// `workspace_trusted_hosts_owner`'s, kept level among its stations; `login`, the console's sign-in on this pool
-/// station as it wants it now (pool-login.ts), never kept with the rest.
-export type PoolConfig = { revision: number; role: PoolRole; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective };
+/// `workspace_trusted_hosts_owner`'s, kept level among its stations; `login` / `logins`, the console's sign-ins on
+/// this pool station as it wants them now (pool-login.ts), never kept with the rest; `profile_ops`, idempotent
+/// account rename / enable / disable ops for pool profiles.
+export type PoolConfig = { revision: number; role: PoolRole; leases: PoolLease[]; trusted_hosts: PoolHostEntry[]; workspace_trusted_hosts?: PoolHostEntry[]; workspace_trusted_hosts_owner?: string; login?: PoolLoginDirective; logins?: PoolLoginDirective[]; profile_ops?: PoolProfileOp[] };
 
 /// A pool station a consumer takes leases from: `source` `local` (the machine's agent, status socket) or `member` (a
 /// manager of the workspace, admin API); `consumerWorkspace`, the workspace of this station's it lends to (none: the
@@ -104,12 +111,14 @@ export type PoolKept = {
   borrowBlocked?: boolean;
   /// A pool.json from before records: its managers' hosts, kept until this station is known to make them a record.
   legacyHosts?: PoolHost[];
+  /// Recent `profile_ops` ids already applied on this pool station (capped at POOL_PROFILE_OPS_KEPT).
+  applied_profile_ops: string[];
 };
 
 /// The most stations of other workspaces a pool keeps as heard (`heard`), the oldest let go past it.
 export const POOL_HEARD_MOST = 4096;
 
-export const emptyPool = (): PoolKept => ({ revision: 0, role: "none", leases: [], hosts: [], told: {}, owed: {}, heard: {}, records: {}, local: [], paused: false, owned: {} });
+export const emptyPool = (): PoolKept => ({ revision: 0, role: "none", leases: [], hosts: [], told: {}, owed: {}, heard: {}, records: {}, local: [], paused: false, owned: {}, applied_profile_ops: [] });
 
 export class PoolConfigError extends Error {}
 /// The account pool's config could not be written (`PUT /v1/pool/config` 500): not taken but for what it takes away.
@@ -126,6 +135,7 @@ const STATION = /^[0-9a-f]{64}$/;
 const WORKSPACE = /^[0-9A-Za-z_.:-]{1,256}$/;
 const SHARE_ID = /^sh-[0-9a-z]{10,40}$/;
 const PROFILE_ID = /^[0-9A-Za-z_.:@+-]{1,256}$/;
+const PROFILE_OP_ID = /^[0-9A-Za-z_.:-]{1,128}$/;
 const LEASE_ID = PROFILE_ID;
 const NAME_MOST = 120;
 const LEASES_MOST = 512;
@@ -203,7 +213,7 @@ export function workspaceCounts(all: SaidTarget[]): { workspace: string; told: n
 /// of those stations again as fit (sought by halves). Else, against what nothing above brings within it: none of them,
 /// fewer `borrowed_leases`, fewer `workspace_counts` an account, no `named_told`, fewer accounts.
 /// `said`: each account's stations, named and of whole workspaces alone.
-export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
+export function poolStateWithin(out: { role?: string; workspace_name?: string; accounts: Json[]; borrowed_leases?: Json[]; pending_revocations?: Json[]; logins?: Json[]; applied_profile_ops?: string[] }, said: Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>): void {
   const over = () => Buffer.byteLength(JSON.stringify(out)) > POOL_STATE_BUDGET;
   if (!over()) return;
   const told = new Map<Json, SaidTarget[]>();
@@ -263,6 +273,12 @@ export function poolStateWithin(out: { role?: string; workspace_name?: string; a
   }
   each((a) => delete a.named_told);
   while (over() && out.accounts.length > 0) out.accounts = out.accounts.slice(0, Math.floor(out.accounts.length / 2));
+  while (over() && Array.isArray(out.applied_profile_ops) && out.applied_profile_ops.length > 0) {
+    out.applied_profile_ops = out.applied_profile_ops.slice(Math.ceil(out.applied_profile_ops.length / 2));
+  }
+  while (over() && Array.isArray(out.logins) && out.logins.length > 0) {
+    out.logins = out.logins.slice(0, Math.floor(out.logins.length / 2));
+  }
 }
 
 /// What `GET /v1/pool/state` says of a string field, within what the console takes of it (monoid-machine
@@ -286,14 +302,37 @@ function nameOf(v: unknown, what: string): string | undefined {
 /// only for a consumer, a profile's leases one with all their targets.
 export function parsePoolConfig(body: unknown): PoolConfig {
   if (!isObject(body)) throw new PoolConfigError("the pool config is a JSON object");
-  only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login"], "pool config");
+  only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config");
+  const hasLogin = body.login !== undefined && body.login !== null;
+  const hasLogins = body.logins !== undefined && body.logins !== null;
+  if (hasLogin && hasLogins) throw new PoolConfigError("give login or logins, not both");
   let login: PoolLoginDirective | undefined;
-  if (body.login !== undefined && body.login !== null) {
+  let logins: PoolLoginDirective[] | undefined;
+  if (hasLogin) {
     try {
       login = parsePoolLoginDirective(body.login);
     } catch (e) {
       throw new PoolConfigError(e instanceof PoolLoginRefused ? e.message : "login is not of its shape");
     }
+  }
+  if (hasLogins) {
+    if (!Array.isArray(body.logins) || body.logins.length > POOL_LOGIN_DIRECTIVES_MOST) {
+      throw new PoolConfigError(`logins must be an array of at most ${POOL_LOGIN_DIRECTIVES_MOST}`);
+    }
+    const parsed: PoolLoginDirective[] = [];
+    const seenIds = new Set<string>();
+    for (const item of body.logins) {
+      let d: PoolLoginDirective;
+      try {
+        d = parsePoolLoginDirective(item);
+      } catch (e) {
+        throw new PoolConfigError(e instanceof PoolLoginRefused ? e.message : "logins: item is not of its shape");
+      }
+      if (seenIds.has(d.id)) throw new PoolConfigError(`logins: duplicate id ${d.id}`);
+      seenIds.add(d.id);
+      parsed.push(d);
+    }
+    logins = parsed;
   }
   const owner = body.workspace_trusted_hosts_owner;
   if (owner !== undefined && (typeof owner !== "string" || owner.length < 1 || owner.length > POOL_OWNER_MOST)) throw new PoolConfigError(`workspace_trusted_hosts_owner must be a string of 1 to ${POOL_OWNER_MOST} characters`);
@@ -356,7 +395,45 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     const all = new Set([...hosts, ...zone].map((h) => `${h.consumer_workspace ?? ""}/${h.workspace}/${h.station}`));
     if (all.size > HOSTS_MOST) throw new PoolConfigError(`trusted_hosts and workspace_trusted_hosts name at most ${HOSTS_MOST} together`);
   }
-  return { revision, role, leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}) };
+  let profileOps: PoolProfileOp[] | undefined;
+  if (body.profile_ops !== undefined && body.profile_ops !== null) {
+    if (!Array.isArray(body.profile_ops) || body.profile_ops.length > POOL_PROFILE_OPS_MOST) {
+      throw new PoolConfigError(`profile_ops must be an array of at most ${POOL_PROFILE_OPS_MOST}`);
+    }
+    if (role !== "pool" && body.profile_ops.length > 0) {
+      throw new PoolConfigError("profile_ops are only for a pool station");
+    }
+    const ops: PoolProfileOp[] = [];
+    const seenOpIds = new Set<string>();
+    for (const rawOp of body.profile_ops) {
+      if (!isObject(rawOp)) throw new PoolConfigError("a profile_op is an object");
+      only(rawOp, ["id", "profile_id", "name", "enabled"], "profile_op");
+      if (typeof rawOp.id !== "string" || !PROFILE_OP_ID.test(rawOp.id)) throw new PoolConfigError("profile_op: id must be an id of at most 128 characters");
+      if (seenOpIds.has(rawOp.id)) throw new PoolConfigError(`profile_op: duplicate id ${rawOp.id}`);
+      seenOpIds.add(rawOp.id);
+      if (typeof rawOp.profile_id !== "string" || !PROFILE_ID.test(rawOp.profile_id)) throw new PoolConfigError("profile_op: profile_id must be a profile id");
+      const hasName = rawOp.name !== undefined;
+      const hasEnabled = rawOp.enabled !== undefined;
+      if (!hasName && !hasEnabled) throw new PoolConfigError("profile_op: give name or enabled");
+      let name: string | undefined;
+      if (hasName) {
+        if (typeof rawOp.name !== "string") throw new PoolConfigError(`profile_op: name must be a string of 1 to ${POOL_PROFILE_NAME_MOST} characters`);
+        const trimmed = rawOp.name.trim();
+        if (trimmed.length < 1 || trimmed.length > POOL_PROFILE_NAME_MOST) {
+          throw new PoolConfigError(`profile_op: name must be a string of 1 to ${POOL_PROFILE_NAME_MOST} characters`);
+        }
+        name = trimmed;
+      }
+      let enabled: boolean | undefined;
+      if (hasEnabled) {
+        if (typeof rawOp.enabled !== "boolean") throw new PoolConfigError("profile_op: enabled must be a boolean");
+        enabled = rawOp.enabled;
+      }
+      ops.push({ id: rawOp.id, profile_id: rawOp.profile_id, ...(name !== undefined ? { name } : {}), ...(enabled !== undefined ? { enabled } : {}) });
+    }
+    profileOps = ops;
+  }
+  return { revision, role, leases: [...byProfile.values()], trusted_hosts: hosts, ...(zone !== undefined ? { workspace_trusted_hosts: zone } : {}), ...(typeof owner === "string" ? { workspace_trusted_hosts_owner: owner } : {}), ...(login !== undefined ? { login } : {}), ...(logins !== undefined ? { logins } : {}), ...(profileOps !== undefined ? { profile_ops: profileOps } : {}) };
 }
 
 function parseHosts(hostsIn: unknown[], what: string): PoolHostEntry[] {
@@ -448,6 +525,17 @@ export function readPoolKept(raw: unknown): PoolKept {
       const kept = owners.filter((o: unknown): o is string => typeof o === "string" && o.length >= 1 && o.length <= POOL_OWNER_MOST);
       if (kept.length > 0) out.owned[ws] = [...new Set(kept)];
     }
+  }
+  if (Array.isArray(raw.applied_profile_ops)) {
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    for (const id of raw.applied_profile_ops) {
+      if (typeof id === "string" && PROFILE_OP_ID.test(id) && !seen.has(id)) {
+        seen.add(id);
+        kept.push(id);
+      }
+    }
+    out.applied_profile_ops = kept.slice(-POOL_PROFILE_OPS_KEPT);
   }
   return out;
 }

@@ -16,7 +16,7 @@ import "view"
 
 // A file of a chat opened over the whole screen (still.fail apps/android chat/screens/FilePreview.kt, VideoViewer.kt,
 // FileKinds.kt kindOf, ChatFiles.kt FileData; web/src/FilePreview.tsx): images to zoom (a double tap, the bar's − and
-// +, the wheel) and pan (mbui's @motion.Zoom); videos played by the system's player (a native view over the
+// +, the wheel) and pan (Invar's @motion.Zoom); videos played by the system's player (a native view over the
 // canvas, src/ui/native.mbt), its bytes read through the core a part at a time (`station.file.part`); PDFs drawn by the
 // system page by page; HTML in a page of its own (a native web view: its scripts on, nothing of the app's reachable);
 // Markdown rendered; CSV as a table; code and text as they are. Anything else says it cannot be shown and offers the
@@ -66,7 +66,7 @@ pub enum PKind {
   KMarkdown
   KCsv
   KHtml
-  KMbui
+  KWidget
   KCode
   KText
 }
@@ -111,8 +111,8 @@ pub fn preview_kind(name : String) -> (Option[PKind], String, String) {
     "csv" => Some((.KCsv, "text/csv"))
     "tsv" => Some((.KCsv, "text/tab-separated-values"))
     "html" | "htm" => Some((.KHtml, "text/html"))
-    "mbui" => Some((.KMbui, "application/json"))
-    "wasm" => Some((.KMbui, "application/wasm"))
+    "mbui" => Some((.KWidget, "application/json"))
+    "wasm" => Some((.KWidget, "application/wasm"))
     _ => Option::None
   }
   match media {
@@ -208,6 +208,8 @@ pub struct Viewer {
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
   pub mut asked : Bool
+  // the system's foot band as last seen with no keyboard up (Viewer::foot_over)
+  pub mut foot_held : Double
   pub mut save_after : Bool
   pub mut share_after : Bool
   pub mut copy_after : Bool
@@ -249,6 +251,9 @@ pub struct Viewer {
   pub mut started : Bool
   pub mut closing : Bool
   pub fade : motion::Way
+  /// How much ground a preview of its colour closed under it drew as this one opened (open_preview), taken over again as
+  /// its way in is told (tree_way_told): -1, none.
+  pub mut ground_carried : Double
   pub mut held : Bool
   pub mut last_x : Double
   pub mut last_y : Double
@@ -625,7 +630,7 @@ fn route_way(from : (Double, Double, Double, Double), clear : Option[(Double, Do
 /// How the viewer's picture flies from a thumbnail of a chat's page made as nodes and back into it (View::shared's
 /// `route`, said here, the app's: the user, 2026-11-17, 「应该让使用的地方去控制飞行轨迹和高度（层级）」): out from under
 /// the chat's bar or composer at its own size first, as far as route_lift says, what of it is seen meanwhile no more
-/// than what they leave clear (mbui's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
+/// than what they leave clear (Invar's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
 /// page; one Move as long as all of it is far, the going out its share by how far it goes, the one handed to the other
 /// (route_handed) so that nothing stops or sets off in a step where they meet. What is seen of the thumbnail opened as
 /// it grows. `window`: the window's size. With it, how far what goes with the flight it is told of is at each moment
@@ -861,6 +866,13 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
+  // (opened again while the one closed still goes back, over a ground of its colour: its ground goes on from as much of
+  // it as was drawn (its fade, as far as it was taken down), never from none (a flash of the page under it) nor from
+  // more; its moment the event's, else none kept)
+  let carried = match (return_to_viewer, viewer.untracked(), pv_leaving.untracked(), ui::tree_cause()) {
+    (false, Option::None, Some(old), Some(now)) => Some((old, old.ground_alpha_at(now)))
+    _ => Option::None
+  }
   if return_to_viewer {
     match viewer.get() {
       Some(prev) => {
@@ -887,6 +899,11 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
   if start >= 0.0 {
     v.start_at = start
+  }
+  // (on up from there to whole as it sets out or its flight is told: set_out, tree_way_told)
+  match carried {
+    Some((old, alpha)) if alpha > 0.0 && old.ground_ink() == v.ground_ink() => v.carry_ground(alpha)
+    _ => ()
   }
   viewer.set(Some(v))
 }
@@ -920,6 +937,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
     asked: false,
+    foot_held: 0.0,
     save_after: false,
     share_after: false,
     copy_after: false,
@@ -967,6 +985,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     started: false,
     closing: false,
     fade: motion::Way::new(0.0),
+    ground_carried: -1.0,
     held: false,
     last_x: 0.0,
     last_y: 0.0,
@@ -2290,6 +2309,9 @@ fn Viewer::read_failed(self : Viewer, e : codec::Json) -> Unit {
     self.asked = false
     self.save_after = false
     self.share_after = false
+    if self.copy_after {
+      ui::log("copy-image: read-failed source=viewer-deferred name=\{self.file.name} error=\{said}")
+    }
     self.copy_after = false
     self.install_after = false
     self.marks_after = Option::None
@@ -2444,6 +2466,12 @@ fn Viewer::tree_way_told(self : Viewer, start : Double, end : Double, grown : (D
   guard ms > 0.0 else { return }
   self.tree_way_end.set(end)
   self.tree_way.set(true)
+  // (its ground taken over from the one closed under it: as much of it drawn by the way it is drawn flying)
+  if !self.tree_back.untracked() && self.ground_carried >= 0.0 {
+    let alpha = self.ground_carried
+    self.ground_carried = -1.0
+    self.fade.put(self.fade_for_ground_alpha(alpha), loc="src/sfbase/viewer.pion@stillfail")
+  }
   if self.tree_back.untracked() {
     self.fade.go(0.0, motion::tween_to(duration=ms, ease=fn(x) { 1.0 - grown(start + x * ms) }), at=start, loc="src/sfbase/viewer.pion@stillfail")
   } else {
@@ -2687,7 +2715,7 @@ pub fn Viewer::bars_locked(self : Viewer) -> Bool {
   marks_said()
   marking.on ||
   self.image_loading() ||
-  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KMbui)) && !self.source) ||
+  ((self.shown_kind() == Some(KHtml) || self.shown_kind() == Some(KWidget)) && !self.source) ||
   ui::screen_reader_on() ||
   ((self.shown_kind() != Some(KImage) || !self.manual_hidden) && self.near_bar) ||
   self.menu_open ||
@@ -2945,17 +2973,31 @@ pub fn Viewer::request_whole(self : Viewer) -> Unit {
 pub fn Viewer::ask_copy(self : Viewer) -> Bool {
   match self.whole_here() {
     Some(b) => {
-      if !ui::clipboard_set_image(b, natural_side=self.copy_natural_side()) { return false }
+      let side = self.copy_natural_side()
+      ui::log("copy-image: start source=viewer name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+      if !ui::clipboard_set_image(b, natural_side=side) {
+        ui::log("copy-image: clipboard-failed source=viewer name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+        copy_failed_said()
+        return false
+      }
+      ui::log("copy-image: ok source=viewer name=\{self.file.name} bytes=\{b.length()}")
       ui::haptic(.KeyboardTap)
       self.copied += 1
       true
     }
     Option::None => {
-      if self.bytes.untracked() is Some(_) {
-        self.error.set(Option::None)
-        self.asked = true
-        self.copy_after = true
-        self.asked_told.set(self.asked_told.untracked() + 1)
+      match self.bytes.untracked() {
+        Some(prev) => {
+          ui::log("copy-image: deferred-whole source=viewer name=\{self.file.name} mime=\{self.mime} preview_bytes=\{prev.length()}")
+          self.error.set(Option::None)
+          self.asked = true
+          self.copy_after = true
+          self.asked_told.set(self.asked_told.untracked() + 1)
+        }
+        Option::None => {
+          ui::log("copy-image: no-bytes source=viewer name=\{self.file.name} mime=\{self.mime}")
+          copy_failed_said()
+        }
       }
       false
     }
@@ -2969,10 +3011,9 @@ pub fn Viewer::copy_came(self : Viewer) -> Unit {
     match self.whole_here() {
       Some(b) => {
         self.copy_after = false
-        if !ui::clipboard_set_image(b, natural_side=self.copy_natural_side()) { return }
-        ui::haptic(ui::Haptic::KeyboardTap)
-        self.copied += 1
-        toast_later(sf::t("common.copied"))
+        let side = self.copy_natural_side()
+        ui::log("copy-image: start source=viewer-deferred name=\{self.file.name} mime=\{self.mime} bytes=\{b.length()} natural_side=\{side}")
+        copy_image_then("viewer-deferred", b, natural_side=side, toast_ok=false, done=fn() { self.copied += 1 })
       }
       Option::None => ()
     }
@@ -3392,14 +3433,15 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
 
 ///|
 /// Where a picture of (nw, nh) shows fitted on a stage of (bw, bh) (the viewer's fit: a margin round it, never
-/// enlarged).
-pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double) -> Option[(Double, Double, Double, Double)] {
+/// enlarged), clear of `bar` at its top and `foot` at its foot.
+pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double, foot? : Double) -> Option[(Double, Double, Double, Double)] {
   let bar = match bar { Some(v) => v, None => 0.0 }
+  let foot = match foot { Some(v) => v, None => 0.0 }
 
   // (a zoom of its own, told once and nothing moving on it: the same at any moment)
   let z = motion::Zoom::new()
   z.boxed(bw, bh, at=0.0)
-  z.under_bars(bar, 0.0, at=0.0)
+  z.under_bars(bar, foot, at=0.0)
   z.natural(nw, nh, at=0.0)
   z.rect_at(0.0)
 }
@@ -3446,6 +3488,8 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake = self.awake
       n.manual_hidden = false
       n.awake_said()
+      // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
+      n.foot_held = self.foot_held
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)

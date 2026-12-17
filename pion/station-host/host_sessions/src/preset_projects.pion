@@ -289,5 +289,8 @@ fn has_local_project(db : sql_db::Db, ws : String, name : String, home : Option[
   let is_home = ws == "" || home == Some(ws)
   let cond = if ws == "" { "s.ws IS NULL" } else if is_home { "(s.ws IS NULL OR s.ws = ?2)" } else { "s.ws = ?2" }
   let args = if ws == "" { [base_codec::json_str(norm)] } else { [base_codec::json_str(norm),base_codec::json_str(ws)] }
-  Ok(db.first("SELECT 1 AS ok FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + cond + ") LIMIT 1",args)?.is_some())
+  // (the home workspace's: a thread with no session too, as `thread_in_workspace` sees it)
+  let member = "EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = t.id AND " + cond + ")"
+  let seen = if is_home { "(NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) OR " + member + ")" } else { member }
+  Ok(db.first("SELECT 1 AS ok FROM threads t INDEXED BY threads_project WHERE t.project = ?1 AND t.project IS NOT NULL AND t.project != '' AND " + seen + " LIMIT 1",args)?.is_some())
 }

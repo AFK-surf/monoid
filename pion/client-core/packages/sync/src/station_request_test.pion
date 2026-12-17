@@ -85,6 +85,7 @@ test "4H-24 request cut short: cancel interrupts its task once, answers Interrup
 /// `pieces_at` (ms after the head), then its end; an interruption counted in `cut`.
 fn rq_streams(head_at : Int, pieces_at : Array[Int], cut : Array[Int]) -> StationStreams {
   StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(
       _m : String,
@@ -291,6 +292,7 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   // once though its body would go on for good)
   let cut = [0]
   let plain = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       on_head(200, [("stillfail-build", "0.1.7100")])
@@ -573,7 +575,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     },
-    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, k) {
+    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, _of, k) {
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     }),
@@ -581,7 +583,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   let wrapped_es = raw_es.with_build(own)
   (wrapped_es.open_k)("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
   match wrapped_es.open_live_k {
-    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn(_) {})
+    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn() {}, fn(_) {})
     None => rq_must(false, "open_live_k preserved")
   }
   rq_must(ev_seen.length() == 2, "both open_k and open_live_k called")

@@ -415,11 +415,7 @@ fn ClientCore::own_downloads(self : ClientCore) -> (Array[views::DownloadRow], A
 
 /// The list told again where it is shown, by key (`#invalidate`: a keyed change of what changed).
 fn ClientCore::downloads_changed(self : ClientCore) -> Unit {
-  let out = self.refresh_topic_wire("downloads")
-  for i in 0..<out.length() {
-    let (j, b) = out[i]
-    self.emit_wire_out(j, bytes=b)
-  }
+  self.push_topic_changes("downloads")
 }
 
 fn ClientCore::download_percent(self : ClientCore, d : Download) -> Int {
@@ -637,7 +633,7 @@ fn ClientCore::download_fetch_file(self : ClientCore, d : Download, run : Int, z
                 }
                 self.download_note(d)
                 self.download_moved(d, first.bytes.length().to_int64())
-                self.download_parts(d, run, zipped, fid, fmtime, k)
+                self.download_parts(d, run, zipped, fid, fmtime, -1L, k)
               }
               if first.bytes.length() > 0 {
                 self.drive_kept.keep_k(fid, "chat", 0L, d.size, first.head.type_, 0L, first.bytes, next)
@@ -651,7 +647,7 @@ fn ClientCore::download_fetch_file(self : ClientCore, d : Download, run : Int, z
       d.reads.push(read)
       return
     }
-    self.download_parts(d, run, zipped, fid, fmtime, k)
+    self.download_parts(d, run, zipped, fid, fmtime, -1L, k)
   })
 }
 
@@ -664,6 +660,8 @@ struct DownloadBatch {
   mtime : Int64
   size : Int64
   mut loaded : Int64
+  /// What was kept of the file when this round began (`download_parts`' `have`).
+  kept : Int64
   mut remaining : Int
   mut settled : Bool
   mut obsolete : Bool
@@ -679,6 +677,7 @@ fn ClientCore::download_parts(
   zipped : Bool,
   fid : String,
   fmtime : Int64,
+  before : Int64,
   k : (Result[Unit, FileFail]) -> Unit,
 ) -> Unit {
   if !self.download_current(d, run) {
@@ -691,8 +690,14 @@ fn ClientCore::download_parts(
     k(Ok(()))
     return
   }
+  // `before`: what was kept when the last round began (-1 at the first). A round that kept nothing more means its parts
+  // cannot be written down, and asking them again from the start would never end (`downloads.ts` `keptBefore`).
+  if have <= before {
+    k(Err(file_fail(protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "core-logic.download.notKept", []) }, 0)))
+    return
+  }
   let batch = DownloadBatch::{
-    d, run, zipped, fid, mtime: fmtime, size: d.size, loaded: have,
+    d, run, zipped, fid, mtime: fmtime, size: d.size, loaded: have, kept: have,
     remaining: missing.length(), settled: false, obsolete: false, writes: 0, after_writes: None, done: k,
   }
   for range in missing {
@@ -793,7 +798,7 @@ fn ClientCore::download_batch_part(self : ClientCore, batch : DownloadBatch, at 
                 if batch.remaining == 0 {
                   batch.settled = true
                   d.reads.clear()
-                  self.download_parts(d, batch.run, batch.zipped, batch.fid, batch.mtime, batch.done)
+                  self.download_parts(d, batch.run, batch.zipped, batch.fid, batch.mtime, batch.kept, batch.done)
                 }
               }
             })
@@ -856,7 +861,7 @@ fn ClientCore::download_restart_changed(self : ClientCore, batch : DownloadBatch
       return
     }
     self.drive_kept.keep_k(batch.fid, "chat", 0L, d.size, head.type_, at, bytes, fn() -> Unit {
-      self.download_parts(d, batch.run, batch.zipped, batch.fid, 0L, batch.done)
+      self.download_parts(d, batch.run, batch.zipped, batch.fid, 0L, -1L, batch.done)
     })
     return
   }

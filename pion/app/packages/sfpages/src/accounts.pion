@@ -415,6 +415,13 @@ fn profile_pausable(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// Whether a copy was turned off where it is lent from (its host station or its pool), not paused here: its station
+/// says `hostOff`, or (one from before) says it is off and not that it pauses it.
+fn profile_host_off(p : Option[codec::Json]) -> Bool {
+  profile_copy(p) && settings::has(p, "enabled") && !settings::flag(p, "enabled") && (settings::flag(settings::field(p, "share"), "hostOff") || !settings::flag(settings::field(p, "share"), "pausable"))
+}
+
+///|
 /// Whether a subscription's sign-in is under way (its `login`'s state).
 fn signing_in(p : Option[codec::Json]) -> Bool {
   let ls = settings::text(settings::field(p, "login"), "state")
@@ -1281,7 +1288,8 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     }
   }
   if !copy {
-    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, disabled=settings::is_doing(core, ["profile.delete"], on), remove)))
+    // (gone from its list at once as asked, never under way on `doing`: nothing to hold the item off for)
+    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, remove)))
   }
   sf::menu(items, from=from, along=.End)
 }
@@ -2146,7 +2154,20 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       sf::t("web-pages.profiles.share.hostAway", args=[("station", name_of(settings::text(share(), "host")))])
     }
   }
+  // (turned off where it is lent from, its host station or its pool: said so, and where it is turned on again)
+  let host_off = fn() { user() && profile_host_off(p()) }
+  let host_off_note = fn() -> String {
+    if pooled() {
+      let pool = settings::text(share(), "poolName")
+      sf::t("web-pages.profiles.share.poolDisabledNote", args=[("pool", if pool == "" { "AFK Pool" } else { pool })])
+    } else {
+      sf::t("web-pages.profiles.share.hostDisabledNote", args=[("station", name_of(settings::text(share(), "host")))])
+    }
+  }
   let copy_note = fn() -> String {
+    if host_off() {
+      return host_off_note()
+    }
     if pooled() {
       if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
         profile_pool_label() + " · " + copy_away()
@@ -2176,7 +2197,9 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
           Option::None => ()
         }
       }, note=fn() {
-        if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
+        if host_off() {
+          host_off_note()
+        } else if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
           copy_away()
         } else {
           ""
@@ -2341,7 +2364,11 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
               Some(m) => settings::text(Some(m), "profileId")
               None => ""
             }
-            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            // (what the station it goes to has in the list as it begins, where the list is read: none of it is taken for the account)
+            let seq = match (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value {
+              Some(listed) => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known, was_there=sfbase::profile_move_ids_there(settings::items(Some(listed), "items"), to_station))
+              None => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            }
             settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
               profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
             }, failed=fn() { sfbase::profile_move_clear(seq) })
@@ -2497,7 +2524,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               } else {
                 settings::text(p(), "modelsText")
               }
-            }, loc="src/sfpages/accounts.pion@stillfail")
+            }, busy=fn() { settings::is_doing(core, ["profile.fusion"], [("station", address), ("id", id)]) }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, fn() { !profile_copy(p()) && machine() }, fn(m_row) {
             let runtime = fn() { settings::runtime_label(settings::text(p(), "runtime")) }

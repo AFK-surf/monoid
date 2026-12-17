@@ -534,6 +534,15 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
 fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   let id = match arg_str(args,6) { "" => match station_sys::random_hex(8) { Ok(h) => "job_"+h; Err(e) => { reply(Err(rpc_err(e))); return } }; given => given }
   match self.jobs.get(id) { Some(j) => { reply(Ok(job_row(j))); return }; None => () }
+  // (asked again for a job let go here, ended long ago: the store's, as it was, never made twice)
+  match known_job(self.db, self.jobs, id) {
+    Some(j) => {
+      let sb = match load_job_sandbox(self.db, self.job_sandboxes, j.id) { Ok(v) => v; Err(_) => None }
+      reply(Ok(job_row_with(j, sb)))
+      return
+    }
+    None => ()
+  }
   let token = match station_sys::random_hex(16) { Ok(h) => h; Err(e) => { reply(Err(rpc_err(e))); return } }
   let queue = arg(args,7)
   let queued = match queue { Obj(_) => true; _ => false }
@@ -553,6 +562,8 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
   match keep_job_asks(self.db,self.jobs.asks,id,queue) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
   match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
+  // (as each task comes, those that ended long ago are let go: they are the store's to tell, `known_job`)
+  for gone in self.jobs.forget_ended(now) { let _ = self.job_sandboxes.remove(gone) }
   let _ = self.jobs.load_from_store(j)
   reply(Ok(job_row_with(j, sandbox_arg)))
 }

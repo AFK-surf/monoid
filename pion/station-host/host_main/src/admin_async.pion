@@ -191,7 +191,8 @@ fn run_admin_task(
       let _ = done.send(local_screens(w,stop,data,ui_ctx.connects,method,path,raw))
     }
     UpkeepPass(now, done) => {
-      let _ = host_sessions::ask_job_upkeep(sessions)
+      // (asked by hand: what the jobs' cache holds is read again, as an end edited since would be missed)
+      let _ = host_sessions::ask_job_upkeep(sessions, fresh=true)
       let r = match host_upkeep::run_upkeep_pass(w, stop, data, now, upkeep.state_lock, upkeep.pass) {
         Ok(v) => upkeep_json_ok(v)
         Err(e) => upkeep_err(500, e)
@@ -352,9 +353,10 @@ fn execute_search_http(
   let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
   let now = clock_now_ms(w)
   if req.again && only_files && req.typist != "" {
-    let m = search_cache.lock()
-    let cached = m.get(cache_key)
-    search_cache.unlock()
+    let cached = search_cache.with_lock(fn(m) {
+      let cached = m.get(cache_key)
+      cached
+    })
     match cached {
       Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
       _ => ()
@@ -383,9 +385,9 @@ fn execute_search_http(
   match res {
     Ok(body) => {
       if only_files && req.typist != "" {
-        let m = search_cache.lock()
-        m.set(cache_key, (now, body))
-        search_cache.unlock()
+        search_cache.with_lock(fn(m) {
+          m.set(cache_key, (now, body))
+        })
       }
       host_http::Reply::{ status: 200, body: body }
     }

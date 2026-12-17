@@ -129,18 +129,18 @@ fn slack_hydrate_message_files(
           match slack_hydrate_file_info(w, stop, base, bot_token, connect_id, f_id, timeout_ms=budget) {
             Some(hj) => {
               let raw = base_codec::json_stringify(hj)
-              let g = results.lock()
-              g.set(f_id, raw)
-              results.unlock()
+              results.with_lock(fn(g) {
+                g.set(f_id, raw)
+              })
             }
             None => ()
           }
         })
       }
     })
-    let g = results.lock()
-    for k in g.keys() { hydrated_map.set(k, g[k]) }
-    results.unlock()
+    results.with_lock(fn(g) {
+      for k in g.keys() { hydrated_map.set(k, g[k]) }
+    })
   }
   let out : Array[base_codec::Json] = []
   for f in base_files {
@@ -325,10 +325,10 @@ fn SlackAsyncPool::start(
     SlackEventQueueState::{ closed: false, pending: 0, threads: Map::new() },
   )
   for _ in 0..<SLACK_EVENT_SHARDS {
-    let w_cfg = cfg
+    let w_cfg = cfg.snapshot()
     let w_writer = writer
     spawn(s, fn() -> Unit {
-      let c = move w_cfg
+      let c = w_cfg.local()
       while true {
         match event_q.recv() {
           Some((key, first)) => {
@@ -340,18 +340,18 @@ fn SlackAsyncPool::start(
                   Err(_) => ()
                 }
               }
-              let st = state.lock()
-              st.pending = st.pending - 1
-              let mut next_raw : Option[String] = None
-              match st.threads.get(key) {
-                Some(slot) if slot.head < slot.queue.length() => {
-                  next_raw = Some(slot.queue[slot.head])
-                  slot.head = slot.head + 1
+              let (next_raw, close_now) = state.with_lock(fn(st) {
+                st.pending = st.pending - 1
+                let mut next_raw : Option[String] = None
+                match st.threads.get(key) {
+                  Some(slot) if slot.head < slot.queue.length() => {
+                    next_raw = Some(slot.queue[slot.head])
+                    slot.head = slot.head + 1
+                  }
+                  _ => { st.threads.remove(key) }
                 }
-                _ => { st.threads.remove(key) }
-              }
-              let close_now = next_raw.is_none() && st.closed && st.pending <= 0
-              state.unlock()
+                (next_raw, next_raw.is_none() && st.closed && st.pending <= 0)
+              })
               match next_raw {
                 Some(nr) => cur = nr
                 None => { if close_now { event_q.close() }; break }
@@ -365,10 +365,10 @@ fn SlackAsyncPool::start(
   }
   let interactive_q : Channel[SlackInteractiveTask] = Channel::new(32)
   for _ in 0..<SLACK_INTERACTIVE_WORKERS {
-    let w_cfg = cfg
+    let w_cfg = cfg.snapshot()
     let w_writer = writer
     spawn(s, fn() -> Unit {
-      let c = move w_cfg
+      let c = w_cfg.local()
       while true {
         match interactive_q.recv() {
           Some(SlashCommand(raw)) => match base_codec::json_parse(raw) {
@@ -389,33 +389,35 @@ fn SlackAsyncPool::start(
 
 fn SlackAsyncPool::submit_event(self : SlackAsyncPool, msg : base_codec::Json, raw : String) -> Unit {
   let key = slack_event_thread_key(msg)
-  let st = self.state.lock()
-  if st.closed {
-    self.state.unlock()
-    return
-  }
-  st.pending = st.pending + 1
-  let dispatch_now = match st.threads.get(key) {
-    Some(slot) => {
-      slot.queue.push(raw)
-      false
+  // (None once closed; else whether this thread's event is sent now, and the backlog)
+  let submitted = self.state.with_lock(fn(st) {
+    if st.closed {
+      None
+    } else {
+      st.pending = st.pending + 1
+      let dispatch_now = match st.threads.get(key) {
+        Some(slot) => {
+          slot.queue.push(raw)
+          false
+        }
+        None => {
+          st.threads.set(key, SlackThreadEventQueue::{ head: 0, queue: [] })
+          true
+        }
+      }
+      Some((dispatch_now, st.pending))
     }
-    None => {
-      st.threads.set(key, SlackThreadEventQueue::{ head: 0, queue: [] })
-      true
-    }
-  }
-  let backlog = st.pending
-  self.state.unlock()
+  })
+  let (dispatch_now, backlog) = match submitted { Some(x) => x; None => return }
   let probe = SLACK_EVENT_BACKLOG_PROBE.lock()
   match probe { Some(ch) => { let _ = ch.send(backlog) }; None => () }
   SLACK_EVENT_BACKLOG_PROBE.unlock()
   if dispatch_now {
     if !self.event_q.send((key, raw)) {
-      let st2 = self.state.lock()
-      st2.pending = st2.pending - 1
-      st2.threads.remove(key)
-      self.state.unlock()
+      self.state.with_lock(fn(st2) {
+        st2.pending = st2.pending - 1
+        st2.threads.remove(key)
+      })
     }
   }
 }
@@ -429,10 +431,11 @@ fn SlackAsyncPool::submit_interactive(self : SlackAsyncPool, raw : String) -> Un
 }
 
 fn SlackAsyncPool::close(self : SlackAsyncPool) -> Unit {
-  let st = self.state.lock()
-  st.closed = true
-  let close_now = st.pending <= 0
-  self.state.unlock()
+  let close_now = self.state.with_lock(fn(st) {
+    st.closed = true
+    let close_now = st.pending <= 0
+    close_now
+  })
   if close_now { self.event_q.close() }
   self.interactive_q.close()
 }

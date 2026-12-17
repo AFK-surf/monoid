@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "monoid.example.view-main-page",
+  "version": "0.1.0",
+  "name": "Status board",
+  "summary": "A full-width main_page dashboard view with a custom rail icon.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.main_page": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "989186a2d248a20191b0c3be25c96e666494dbdb1853c2c8649b9fb7fc74ad7a", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "main_page", "id": "board", "title": "Board", "icon": "chart" }]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

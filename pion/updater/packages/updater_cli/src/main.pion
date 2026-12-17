@@ -1460,7 +1460,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   // 9b. Confirm no OTHER process is still running inside `target`.
-  // Allow a bounded 3s grace window for child windows (e.g. MBUI_WINDOW_OF) exiting on parent exit.
+  // Allow a bounded 3s grace window for child windows (e.g. INVAR_WINDOW_OF) exiting on parent exit.
   // If a real process remains after 3s (e.g. user reopened from Dock), abort safely without relaunching.
   // If counting fails (`still_running < 0`) after the old process already exited, relaunch untouched target.
   if !skip_bundle_check {
@@ -2400,7 +2400,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     // When running in fixed `--run-dir` mode (Windows), check whether the currently active build is still
     // executing before replacing `releases/<run_dir>` or entering Trial. Always allow a bounded grace window
     // (3s with `--wait-pid`, 1.5s otherwise — shorter than concurrent `launch-slot`'s 3s lock timeout) so
-    // `MBUI_WINDOW` child windows tearing down after `setup.exe` or transient AV scans do not spuriously defer.
+    // `INVAR_WINDOW` child windows tearing down after `setup.exe` or transient AV scans do not spuriously defer.
     if run_dir_name.length() > 0 && st.current_build > 0L {
       let grace_ms = if wait_pid > 0L { 3000L } else { 1500L }
       if !wait_active_exe_free(root, st.current_build, rel_exe, run_dir_name, grace_ms) {

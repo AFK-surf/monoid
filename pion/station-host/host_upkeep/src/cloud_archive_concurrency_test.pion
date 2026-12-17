@@ -73,7 +73,7 @@ test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while un
     targets: ["r2"],
     evicted_threads: [],
     evicted_sessions: [],
-    max_touched_at: -1L,
+    max_touched_at: -1L, transcripts: [], receipt: None,
   }
   debug_assert(match station_store::cloud_evict(rig.db, stale_plan, rig.now_ref[0]) { Ok(v) => !v; Err(_) => false }, "stale max_touched_at aborts cloud_evict")
 
@@ -145,6 +145,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
     check_most: CLOUD_CHECK_MOST,
     seal_most: CLOUD_SEAL_MOST,
     evict_most: CLOUD_EVICT_MOST,
+    evict_every_ms: CLOUD_EVICT_EVERY_MS,
   })
   rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
   let r = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }

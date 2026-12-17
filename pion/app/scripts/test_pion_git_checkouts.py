@@ -6,12 +6,19 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
+
+import win_git_cache as cache
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -101,6 +108,30 @@ class CheckoutsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((self.git_root / "checkouts" / self.irevs[1] / "packages/host/tools/fetched").exists())
 
+    def test_existing_checkout_skipped_without_nesting_and_webview2_runs(self) -> None:
+        # First run populates both revs.
+        r1 = self.run_script("--repo", self.invar, str(self.git_root),
+                             str(self.root / "mirrors1"), str(self.app), str(self.ui))
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        co = self.git_root / "checkouts"
+        # Remove one rev to simulate a restore-keys fallback that has only the older rev cached.
+        subprocess.run(["rm", "-rf", str(co / self.irevs[1])], check=True)
+        (co / self.irevs[0] / "sentinel").write_text("keep", encoding="utf-8")
+        r2 = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(self.git_root),
+                             str(self.root / "mirrors2"), str(self.app), str(self.ui))
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        # Existing rev was skipped (sentinel preserved, no nested .tmp directory); missing rev checked out + webview2 run.
+        self.assertTrue((co / self.irevs[0] / "sentinel").is_file())
+        self.assertFalse((co / self.irevs[0] / f"{self.irevs[0]}.tmp").exists())
+        self.assertTrue((co / self.irevs[1] / "packages/host/tools/fetched").is_file())
+        # When all revs already exist, git clone is skipped entirely (works even if bare repo is gone) and webview2 still runs.
+        (co / self.irevs[1] / "packages/host/tools/fetched").unlink()
+        subprocess.run(["rm", "-rf", self.invar], check=True)
+        r3 = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(self.git_root),
+                             str(self.root / "mirrors3"), str(self.app), str(self.ui))
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertTrue((co / self.irevs[1] / "packages/host/tools/fetched").is_file())
+
     def test_failures_fail_it(self) -> None:
         bad = lock(self.root / "bad.lock", [(self.invar, "f" * 40, "packages/ui")])
         r = self.run_script("--repo", self.invar, str(self.git_root), str(self.root / "m1"), str(bad))
@@ -112,30 +143,163 @@ class CheckoutsTest(unittest.TestCase):
         r = self.run_script(str(self.git_root), str(self.root / "m3"), str(self.app))
         self.assertEqual(r.returncode, 64)
 
+    def test_shallow_fetch_and_rejected_sha_fallback(self) -> None:
+        wrapper = self.root / "git"
+        wrapper.write_text("""#!/bin/sh
+echo "$*" >> "$TRACE"
+case " $* " in
+  *" --depth 1 "*) if [ "$REJECT" = 1 ]; then exit 128; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+        wrapper.chmod(0o755)
+        for reject in ("0", "1"):
+            trace = self.root / ("trace" + reject)
+            stage = self.root / ("stage with spaces " + reject)
+            env = dict(GIT_ENV, REAL_GIT=shutil.which("git"), TRACE=str(trace), REJECT=reject,
+                       PATH=str(self.root) + os.pathsep + GIT_ENV["PATH"])
+            with patch.dict(GIT_ENV, env):
+                result = self.run_script("--repo", self.invar, str(stage), str(self.root / "mirrors"),
+                                         str(self.app), str(self.ui))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commands = trace.read_text().splitlines()
+            self.assertEqual(sum("clone -q --bare" in cmd for cmd in commands), 2 * int(reject))
+            for rev in self.irevs:
+                self.assertTrue(any("--depth 1" in cmd and cmd.endswith(rev) for cmd in commands))
+                self.assertTrue((stage / "checkouts" / rev / "web/app.js").is_file())
+                self.assertFalse((stage / "checkouts" / rev / ".git").exists())
+
+    def test_failed_sdk_and_invalid_rev(self) -> None:
+        repo, (rev,) = make_repo(self.root, "bad-sdk", [{"packages/host/tools/fetch-webview2.sh": "exit 9"}])
+        for pin in (rev, rev[:10], "../outside"):
+            bad = lock(self.root / "bad.lock", [(repo, pin, "packages/host")])
+            result = self.run_script("--repo", repo, "--webview2", str(bad), str(self.git_root),
+                                     str(self.root / "mirrors"), str(bad))
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_worker_converts_drive_letter_before_setting_path(self) -> None:
+        with patch.object(cache.subprocess, "Popen") as spawn:
+            spawn.return_value.pid = 47
+            cache.start(self.root, "bash")
+            command = spawn.call_args.args[0]
+        (self.root / ".github").mkdir()
+        shutil.copy(ROOT / ".github/ensure-win-unzip.sh", self.root / ".github")
+        scripts = self.root / "pion/app/scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pion_git_checkouts.sh").write_text(
+            'test "$(command -v unzip)" = "$POSIX_TEMP/invar-shim/unzip"\n')
+        posix = self.root / "temp with spaces"
+        posix.mkdir()
+        win = r"D:\a\_temp"
+        (self.root / win).mkdir()
+        cygpath = self.root / "cygpath"
+        cygpath.write_text('#!/bin/sh\n[ "$1" = -u ] && [ "$2" = "$RUNNER_TEMP" ] && echo "$POSIX_TEMP"\n')
+        cygpath.chmod(0o755)
+        env = dict(GIT_ENV, RUNNER_TEMP=win, POSIX_TEMP=str(posix), ENSURE_WIN_UNZIP_FORCE="1",
+                   PATH=str(self.root) + os.pathsep + GIT_ENV["PATH"])
+        result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / win / "invar.ok").is_file())
+
+    def test_join_requires_success_even_after_process_exit(self) -> None:
+        api = Mock()
+        (self.root / "invar.pid").write_text("47")
+        (self.root / "invar.log").write_text("worker log")
+        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                cache.join(self.root)
+            api.WaitForSingleObject.assert_called_once_with(api.OpenProcess.return_value, api.INFINITE)
+            api.CloseHandle.assert_called_once_with(api.OpenProcess.return_value)
+            gone = OSError()
+            gone.winerror = 87
+            api.OpenProcess.side_effect = gone
+            with self.assertRaises(SystemExit):
+                cache.join(self.root)
+            (self.root / "invar.ok").touch()
+            cache.join(self.root)
+
+    def test_keys_and_publication(self) -> None:
+        with patch.object(cache, "INVAR", self.invar):
+            locks = (self.app, self.ui)
+
+            def keys():
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    cache.keys(locks)
+                return dict(line.split("=") for line in buf.getvalue().splitlines())
+
+            original = keys()
+            lock(self.ui, [(self.invar, self.irevs[1], "packages/ui")])
+            self.assertNotEqual(keys()["invar"], original["invar"])
+            self.assertEqual(keys()["deps"], original["deps"])
+            lock(self.ui, [(self.invar, self.irevs[0], "packages/ui"), (self.pp, self.prevs[0], "packages/b")])
+            self.assertEqual(keys()["invar"], original["invar"])
+            self.assertNotEqual(keys()["deps"], original["deps"])
+
+            root = self.git_root.parent
+            stage = root / "win-invar"
+            result = self.run_script("--repo", self.invar, "--webview2", str(self.app), str(stage),
+                                     str(self.root / "mirror"), *map(str, locks))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            live = self.git_root / "checkouts"
+            other = self.git_root / "sparse" / self.prevs[0]
+            other.mkdir(parents=True)
+            co = stage / "checkouts"
+            marker = self.irevs[1] + ".ro"
+            (co / marker).touch()
+            sdk = co / self.irevs[1] / "packages/host/native/webview2/v/build/native"
+            for path in ["include/WebView2.h", "x64/WebView2LoaderStatic.lib", "arm64/WebView2LoaderStatic.lib"]:
+                with self.assertRaises(ValueError):
+                    cache.move(root, False, locks)
+                self.assertFalse(any(live.iterdir()))
+                (sdk / path).parent.mkdir(parents=True, exist_ok=True)
+                (sdk / path).touch()
+            conflict = live / self.irevs[0]
+            conflict.mkdir()
+            with self.assertRaises(FileExistsError):
+                cache.move(root, False, locks)
+            conflict.rmdir()
+            for split in (False, True, False):
+                cache.move(root, split, locks)
+                src, dst = (live, co) if split else (co, live)
+                self.assertFalse(any(src.iterdir()))
+                self.assertEqual({p.name for p in dst.iterdir()}, {*self.irevs, marker})
+                self.assertTrue(other.is_dir())
+
 
 class WorkflowTest(unittest.TestCase):
-    """pion-ui.yml's two Windows jobs restore one exact v3 key and make cold checkouts the one way."""
-
     wf = (ROOT / ".github/workflows/pion-ui.yml").read_text(encoding="utf-8")
     action = (ROOT / ".github/actions/pion-ui/action.yml").read_text(encoding="utf-8")
 
     def test_two_jobs_one_way(self) -> None:
-        calls = re.findall(r"bash pion/app/scripts/pion_git_checkouts\.sh[^\n]*\\\n[^\n]*\n", self.wf)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(len(set(calls)), 1)
-        self.assertIn("--repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock", calls[0])
-        fetches = re.findall(r'"\$PREFIX/bin/pionc\.exe" fetch --locked pion/(app|ui) > /dev/null', self.wf)
-        self.assertEqual(fetches, ["app", "ui"] * 2)
+        for arch in ("", "-arm64"):
+            job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
+            job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
+            phases = ["id: invar", "win_git_cache.py start", "id: toolchain-cache", "id: git-cache",
+                      "id: cas-cache", "win_git_cache.py join", "fetch --locked pion/app", "fetch --locked pion/ui",
+                      'left="$(LEFT)"', 'timeout "$left" sh pion/app/scripts/check-native-host.sh windows']
+            positions = [job.index(p) for p in phases]
+            self.assertEqual(positions, sorted(positions))
+            self.assertIn("timeout-minutes: 3", job)
+            self.assertIn("DEADLINE=152", job)
+            self.assertIn("DEADLINE=170", job)
+            self.assertNotIn("pion-ui-git-win-v3-", job)
         for gone in ("need_full", "sparse-checkout init", "sparse-checkout set"):
-            self.assertFalse(gone in self.wf, gone)
+            self.assertNotIn(gone, self.wf)
 
-    def test_v3_exact_alone(self) -> None:
-        keys = re.findall(r"pion-ui-git-win-v\d+-[^\n]*", self.wf + self.action)
-        self.assertEqual(len(keys), 4)
-        self.assertTrue(all(k == "pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
-                            for k in keys), keys)
-        for m in re.finditer(r"key: pion-ui-git-win-v3-[^\n]*\n(\s+restore-keys: \|\n(?:\s+[^\n]+\n)*)?", self.action):
-            self.assertNotIn("win-v", m.group(1) or "")
+    def test_split_keys_and_release_consumer(self) -> None:
+        for key, path in (("invar", "win-invar"), ("deps", "git")):
+            pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v1-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
+            self.assertEqual(len(re.findall(pair, self.wf)), 3)
+            self.assertEqual(len(re.findall(pair, self.action)), 1)
+            self.assertNotRegex(self.action, pair + r"\s+restore-keys:")
+            if key == "invar":
+                self.assertNotRegex(self.wf, pair + r"\s+restore-keys:")
+        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v1-"), 2)
+        self.assertIn("win_git_cache.py publish", self.action)
+        for step in ("invar", "git-win", "git"):
+            self.assertIn(f"steps.{step}.outputs.cache-hit == 'true'", self.action)
+        self.assertNotRegex(self.action, r"restore-keys:\s+pion-ui-git-win-v3-")
 
     def test_saved_once_verified(self) -> None:
         verify = self.wf.index("id: git-verify")
@@ -143,6 +307,9 @@ class WorkflowTest(unittest.TestCase):
         build = self.wf.index("Build Windows x64 stillfail_host")
         self.assertLess(verify, save)
         self.assertLess(save, build)
+        self.assertLess(self.wf.index("win_git_cache.py split"), save)
+        self.assertEqual(self.wf[verify:build].count("steps.git-verify.outputs.ok == 'true'"), 3)
+        self.assertLess(self.wf.index("Save Pion git checkouts", save), self.wf.index("win_git_cache.py publish", save))
         step = self.wf[verify:save]
         self.assertLess(step.index("prune_pion_git_cache.py"), step.index("fetch --locked --offline pion/app"))
         self.assertIn("fetch --locked --offline pion/ui", step)

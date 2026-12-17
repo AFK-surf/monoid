@@ -24,6 +24,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["reconnecting", opt("String"), { doc: "Its station's link coming back, or failing and retried, in words (\"正在重连 Willow…\"): the row is marked with a\nturning ring. Absent while linked (and while offline), and from the `chats` list's rows (StationState `reconnecting`)." }],
   ["time", opt(map("RowStamp")), { doc: "Its times in words, by field (`lastActiveAt`)." }],
   ["pending", opt("bool"), { doc: "A new chat asked for here that its station has not made yet. Absent otherwise." }],
+  ["untitled", opt("bool"), { doc: "Whether the chat has no title yet (its `title` is the localized placeholder). Absent when titled." }],
   ["people", opt(vec("RowPerson")), { doc: "Who is in it, for its pictures: who started it first, then everyone who wrote in it, each once. From a\nstation that does not say: absent." }],
   ["creator", opt("RowCreator"), { doc: "Who started it, as in `people`: its picture is marked so." }],
   ["peopleText", opt("String"), { said: true, doc: "Its people in words, who started it said (\"小王 发起 · Lina、你\"), with `people`." }],
@@ -71,13 +72,15 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
   ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
   ["moving", opt("ChatMoving"), { doc: "It is going to another station now (its station's overview `move.chats`, or a move of it asked here and taken):\nread-only, its menu, swipes and cards offering no change (each refused `chat_moving` if asked). As the chat's page\nsays it (ChatView::moving) but how far (`progress`), which only the page says. Absent otherwise." }],
+  ["deletable", opt("bool"), { doc: "The station says this chat owns its session and the viewer can write." }],
+  ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
-  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
+  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 
@@ -166,8 +169,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["label", "String", { doc: "Day heading label (已固定, 今天, 昨天, 星期三, 9月20日)." }],
   ], { doc: "A time sub-group boundary inside a project group's `items`." }),
   ChatProjectGroup: struct([
-    ["key", "String", { doc: "Stable group key for keyed diffs: \"unclassified\" or \"project:<name>\"." }],
-    ["kind", "String", { doc: "project | unclassified" }],
+    ["key", "String", { doc: "Stable group key for keyed diffs: \"unclassified\", \"project:<name>\", or \"pin:<station>/<id>\" (`groupBy` \"arc\")." }],
+    ["kind", "String", { doc: "project | unclassified | pin (`groupBy` \"arc\": one pinned chat, its label empty)" }],
     ["label", "String"],
     ["project", opt("String"), { doc: "Project name for kind=\"project\"; absent for unclassified." }],
     ["chatCount", "i64", { client: "I54", doc: "Full-scope count of matching chats in this group (across the active filter, not truncated to the loaded window)." }],
@@ -176,13 +179,16 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["askingCount", "i64", { client: "I54", doc: "Full-scope count of chats asking for human input in this group." }],
     ["unreadCount", "i64", { client: "I54", doc: "Full-scope count of chats in this group unread by the viewer and theirs (`mine`), none at work: what lights its blue mark." }],
     ["latestActiveAt", "i64", { client: "I54", doc: "Full-scope latest activity timestamp (ms) in this group." }],
+    ["collapsed", opt("bool"), { doc: "Present and true only on a group the list was made with collapsed (`groupCollapsed`): it carries no rows but the chat open in it." }],
     ["dayBreaks", opt(vec("GroupDayBreak")), { doc: "Time sub-group headings inside `items` (e.g. 已固定, 今天, 昨天), ordered by `at` ascending." }],
+    ["hasInfo", opt("bool"), { doc: "true where the folder has a prompt (a note or refs in PROJECTS.jsonl) its chats' agents are told; absent otherwise." }],
+    ["icon", opt("String"), { doc: "Optional custom folder icon (glyph:<name>[:<colour>] or emoji) from PROJECTS.jsonl; absent for default folder icon." }],
     ["items", vec("ListedChat"), { doc: "Chats belonging to this group within the currently loaded window (`chats.window`)." }],
   ], { doc: "A project group of the chat list when `groupBy` is \"project\". Header counters reflect the full filtered scope; `items` contains the current window's rows (pinned first within each group) with optional `dayBreaks`." }),
   ChatsView: struct([
     ["stations", vec("StationState")],
     ["days", vec("ChatDay")],
-    ["groups", opt(vec("ChatProjectGroup")), { doc: "Project groups when `groupBy` is \"project\" (unified unclassified first, where new chats land, then named projects by name, fixed as their chats move; pinned chats stay at the top of their own group). Absent when `groupBy` is \"time\"." }],
+    ["groups", opt(vec("ChatProjectGroup")), { doc: "Project groups when `groupBy` is \"project\" (named projects by name, fixed as their chats move, then the unclassified; pinned chats stay at the top of their own group), or \"arc\" (the Arc sidebar's: each pinned chat a group of its own, out of its folder, mixed with the folders at the top as `project.reorder` `top` and `chat.pin` put them, then the unclassified). Absent when `groupBy` is \"time\"." }],
     ["more", opt("i64"), { client: opt("I54"), doc: "How many rows the list has past its window (`chats.window`: its days hold those alone); absent when\nit has none." }],
     ["trouble", opt("StationTrouble"), { doc: "The stations not working as they should, in a line (\"Maple 离线\", \"正在重连 Willow\", \"2 台 station 异常\"), for a\ncorner of the list; absent while all are (a station first connecting is not one)." }],
     ["members", opt("i64"), { client: opt("I54"), doc: "How many people the scope has, for how rows are pictured; absent until known." }],
@@ -417,6 +423,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
     ["projects", opt("bool"), { doc: "True when this chat's host station advertises the `projects` feature." }],
     ["projectsWritable", opt("bool"), { doc: "True when this chat's host station is online, advertises `projects`, and the viewer is not a read-only member." }],
+    ["threadMoved", opt("bool"), { doc: "The chat has moved from the requested station. Use its session for message writes because the thread belongs to the destination." }],
   ], { doc: "An item's page: its chat (with the viewer's read position), or its agent before it has one." }),
   ThreadShown: struct([
     ["id", "i64", { client: "I54" }],
@@ -430,6 +437,10 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["time", opt(map("SaidAt")), { doc: "When it was said, in words (`createdAt`)." }],
   ], { doc: "A chat's last message as its page's info says it: when." }),
   ChatMoving: struct([
+    ["paused", opt("bool")], // The first file pass is paused. Keep its progress visible.
+    ["stopping", opt("bool")], // The sender is stopping the move.
+    ["canMove", opt("bool")], // The viewer can manage this move.
+    ["canPause", opt("bool")], // The current transfer stage allows a pause.
     ["to", "String", { said: true, doc: "The station it goes to, by its name." }],
     ["text", "String", { said: true, doc: "What its composer says in its place: where it goes, and that nothing is sent till it is there." }],
     ["held", "bool", { doc: "Its agent stopped for the last of it to go (the pause of seconds): before, the chat still works there." }],
@@ -551,7 +562,12 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["archived", opt("bool"), { doc: "It is archived (its station's archivedRows). Absent otherwise." }],
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],
+    ["agents", opt(vec("LinkedAgent")), { doc: "Its agents, one of each model maker in the order they come, for the marks its mention leads with. Absent when\narchived, its record not read, or with none." }],
   ], { doc: "A chat a message links to (views.ts #linkedChats)." }),
+  LinkedAgent: struct([
+    ["runtime", "RuntimeKind"],
+    ["maker", opt("String"), { doc: "Who made its model, by id (`maker_anthropic`'s `anthropic`). Absent where its model names none." }],
+  ], { doc: "An agent of a linked chat (`LinkedChat.agents`), one of each maker." }),
   Opener: struct([
     ["station", "String", { doc: "Its station's address." }],
     ["session", "String", { doc: "Its key: the list's id of it." }],

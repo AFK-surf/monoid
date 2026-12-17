@@ -1,14 +1,31 @@
 import "sql"
+import "base_codec"
 
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_edit','entry_person','said_drop','chat_row','station_fit','profile_row','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
+  "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*' OR name GLOB 'chat_running_counts*' OR name GLOB 'chat_ws_counts*' OR name='chat_ws_group' OR name GLOB 'session_connect_*' OR name GLOB 'chat_tag_counts*' THEN CASE WHEN sql IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) THEN 'match' WHEN name = 'session_connect_set' AND sql = ? THEN 'prior' ELSE 'drift' END WHEN name = 'chat_marks' THEN CASE WHEN instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' ELSE 'drift' END WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop','entry_media','entry_media_put','entry_media_set','entry_media_drop','entry_edit','entry_person','said_drop','chat_row','chat_row_key','station_fit','profile_row','profile_row_key','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
   let station_triggers : Map[String, String] = Map::new()
-  match db.all(schema_objects_sql()) {
+  // Compare the exact DDL in SQLite so the cold read returns no trigger bodies
+  // for the counts. Each statement includes its own object name.
+  let whole = run_count_defs(false)
+  let fill = run_count_defs(true)
+  let connect = connect_running_defs(false)
+  let connect_fill = connect_running_defs(true)
+  let active = connect_active_defs(false)
+  let active_fill = connect_active_defs(true)
+  let jobs_triggers = detail_jobs_triggers()
+  let groups = [jobs_triggers, whole, fill, workspace_count_defs(false), workspace_count_defs(true), connect, connect_fill, active, active_fill, tag_count_defs(false), tag_count_defs(true)]
+  let params : Array[base_codec::Json] = []
+  for group in groups {
+    for pair in group { params.push(base_codec::json_str(pair.1.replace(" IF NOT EXISTS", ""))) }
+  }
+  params.push(base_codec::json_str(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")))
+  params.push(base_codec::json_str(connect_running_prior_set_ddl()))
+  match db.all(schema_objects_sql(), params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
@@ -19,11 +36,22 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       }
     }
   }
+  for group in groups {
+    for pair in group {
+      if station_triggers.get(pair.0) == Some("match") {
+        station_triggers.set(pair.0, pair.1.replace(" IF NOT EXISTS", ""))
+      }
+    }
+  }
   let missing = fn(required : Array[String]) -> Bool {
     for name in required { if !names.get(name).is_some() { return true } }
     false
   }
   md_layout_on_open(db, station_triggers)
+  // (its key the `(station, key)` index a skip scan seeks: `MdStore::older_readings_present`)
+  if station_triggers.get("md_kept").unwrap_or("").contains("PRIMARY KEY (station, key)") {
+    db.verified_tables.set("md_kept", true)
+  }
   if missing(["log_use"]) {
     match ensure_kept(db) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -39,6 +67,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   // An optional table that could not be installed this open is retried on the next.
   let _ = entry_thing_open(db, station_triggers, names.contains(ENTRY_THING_FILL_KEY), true)
+  let _ = entry_span_open(db, station_triggers, true)
+  let _ = entry_media_open(db, station_triggers, names.contains(ENTRY_MEDIA_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {
     Some(s) => sql_entry_person_current(s)
     None => false
@@ -117,9 +147,28 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(_) => ()
     }
   }
+  let ready = names.contains(SESSION_CONNECT_ACTIVE)
+  let session_empty = !names.contains(SESSION_LISTED_KEY_NAME) && table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  if ready {
+    db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+  } else {
+    let _ = counted_open(db, station_triggers, true, active, active_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  }
+  if connect_set_upgrade(station_triggers, connect, connect_fill) {
+    // The old trigger kept the same counts. A failed swap leaves this handle on the full-list fallback.
+    let swapped = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match b.exec("DROP TRIGGER IF EXISTS session_connect_set") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => b.exec(connect[3].1)
+      }
+    })
+    if swapped is sql::SqlResult::Ok(_) { db.verified_tables.set("session_connect_running", true) }
+  } else {
+    let _ = counted_open(db, station_triggers, true, connect, connect_fill, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  }
   if names.contains(SESSION_LISTED_KEY_NAME) {
     session_listed_key_seen(db)
-  } else if table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1") {
+  } else if session_empty {
     match db.exec(SESSION_LISTED_KEY) {
       sql::SqlResult::Ok(_) => session_listed_key_seen(db)
       sql::SqlResult::Err(_) => ()
@@ -137,11 +186,54 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  // (an older build's `chat_opened_meta`, which `chat_opened_named` took over: let go of with its triggers)
+  for name in ["chat_opened_meta", "chat_opened_meta_drop_ins", "chat_opened_meta_drop_upd", "chat_opened_meta_drop_key", "chat_opened_meta_drop_del"] {
+    if names.contains(name) {
+      let _ = db.exec(sql_drop_chat_opened_meta())
+      break
+    }
+  }
+  // (a cache alone: where it cannot be made the opened lists read `chat` as before, `chat_named_many`)
+  if missing([CHAT_OPENED_NAMED, "chat_opened_named_id", "chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_key", "chat_opened_named_drop_del"]) {
+    let _ = ensure_chat_opened_named(db)
+  } else {
+    db.verified_tables.set(CHAT_OPENED_NAMED, true)
+  }
+  // (a cache alone: where it cannot be made the links read `chat` alone, as before)
+  if missing([CHAT_LINKED_META, "chat_linked_meta_at", "chat_linked_meta_id", "chat_linked_meta_thread"]) {
+    let _ = ensure_chat_linked_meta(db)
+  } else {
+    db.verified_tables.set(CHAT_LINKED_META, true)
+  }
+  if db.verified_tables.contains(CHAT_OPENED_NAMED) {
+    if missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) {
+      match db.exec(sql_ensure_chat_opened_pack()) {
+        sql::SqlResult::Ok(_) => db.verified_tables.set(CHAT_OPENED_PACK, true)
+        _ => ()
+      }
+    } else {
+      db.verified_tables.set(CHAT_OPENED_PACK, true)
+    }
+  }
+  if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
+  if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }
   if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {
     // Best-effort like `core-ts` `openDetail`: if disk is full, fall back to inline `session.detail`.
     let _ = ensure_session_detail(db)
   } else {
     db.verified_tables.set("session_detail", true)
+  }
+  if has_session_detail(db) {
+    // The groups loop above expanded each match to its full definition.
+    let mut ready = names.contains("session_detail_jobs")
+    for t in jobs_triggers {
+      if station_triggers.get(t.0) != Some(t.1) { ready = false }
+    }
+    if ready {
+      db.verified_tables.set("session_detail_jobs", true)
+    } else {
+      let _ = ensure_session_detail_jobs(db)
+    }
   }
   if missing(["usage_block", "usage_index_drop", "station_usage_days_kind_address"]) {
     match db.exec(sql_ensure_usage_blocks()) {
@@ -167,10 +259,25 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   if !names.contains("chat_recent") {
     db.indexes_later.set("chat_recent", true)
   }
+  // (a thread's members are read by `thread_member_thread` (`THREAD_MEMBERS`), which every schema made with its table: where a
+  // database lacks it, made now of an empty table, else those reads go without it, as they did before they named it)
+  if !names.contains("thread_member_thread") {
+    let made = table_is_empty(db, "SELECT 1 FROM thread_member WHERE station >= '' LIMIT 1") && match db.exec("CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread)") {
+      sql::SqlResult::Ok(_) => true
+      sql::SqlResult::Err(_) => false
+    }
+    if !made {
+      db.indexes_later.set("thread_member_thread", true)
+    }
+  }
   match ensure_chat_tag(db, later=true, chat_made_meta=station_triggers.get(CHAT_MADE_KEY)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
+  if station_triggers.get("chat_ws_group") == Some("drift") { db.indexes_later.set("chat_ws_group", true) }
+  let _ = workspace_counts_open(db, station_triggers, true)
+  let _ = tag_counts_open(db, station_triggers, true)
   // A mounted connection can also be read-only or opened without this schema check.
   if names.contains("chat") && !db.indexes_later.contains("chat_visible") {
     db.verified_tables.set("chat_visible", true)
@@ -180,6 +287,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
+  }
+  // (`station_kind_addr_confirmed`: made now of an empty `station`, else after the first views (`log.index`), since
+  // making it reads every overview whole, past its JSON to `confirmed`; reads go by `station_kind_address` till then)
+  if !names.contains(STATION_CONFIRMED_NAME) && table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") {
+    let _ = db.exec(STATION_CONFIRMED)
   }
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
@@ -227,6 +339,12 @@ fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
   "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';"
 }
+
+/// What the stations' pages read of `station` beside its key: its kind, address and `confirmed`, so a read of a row's
+/// `confirmed` and its parts kept apart (`station_part`) reads none of its JSON, which `confirmed` follows in the row
+/// (an overview's runs to megabytes of overflow pages). Of `station_kind_address`'s columns first, it serves its reads.
+pub let STATION_CONFIRMED_NAME : String = "station_kind_addr_confirmed"
+pub let STATION_CONFIRMED : String = "CREATE INDEX IF NOT EXISTS station_kind_addr_confirmed ON station (kind, address, confirmed)"
 
 pub fn sql_drop_chat_session_order() -> String {
   "DROP INDEX IF EXISTS chat_session_order"

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "signals"
@@ -7,7 +8,7 @@ import "ui"
 import "view"
 
 // What is asked of the core from a button, for both frames (the web's AppState.act, useAct, doing.ts): under way on
-// its button until the core answers, said in a toast when done or when it could not be; nothing with MBUI_READONLY=1.
+// its button until the core answers, said in a toast when done or when it could not be; nothing with STILLFAIL_READONLY=1.
 
 ///|
 /// What was set going and is not answered yet (AppState.isDoing), by its key; what failed a moment ago (the core's
@@ -39,6 +40,25 @@ pub fn acting_reset() -> Unit {
 /// toast, a button's 已复制), so it shows only a copy made.
 pub fn copy_then(text : String, done : () -> Unit) -> Unit {
   ui::clipboard_set_then(text, shell_answer(fn(ok : Bool) {
+    if ok {
+      done()
+    } else {
+      copy_failed_said()
+    }
+  }))
+}
+
+///|
+/// `text` and its `html` put on the system's clipboard in one write (ui::clipboard_set_html_then: a rich editor pastes
+/// the HTML, a plain field the words; a host with no HTML on its clipboard puts the words alone), `done` run once the
+/// system took them, as copy_then has it: a refusal says it could not be, an answer to a shell closed since is
+/// nobody's. No `html` ("") is copy_then's plain copy.
+pub fn copy_html_then(text : String, html : String, done : () -> Unit) -> Unit {
+  if html == "" {
+    copy_then(text, done)
+    return
+  }
+  ui::clipboard_set_html_then(text, html, shell_answer(fn(ok : Bool) {
     if ok {
       done()
     } else {
@@ -82,9 +102,60 @@ pub fn copy_out(text : String, said? : String) -> Unit {
 }
 
 ///|
+/// `text` with its `html` put on the system's clipboard (copy_html_then) and, once the system took them, felt and
+/// `said` as copy_out has it.
+pub fn copy_html_out(text : String, html : String, said? : String) -> Unit {
+  copy_html_then(text, html, fn() {
+    ui::haptic(.KeyboardTap)
+    match said {
+      Some(words) => toast_later(words)
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// `data` (an image's bytes) put on the system's clipboard with structured diagnostic logs (`ui::log`) and honest
+/// toast feedback (`common.copied` when `toast_ok` is true; `common.copyFailed` on refusal). Uses
+/// `ui::clipboard_set_image_then` when the host provides a confirming hook (`hostapi::host().clipboard_set_image_then`),
+/// falling back to `ui::clipboard_set_image` on test stubs without one.
+pub fn copy_image_then(
+  source : String,
+  data : Bytes,
+  natural_side? : Double,
+  toast_ok~ : Bool = true,
+  done? : () -> Unit,
+) -> Unit {
+  let finish = fn(ok : Bool) {
+    if ok {
+      ui::log("copy-image: ok source=\{source} bytes=\{data.length()}")
+      ui::haptic(.KeyboardTap)
+      if toast_ok {
+        toast_later(sf::t("common.copied"))
+      }
+      match done {
+        Some(f) => f()
+        Option::None => ()
+      }
+    } else {
+      ui::log("copy-image: clipboard-failed source=\{source} bytes=\{data.length()}")
+      copy_failed_said()
+    }
+  }
+  match hostapi::host().clipboard_set_image_then {
+    Some(_) => ui::clipboard_set_image_then(data, shell_answer(finish), natural_side?=natural_side)
+    Option::None => finish(ui::clipboard_set_image(data, natural_side?=natural_side))
+  }
+}
+
+///|
 /// Says `words` in the toast from the next frame on (from a call's answer, between frames), with a button of
 /// `action`'s words on it doing `run` ("" none).
 pub fn toast_later(words : String, action? : String, run? : () -> Unit) -> Unit {
+  // (an answer of a window closed since: what it says was that window's)
+  if answer_window_gone.v {
+    return
+  }
   toast_to(app.toast, words, action?=action, run?=run)
 }
 
@@ -110,7 +181,7 @@ pub fn toast_words() -> String {
 /// when it did (with a button of `done_action`'s words doing `done_run`, "" none), why not said when it could not
 /// (`failed` told then); `at_once`: `done` said as it is asked, where the core has it done on the device at once (its
 /// rows: an archive), the station's answer said only when it is a no. What `done` says is felt as something done, a
-/// no as something refused. Nothing with MBUI_READONLY=1.
+/// no as something refused. Nothing with STILLFAIL_READONLY=1.
 pub fn act(src : Source, what : String, key : String, call : String, params : codec::Json, done? : String, done_action? : String, done_run? : () -> Unit, at_once? : Bool, ok? : (codec::Json) -> Unit, failed? : () -> Unit, current? : () -> Bool) -> Unit {
   let done = match done { Some(x) => x, None => "" }
   let done_action = match done_action { Some(x) => x, None => "" }
@@ -336,7 +407,7 @@ fn chat_moves_revoke(matches : (String, String) -> Bool) -> Unit {
 pub fn chat_move_shown(station : String, session : String, actual : Option[ChatMoving]) -> Option[ChatMoving] {
   if actual is Some(_) { return actual }
   guard acting.moves.get(chat_move_key(station, session)) is Some(a) else { return None }
-  Some(ChatMoving::{ to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
+  Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: a.name, text: "", detail: sf::t("web-main.chat.moveRequesting"), held: false, progress: None })
 }
 
 ///|

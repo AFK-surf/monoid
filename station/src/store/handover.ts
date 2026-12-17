@@ -327,7 +327,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
                   const inTags = typeof r.tags === "string" && r.tags !== "" ? r.tags : null;
                   if (inProject !== curProject || inLocked !== curLocked || inTags !== curTags) {
                     if (!already.fresh) madeBefore(ctx, "threads", "id", cur);
-                    db.prepare("UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?").run(inProject, inLocked, inTags, already.id);
+                    db.prepare("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?").run(inProject, inLocked, inTags, already.id);
                   }
                   already.lastProject = inProject;
                   already.lastLocked = inLocked;
@@ -373,7 +373,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
               const nextTags = curLocked ? curTags : (inLocked ? inTags : (curTags ?? inTags));
               if (nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTags !== curTags) {
                 madeBefore(ctx, "threads", "id", cur);
-                db.prepare("UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?").run(nextProject, nextLocked, nextTags, here.id);
+                db.prepare("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?").run(nextProject, nextLocked, nextTags, here.id);
               }
               lastProject = nextProject;
               lastLocked = nextLocked;
@@ -760,7 +760,7 @@ export function dropImport(db: DatabaseSync, ctx: ImportCtx): string[] {
             && curTags === (meta.lastTags ?? null);
           if (untouchedLocally) {
             run(
-              "UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?",
+              "UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?",
               (row.project ?? null) as SQLInputValue,
               Number(row.project_locked ?? 0),
               (row.tags ?? null) as SQLInputValue,

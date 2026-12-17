@@ -136,12 +136,12 @@ export class DirectoryHub {
   }
 
   /** Hub routing summary for a station's `state` frame (full memberships only; rigs never connect to Hub). */
-  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null {
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null {
     const r = this.#routing();
     if (!r) return null;
     const workspaces: string[] = [];
     for (const row of rows) {
-      if (row.rig === 1) continue;
+      if (row.rig === 1 || row.access === "oneway") continue;
       if (r.mode === "all" || row.hub_enabled === 1) {
         const ws = row.workspace as string;
         if (ws && !workspaces.includes(ws)) workspaces.push(ws);
@@ -374,7 +374,8 @@ export class DirectoryHub {
 
     const member = this.#db.one(
       `SELECT w.hub_enabled FROM station_members m JOIN workspaces w ON w.id = m.workspace
-       WHERE m.workspace = ? AND m.station = ? AND m.rig IS NULL`,
+       WHERE m.workspace = ? AND m.station = ? AND m.rig IS NULL
+         AND (w.org IS NULL OR EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active'))`,
       workspace,
       station,
     );
@@ -398,7 +399,10 @@ export class DirectoryHub {
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const list = this.#db.rows(
-      "SELECT w.id, m.role, w.hub_enabled FROM members m JOIN workspaces w ON w.id = m.workspace WHERE m.sub = ? ORDER BY w.created_at",
+      `SELECT w.id, m.role, w.hub_enabled FROM members m JOIN workspaces w ON w.id = m.workspace
+       WHERE m.sub = ? AND (w.org IS NULL OR (EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active')
+         AND NOT EXISTS (SELECT 1 FROM org_members WHERE org = w.org AND sub = m.sub AND status = 'suspended')))
+       ORDER BY w.created_at`,
       sub,
     );
     const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
@@ -420,6 +424,7 @@ export class DirectoryHub {
        FROM station_members m
        JOIN workspaces w ON w.id = m.workspace
        WHERE m.station = ? AND m.rig IS NULL
+         AND (w.org IS NULL OR EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active'))
        ORDER BY m.enrolled_at, m.rowid`,
       station,
     );

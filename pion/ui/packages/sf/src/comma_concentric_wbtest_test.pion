@@ -280,7 +280,8 @@ test "comma concentric: small_panel, anchored_popover_shell, dialog_group and gr
         if (c.radius - want_panel_r).abs() > 0.01 {
           fails.push("\{stage} comma=\{comma} panel=\{pi}: outer \{c.radius}, want \{want_panel_r}")
         }
-        let rows = collections::arr_filter(inside, fn(b) { b.radius > 0.0 })
+        // The row occupies the padded content width. Elevation layers cover the whole surface.
+        let rows = collections::arr_filter(inside, fn(b) { b.parent == c.index && (b.w - (c.w - 2.0 * panel_pad)).abs() < 0.01 })
         if rows.length() == 0 {
           fails.push("\{stage} comma=\{comma} panel=\{pi}: no inner row found")
         } else if (rows[0].radius - want_panel_row).abs() > 0.01 {
@@ -307,9 +308,10 @@ test "comma concentric: small_panel, anchored_popover_shell, dialog_group and gr
         }
       }
     }
-    // (group_node outside a panel draws look_corner(list_card_corner) and lends it to both Inner and InnerOr rows)
-    let want_grp_r = if comma { comma_float_corner } else { list_card_corner }
-    let want_grp_row = if comma { corner_fit.least } else { paint::concentric(list_card_corner, list_pad) }
+    // (group_node outside a panel draws its page's card's corner (page_list_corner: in Comma's look a settings card's,
+    // rounded-2xl) and lends it to both Inner and InnerOr rows, concentric with it)
+    let want_grp_r = if comma { comma_card_corner } else { list_card_corner }
+    let want_grp_row = if comma { paint::concentric(comma_card_corner, list_pad) } else { paint::concentric(list_card_corner, list_pad) }
     let (gc, g_inside) = ccx_laid(t, panels[3])
     if (gc.radius - want_grp_r).abs() > 0.01 {
       fails.push("built comma=\{comma} group_node: outer \{gc.radius}, want \{want_grp_r}")
@@ -332,5 +334,45 @@ test "comma concentric: small_panel, anchored_popover_shell, dialog_group and gr
   set_comma_look(false)
   if fails.length() > 0 {
     panic("comma concentric panels: " + fails.join("; "))
+  }
+}
+
+///|
+test "an options card keeps its rows eight points inside its corners in Comma" {
+  let (t, _) = ccx_groups(true, fn(page) {
+    [options_card_node(page, fn() { [("One", "", false), ("Two", "", false)] }, fn() { true }, fn() { Option::None })]
+  })
+  let boxes = t.boxes_held()
+  let shells = collections::arr_filter(boxes, fn(b) { b.radius == 16.0 && b.w > 100.0 })
+  let mut row_inside = false
+  for shell in shells {
+    for row in boxes {
+      if row.radius == 8.0 && (row.x - shell.x - 8.0).abs() < 0.5 && (shell.w - row.w - 16.0).abs() < 0.5 {
+        row_inside = true
+      }
+    }
+  }
+  let faults = t.corner_faults()
+  set_comma_look(false)
+  if !row_inside || !faults.is_empty() {
+    panic("expected a 16pt card around an inset 8pt row: " + faults.join(", "))
+  }
+}
+
+///|
+test "dialog and confirm facts cards use the dialog group corner in both looks" {
+  for comma in [false, true] {
+    let (t, _) = ccx_groups(comma, fn(page) {
+      let facts = [("Station", "test")]
+      dialog_facts_card_node(page, facts, inset_out=false)
+      confirm_facts_card_node(page, facts, 0.0, dialog_card_corner, fn() { 1.0 })
+      []
+    })
+    let expected = if comma { 12.0 } else { 22.0 }
+    let cards = collections::arr_filter(t.drawn_rect_corners(), fn(r) {
+      r.4 != 0L && r.5 == (expected, expected, expected, expected)
+    })
+    set_comma_look(false)
+    if cards.length() != 2 { panic("expected both facts cards to have the dialog group corner") }
   }
 }

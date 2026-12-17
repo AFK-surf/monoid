@@ -11,6 +11,33 @@ import "views"
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
 let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
 
+/// A copy its host station (or account pool) turned off, rather than one paused here or turned off by its own
+/// station's people: a station saying `hostOff`, or one from before saying no `pausable` of a turned-off copy.
+pub fn profile_host_disabled(p : base_codec::Json) -> Bool {
+  let share = cj_at(p, "share")
+  cj_false(p, "enabled") && cj_is_obj(share) && cj_string(share, "role") == Some("user") && (cj_true(share, "hostOff") || !cj_true(share, "pausable"))
+}
+
+/// What a copy its host turned off says: its pool by name, its host station by `host` (its name, "" when not
+/// known), else its host in a word.
+pub fn profile_host_disabled_text(p : base_codec::Json, host : String, lang : String) -> String {
+  let share = cj_at(p, "share")
+  host_disabled_words(if cj_string(share, "origin") == Some("pool") { Some(ps_pool_name(share)) } else { None }, host, lang)
+}
+
+/// What a copy turned off where it is lent from says: its pool by name (`pool`), else its host station (`host`, its
+/// name; "" when not known), else its host in a word.
+pub fn host_disabled_words(pool : Option[String], host : String, lang : String) -> String {
+  match pool {
+    Some(name) => return i18n::tr(lang, "core-views.present.profile.disabledByPool", [("pool", name)])
+    None => ()
+  }
+  if host != "" {
+    return i18n::tr(lang, "core-views.present.profile.disabledByHost", [("station", host)])
+  }
+  i18n::tr(lang, "core-views.present.profile.disabledByHostGeneric")
+}
+
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
   let access = cj_at(p, "access")
@@ -419,7 +446,7 @@ fn pp_index_set(fields : Array[(String, base_codec::Json)], index : Map[String, 
 }
 
 /// The list only needs the account fields. The detail page also needs the model catalog.
-fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false) -> base_codec::Json {
+fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None) -> base_codec::Json {
   let fields = match p { base_codec::Json::Obj(fs) => fs.copy(); _ => return p }
   let index : Map[String, Int] = Map::new()
   for i in 0..<fields.length() {
@@ -456,7 +483,9 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
   let check = cj_at(o, "check")
   let disabled_profile = cj_false(o, "enabled")
   let blocked = cj_string(cj_at(o, "quota"), "state") == Some("blocked")
-  let (text, tone) = if disabled_profile {
+  let (text, tone) = if profile_host_disabled(o) {
+    (profile_host_disabled_text(o, "", lang), "amber")
+  } else if disabled_profile {
     (i18n::tr(lang, "core-views.present.profile.disabled"), "neutral")
   } else if blocked {
     (i18n::tr(lang, "core-views.present.profile.blocked"), "red")
@@ -561,42 +590,11 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
   } else if include_models {
     let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
     let key_of = if allowlist { exact_model_key } else { model_key }
-    let enabled = pp_strs(cj_at(o, "models"))
-    let disabled = pp_strs(cj_at(o, "disabledModels"))
-    let seen : Map[String, Bool] = Map::new()
-    let all : Array[String] = []
-    for i in 0..<enabled.length() {
-      seen.set(key_of(enabled[i]), true)
-      all.push(enabled[i])
-    }
-    for i in 0..<disabled.length() {
-      let k = key_of(disabled[i])
-      if disabled[i] == "" || seen.contains(k) {
-        continue
-      }
-      seen.set(k, true)
-      all.push(disabled[i])
-    }
     let found_list = pp_strs(cj_at(check, "models"))
     let found : Map[String, Bool] = Map::new()
     for i in 0..<found_list.length() {
       found.set(key_of(found_list[i]), true)
     }
-    let makers_index : Map[String, Int] = Map::new()
-    let makers : Array[(String, base_codec::Json)] = []
-    for i in 0..<all.length() {
-      pp_index_set(makers, makers_index, all[i], model_maker_said(Some(all[i]), base_codec::Json::Null, lang))
-    }
-    let models_text = if allowlist {
-      i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-    } else if all.length() == 0 {
-      i18n::tr(lang, "core-views.present.profile.no_models")
-    } else if enabled.length() == all.length() {
-      i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
-    } else {
-      i18n::tr(lang, "core-views.present.profile.models_enabled", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
-    }
-    let by_series = present_series(sorted_set_all(all), lang)
     let added : Array[String] = []
     let named = pp_strs(cj_at(o, "named"))
     for i in 0..<named.length() {
@@ -604,27 +602,7 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
         added.push(named[i])
       }
     }
-    let names_index : Map[String, Int] = Map::new()
-    let names : Array[(String, base_codec::Json)] = []
-    let name_of : Array[String] = []
-    for i in 0..<all.length() {
-      name_of.push(all[i])
-    }
-    match cj_get(o, "model") {
-      Some(base_codec::Json::Str(m)) => name_of.push(m)
-      _ => ()
-    }
-    for i in 0..<name_of.length() {
-      if name_of[i] != "" {
-        pp_index_set(names, names_index, name_of[i], base_codec::json_str(model_name(name_of[i], lang)))
-      }
-    }
-    put("makers", base_codec::json_obj(makers))
-    put("names", base_codec::json_obj(names))
-    put("series", by_series)
-    put("modelsText", base_codec::json_str(models_text))
-    put("available", ch_str_arr(all))
-    put("disabledModels", ch_str_arr(disabled))
+    pp_models(o, lang, allowlist, key_of, catalogs, put)
     put("added", ch_str_arr(added))
     put("modelsReading", base_codec::json_bool(!cj_is_obj(check) && !decision_only && kind != Some("service")))
   }

@@ -39,6 +39,9 @@ pub struct Lease {
   fixed_sec : Int64
   mine_rev : Int64
   mine_end : Int64
+  // When the last change of its end its approver signed was made (`Held.amendAt`, grant_manage.pion): one signed no
+  // later is refused (0: none).
+  amend_at : Int64
 }
 pub enum Held {
   Pending(String, Int64)
@@ -52,9 +55,10 @@ fn with_held[T](actor : VaultActor, f : (sql_db::Db, Map[String, Held]) -> Resul
     Ok(d) => d
     Err(_) => return Err(Storage)
   }
-  let entries = actor.held.lock()
-  let result = if host_runtime::cancelled(actor.stop) { Err(Refused(499, "vault stopped")) } else { f(db, entries) }
-  actor.held.unlock()
+  let mut result : Result[T, GrantError] = Err(Refused(499, "vault stopped"))
+  actor.held.with_lock(fn(entries) {
+    if !host_runtime::cancelled(actor.stop) { result = f(db, entries) }
+  })
   db.close()
   result
 }
@@ -70,6 +74,7 @@ fn VaultActor::expire_held(self : VaultActor, entries : Map[String, Held], now :
       Some(Granted(g, until, _)) if until <= now => {
         let _ = entries.remove(key)
         self.unindex_held_grant(key, g.session)
+        self.grants_changed(split_held_key(key).0)
       }
       _ => ()
     }
@@ -335,7 +340,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
     }, storage)?
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec),
-      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g), mine_rev: mine_rev, mine_end: 0L,
+      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g), mine_rev: mine_rev, mine_end: 0L, amend_at: 0L,
     }
     self.store_held_grant(entries, key, lease, grant.expires_sec, 0)
     // (approved for all its owner's chats: the station keeps its own shared one too, mine_pool.pion)

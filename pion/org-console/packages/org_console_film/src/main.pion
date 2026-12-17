@@ -1,0 +1,40 @@
+import "ui"
+import "host"
+import "hostapi"
+import "film"
+import "view"
+import "org_console"
+
+extern "C" fn c_exit(code : Int) -> Unit = "exit"
+
+fn main() -> Unit {
+  host::install()
+  let env = host::native_host().env
+  let page = env("ORG_PAGE")
+  let dark = env("ORG_DARK") == "1"
+  let narrow = env("ORG_NARROW") == "1"
+  let movie = env("ORG_MOVIE") == "1"
+  let path = env("ORG_OUT")
+  let w = if narrow { 390.0 } else { 1440.0 }
+  let h = if narrow { 844.0 } else { 900.0 }
+  let mut faults = 0
+  view::fault_told.v = Some(fn(msg : String) -> Unit { faults += 1; film::say(msg) })
+  let fonts = [(hostapi::face_ui, film::read_file_bytes(env("ORG_INTER"))), (hostapi::face_code, film::read_file_bytes(env("ORG_MONO")))]
+  let tree = fn(root : view::View) -> Unit {
+    for entry in fonts {
+      match entry.1 {
+        Some(b) => if !hostapi::face_add_bytes(entry.0, b, 400) { panic("font registration failed") }
+        None => panic("missing font")
+      }
+    }
+    org_console::demo(root, page, dark, lang=if env("ORG_LANG") == "en" { "en" } else { "zh" })
+  }
+  let ok = if movie {
+    let script = org_console::binding_script()
+    film::film(tree, script=script, out=path, w=w, h=h, scale=3.0, fps=60, dark=dark, corners_held=true)
+  } else {
+    film::picture(tree, path=path, w=w, h=h, scale=3.0, dark=dark, at=250.0, corners_held=true)
+  }
+  film::say("faults " + faults.to_string())
+  c_exit(if ok && faults == 0 { 0 } else { 1 })
+}

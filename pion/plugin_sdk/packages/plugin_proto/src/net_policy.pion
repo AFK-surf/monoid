@@ -670,7 +670,7 @@ pub fn parse_template(t : String) -> Result[UrlTemplate, String] {
 
 /// Multi-label suffixes under which unrelated parties register names (country second levels and
 /// shared hosting), which a wildcard may never cover whole.
-pub let SHARED_SUFFIXES : Array[String] = [
+pub let SHARED_SUFFIXES : ImmArray[String] = [
   "co.uk", "org.uk", "ac.uk", "gov.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "com.au", "net.au", "org.au", "co.jp",
   "ne.jp", "or.jp", "co.kr", "com.br", "com.tw", "com.hk", "com.sg", "co.in", "co.nz", "github.io", "gitlab.io",
   "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "appspot.com", "web.app", "firebaseapp.com",

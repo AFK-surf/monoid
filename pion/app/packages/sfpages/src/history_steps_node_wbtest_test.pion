@@ -21,7 +21,7 @@ test "a web call's history row names the tool and the pages opened" {
       sf::set_words(sfbase::fill)
       let src = sffixture::fixture("history")
       let step : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("WebSearch")), ("said", codec::Json::String(said)), ("hint", codec::Json::String("")), ("meta", codec::Json::String("")), ("call", codec::Json::String("{\"open\":[{\"ref_id\":\"turn8search2\"},{\"ref_id\":\"turn6search1\"}]}")), ("result", codec::Json::String("")), ("failed", codec::Json::False)]))
-      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=160.0, env=[("MBUI_LOCALE", lang)], tree=fn(root) {
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=160.0, env=[("STILLFAIL_LOCALE", lang)], tree=fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         root.box(fn(v) {
           v.padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/history_steps_node_wbtest.mbt:23:11-23:48@stillfail") |> ignore
@@ -56,7 +56,7 @@ test "history reminder keeps its label on one line beside a long note and opens 
         ui::set_tree_theme(sf::ui_theme_now)
         let tips = sf::TipLayer::new(fn() { Some(root) })
         root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "reminder", Some(item), false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:58:11-58:104@stillfail") |> ignore
-      }, w=w, h=240.0, platform=platform, env=[("MBUI_LOCALE", lang)], loc="src/sfpages/history_steps_node_wbtest.mbt:50:15-64:8@stillfail")
+      }, w=w, h=240.0, platform=platform, env=[("STILLFAIL_LOCALE", lang)], loc="src/sfpages/history_steps_node_wbtest.mbt:50:15-64:8@stillfail")
       t.draw()
       // (its words read once its run has begun)
       let title = sf::t("web-main.history.reminder", args=[("name", "still.fail")])
@@ -310,8 +310,9 @@ test "reused history rows strip i/ prefix when expanding groups and messages" {
 ///|
 test "rail_shapes draws one straight line at x=4 from the icon down" {
   let c = 0x000000FFL
+  assert_ok(rail_pts(20.0, 0.0, true, x=10.0) == [10.0, 20.0, 10.0, 30.0], "inside a recycled row the rail follows the icon center")
   // On to the next event: from the icon's bottom to the next icon, past any body
-  if !(rail_shapes(20.0, 0.0, true, c) == [paint::shape_of([([4.0, 20.0, 4.0, 30.0], false)], stroke=c, width=1.25)]) { panic("assert_eq failed at history_steps_node_wbtest.mbt:453") }
+  if !(rail_shapes(20.0, 0.0, true, c) == [paint::shape_of([([4.0, 20.0, 4.0, 30.0], false)], stroke=c, width=1.0)]) { panic("assert_eq failed at history_steps_node_wbtest.mbt:453") }
   if !(rail_pts(20.0, 80.0, true) == [4.0, 20.0, 4.0, 110.0]) { panic("assert_eq failed at history_steps_node_wbtest.mbt:454") }
   if !(rail_pts(44.0, 0.0, true) == [4.0, 20.0, 4.0, 54.0]) { panic("assert_eq failed at history_steps_node_wbtest.mbt:455") }
   // Last event without a body: no rail
@@ -1087,5 +1088,327 @@ test "a command's card: its result's head copies with the command's own icon, no
     t.frame()
     if !(t.query(.Button, label="已复制") is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:1119: w=\{w}: the result's copy key not read out 已复制") }
   }
+  steps_reset()
+}
+
+///|
+test "全屏查看's reader: formats recognized json and wraps long lines within the reader" {
+  let raw_json = "{ \"id\": \"remote_b13664d6cc34c6b9dfe9f2a891610d8e19eee8e4d46db339869794adb9f0f44a\", \"status\": \"running\", \"detail\": \"abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789\", \"extra\": \"payload_that_makes_this_single_line_json_long_enough_for_fullscreen_expand_button_and_line_wrapping_verification_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" }"
+  let json_field_part : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("fields")),
+    ("rows", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("job")),
+        ("value", codec::Json::String(raw_json)),
+        ("form", codec::Json::String("json")),
+      ])),
+    ])),
+  ]))
+  let json_output_part : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", codec::Json::String("output")),
+    ("text", codec::Json::String(raw_json)),
+  ]))
+  for part in [json_field_part, json_output_part] {
+    for case in [(390.0, 2), (900.0, 0)] {
+      let (w, platform) = case
+      sf::presenters_reset()
+      sf::set_words(sfbase::fill)
+      let t = ui::Tester::new(fn(c) {
+        sf::begin(c) |> ignore
+        c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+      }, w=w, h=600.0, platform=platform, tree=fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(box) {
+          box.fills_across(.Is(true)) |> ignore
+          tool_part_node(box, Some(part), in_card=true)
+        }) |> ignore
+        sf::presented_nodes(root)
+      })
+      t.draw()
+      t.tap_text("全屏查看")
+      t.run_for(ui::move_most_ms * 2.0)
+      let pretty = match try_pretty_json(raw_json) {
+        Some(p) => p
+        Option::None => panic("w=\{w}: try_pretty_json returned None")
+      }
+      assert_ok(pretty.contains("{\n  \"id\": \"remote_"), "pretty has indented id")
+      let id_words = collections::arr_filter(t.words(), fn(x) { x.0.contains("  \"id\": \"remote_") })
+      assert_ok(id_words.length() > 0, "w=\{w}: formatted json indents id in reader")
+      let status_words = collections::arr_filter(t.words(), fn(x) { x.0.contains("  \"status\": \"running\"") })
+      assert_ok(status_words.length() > 0, "w=\{w}: formatted json indents status in reader")
+      assert_ok(id_words[0].4 > 80.0, "w=\{w}: formatted & wrapped json spans multiple lines (h=\{id_words[0].4})")
+      let max_right = match t.query(.Dialog, label="job") {
+        Some(d) => d.rect.0 + d.rect.2
+        Option::None => match t.query(.Dialog, label="输出") {
+          Some(d) => d.rect.0 + d.rect.2
+          Option::None => w
+        }
+      }
+      for rw in id_words {
+        assert_ok(rw.1 + rw.3 <= max_right + 1.0, "w=\{w}: wrapped line stays inside reader width (\{rw.1 + rw.3} <= \{max_right})")
+      }
+      assert_ok(t.corner_faults() == [], "w=\{w}: corner faults clean")
+      assert_ok(t.audit() == [], "w=\{w}: audit clean")
+    }
+  }
+  sf::presenters_reset()
+}
+
+///|
+test "history waits keep their time and original text across recycled rows" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let items = collections::arr_makei(80, fn(i) {
+    let n = i + 1
+    sfpages_parse_json("{\"key\":\"w\{n}\",\"entries\":[\{n},\{n}],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"Run \{n}, limit 90s\",\"wait\":{\"what\":\"Run \{n}\",\"since\":1000,\"until\":\{n * 1000 + 1999},\"seconds\":90}}}}")
+  })
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
+    if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  assert_ok(steps_row_shape(Some(.Item(items[0], true)), "ws/st1", "waits") == Some(63), "short wait uses shape 21")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    history_steps_node(root, src, "ws/st1", "waits", tips)
+  }, w=320.0, h=360.0, platform=2, loc="src/sfpages/history_steps_node_wbtest_test.pion:waits")
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  let check = fn(n : Int, elapsed : String) {
+    let raw = "Run \{n}, limit 90s"
+    assert_ok(collections::arr_any(t.words(), fn(x) { x.0 == elapsed && x.1 + x.3 <= 320.0 }), "visible time " + elapsed)
+    t.click(.Button, label=raw)
+    t.run_for(ui::move_most_ms)
+    assert_ok(t.rect_of(raw) is Some(_), "open " + raw)
+    t.click(.Button, label=raw)
+    t.run_for(ui::move_most_ms)
+    assert_ok(t.rect_of(raw) is None, "close " + raw)
+  }
+  check(78, "1m 18s")
+  history_focus("ws/st1", "waits", 1)
+  t.run_for(ui::move_most_ms * 2.0)
+  check(2, "2s")
+  assert_ok(t.corner_faults() == [] && t.lit_all_faults() == [], "history rows fit")
+  steps_reset()
+}
+
+///|
+test "history waits reserve the time column and respect the limit" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base, now: fn() { 72999.0 } }
+  let raw = "Validate the monthly report across all time zones, limit 90s"
+  let make = fn(until : String) {
+    sfpages_parse_json("{\"text\":\"\{raw}\",\"wait\":{\"what\":\"Validate the monthly report across all time zones\",\"since\":1000,\"until\":\{until},\"seconds\":90}}")
+  }
+  let done = make("100000")
+  let wait = settings::field(Some(done), "wait")
+  let zero = Some(sfpages_parse_json("{\"since\":1000,\"seconds\":0}"))
+  assert_ok(wait_time(zero, 61999.0, true) == "1m", "a running wait with no limit has no denominator")
+  assert_ok(wait_time(zero, 61999.0, false) == "0s", "a finished wait respects a zero limit")
+  assert_ok(wait_time(wait, 0.0, false) == "0s", "no negative durations")
+  assert_ok(wait_time(wait, 60999.0, false) == "59s", "truncate before the minute")
+  assert_ok(wait_time(wait, 61000.0, false) == "1m", "exact minute")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=400.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    mark_node(root, src, "done", Some(done), true)
+    mark_node(root, src, "running", Some(make("null")), false)
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:running")
+  t.set_font_scale(1.3)
+  t.draw()
+  for time in ["1m 30s", "1m 11s / 1m 30s"] {
+    assert_ok(collections::arr_any(t.words(), fn(x) { x.0 == time && x.1 > 20.0 && x.1 + x.3 <= 320.0 }), time)
+  }
+  let finished = collections::opt_unwrap(t.rect_of("1m 30s"))
+  let live = collections::opt_unwrap(t.rect_of("1m 11s / 1m 30s"))
+  assert_ok(live.1 >= finished.1 + 2.0 * finished.3, "narrow live wait puts the clock below the task")
+  t.tap_text("1m 30s")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of(raw) is Some(_), "the complete wait reason and limit")
+  steps_reset()
+}
+
+///|
+test "history failed task keeps its first line over the wrapped path and output" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let title = "Command failed (exit 1): compare exports/📦/orders/2026-12/reports/summary.csv against expected.csv"
+  let task = sfpages_parse_json("{\"text\":\"\{title}\",\"result\":\"Expected 48 orders\",\"failed\":true}")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=500.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    task_node(root, "compare", Some(task), false, true)
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:compare")
+  t.set_font_scale(1.3)
+  t.draw()
+  let start = collections::opt_unwrap(t.rect_of(title))
+  assert_ok(t.locate("icon:exclamation-triangle").length() == 1, "failure symbol")
+  t.click(.Button, label=title)
+  t.run_for(ui::move_most_ms)
+  let output = collections::opt_unwrap(t.rect_of("Expected 48 orders"))
+  assert_ok(output.1 > start.1 + start.3 * 2.0, "room for the rest of the path before the output")
+  t.click(.Button, label=title)
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("Expected 48 orders") is None && t.rect_of(title) == Some(start), "folds back in place")
+  steps_reset()
+}
+
+///|
+test "history references keep named and bare chat targets beside emoji" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let named = "https://app.still.fail/o/ws1/st1/chat%3Ac-1?message=42"
+  let bare = "https://app.still.fail/o/ws1/st1/chat%3Ac-2?history=5"
+  let base = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
+    if n == "chatRow" { sfbase::Topic::{ value: Some(sfpages_parse_json("{\"title\":\"Live title\"}")), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let opened : Array[String] = []
+  let msg = sfpages_parse_json("{\"text\":\"📦 [Original](\{named}) and \{bare} end\"}")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=400.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    received_node(root, src, "ws1/st1", "links", Some(msg), false, false, tips, on_link=fn(h) { opened.push(h) })
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:links")
+  t.run_for(ui::move_most_ms)
+  for title in ["Original", "Live title"] {
+    let rects = t.run_rects(title)
+    assert_ok(rects.length() == 1, "one link for " + title)
+    let (x, y, w, h) = rects[0]
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.frame()
+  }
+  assert_ok(opened == [named, bare], "message and history targets")
+  steps_reset()
+}
+
+///|
+test "history references follow recycled messages and open below a fold" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let link = fn(i : Int) { "https://app.still.fail/o/w/s/chat%3Ac-\{i}" }
+  let items = collections::arr_makei(80, fn(i) {
+    let msg = if i == 1 { "one\\ntwo\\nthree\\nfour\\n[Target](\{link(i)})" } else { "[Row \{i}](\{link(i)})" }
+    sfpages_parse_json("{\"key\":\"m\{i}\",\"entries\":[\{i+1},\{i+1}],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[{\"from\":{\"name\":\"Lin\"},\"text\":\"\{msg}\"}]}}}")
+  })
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
+    if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let opened : Array[String] = []
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let params = collections::ordered_map_from_array([("station", codec::Json::String("ws/st1")), ("key", codec::Json::String("refs"))])
+    steps_list_node(root, src, "ws/st1", "refs", params, "history-steps/ws/st1/refs", tips, on_link=fn(h) { opened.push(h) })
+  }, w=390.0, h=540.0, platform=2, loc="src/sfpages/history_steps_node_wbtest_test.pion:refs")
+  let press = fn(label : String) {
+    let rs = t.run_rects(label)
+    assert_ok(!rs.is_empty(), label)
+    let (x, y, w, h) = rs[0]
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  press("Row 78")
+  history_focus("ws/st1", "refs", 2)
+  t.run_for(ui::move_most_ms * 2.0)
+  press("Row 2")
+  t.tap_text(sf::t("web-main.history.more", args=[("n", "2")]))
+  t.run_for(ui::move_most_ms)
+  press("Target")
+  assert_ok(opened == [link(78), link(2), link(1)], "each row opens its own reference")
+  t.tap_text(sf::t("web-main.fold"))
+  t.run_for(ui::move_most_ms)
+  assert_ok(steps_own.opened.is_empty(), "reference message folded again")
+  steps_reset()
+}
+
+///|
+test "history references leave code and external links literal without a chat title" {
+  let base = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
+    if n == "chatRow" { sfbase::Topic::{ value: Some(codec::Json::Null), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+  }, topic_keyed: fn(_, _, _, _) { Option::None } }
+  let link = "https://app.still.fail/o/w/s/chat%3Ac-1?message=42"
+  let literal = "`[Not a mention](\{link})` [Docs](https://example.com/o/example) **plain**"
+  let body = literal + " " + link
+  let runs = history_person_runs(src, body)
+  assert_ok(collections::arr_map(runs, fn(r) { r.text }).join("") == body, "no title guessed and no Markdown styling")
+  assert_ok(collections::arr_map(collections::arr_filter(runs, fn(r) { r.link != "" }), fn(r) { r.link }) == [link], "only the bare chat is active")
+}
+
+///|
+test "history recycled task icons follow failure and recovery" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("history")
+  let key = signals::signal("failed")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=300.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    for agent in [true, false] {
+      let row = fn(k : String) {
+        let failed = k == "failed"
+        let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"received\",\"content\":{\"tasks\":[{\"text\":\"\{k}\",\"agent\":\{agent},\"failed\":\{failed}}]}}}")
+        Some(StepsRow::Item(item, true))
+      }
+      assert_ok(steps_row_shape(row("failed"), "ws/st1", "test") == Some(if agent { 15 } else { 18 }), "pooled task")
+      root.box(fn(slot) {
+        steps_reused_row_node(slot, src, "ws/st1", "test", row, fn() { key.get() }, signals::signal(""), tips, fn(_, _) { panic("expected a recycled task") })
+      }) |> ignore
+    }
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:recovery")
+  t.draw()
+  assert_ok(t.locate("icon:exclamation-triangle").length() == 2, "failed agent and command")
+  key.set("done")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.locate("icon:exclamation-triangle").is_empty(), "no stale warning")
+  assert_ok(t.locate("icon:command").length() == 1 && t.locate("icon:agent").length() == 1, "respective icons restored")
+  steps_reset()
+}
+
+///|
+test "history waits restart the clock on reassignment and finish on the same key" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base, now: fn() { 73000.0 } }
+  let key = signals::signal("first")
+  let done = signals::signal(false)
+  let row = fn(k : String) {
+    let first = k == "first"
+    let since = if first { 1000 } else { 70000 }
+    let limit = if first { 90 } else { 30 }
+    let until = if done.get() { "72000" } else { "null" }
+    let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"\{k}, limit \{limit}s\",\"wait\":{\"what\":\"\{k}\",\"since\":\{since},\"seconds\":\{limit},\"until\":\{until}}}}}")
+    Some(StepsRow::Item(item, false))
+  }
+  assert_ok(steps_row_shape(row("first"), "ws/st1", "test") == Some(93), "live wait pool")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=300.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(slot) {
+      steps_reused_row_node(slot, src, "ws/st1", "test", row, fn() { key.get() }, signals::signal(""), tips, fn(v, picked) {
+        guard picked is .Item(item, rail) else { panic("expected a wait") }
+        history_row_node(v, src, "ws/st1", "test", Some(item), rail, tips)
+      })
+    }) |> ignore
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:clock")
+  t.draw()
+  assert_ok(t.rect_of("1m 12s / 1m 30s") is Some(_), "first clock")
+  key.set("second")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("3s / 30s") is Some(_) && t.rect_of("1m 12s / 1m 30s") is None, "new start and limit")
+  t.click(.Button, label="second, limit 30s")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("second, limit 30s") is Some(_), "new detail")
+  t.click(.Button, label="second, limit 30s")
+  t.run_for(ui::move_most_ms)
+  done.set(true)
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("2s") is Some(_) && t.rect_of("3s / 30s") is None, "finished")
   steps_reset()
 }

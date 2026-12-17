@@ -1071,8 +1071,8 @@ pub fn shared_rows(
   archived : Bool = false,
   skip_said : Bool = false,
 ) -> Result[Array[base_codec::Json], readops_core::ReadError] {
-  let (_, reviews) = match known.config() {
-    Ok(c) => c
+  match known.config() {
+    Ok(_) => ()
     Err(e) => return Err(e)
   }
   let sessions : Array[Map[String, base_codec::Json]] = match chat_scope {
@@ -1271,6 +1271,13 @@ pub fn shared_rows(
       if !has_scope || in_rows.contains(key) || in_rows.contains(anchor) {
         order.push(key)
       }
+    }
+  }
+  // A member that left the birth thread or appears on another row still takes over when its anchor is deleted.
+  let sole_session = fn(key : String) -> Bool {
+    match all.get(key) {
+      Some(x) => !archived && !grouped_anchors.contains(key) && conv_of(x) == key
+      None => false
     }
   }
   let home_of = fn(t : Listed) -> Option[String] {
@@ -1703,15 +1710,6 @@ pub fn shared_rows(
       None => answered.set(k, [v])
     }
   }
-  // (the archive suggestions of every chat listed at once, not one a chat; archived ones are shown none)
-  let suggested = if archived {
-    Map::new()
-  } else {
-    match archive_suggested_of(db, item_thread_ids) {
-      Ok(m) => m
-      Err(e) => return Err(e)
-    }
-  }
   let rows : Array[base_codec::Json] = []
   let ids : Array[String] = []
   let row_members : Array[Array[String]] = []
@@ -1920,14 +1918,6 @@ pub fn shared_rows(
       Some(s) => s
       None => base_codec::json_null()
     }
-    let arch_rec = if !archived {
-      match suggested.get(id_str) {
-        Some(b) => b
-        None => false
-      }
-    } else {
-      false
-    }
     let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(key)),
       ("session", base_codec::json_str(key)),
@@ -1944,6 +1934,10 @@ pub fn shared_rows(
       ("people", base_codec::json_arr(people)),
       ("ws", ws_val),
     ]
+    let only_member = t.sessions.length() == 1 && readops_core::js_text(readops_core::field(t.sessions[0], "session")) == key
+    if only_member && home_of(t) == Some(key) && sole_session(key) {
+      row.push(("ownsSession", base_codec::json_bool(true)))
+    }
     let t_locked = match readops_core::field(t.thread, "project_locked") {
       base_codec::Json::Num(n, _) => n == 1.0
       _ => false
@@ -1995,26 +1989,12 @@ pub fn shared_rows(
         }
       }
     }
+    // (how often its own project was written: what classifies it writes its own)
+    readops_core::put_project_rev(row, Some(readops_core::field(t.thread, "project_rev")))
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     row.push(("said", said_val))
     row.push(("archiveReminderDismissed", base_codec::json_bool(false)))
-    row.push(("archiveRecommended", base_codec::json_bool(arch_rec)))
-    if reviews {
-      row.push(("archiveReviewed", base_codec::json_bool(true)))
-      let verdict = if archived {
-        base_codec::json_null()
-      } else {
-        match archive_verdict(db, id) {
-          Ok(v) => v
-          Err(e) => return Err(e)
-        }
-      }
-      match verdict {
-        base_codec::Json::Null => ()
-        _ => row.push(("archiveCheck", verdict))
-      }
-    }
     match known.client_keys.get(key) {
       Some(ck) => row.push(("clientKey", base_codec::json_str(ck)))
       None => ()
@@ -2379,6 +2359,8 @@ pub fn shared_rows(
     row.push(("mineOf", base_codec::json_arr(mine_of)))
     if archived {
       row.push(("archived", archived_of(ax)))
+    } else if ms.length() == 1 && ms[0] == anchor && sole_session(anchor) {
+      row.push(("ownsSession", base_codec::json_bool(true)))
     }
     let mkeys : Array[String] = [anchor]
     for j in 0..<ms.length() {

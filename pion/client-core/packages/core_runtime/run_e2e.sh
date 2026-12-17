@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Build and run the real `core_api.h` C host E2E test linking:
-# - Pion `packages/core_runtime` (real `ClientCore` + `shell_native::open`)
+# - Pion `packages/core_runtime_direct` (real `ClientCore` + `shell_native::open`)
 # - `packages/core_abi/native/core_pion.c` (6-function `pion/client-core/packages/core_abi/native/core_api.h` C ABI)
 # - `pion/base/packages/shell/native/shell_pion.c` + real Rust `libstillfail_shell.so`
 # Usage: sh pion/client-core/packages/core_runtime/run_e2e.sh [target_dir]
@@ -32,11 +32,11 @@ fi
 
 "$PIONC" build --no-main \
   --emit-staticlib "$OUT_DIR/libpion_core_runtime.a" \
-  "$ROOT/pion/client-core/packages/core_runtime"
+  "$ROOT/pion/client-core/packages/core_runtime_direct"
 
 cc -O2 -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$OUT_DIR/pion_rt.o"
 
 cc -O2 -Wall -Wextra -Werror -c \
@@ -61,7 +61,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
     -o "$OUT_DIR/core_secure.o"
-  SECURE_LIBS="-framework Foundation -framework Security -framework LocalAuthentication"
+  SECURE_LIBS="-framework Foundation -framework Security -framework LocalAuthentication -Wl,-U,_mb_perf_on -Wl,-U,_mb_perf_note"
 else
   cc -O2 -Wall -Wextra -Werror \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_posix.c" \

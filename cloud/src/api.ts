@@ -1,3 +1,4 @@
+import { stationCaps } from "./station-caps";
 // The account-facing API: workspaces, members, invitations, stations and
 // grants, each device's event socket and push registration; plus what
 // stations do with their own key (enroll, hold their presence socket, send
@@ -7,7 +8,7 @@
 import { CURSOR_MOST, PAGE_MOST, type PageAsk } from "./directory/admin-pages";
 import { ADMIN_KEY_FORMAT, RE_USER_ITEM, RE_WS_ITEM, accessConfigState, adminRouteScope, consoleAdmin, consoleAdminResult, isAdmin, isAllowedAdminAccount, logAdminDenied, parseAdminKeyScopes, redactAuditTarget, redactInviteCode, safeKeyPrefix, scopeSatisfies } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readText, reply, verifyToken, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, readText, reply, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
@@ -36,6 +37,7 @@ import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
+import { orgApi, orgAdminApi, ORG_PROVISION_KEY } from "./org-api";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
@@ -48,10 +50,14 @@ const STATUS: Record<string, number> = {
   referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, invalid_scopes: 400, too_many_keys: 409, key_not_found: 404,
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
+  break_glass_required: 403, org_managed_workspace: 403, org_not_found: 404, org_suspended: 403, org_guests_disabled: 403, org_managed_stations_only: 403, org_station_boundary: 403, org_managed_no_lock: 409,
+  locked_workspace_must_unlock_first: 409, workspace_in_other_org: 409, already_in_org: 409, workspace_owner_required: 403, last_org_owner: 409,
+  org_seats_full: 429, org_workspaces_full: 429, reason_required: 400, invalid_status: 400, invalid_mode: 400, invalid_access: 400, invalid_caps: 400,
+  binding_not_found: 404, station_in_other_org: 409, station_outside_org: 409,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
-  invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
+  invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -69,7 +75,7 @@ const DOCKER_IMAGE = "ghcr.io/afk-surf/stillfail-station";
  * Chinese, said by none), as curl and PowerShell send no Accept-Language of their own. The station joins PUBLIC_ORIGIN
  * either way, by the command its product's installer puts on the PATH (monoid's `monoid`, install.sh and install.ps1).
  */
-function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
+export function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
   const beta = betaOrigin(env);
   const asked = new URLSearchParams([...(ofBeta && !beta ? [["channel", "beta"]] : []), ...(lang !== "zh" ? [["lang", lang]] : [])]).toString();
   const installer = (file: string) => `${ofBeta && beta ? beta : env.PUBLIC_ORIGIN}/${file}${asked ? `?${asked}` : ""}`;
@@ -86,7 +92,7 @@ function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: bo
 }
 
 /** The language an enrollment's commands are in: the body's `lang` (as an app says its own, mailAdded's), else the request's. */
-function enrollLang(input: { lang?: unknown } | null | undefined, request: Request): Lang {
+export function enrollLang(input: { lang?: unknown } | null | undefined, request: Request): Lang {
   const said = input?.lang;
   return isLang(said) ? said : requestLang(request);
 }
@@ -96,7 +102,7 @@ function enrollLang(input: { lang?: unknown } | null | undefined, request: Reque
  * receiver's is not known): the emails that could not be sent, which the app says and the Directory keeps waiting so
  * adding them again tries again. Nothing is sent by a cloud with no mail (a local one): none is said unsent then.
  */
-async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
+export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
   if (!mailConfigured(env) || mail.to.length === 0) return [];
   const sent = await Promise.allSettled(mail.to.map((m) => sendAdded(env, lang, m.email, m.joined, mail.inviter, mail.workspace)));
   const failed = mail.to.filter((_, i) => sent[i]!.status === "rejected").map((m) => m.email);
@@ -110,7 +116,7 @@ const isDirectoryRefusal = (error: unknown): boolean =>
   error instanceof Unavailable || error instanceof DirectoryError || (error instanceof Error && Object.hasOwn(STATUS, error.message));
 
 /** One idempotent call to the Directory, asked once more on a fresh stub when the object moved or restarted. */
-const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
+export const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
   onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
@@ -164,7 +170,7 @@ export const notBetaReply = (env: Env, request: Request) => reply({ error: "not_
  * The account a token signs in, or the answer to give: signed out (401), or over its requests a minute (429, tried
  * again later; it was answered as signed out before, and the apps said 登录已失效 to someone signed in).
  */
-async function account(token: string | null, env: Env, request: Request): Promise<Claims | Response> {
+export async function account(token: string | null, env: Env, request: Request): Promise<Claims | Response> {
   const claims = token ? await verifyToken(env, token, "access") : null;
   if (!claims) return denied();
   const live = await liveOf(request, env, claims);
@@ -198,10 +204,15 @@ export function socketToken(request: Request): { token: string; protocol: string
   return match?.[1] ? { token: match[1], protocol } : null;
 }
 
-async function body(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+export async function body(request: Request, maximum?: number): Promise<Record<string, unknown>> {
+  return (await bodySized(request, maximum)).data;
+}
+
+/** `body` with the bytes it came as, as received. */
+async function bodySized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   // Bodiless calls (GET, DELETE, a bare accept or decline) carry no JSON.
-  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return {};
-  return readJson(request, maximum);
+  if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return { data: {}, bytes: 0 };
+  return readJsonSized(request, maximum);
 }
 
 async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
@@ -276,7 +287,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // `locks`: a station that pins a lock in each workspace it joins (one from before would take a locked one's
       // members on this cloud's word).
       // `rig`: it enrolls as a rig, which a rig's token alone makes (directory.ts `enroll`).
-      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true)),
+      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true, stationCaps(input.caps))),
       station: input.station,
       ...relays(await env.DIRECTORY.getByName("primary").relaysNow(), true),
       grant_keys: grantKeys(env),
@@ -309,6 +320,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
+    headers.set("x-stillfail-caps", stationCaps(header(request, "caps")));
     const answer = await onceMore(() =>
       sockets.where(env) === "primary"
         ? env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))
@@ -393,6 +405,23 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     });
   }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
+  // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
+  // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
+  // phones wait while they are here (push.ts `quieted`).
+  if (path === "/v1/presence" && method === "POST") {
+    const token = bearerToken(request);
+    const claims = token ? await verifyToken(env, token, "access") : null;
+    if (!claims) return denied();
+    let input: Record<string, unknown>;
+    try {
+      input = await readJson(request);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    const status = await onceMore(() => env.ACCOUNTS.getByName(claims.sub).presence(claims, input));
+    if (status === 204) return new Response(null, { status });
+    return status === 401 ? denied() : status === 429 ? limited(minuteLeft()) : reply({ error: "invalid_request" }, 400);
+  }
   // This device's push subscription or token, registered with the signed-in account's session, or taken off it.
   if (path === "/v1/push" && (method === "POST" || method === "DELETE")) {
     const claims = await account(bearerToken(request), env, request);
@@ -430,18 +459,48 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/provision/verify" || path === "/v1/provision/enrollments") {
     const unauthorized = () => reply({ error: "unauthorized" }, 401);
     const supplied = bearerToken(request);
-    if (!supplied || !PROVISION_KEY.test(supplied)) return unauthorized();
+    if (!supplied || !(PROVISION_KEY.test(supplied) || ORG_PROVISION_KEY.test(supplied))) return unauthorized();
     const rate = await checkApiKeyRate(env, request, "sfpk");
     if (!rate.ok) return limited(rate.retryAfter);
     const dir = env.DIRECTORY.getByName("primary");
     const hash = await digest(supplied);
-    if (path === "/v1/provision/verify" && method === "GET") {
-      const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
-      if (!found) {
-        await recordApiKeyFailure(env, request, "sfpk");
-        return unauthorized();
+    // (an org's key, `sfopk_`: a station of the org's inventory, or of a workspace of it, at a time: org-api.ts)
+    if (ORG_PROVISION_KEY.test(supplied)) {
+      if (path === "/v1/provision/verify" && method === "GET") {
+        const found = await readDirectory(env, (d) => d.verifyOrgProvisionKey(hash));
+        if (!found) {
+          await recordApiKeyFailure(env, request, "sfpk");
+          return unauthorized();
+        }
+        return reply(found);
       }
-      return reply(found);
+      if (path === "/v1/provision/enrollments" && method === "POST") {
+        const input = await readJson(request, 4096).catch(() => null);
+        if (!input) return reply({ error: "invalid_request" }, 400);
+        let failedAuth = false;
+        const response = await directory(async () => {
+          const made = await dir.createOrgProvisionedEnrollment(hash, input);
+          if (!made) {
+            failedAuth = true;
+            fail(401, "unauthorized");
+          }
+          const beta = betaOrigin(env);
+          return { org: made!.org, workspace: made!.workspace, ...withCommands(env, { token: made!.token, expires_at: made!.expires_at }, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
+        });
+        if (failedAuth) await recordApiKeyFailure(env, request, "sfpk");
+        return response;
+      }
+      return reply({ error: "not_found" }, 404);
+    }
+    if (path === "/v1/provision/verify" && method === "GET") {
+      return directory(async () => {
+        const found = await readDirectory(env, (d) => d.verifyProvisionKey(hash));
+        if (!found) {
+          await recordApiKeyFailure(env, request, "sfpk");
+          fail(401, "unauthorized");
+        }
+        return found;
+      });
     }
     if (path === "/v1/provision/enrollments" && method === "POST") {
       const input = await readJson(request, 4096).catch(() => null);
@@ -463,12 +522,20 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return reply({ error: "not_found" }, 404);
   }
 
+  // ── enterprise orgs (org-api.ts), an account's as the rest below ─────────
+  if (path === "/v1/orgs" || path.startsWith("/v1/orgs/")) {
+    const claims = await account(bearerToken(request), env, request);
+    if (claims instanceof Response) return claims;
+    return orgApi(request, env, url, claims);
+  }
+
   // ── accounts ────────────────────────────────────────────────────────────
   const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
+  let received = 0;
   try {
     const maxBody =
       (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
@@ -476,9 +543,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         : method === "POST" && path === "/v1/me/personal-lock"
           ? PERSONAL_LOCK_BODY
           : method === "POST" && LOCK_WRITE_ROUTE.test(path)
-          ? LOCK_BODY
+          // (a workspace's lock with room for the owner's own log a `replaceMoved` carries and the JSON around both, its
+          // entries held to LOCK_BODY all the same, in UTF-8 bytes: directory/locks.ts `#replaceMoved`; any other write
+          // to LOCK_BODY of the bytes it came as, below)
+          ? LOCK_BODY + PERSONAL_LOCK_BODY + 8192
           : undefined;
-    input = await body(request, maxBody);
+    const got = await bodySized(request, maxBody);
+    input = got.data;
+    received = got.bytes;
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -700,8 +772,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
+      // (any other write held to LOCK_BODY of the bytes it came as, as before `replaceMoved` made room)
+      if (input.replaceMoved === undefined && received > LOCK_BODY) return reply({ error: "invalid_request" }, 400);
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries);
+        const said = await dir.appendLock(sub, ws, input.entries, input.replaceMoved);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }
@@ -1101,6 +1175,8 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const fixes = await changelogFixesNow(env).catch(() => undefined);
     return directory(() => dir.adminOverview(fixes));
   }
+  // How many workspaces' locks are linear, moved or turned off, and the moved ones (directory/admin.ts adminLocks).
+  if (path === "/v1/admin/locks" && method === "GET") return directory(() => dir.adminLocks());
   // Gives an email the test channel or the standard plan, signed in with or not: { email, beta?: boolean, may_create?: boolean }.
   const by = actor.auditBy;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
@@ -1233,7 +1309,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(async () => {
-    await dir.adminDeleteWorkspace(remove[1]!);
+    await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
     await revokeRetired(env);
   }));
   // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean }.
@@ -1243,6 +1319,10 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
   }
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
+  // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,
+  // max_rigs }), one read, one changed ({ name?, max_*?, status? }, PATCH or POST).
+  const orgs = await orgAdminApi(env, path, method, input, actor.sub, by);
+  if (orgs) return orgs;
   if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
   if (path === "/v1/admin/hub" && method === "POST") {
     const detail = [typeof input.mode === "string" ? `mode=${input.mode}` : "", typeof input.url === "string" ? (input.url.trim() || "cleared") : ""].filter(Boolean).join(" · ");

@@ -1,0 +1,174 @@
+# Where the retired MoonBit app's name stays (scripts/legacy-names.ts, run by scripts/check.sh). Each rule says why.
+# A rule that keeps an old name beside its new one for a while names the day it may go.
+
+# What installed apps, released files, URLs and attached widgets read
+line client/i18n/catalog/en/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the widget file's extension (`release.mbui`), in chats people attached them to
+line client/i18n/catalog/ja/web-pages.json,client/i18n/catalog/ko/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line client/i18n/catalog/zh-TW/web-pages.json,client/i18n/catalog/zh/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/AGENTS.md (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/core/src/inline_preview_wire_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/core/src/pion_client_core_e2e_test.pion,pion/app/packages/sfapp/src/chat_open_told_wbtest_test.pion,pion/app/packages/sfapp/src/chat_page_nodes_wbtest_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfbase/AGENTS.md,pion/app/packages/sfbase/src/00_init_order.pion,pion/app/packages/sfbase/src/chat_opening_posts_wbtest_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfbase/src/chat_typed_wbtest_test.pion,pion/app/packages/sfbase/src/plugin_view_api_test.pion,pion/app/packages/sfbase/src/plugin_view_host.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfbase/src/plugin_view_host_test.pion,pion/app/packages/sfbase/src/viewer_frame.pion,pion/app/packages/sfbase/src/viewer_tab.pion,pion/app/packages/sfbase/src/viewer_tree.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfbase/src/viz_chart_node.pion,pion/app/packages/sfbase/src/viz_file.pion,pion/app/packages/sfbase/src/viz_page.pion,pion/app/packages/sfbase/src/viz_wasm_vm.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfbase/src/viz_widget_contract.pion,pion/app/packages/sfbase/src/viz_widget_node.pion,pion/app/packages/sfdesk/src/panel.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfdesk/src/panel_bar_node.pion,pion/app/packages/sfdesk/src/tab_full_node.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sffixture/src/00_init_order.pion,pion/app/packages/sffixture/src/chat_fixture.pion,pion/app/packages/sffixture/src/fixture.pion,pion/app/packages/sffixture/src/preview_fixture.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfpages/src/plugin_embed_node.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/packages/sfpages/src/plugin_workspace.pion,pion/app/packages/sfpages/src/viz_message_wbtest_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/app/scripts/android-pion.sh (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/client-core/packages/sync/src/cc_inline_preview_wire_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/client-core/packages/sync/src/entry_preview.pion,pion/plugin_sdk/AGENTS.md (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/plugin_sdk/examples/view_counter_demo/src/lib.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/plugin_sdk/packages/plugin_proto/src/manifest.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/plugin_sdk/packages/plugin_proto/src/ui_embed_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/plugin_sdk/packages/plugin_sdk/src/effects.pion,pion/plugin_sdk/packages/plugin_sdk/src/plugin.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/station-host/host_sessions/src/builders_core_parity_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/station-host/host_sessions/src/local_links_test.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/station-host/tests/e2e/blackbox-http-session-details.test.ts (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/station-test-harness/packages/station_readops_harness/src/readops_core_selftest.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/station/packages/readops_core/src/messages.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/tui/packages/surfaces/src/pages.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line station/assets/skills/stillfail-show.md (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line station/assets/skills/stillfail-viz.md,station/test/hub-tools.test.ts (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
+line pion/client-core/packages/views/src/md_paths.pion (?<=\||\(\?:)mbui(?=\||\))    # the same
+line station/src/store/rows.ts (?<=\||\(\?:)mbui(?=\||\))    # the same
+line pion/app/packages/sfbase/src/viz_wasm_vm.pion,pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md "mbui"    # the Wasm import module attached mini-programs import from
+line pion/app/packages/sfbase/src/viewer.pion,pion/app/packages/sfbase/src/viewer_frame.pion,pion/app/packages/sfbase/src/viz_widget_node.pion "mbui"    # a widget file's extension, and the key a widget's JSON is known by, in files people attached
+line pion/app/packages/sfbase/src/web_page.pion \["mbui",    # the iOS app's URL scheme, which links already out open
+line cloud/deploy.py,cloud/pack-web.ts,cloud/test/pack-web.test.ts,test/web-package.test.ts,web/vite.config.ts "mbui"    # the web app's build directory, served as /mbui/
+line pion/app/scripts/android-pion.sh loadLibrary\("mbui"\)    # the MoonBit app's library load, which staging refuses to find in the app's Java
+line pion/app/packages/stillfail_host/native/stillfail_host_apple.m,pion/app/packages/stillfail_host/native/stillfail_reports_apple.m \?:\s@"mbui"    # the app's data folder where no bundle id is read, as installed apps kept it
+line station/test/reclaim-storage.test.ts "stillfail-ci",\s"mbui"    # the host build cache, as the test lays it out (to be renamed in its own change after 2026-12-23)
+line pion/app/AGENTS.md,pion/app/packages/sfbase/src/viz_wasm_vm.pion (?:named\sin\s|module\s)`mbui`|`mbui`(?=\s(?:host\simports?|imports|module's))    # the Wasm import module, as the skill and comments name it
+line pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md (?:named\sin\s|module\s)`mbui`|`mbui`(?=\s(?:host\simports?|imports|module's))    # the same
+line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion,pion/app/packages/sfbase/src/viz_wasm_vm.pion \bmbui\.(set_tree|set_state|follow_up|input_copy|log|fd_write)\b    # the Wasm import module's functions, as a mini-program calls them
+line pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md \bmbui\.(set_tree|set_state|follow_up|input_copy|log|fd_write)\b    # the same
+line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion,pion/app/packages/sfbase/src/viz_file.pion,pion/app/packages/sfbase/src/viz_wasm_vm.pion,pion/app/packages/sfbase/src/viz_wasm_vm_test.pion \bmbui_(init|event|update|render|alloc|state|tree_ptr|tree_len|set_tree|set_state|log|follow_up|input_len|input_copy|state_[gs]et_(?:i32|f64|str))\b    # what a mini-program exports or imports by name
+line pion/app/packages/sfbase/src/viz_widget_node.pion \bmbui_(init|event|update|render|alloc|state|tree_ptr|tree_len|set_tree|set_state|log|follow_up|input_len|input_copy|state_[gs]et_(?:i32|f64|str))\b    # the same
+line station/assets/skills/stillfail-viz.md \bmbui_(init|event|update|render|alloc|state|tree_ptr|tree_len|set_tree|set_state|log|follow_up|input_len|input_copy|state_[gs]et_(?:i32|f64|str))\b    # the same
+line .github/workflows/preview.yml,cloud/src/install.ts,docs/operations.md,pion/app/android/apk.json \bfail\.still\.mbui\b    # the preview app's id: installed apps, their data directories and keychain items
+line pion/app/android/app/src/main/res/values/push.xml,pion/app/e2e/win/setup.sh,pion/app/ios/Info.plist \bfail\.still\.mbui\b    # the same
+line pion/app/ios/Share-Info.plist,pion/app/linux/install.sh,pion/app/native/station_with_app.h \bfail\.still\.mbui\b    # the same
+line pion/app/native/station_with_app_test.c,pion/app/packages/stillfail_host/native/stillfail_host_glue.c,pion/app/packages/stillfail_host/native/stillfail_host_win_dir.h \bfail\.still\.mbui\b    # the same
+line pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c,pion/app/packages/stillfail_host/native/stillfail_reports_win.c,pion/app/scripts/android.sh,pion/app/scripts/beta.sh \bfail\.still\.mbui\b    # the same
+line pion/app/scripts/ios.sh,pion/app/scripts/mac-app.sh,pion/app/scripts/win.sh \bfail\.still\.mbui\b    # the same
+line pion/app/variants.json,pion/app/windows/setup.c,pion/client-core/packages/core_runtime/native/AGENTS.md,pion/client-core/packages/core_runtime/native/core_data_dir.h \bfail\.still\.mbui\b    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_apple.m,pion/client-core/packages/core_runtime/native/core_secure_posix.c \bfail\.still\.mbui\b    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_posix_test.c,pion/client-core/packages/core_runtime/native/core_secure_slot.h,pion/client-core/packages/core_runtime/native/core_secure_win.c \bfail\.still\.mbui\b    # the same
+line pion/updater/scripts/test.sh \bfail\.still\.mbui\b    # the same
+line pion/app/AGENTS.md,pion/app/android/apk.json,pion/app/android/app/proguard-rules.pro \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the Android app's Java package: its activities' names installed apps and their launchers' shortcuts open, the delta's repacker
+line pion/app/android/app/src/main/java/dev/mbui/AdbBoot.java,pion/app/android/app/src/main/java/dev/mbui/AdbCore.java,pion/app/android/app/src/main/java/dev/mbui/AdbPorts.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/AdbShare.java,pion/app/android/app/src/main/java/dev/mbui/AdbShareService.java,pion/app/android/app/src/main/java/dev/mbui/BarTiming.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/CoreHost.java,pion/app/android/app/src/main/java/dev/mbui/CoreProfile.java,pion/app/android/app/src/main/java/dev/mbui/CoreProfileReceiver.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/CrashBits.java,pion/app/android/app/src/main/java/dev/mbui/Crashes.java,pion/app/android/app/src/main/java/dev/mbui/LiveWatch.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/LiveWatchService.java,pion/app/android/app/src/main/java/dev/mbui/LiveWatchSnapshot.java,pion/app/android/app/src/main/java/dev/mbui/MemoryWatch.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/Push.java,pion/app/android/app/src/main/java/dev/mbui/Reports.java,pion/app/android/app/src/main/java/dev/mbui/SpeechCapture.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/src/main/java/dev/mbui/StillfailApp.java,pion/app/android/delta/dev/mbui/Delta.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/jzlib/README.md,pion/app/android/test/CrashBitsTest.java \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/packages/stillfail_host/native/stillfail_host_android.c,pion/app/packages/stillfail_host/native/stillfail_host_android_test.c \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/packages/stillfail_host/native/stillfail_host_glue.c,pion/app/packages/stillfail_host/native/stillfail_reports_android.c \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c,pion/app/packages/stillfail_host/native/stillfail_speech_android.c \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/scripts/android-pion.sh,pion/app/scripts/test_check_android_java.py \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/scripts/test_ci_plan_pion_ui.py,pion/client-core/packages/core_runtime/native/AGENTS.md,pion/client-core/packages/core_runtime/native/core_app_calls.h \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_android.c,pion/client-core/packages/core_runtime/native/core_secure_android_test.c \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_posix.c \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/tools/apptools/AGENTS.md,pion/tools/apptools/packages/apk/src/apk_test.pion,pion/tools/apptools/packages/apk/src/build.pion,pion/tools/apptools/packages/apk/src/main.pion \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/tools/apptools/packages/apk/src/manifest.pion,pion/tools/apptools/packages/apk/src/parse.pion,scripts/delta.ts \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line scripts/release-deltas.ts,test/delta-apk.test.ts,test/release-deltas.test.ts \bdev[./]mbui(?:[./](?:AdbBoot|AdbCore|AdbPorts|AdbShare|AdbShareService|BarTiming|CoreHost|CoreProfile|CoreProfileReceiver|CrashBits|Crashes|LiveWatch|LiveWatchService|LiveWatchSnapshot|MemoryWatch|Push|Reports|SpeechCapture|StillfailApp|Delta|DeltaBatch|MainActivity|OverActivity|env|edge|ground|livewatch|adb|core)\b|(?![./]?\w))    # the same
+line pion/app/android/app/proguard-rules.pro,pion/app/packages/stillfail_host/native/stillfail_host_android.c \bJava_dev_mbui_    # the JNI names of that package's native methods
+line pion/app/packages/stillfail_host/native/stillfail_host_android_test.c \bJava_dev_mbui_    # the same
+line pion/app/packages/stillfail_host/native/stillfail_speech_android.c,pion/app/scripts/check-native-host.sh \bJava_dev_mbui_    # the same
+line pion/app/scripts/link-stillfail.sh \bJava_dev_mbui_    # the same
+line docs/operations.md,pion/app/scripts/android-pion.sh \blibmbui\.so\b    # the library older Android releases' tombstones name
+line scripts/crash-symbols.ts,test/crash-symbols.test.ts \blibmbui\.so\b    # the same
+line .github/workflows/pipeline.yml,.github/workflows/stable.yml,.gitignore,cloud/deploy.py,docs/development.md,pion/app/scripts/test-pdf-web.mjs \b(?:web/)?public/mbui\b    # the web app's build directory (web/public/mbui), served as /mbui/
+line pion/app/scripts/web-app.sh,scripts/plan.sh,test/pipeline-gates.test.ts,test/plan-paths.test.ts,web/AGENTS.md,web/vite.config.ts \b(?:web/)?public/mbui\b    # the same
+line .github/workflows/preview.yml,cloud/src/install.ts,cloud/src/releases.ts,cloud/test/beta.test.ts,cloud/test/install.test.ts,cloud/test/releases.test.ts,docs/operations.md (?:\b(?:android|mac|win|linux|PART)(?:-arm64|\(-arm64\)\?)?|\$part|\$1)\\?/mbui\b    # the preview channel's update feeds (<platform>/mbui/latest.json), which installed preview apps ask
+line pion/app/android/apk.json,pion/app/linux/install.sh,pion/app/packages/sfapp_pages_test/src/updates_test.pion,pion/app/scripts/beta.sh,pion/app/scripts/win.sh,pion/app/variants.json (?:\b(?:android|mac|win|linux|PART)(?:-arm64|\(-arm64\)\?)?|\$part|\$1)\\?/mbui\b    # the same
+line pion/client-core/packages/core_runtime/native/core_secure_posix_test.c,scripts/release-prune.ts,test/release-deltas.test.ts,test/release-prune.test.ts (?:\b(?:android|mac|win|linux|PART)(?:-arm64|\(-arm64\)\?)?|\$part|\$1)\\?/mbui\b    # the same
+line .github/workflows/stable.yml,cloud/src/web.ts,cloud/test/harness.ts,cloud/test/hosts.test.ts,cloud/test/web.test.ts,pion/app/scripts/build-stillfail.sh (?:https?://[\w.-]+|\$\{[\w.]+\}|web-art|/web|^|[\s"'`(=\[])/mbui(?=/|\.html\b|["'`\s]|$)    # the web app's URL path (/mbui/: its files served, the Service Worker's caches, Wasm delta patches) and where a build puts it
+line pion/app/scripts/test-pdf-web.mjs,pion/app/scripts/test-stillfail-web.mjs,pion/app/scripts/web-app.sh,pion/app/web/app.js,pion/app/web/index.html,pion/app/web/pion_mbcore_bridge.mjs (?:https?://[\w.-]+|\$\{[\w.]+\}|web-art|/web|^|[\s"'`(=\[])/mbui(?=/|\.html\b|["'`\s]|$)    # the same
+line test/web-boot.test.ts,test/web-client-error.test.ts,test/web-deltas-script.test.ts,test/web-package.test.ts,test/web-sw-cache.test.ts,test/web-sw-delta.test.ts (?:https?://[\w.-]+|\$\{[\w.]+\}|web-art|/web|^|[\s"'`(=\[])/mbui(?=/|\.html\b|["'`\s]|$)    # the same
+line web/build-assets.ts,web/public/sw.js,web/src/app/boot.ts,web/src/app/link-handoff.ts,web/src/core/worker.ts,web/src/sw.js (?:https?://[\w.-]+|\$\{[\w.]+\}|web-art|/web|^|[\s"'`(=\[])/mbui(?=/|\.html\b|["'`\s]|$)    # the same
+line cloud/src/web-assets.ts,scripts/changelog.ts \^?\\/mbui\\/    # the same, in a regular expression
+line pion/app/android/app/src/main/baseline-prof.txt (?:HSPL|L)?dev/mbui/    # the Android app's Java package, as the baseline profile names its classes
+line pion/app/scripts/ios-product-test.sh,pion/app/scripts/ios.sh,pion/app/scripts/testflight-sign-test.sh,pion/app/scripts/testflight-sign.sh,pion/app/scripts/testflight.sh \bMBUI\.app\b|\$APPDIR/mbui\b    # the iOS app's bundle directory and executable, which crash reports and installed apps are named after
+line scripts/changelog.ts \bapps\\/mbui\b    # changelog parts of commits from before, read by the paths they touched
+line cloud/test/pack-web.test.ts "mbui/    # files of the web app's build directory, as tests lay it out
+line .github/workflows/preview.yml,cloud/src/index.ts,cloud/src/releases.ts,cloud/test/beta.test.ts \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the preview channel's download links and release channel names
+line cloud/test/releases.test.ts,docs/operations.md,pion/app/scripts/beta.sh \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the same
+line .github/workflows/preview.yml,cloud/src/install.ts,cloud/src/release-names.ts,cloud/test/beta.test.ts \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the preview channel's release files and its Windows install directory
+line cloud/test/install.test.ts,cloud/test/releases.test.ts,docs/operations.md,pion/app/scripts/beta.sh \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the same
+line pion/app/scripts/mac-app.sh,pion/app/variants.json \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the same
+line pion/client-core/packages/sync/src/b6e3_asks_move_jobs_comma_test.pion \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the same
+line pion/updater/packages/updater_core/src/manifest_test.pion,pion/updater/scripts/test.sh \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the same
+line scripts/release-prune.ts,scripts/release-put.sh,test/release-deltas.test.ts,test/release-prune.test.ts \bstillfail-mbui(?=-|"|\)|\.ipa\b)    # the same
+line pion/app/linux/install.sh,pion/app/scripts/beta.sh,test/release-deltas.test.ts \bstill\.fail-mbui\b    # the folder inside the Linux preview tarball, which its deltas and installers expect
+line pion/app/packages/stillfail/src/main.pion,pion/app/scripts/mac-app.sh \b(?:android|mac)/mbui\b    # the preview channel's update feeds, which installed preview apps ask
+line cloud/src/releases.ts its\schannels\skeep\sthe\sname\smbui    # says the preview channel's names keep it
+line pion/app/e2e/win/setup.sh,pion/app/packages/sfcore/src/signin.pion,pion/app/windows/setup.c \bstill\.fail\smbui\b    # the name the MoonBit app gave its devices, kept in people's device lists and locks
+line pion/client-core/packages/core_runtime/native/core_secure_win.c \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/core_runtime/src/account_slots_runtime_test.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/core_runtime/src/b6c2e_device_prefs_test.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/core_runtime/src/runtime_core_flow_cloud_test.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/sync/src/b6b1b1_lock_admits_test.pion,pion/client-core/packages/sync/src/b6b1b2_devices_test.pion,pion/client-core/packages/sync/src/cc_calls_device.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/sync/src/cc_lock_brands.pion,pion/client-core/packages/sync/src/cc_notify_rest_test.pion,pion/client-core/packages/sync/src/core_flow_misc_test.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/packages/sync/src/lock_brands_test.pion,pion/client-core/packages/views/src/lock_view_devices.pion \bstill\.fail\smbui\b    # the same
+line pion/client-core/test/live-contract-cloud-station.test.mjs \bstill\.fail\smbui\b    # the same
+line pion/app/scripts/mac-info-plist.py,test/mac-info-plist.test.ts "?still\.fail\smbui(\.app)?"?    # the file name preview bundles installed before have, which the updater keeps and Finder matches the plist's display name to
+line .github/workflows/preview.yml \bMBUI\.app\b    # the iOS app bundle's directory, which its executable and crash reports are named after
+line pion/app/packages/stillfail_host/native/stillfail_reports_apple.m (?i:mbui\.(theme_pref|last_workspace|last_list_query|comma_look)\b)    # the Mac app's saved defaults, read where installed apps saved them
+line .github/AGENTS.md,.github/actionlint.yaml mbui-render    # a self-hosted runner pool's label
+line pion/app/windows/setup.c Local\\\\mbui-setup-    # the Windows installer's mutex, shared with installers already out
+line pion/app/scripts/check-zero-hermes.sh \bmbui_core\b    # the MoonBit app's core library a check refuses to find in an APK
+
+# Read beside the new name for a while (each old name may go after 2026-12-23)
+line pion/client-core/packages/core_runtime/native/core_secure_posix_test.c \bMBUI_(BETA|CORE_ACCOUNT|CORE_ACCOUNT_B64|CORE_DATA|LOCALE|UPDATE_FEED)\b    # carried to its STILLFAIL_ name as a host starts (env_renamed.h)
+line pion/client-core/packages/core_runtime/native/env_renamed.h \bMBUI_(BETA|CORE_ACCOUNT|CORE_ACCOUNT_B64|CORE_DATA|LOCALE|UPDATE_FEED)\b    # the same
+line pion/client-core/packages/sql_native/native/sql_native_os_test.c \bMBUI_(WINDOW|UNUSED_)    # the old name a launcher from before gives, carried to Invar's as a host starts (env_renamed.h), and old names it does not read
+line pion/tools/apptools/packages/apk/src/build.pion,pion/tools/apptools/test-apk-cache.sh \.cache/mbui-apk\b    # the APK cache's directory before, moved to its new one the first time a build finds it alone (until 2026-12-30)
+line web/src/app/gpu.ts,test/app-gpu.test.ts,test/web-boot-gate.test.ts \bMBUI_WEB_BACKEND\b    # read where an address does not give INVAR_WEB_BACKEND, as Invar's host.js does, so a link from before boots what it asked for (after 2026-12-24 with Invar's)
+line .github/workflows/stable.yml \bMBUI_(CACHE|TOOLS|VARIANT|SKIP_DMG|MAC_FROM|WIN_ARCH|FRESH|UPDATER_BIN|BUILD)\b    # stable.yml says it beside its new name for a release checked out from before
+line .github/workflows/stable.yml old\sMBUI_\sname    # the same
+
+# Names whose old spelling is the point of the line
+line pion/app/ios/Info.plist <string>mbui</string>    # the iOS app's executable, which crash reports and the bundle name it
+line pion/app/scripts/android-pion.sh \\\|"libmbui'    # the MoonBit app's Android library, whose place libinvar_android.so takes, and a load of it the staged Java is refused
+line pion/app/scripts/android-pion.sh s/dev\\\.invar/dev\.mbui/g    # Invar's delta repacker read as the app's package names it, to check the app's copy is byte for byte its
+line pion/app/scripts/beta.sh \$part-mbui    # the preview channel's download links
+line pion/app/scripts/check-zero-hermes.sh libmbui_core    # the MoonBit app's core library a check refuses to find
+line scripts/crash-symbols.ts \(\?:libmbui\|    # the library older Android releases' tombstones name
+line .github/workflows/pipeline.yml,.github/workflows/stable.yml,pion/app/scripts/beta.sh,pion/station-host/host_connects/tests/src/reclaim_storage_parity_e2e.pion stillfail-ci/mbui[-a-z$]*|\bmbui/mbc\b|(ciDir,\s|\[ci_dir,\s)"mbui"    # the host build cache (to be renamed in its own change after 2026-12-23)
+line pion/station-host/host_upkeep/src/patrol_dedicated_test.pion,pion/station-main/packages/station_jobs/src/station_jobs_test.pion,pion/station-main/packages/station_jobs/src/upkeep_caches.pion stillfail-ci/mbui[-a-z$]*|\bmbui/mbc\b|(ciDir,\s|\[ci_dir,\s)"mbui"    # the same
+line scripts/release.sh,station/src/ops/AGENTS.md,station/src/ops/host-caches.ts stillfail-ci/mbui[-a-z$]*|\bmbui/mbc\b|(ciDir,\s|\[ci_dir,\s)"mbui"    # the same
+line pion/client-core/packages/core_runtime/native/env_renamed.h \bMBUI_(<X>|<name>|%s|BETA|CORE_ACCOUNT|CORE_ACCOUNT_B64|CORE_DATA|LOCALE|UPDATE_FEED)(?![A-Z0-9_])    # the old names it carries
+line pion/client-core/packages/sync/src/cc_lock_brands.pion an\smbui\sone's    # the MoonBit app's device names, read as still.fail's
+line scripts/release-prune.ts stillfail-mbui-|\|mbui-\)|"mbui-"    # the preview channel's release files
+line pion/app/packages/sfbase/src/web_page.pion Info\.plist's\smbui    # the iOS app's URL scheme
+line .github/workflows/preview.yml name\smbui    # says the preview channel's feeds and app id keep the name
+line docs/operations.md 还叫\smbui    # the same
+line cloud/test/status.test.ts mbui-check\.yml    # the retired workflow whose tokens the cloud refuses now
+line .github/actions/setup-mac/upkeep.sh 'mbui-(?:core-smoke|chat-open|ws-switch|new-chat|mermaid-smoke|core-listen|core-exit|key)\.\*'    # files the MoonBit app's runs left on self-hosted Macs, swept by name
+line .github/actions/setup-mac/upkeep.sh ~?/?\.mbui-ios-sim\.lock\b    # the self-hosted Macs' simulator lock the MoonBit app's ios-smoke.sh and libs/ui's host_contract.sh took (git show af89872290:apps/mbui/scripts/ios-smoke.sh): none here holds it now, but what else runs on those hosts was not checked
+
+# History
+line AGENTS.md naming\sapps/mbui,|apps/mbui/(src/)?<path>    # the root's paragraph on what a comment naming the retired MoonBit app's sources means
+line scripts/changelog.ts \(apps/mbui,    # changelog parts of commits from before, read by the paths they touched
+line test/changelog-entries.test.ts "(?:apps/mbui/android/app/src/main/java/dev/mbui/Crashes\.java|apps/mbui/detlint\.counts/sfpages\.json|apps/mbui/detlint\.json|apps/mbui/e2e/traces/wide-new-chat\.trace|apps/mbui/ios/Info\.plist|apps/mbui/scripts/motion/wide\-switcher\.drive|apps/mbui/src/host/win_core\.c|apps/mbui/src/sfapp/chat\.mbt|apps/mbui/src/sfapp/search_fixture\.mbt|apps/mbui/src/sfapp/settings/web_vault\.mbt|apps/mbui/src/sfapp/wide_panel_wbtest\.mbt|apps/mbui/src/sfapp/wide_switcher\.mbt|apps/mbui/src/sfdesk/switcher\.mbt|apps/mbui/src/sffilm/main\.mbt|apps/mbui/src/sfkept/kept\.mbt)"    # the same, tested with such commits' paths
+line test/changelog-entries.test.ts "pion/app/android/app/src/main/java/dev/mbui/Crashes\.java"    # a file of the Android app's Java package as a commit of today touches it
+line pion/station/scripts/test_ci_plan_pion_station.py "apps/mbui/README\.md"    # a path from before, the planner tested to ignore
+line **/* git\sshow\saf89872290:apps/mbui(?=/)    # a pointer at the retired MoonBit app's sources by `git show`, as the root AGENTS.md says
+line pion/tools/apptools/packages/chk/src/cache_prune.pion,pion/tools/apptools/packages/chk/src/cache_prune_test.pion (apt-)?mbui-[a-z0-9-]*    # Actions caches the MoonBit app's CI saved (and the updaters' and bare installer's before their rename), which the pruner still meets and lets go: its words and tests name them
+path pion/app/android/app/src/main/java/dev/mbui/**    # the Android app's Java package
+path pion/app/android/delta/dev/mbui/**    # the delta repacker's class, which installed apps carry
+
+# Recordings: what a run recorded, read back as it was (no generator makes them again)
+line pion/app/e2e/traces/*.trace still\.fail\smbui|来自\smbui|/apps/mbui/out/    # recorded flows: the device name the app said, the chat text typed and seen, where a run of before kept its files
+line pion/app/packages/sfkept/src/00_init_order.pion 第一条来自\smbui\s的消息\s064618|新对话来自\smbui\s084656|~/mbui/src/ui/list\.mbt|\brelease\.mbui\b    # kept core answers the replays and fixtures read, keyed by the text the recorded flows typed, a recorded tool call's path and an attached widget
+line pion/app/packages/sfreplay_flows/src/new_chat_test.pion,pion/app/packages/sfreplay_flows/src/send_text_test.pion 来自\smbui    # the text the recorded flows typed
+
+# This guard
+

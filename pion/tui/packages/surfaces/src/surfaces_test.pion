@@ -357,7 +357,7 @@ fn settings_samples(settings : Settings) -> Unit {
       ), "") |> ignore
     }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
-    Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
+    Route::LocalStation | Route::StationMove(_) | Route::McpServers => {
       settings.receive("stations", decode(
         "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true,\"stateText\":\"Online\"}]"
       )) |> ignore
@@ -368,8 +368,6 @@ fn settings_samples(settings : Settings) -> Unit {
     Route::NewProfile(_) => settings.receive("profileFlow", decode(
       "{\"step\":\"pick\",\"groups\":[{\"id\":\"labs\",\"providers\":[{\"id\":\"openai\",\"name\":\"OpenAI\"}]}]}"
     )) |> ignore
-    Route::AutoPolicy(_) => settings.receive("policyForm", decode("{\"policy\":\"Archive completed work\",\"options\":[]}")) |> ignore
-    Route::AutoCompletion => settings.receive("decisionForm", decode("{\"enabled\":true,\"model\":\"gpt-6-mini\"}")) |> ignore
     Route::MemoryDoc(_, _, _) | Route::Memory(_) => settings.receive("memory", decode(
       "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"Build with the pinned compiler.\\nKeep the output in the workspace.\"}}"
     )) |> ignore
@@ -383,7 +381,7 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 59 settings routes and 18 page bindings match the manifest at both sizes" {
+test "all 57 settings routes and 18 page bindings match the manifest at both sizes" {
   let cases = page_cases()
   let manifest = parity_manifest::entries()
   let dimensions = [(140, 42), (80, 24)]
@@ -435,7 +433,7 @@ test "all 59 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 57, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {

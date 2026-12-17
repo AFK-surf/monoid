@@ -22,6 +22,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
   schedule hooks get no clock at all.
+- A speech-to-text session's `state` is what the host keeps (at most 4096 bytes, longer is dropped) and only a
+  `Done` answer sets it: a handler making effects and moving its state answers `then("keep:<next>")` and `resume`
+  says `stt_done(<next>)`. Audio a provider must hold before its service is ready waits in the module's memory, which
+  an app's host keeps for the session but a station's does not (it begins an instance an op).
 - What `parse_json_memo` hands out is shared with later parses: the SDK gives plugin code only strings and numbers
   read from it or a `json_copy`, never the value itself (copying every hit costs more than parsing again).
 
@@ -64,7 +68,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
   `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
   `<out>/kv_counter.wasm`, `<out>/hook_audit.wasm`, `<out>/connect_echo_demo.wasm`, `<out>/provider_cred_demo.wasm`, `<out>/provider_stt_stream_demo.wasm` and `<out>/provider_stt_batch_demo.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
-  hashes), and write the app's copy of `view_counter_demo` again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks it). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  hashes), and write the app's copy of `view_counter_demo` and the client core's of the speech-to-text examples again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks them). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
 - Bytes on the wire (a `base64` HTTP body, a `binary` WebSocket message, a speech-to-text session's audio) are
   `wire_b64.pion`'s one strict spelling; a host checks them with `check_effect` before it decodes anything, and holds
   the decoded bytes, never their spelling, to `MAX_HTTP_BODY` / `MAX_WS_PAYLOAD`.

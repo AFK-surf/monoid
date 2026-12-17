@@ -311,15 +311,14 @@ fn ProfileDoor::sync_auth_revoked_on_quota(self : ProfileDoor, id : String, clea
 
 fn is_share_not_lent_error(err : String) -> Bool {
   if is_login_over_error(err) { return false }
-  err.contains(host_upkeep::NOT_LENT_ZH) ||
-  err.contains(host_upkeep::NOT_LENT_EN) ||
+  host_upkeep::says_not_lent(err) ||
   is_share_not_renewed_error(err) ||
   err == "borrowed session needs an account lease"
 }
 
 // A borrower's word that its host answered its login could not be renewed for now (`Sharing::not_renewed_for`).
 fn is_share_not_renewed_error(err : String) -> Bool {
-  err.contains(host_upkeep::not_renewed_zh()) || err.contains(host_upkeep::not_renewed_en())
+  host_upkeep::says_not_renewed(err)
 }
 
 fn is_open_auth_error(err : String) -> Bool {
@@ -334,7 +333,7 @@ fn is_open_auth_error(err : String) -> Bool {
 // A Kimi sign-in the station could not make current (`plan`'s `station.profile.kimiSignInAgain`): a start refused on it
 // is one whose login is over here, as on any other runtime, and is said in whichever of the five languages the station
 // keeps (accounts/index.ts `keyReady`).
-let KIMI_SIGN_IN_AGAIN_LANGS : Array[station_ops::Lang] = [
+let KIMI_SIGN_IN_AGAIN_LANGS : ImmArray[station_ops::Lang] = [
   station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko,
 ]
 
@@ -417,6 +416,7 @@ fn handle_open_failure_failover(
       trigger_ts: trigger_ts,
       opening: true,
       direct_ack: 0,
+      compact: false,
     }
     let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
     if !has_auth_recheck_waiter(owner, key) {

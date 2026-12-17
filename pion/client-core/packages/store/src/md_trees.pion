@@ -18,6 +18,7 @@ pub let MD_TREES_KEPT_CHARS : Int = 2000000
 
 struct MdTreeKept {
   tree : base_codec::Json
+  raw : Option[String]
   cost : Int
   mut used : Int64
 }
@@ -27,12 +28,15 @@ pub struct MdTrees {
   kept : Map[String, MdTreeKept]
   // (each tree by when it was last taken: `used`, never the same twice)
   by_use : Map[Int64, String]
+  // The current-reading lookup immediately preceding a successful parse in md_of_kept.
+  mut pending_key : Option[(String, String)]
+  mut pending_raw : Option[(String, String)]
   mut chars : Int
   mut tick : Int64
 }
 
 pub fn MdTrees::new() -> MdTrees {
-  MdTrees::{ kept: Map::new(), by_use: Map::new(), chars: 0, tick: 0L }
+  MdTrees::{ kept: Map::new(), by_use: Map::new(), chars: 0, tick: 0L, pending_key: None, pending_raw: None }
 }
 
 /// `text`'s tree, where kept (taken now: the last to go).
@@ -65,6 +69,43 @@ pub fn MdTrees::has(self : MdTrees, text : String) -> Bool {
 /// Keep `text`'s tree, its JSON `json_units` UTF-16 units long (`remember`), letting the least recently taken go past
 /// the bound (down to three quarters of it at once, so a full memory sorts its trees once in many puts, not each put).
 pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json_units : Int) -> Unit {
+  self.put_with_units(text, tree, utf16_len(text), json_units)
+}
+
+/// As in put, keep the raw JSON for the typed bus. The key already counted the text.
+pub fn MdTrees::put_with_units(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
+  let raw = match self.pending_raw { Some((t, value)) if t == text => Some(value); _ => None }
+  self.put_inner(text, tree, text_units, json_units, raw)
+}
+
+pub fn MdTrees::put_sized(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
+  self.put_inner(text, tree, text_units, json_units, None)
+}
+
+fn MdTrees::note_pending_key(self : MdTrees, text : String, key : String) -> Unit {
+  self.pending_key = Some((text, key))
+  self.pending_raw = None
+}
+
+fn MdTrees::note_pending_raw(self : MdTrees, key : String, raw : Option[String]) -> Unit {
+  self.pending_raw = match (self.pending_key, raw) {
+    (Some((text, k)), Some(value)) if k == key => Some((text, value))
+    _ => None
+  }
+  self.pending_key = None
+}
+
+/// Only the exact tree read from this text's kept JSON, never one rewritten for another origin.
+pub fn MdTrees::raw_if_same(self : MdTrees, text : String, tree : base_codec::Json) -> Option[String] {
+  match self.kept.get(text) {
+    Some(k) if physical_equal(k.tree, tree) => k.raw
+    _ => None
+  }
+}
+
+fn MdTrees::put_inner(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int, raw : Option[String]) -> Unit {
+  self.pending_key = None
+  self.pending_raw = None
   match self.kept.get(text) {
     Some(old) => {
       self.by_use.remove(old.used)
@@ -73,9 +114,9 @@ pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json
     }
     None => ()
   }
-  let cost = utf16_len(text) + json_units
+  let cost = text_units + json_units
   self.tick += 1L
-  self.kept.set(text, MdTreeKept::{ tree, cost, used: self.tick })
+  self.kept.set(text, MdTreeKept::{ tree, raw, cost, used: self.tick })
   self.by_use.set(self.tick, text)
   self.chars += cost
   if self.chars <= MD_TREES_KEPT_CHARS || self.kept.length() <= 1 {
@@ -107,6 +148,8 @@ pub fn MdTrees::length(self : MdTrees) -> Int {
 
 /// Let every tree go.
 pub fn MdTrees::clear(self : MdTrees) -> Unit {
+  self.pending_key = None
+  self.pending_raw = None
   self.kept.clear()
   self.by_use.clear()
   self.chars = 0

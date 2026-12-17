@@ -3858,17 +3858,11 @@ test("a chat of its own restored after its agent was archived brings its agent b
   await r.close();
 });
 
-test("where only what the archive review recommended is archived on its own, an idle chat waits for its recommendation", async () => {
+test("a config.json from before the archive review went still archives an idle chat by its idle days alone", async () => {
   const r = new Rig();
   const later = Date.now() + 3 * 86_400_000;
-  const [key, thread] = await newSession(r.hub, chat());
-  r.edit((raw: any) => { raw.autoArchiveReviewed = true; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "the review is off: nothing goes");
-  r.edit((raw: any) => { raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
-  autoArchive(r.hub, later);
-  assert.equal(r.session(key).archivedAt, null, "not recommended yet");
-  r.store.suggestArchive(key, thread.id, r.store.lastEntry(thread.id));
+  const [key] = await newSession(r.hub, chat());
+  r.edit((raw: any) => { raw.autoArchiveReviewed = true; raw.automaticDecisions = { completion: { enabled: true, model: "m" } }; });
   autoArchive(r.hub, later);
   assert.equal(r.session(key).archivedBy, AUTO);
   await settle();

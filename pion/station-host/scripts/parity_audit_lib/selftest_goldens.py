@@ -154,6 +154,15 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
         f"removing relays node read must turn relays params_unproven, got {relays_row}",
         failures,
     )
+    # Cache isolation: base index must not be polluted by overrides, and subsequent overrides must take effect cleanly.
+    res_clean_relays = mcp.audit_mcp_tools(repo, only_tools={"relays"})
+    clean_relays_row = mcp.tool_row(res_clean_relays, "relays")
+    _check(
+        clean_relays_row is not None and clean_relays_row["status"] == "covered",
+        f"base audit after overrides must stay covered (no cache pollution), got {clean_relays_row}",
+        failures,
+    )
+    n += 1
     rel_remote = "pion/station-host/host_sessions/src/remote.pion"
     orig_remote = read_text(repo / rel_remote)
     job_block = (

@@ -70,9 +70,10 @@ pub struct WideFrame {
   pub mut rail_drag : signals::Signal[Option[(String, Double, Double)]]
   pub mut editing : signals::Signal[Bool]
   pub mut attention_open : signals::Signal[Bool]
-  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its tab (all | action | done) and
+  /// 待处理's filter in this window (attention_side_node's, attention_page_node's): its filter (all | unread | action | history) and
   /// the workspace it lists ("" every one heard of, else that one alone, heard of or not).
   pub mut attention_tab : signals::Signal[String]
+  pub mut settings_origin : Option[(String, Array[sfbase::Page])]
   pub mut attention_ws : signals::Signal[String]
   pub mut attention_snoozed_open : signals::Signal[Bool]
   pub mut attention_pick : signals::Signal[String]
@@ -91,6 +92,7 @@ pub struct WideFrame {
   pub mut tape_back_last : (Double, Double)
   pub mut tape_back_v : Double
   pub mut tape_pick : signals::Signal[String]
+  pub mut on_settings_fixture : (sfbase::Source, settings::Core) -> Unit
 }
 
 ///|
@@ -116,9 +118,10 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
-  /// The project ("" the unclassified) and the tag its list is filtered by (the funnel's filter); none, any.
+  /// The project ("" the unclassified), the tag, and whether led sub-chats are included (the funnel's filter).
   pub mut project : signals::Signal[Option[String]]
   pub mut tag : signals::Signal[Option[String]]
+  pub mut include_subchats : signals::Signal[Bool]
   /// The workspace `project`, `tag` and `limit` belong to: switching to another clears them; returning to the same keeps them.
   pub mut filter_ws : String
   pub mut last : Option[codec::Json]
@@ -138,10 +141,12 @@ pub struct ArchiveSide {
 
 ///|
 fn wide_reset() -> Unit {
+  wide.settings_origin = None
   archive_side.q.set("")
   archive_side.limit.set(archive_side_page)
   archive_side.project.set(Option::None)
   archive_side.tag.set(Option::None)
+  archive_side.include_subchats.set(false)
   archive_side.filter_ws = ""
   archive_side.last = Option::None
   archive_side.last_ws = ""
@@ -415,13 +420,25 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
 /// The block's line as a node in `n` (as large as what holds the block, over it), where `at` says the block is: drawn
 /// after all the block holds, its rail and its sidebar (side_node), as an old view's
 /// box's border is drawn over what it holds; the block's own box draws none (dock).
+/// In `glass_solid` / Comma look while the folded drawer peeks (`at().glass > 0.001`), this overlay also draws the
+/// drawer's solid hairline border so `side_node`'s opaque top/foot bands never paint over it.
 fn dock_edge_node(n : view::View, at : () -> SideAt) -> Unit {
   n.box(fn(e) {
     e
     .width(.By(fn() { Some(at().block.2) }), loc="src/sfdesk/frame.pion@stillfail")
     .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
     .offset(.By(fn() { (at().block.0, at().block.1) }), loc="src/sfdesk/frame.pion@stillfail")
-    .edge(.By(fn() { at().edge }), loc="src/sfdesk/frame.pion@stillfail")
+    .edge(.By(fn() {
+      let a = at()
+      let (w, c) = a.edge
+      if (w > 0.0 && (c & 0xFFL) != 0L) || a.glass <= 0.001 || !e.glass_solid() {
+        (w, c)
+      } else {
+        let k = a.glass
+        let ec = sf::panel_edge()
+        (sf::surface_edge_w(), if k >= 0.999 { ec } else { sf::alpha(ec, k) })
+      }
+    }), loc="src/sfdesk/frame.pion@stillfail")
     |> ignore
     dock_round_node(e, at)
   }, loc="src/sfdesk/frame.pion@stillfail")
@@ -454,7 +471,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
           // edge's or shadow's bindings: only the block peeking or not does)
           let glass_level_c = signals::computed(fn(_) { at().glass }, same=fn(a, b) { a == b }, loc="src/sfdesk/frame.pion@stillfail")
           g.owns(fn() { glass_level_c.dispose() }) |> ignore
-          let peek_glass = fn() { if signals::active_sub() is Option::None { at().glass } else { glass_level_c.get() } }
+          let peek_glass = fn() { glass_level_c.get_detached() }
           g.ground(view::Live::By(fn() {
             let k = peek_glass()
             if k <= 0.001 {
@@ -466,7 +483,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
             }
           }), loc="src/sfdesk/frame.pion@stillfail")
           |> ignore
-          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false) |> ignore
+          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, base_ground=fn() { at().ground }, clips=false, with_edge=false) |> ignore
         }
       }
       dock_round_node(g, at)
@@ -611,6 +628,13 @@ fn pane_finger() -> Bool {
 fn side_brand_h(bar : Bool, top : Double) -> Double {
   if bar {
     0.0
+  } else if comma_tape_row_on_bar() {
+    // (in Comma's look on the tape: comma_tape_brand, what of it is under none taken off its first row's room over it,
+    // band_new_tape_over)
+    sf::dmax(0.0, comma_tape_brand())
+  } else if comma_under_band() {
+    // (in Comma's look under its window bar, as far over the rail's first place beside it as ever)
+    comma_band_under() - side_over_rail + (if side_full_height(bar) { top } else { 0.0 })
     // (followed: as the window's buttons come into the app's top row or leave it, what reads it told)
   } else if ui::window_keys_left_now() && wide.tape.get() {
     tape_brand_under_buttons()
@@ -736,7 +760,7 @@ pub fn tape_shows_right() -> Double {
 }
 
 ///|
-/// The window's buttons in the app's top row (mbui's mac_app.m: 16 from the window's left, centred on its 44, as far
+/// The window's buttons in the app's top row (Invar's mac_app.m: 16 from the window's left, centred on its 44, as far
 /// apart as the system has them): from 16, the three 60 across (macOS 27's: each 14, 23 from one's middle to the next's;
 /// measured on the user's screenshot, 2026-11-09).
 // moved to 00_init_order.pion: window_buttons_in
@@ -745,7 +769,7 @@ pub fn tape_shows_right() -> Double {
 // moved to 00_init_order.pion: window_buttons_w
 
 ///|
-/// How tall each of the window's buttons is (macOS 27's 14) and how high their row is in the app's top row (mbui's
+/// How tall each of the window's buttons is (macOS 27's 14) and how high their row is in the app's top row (Invar's
 /// mac_app.m: centred on its first 44).
 // moved to 00_init_order.pion: window_buttons_side
 
@@ -760,7 +784,7 @@ pub fn tape_shows_right() -> Double {
 /// panel's content, the band the buttons have in a window with no panel, 31 under the buttons).
 fn tape_brand_under_buttons() -> Double {
   let content_top = bar_in_now() + dock_line
-  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0) + bar_in_now()
+  let top = ui::window_points_to_content_now((window_buttons_row - window_buttons_side) / 2.0 + window_buttons_base_tape()) + bar_in_now()
   let bottom = top + ui::window_points_to_content_now(window_buttons_side)
   let mid = bottom + (top - content_top) + rail_icon_size / 2.0 - content_top
   mid - band_new_top - sf::band_row_h() / 2.0
@@ -1035,7 +1059,7 @@ fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::
 /// What page `p` of workspace `ws` in the wide frame's pane opens on, asked of `ask` (sfbase's opens_answered): a chat
 /// its view (sfbase's chat_opens: where what opens waits for what it shows, its draft, stations and jobs' summary too),
 /// a new chat its stations as read (sfpages' new_chat_opens); where what opens waits for what it shows (gates_opens,
-/// MBUI_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
+/// STILLFAIL_OPEN_WHOLE), every other page what it reads as it is first drawn (sfbase's page_reads, with the settings' list
 /// beside a settings' page; a place with a list of its own, what is picked in it: place_reads), else nothing waited
 /// for. The pane shows a page come on top once it is answered (sfapp's pane_ready), a workspace switched waits for the
 /// page its pane lands on (frame_opens).

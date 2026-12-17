@@ -223,7 +223,6 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       }
     }
   })
-  // End at the list's first row. The last line or link ends at smoothstep(5/6) = 25/27 opacity.
   // The breadcrumb and the expanded title have the same padding below them, so either can be last.
   let lower_row_pad = 8.0
   let collapsed_h = fn(s : view::View) { bar_foot_at(s.window_w()) + list_room }
@@ -232,12 +231,15 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   // full-width top ground fade down 44pt across text beside the pill.
   let _ = serial
   let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() }
-  sf::top_ground_fade_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
-    if state.crumb_h.get() > 0.0 { return sf::title_fade_length(lower_row_pad, list_room) }
-    let below = sf::dmax(0.0, (bar_h - sf::node_sp(s, chat_title_line)) / 2.0)
-    let open = state.open_way.shown(s)
-    sf::title_fade_length(below + (lower_row_pad - below) * open, list_room)
-  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  // Progressive scroll-edge blur (`narrow_bar_scrim_node`, as Settings' page bar and the places' bars): down to the
+  // list's first row, blurring over the whole bar under the status bar and the list's room under it; as Row 2 or the
+  // breadcrumbs open, the blur's ramp narrows smoothly to 52pt so its whole follows the title down.
+  narrow_bar_scrim_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
+    let base = bar_h + list_room
+    let extra : Double = extra_h(s)
+    let expanded_fade = sf::dmin(collapsed_h(s) + extra, 52.0)
+    base + (expanded_fade - base) * bar_clamp01(extra / 24.0)
+  })
   g.reacts(can_toggle, fn(ok) {
     if !ok && state.manual_expanded.get() {
       state.manual_expanded.set(false)
@@ -301,6 +303,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       |> ignore
       if open {
         back_in.v = true
+        e.padding(.By(fn() { if sf::comma_look() { (8.0, 0.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
         // (the system's back closes the find, not the chat)
         e.takes_back(find_close) |> ignore
         sfpages::find_bar_node(e, src, r, fn() { collections::opt_bind(view(), fn(v) { v.thread }) }, sfpages::chat_find_list(r), sf::window_tips())
@@ -841,7 +844,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(sf::control_corner_for(fn() { 999.0 })), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -891,7 +894,7 @@ fn bar_small_breadcrumb_node(s : view::View, openers : () -> Array[sfbase::Opene
         .padding(.Is((6.0, 2.0, 6.0, 2.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
-        .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfapp/chat_bar_node.pion@stillfail")
+        .radius(.Is(sf::control_corner_for(fn() { 999.0 })), loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -1028,22 +1031,22 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
     let sk = station_key()
     let ags = agents()
     if ags.length() > 0 {
-      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk) })
+      collections::arr_map(sfpages::group_agents_by_station(ags, collections::opt_map(station_now(), fn(s) { s.address }).unwrap_or(r.station)), fn(g) { (Some(g), sk, g.agents.length() == 1 && sfbase::agent_click_model_feature.get()) })
     } else if view() is Some(_) && station_now() is Some(_) {
-      [(None, sk)]
+      [(None, sk, false)]
     } else {
       []
     }
   }, fn(p) {
     match p.0 {
       Some(g) => {
-        let sig = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}\u{1}\{ag.compaction_level}\u{1}\{ag.compaction_badge}" }).join("\u{2}")
-        "g\u{1}\{g.station}\u{1}\{sig}\u{1}\{p.1}"
+        let sig = collections::arr_map(g.agents, fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}" }).join("\u{2}")
+        "g\u{1}\{g.station}\u{1}\{sig}\u{1}\{p.1}\u{1}\{p.2}"
       }
       None => "s\u{1}\{p.1}"
     }
   }, fn(slot, p) {
-    let (group_opt, _) = p.untracked()
+    let (group_opt, _, click_model) = p.untracked()
     let station = signals::untracked(station_now)
     // (one segmented capsule per station giving way rather than running past the window's edge, with independent Station and Agent hit zones)
     slot.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
@@ -1063,8 +1066,15 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         } else {
           collections::arr_map(ags, fn(ag) { ag.who }).join("、")
         }
-        let on_press = if n == 1 {
-          let key = ags[0].key
+        // The existing group binding owns the preference so an ordinary capsule needs no stop bindings.
+        let key = ags[0].key
+        let stops = fn() { click_model && sfpages::agent_stoppable(src, r, key) }
+        let on_press = if click_model {
+          fn(at : view::View) {
+            let (x, y, w, h) = at.placed_window_now()
+            sfpages::open_session_model_picker(src, r, key, sf::Anchor::At(x, y, w, h), side=view::Side::Top, opener=sf::Anchor::Node(at))
+          }
+        } else if n == 1 {
           fn(_ : view::View) { open_agent(src, r, key) }
         } else {
           let st_addr = group.station
@@ -1121,10 +1131,11 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             .shrink(.Is(1.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
-            .padding(.Is((pl, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+            .padding(if click_model { .By(fn() { (pl, 0.0, if stops() { 8.0 } else { 10.0 }, 0.0) }) } else { .Is((pl, 0.0, 10.0, 0.0)) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
             .gap(.Is(6.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
             .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
             |> ignore
+            if click_model { k.radius(.By(fn() { if stops() { 999.0 } else { 0.0 } }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore }
             segs.made(1, k)
             sf::hover_ground_node(k)
             for ag in ags {
@@ -1144,10 +1155,12 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
               if n == 1 {
                 sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
               }
-              sfpages::compaction_pill_node(k, fn() { ag.compaction_level }, fn() { ag.compaction_badge })
             }
           }, loc="src/sfapp/chat_bar_node.pion@stillfail")
           |> ignore
+          if click_model {
+            pill.show(at_once=true, stops, fn(x) { small_agent_stop_segment(x, src, r, key, segs) }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+          }
         }, loc="src/sfapp/chat_bar_node.pion@stillfail")
         |> ignore
       }
@@ -1272,4 +1285,35 @@ fn chat_more_lead(r : sfbase::ChatRef, chat : Option[codec::Json]) -> Array[Opti
   } else {
     []
   }
+}
+
+///|
+fn small_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, segs : sf::Segments) -> Unit {
+  x.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+  sf::segment_rule_node(x, segs, fn() { (1, 2) }, loc="src/sfapp/chat_bar_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+  let skey = sfpages::agent_stop_key(r, key)
+  let label = fn() { sf::t("web-pages.chat.stopTurn") }
+  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
+    b
+    .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .padding(.Is((8.0, 0.0, 10.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    |> ignore
+    b.radius(.Is(999.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+    segs.made(2, b)
+    sf::hover_ground_node(b)
+    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
+      i.width(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").height(.Is(Some(16.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      if busy {
+        sf::spinner_node(i, size=12.0, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      } else {
+        sf::icon_node(i, "stop", 12.0, .By(fn() { sf::theme().p.red }), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+  |> ignore
 }

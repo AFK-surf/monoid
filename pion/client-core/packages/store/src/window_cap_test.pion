@@ -1,0 +1,79 @@
+// Keep the uncapped walk here to check the early exit at every threshold.
+fn reference_entry_rows(e : Entry) -> Int {
+  if e.notice.is_some() || is_station_author(e.author_kind) {
+    return 1
+  }
+  let text = e.text
+  let n = text.length()
+  let mut lines = 0
+  // (the line's units so far, where its first unit not white space begins, where its last one ends)
+  let mut at = 0
+  let mut lead = -1
+  let mut tail = 0
+  let mut i = 0
+  while i <= n {
+    if i == n || text.code_unit_at(i) == 10 {
+      let length = if lead < 0 { 0 } else { tail - lead }
+      if length > 0 {
+        lines += 1 + length / 100
+      }
+      at = 0
+      lead = -1
+      tail = 0
+      i += 1
+      continue
+    }
+    let b0 = text.code_unit_at(i)
+    if b0 < 0x80 {
+      // (ASCII: one unit, white space only a space or a tab to a carriage return)
+      if b0 != 0x20 && (b0 < 0x09 || b0 > 0x0D) {
+        if lead < 0 { lead = at }
+        tail = at + 1
+      }
+      at += 1
+      i += 1
+      continue
+    }
+    let step = utf16_step(text, i, n)
+    let units = if (step & 7) == 4 { 2 } else { 1 }
+    if (step & 7) == 4 || !is_js_space(step >> 3) {
+      if lead < 0 { lead = at }
+      tail = at + units
+    }
+    at += units
+    i += step & 7
+  }
+  let extra = (if lines > 1 { lines - 1 } else { 0 }) * 55 / 100
+  let files = if e.files > 0 { 2 } else { 0 }
+  let rows = 1 + extra + files
+  if rows < 6 { rows } else { 6 }
+}
+
+test "the height cap agrees with the full UTF-16 walk" {
+  let bad = Bytes::new(4)
+  bad[0] = 255 as Byte
+  bad[1] = 128 as Byte
+  bad[2] = 226 as Byte
+  bad[3] = 240 as Byte
+  for files in [0, 1, 3] {
+    for word in ["x", "汉", "😀", "a\tb", bad.to_string(), "", "\u{A0}\u{2000}\u{3000}\u{FEFF}"] {
+      for n in [1, 5, 6, 7, 10, 11, 12, 99, 100, 299, 300, 499, 500, 599, 600, 999, 1000, 4096] {
+        let parts : Array[String] = []
+        for i in 0..<n { parts.push(word) }
+        for text in [parts.join("\n"), "\u{FEFF}\u{A0}" + parts.join("") + "\u{2000}\u{3000}", "one\n\n" + parts.join("") + "\n \n", "x" + parts.join(" ") + "x"] {
+          let e = Entry::{ n: 1, kind: "message", author_kind: "agent", author: "a", text, notice: None, files, letter: false }
+          if entry_min_rows(e) != reference_entry_rows(e) { panic("wrong height at " + n.to_string()) }
+        }
+      }
+    }
+  }
+}
+
+test "the unit count in a Markdown key is optional for malformed keys" {
+  for text in ["", "plain", "正文", "😀", "a😀字"] {
+    if md_key_utf16_len(md_key(text)) != Some(utf16_len(text)) { panic("key length") }
+  }
+  for k in ["", "bad", ".1.x.y", "1..x.y", "1.-1.x.y", "1.2", "1.2.", "1.2147483648.x.y", "1.b.x.y"] {
+    if md_key_utf16_len(k).is_some() { panic("bad key " + k) }
+  }
+}

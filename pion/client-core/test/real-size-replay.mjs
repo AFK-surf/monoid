@@ -1,8 +1,9 @@
-// The real-size corpus (`real-size/`, written by `scripts/real-size-corpus.mjs` from the TypeScript core's real-size
-// rig) replayed on the Pion core: each run's account database as the TypeScript core left it, then what its stations
-// and the cloud said, raw (HTTP answers, event-stream events, host readings, the app's calls), each as `parity_cli`
-// takes it; then what the app asks. Nothing here reads `client/core-ts`: the corpus carries all of it, so the core's
-// CI checkout (sparse, no `client/core-ts/test`, no packages installed) replays it with a built `parity_cli` alone.
+// A real-size corpus replayed on the Pion core: each run's account database, then what its stations and the cloud
+// said, raw (HTTP answers, event-stream events, host readings, the app's calls), each as `core_gate` takes it; then
+// what the app asks. The scale gate's corpus is made so by the Pion core (scripts/pion-scale-corpus-gen.mjs); the
+// checked-in `real-size/corpus.json.br` is read for its pages alone (core-alloc-gate.test.mjs; the TypeScript core's
+// rig wrote it: git show fc6fef1bae:pion/client-core/scripts/real-size-corpus.mjs). Nothing here needs packages
+// installed: a built `core_gate` replays it.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +11,7 @@ import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
-import { nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { nodeSql } from "./scale-rpc-support.mjs";
 
 export const REAL_SIZE_DIR = new URL("./real-size/", import.meta.url);
 export const CORPUS_VERSION = 1;
@@ -149,7 +150,7 @@ export function differences(expected, actual, prefix = "", found = new Map()) {
 /// A run's steps on the Pion core over the database at `file`: the answer of each, and every frame the core sent its
 /// subscriptions meanwhile, in order.
 export class Replay {
-  /// (`open`: the database's host; when omitted, `budget.open` opens `file` directly in `parity_cli`'s
+  /// (`open`: the database's host; when omitted, `budget.open` opens `file` directly in `core_gate`'s
   /// in-process SQLite instead of shuttling every statement over stdio, while a custom host such as
   /// the scale gate's measured one keeps using the stdio bridge)
   constructor(pion, file, open = null) {
@@ -166,7 +167,7 @@ export class Replay {
     // (what the device kept that no call of the core's writes here: written to its database as it is)
     if (op === "sql.run") {
       if (this.directOpen) {
-        const result = await this.pion.call(null, "budget.sqlRun", args, false);
+        const result = await this.pion.call(null, "budget.sqlRun", args);
         if (!("ok" in result)) throw new Error(`${op}: ${JSON.stringify(result)}`);
         return result.ok;
       }
@@ -175,19 +176,19 @@ export class Replay {
     }
     if (op === "budget.open") this.now = args.startMs;
     if (op === "budget.advance") this.now += args.ms;
-    let callArgs = args;
+    let callArgs = op === "budget.open" ? { ...args, direct: false } : args;
     if (op === "budget.open" && !this.customHost) {
       if (this.db) {
         this.db.close();
         this.db = null;
       }
-      callArgs = { ...args, dbPath: this.file, pragma: "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;" };
+      callArgs = { ...args, direct: true, dbPath: this.file, pragma: "PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;" };
     }
-    const result = await this.pion.call(this.customHost ? this.db : null, op, callArgs, false);
+    const result = await this.pion.call(this.customHost ? this.db : null, op, callArgs);
     if (!("ok" in result)) throw new Error(`${op}: ${JSON.stringify(result)}`);
     if (op === "budget.open" && !this.customHost) this.directOpen = true;
     // (what a step drains is what went out to the subscriptions as it was told: `budget.advance` as the clock passed,
-    // a station's event, a link or the cloud's workspace as it was taken, parity_cli `budget_pending_wire`)
+    // a station's event, a link or the cloud's workspace as it was taken, core_gate `budget_pending_wire`)
     if (op.startsWith("budget.") && Array.isArray(result.ok) && result.ok.every((f) => f !== null && typeof f === "object" && "id" in f)) this.frames.push(...result.ok);
     return result.ok;
   }
@@ -218,7 +219,7 @@ export class Replay {
 
 /// What the keyed ops of a delta make of `value` (protocol.ts `applyKeyed`), as the Pion core applies them.
 export async function applied(pion, value, ops) {
-  return (await pion.call(null, "collections.applyKeyed", { value, ops }, false)).ok;
+  return (await pion.call(null, "collections.applyKeyed", { value, ops })).ok;
 }
 
 /// What a device holds after `messages` (each `{value}` or a delta's ops), from `value`.

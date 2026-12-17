@@ -83,7 +83,8 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
-/// `linkShown`: a chat's link while it is down or coming back, in words; `None` while it is up. What is not the
+/// `linkShown`: a chat's link while it is down or coming back (still being opened after a miss within its grace too,
+/// unlike `looks.ts`), in words; `None` while it is up. What is not the
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
@@ -154,7 +155,9 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
     }
     return Some(base_codec::json_obj(fs))
   }
-  if state == Some("reconnecting") || cl_is_true(link, "retrying") {
+  // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
+  let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
+  if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
     return Some(base_codec::json_obj([
       ("tone", base_codec::json_str("busy")),
       ("text", base_codec::json_str(said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"))),
@@ -528,6 +531,7 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
       let given = match cl_str(c, "toName") { Some(s) => s; None => "" }
       let to = move_target_name(id, given, named)
       let held = cl_is_true(c, "held")
+      let paused = !held && !offline && !checking && cl_is_true(c, "paused")
       let staged = match cl_str(c, "stage") { Some(st) => moving_stage_words(st, held, lang); None => None }
       let stopping = !offline && !checking && cl_is_true(c, "stopping")
       let detail = if offline {
@@ -536,6 +540,8 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         Some(i18n::tr(lang, "core-logic.looks.moving.checking"))
       } else if stopping {
         Some(i18n::tr(lang, "core-logic.looks.moving.stopping"))
+      } else if paused {
+        Some(i18n::tr(lang, "core-logic.looks.moving.paused"))
       } else {
         staged
       }
@@ -549,6 +555,11 @@ pub fn moving_of(chats : base_codec::Json, keys : Array[String], named : (String
         ("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.moving", [("station", to)]))),
         ("held", base_codec::json_bool(held)),
       ]
+      if paused && !stopping { fs.push(("paused", base_codec::json_bool(true))) }
+      if stopping { fs.push(("stopping", base_codec::json_bool(true))) }
+      if !brief && !held && !offline && !checking && !stopping && cl_str(c, "stage") != Some("show") {
+        fs.push(("canPause", base_codec::json_bool(true)))
+      }
       match detail {
         Some(d) => fs.push(("detail", base_codec::json_str(d)))
         None => ()

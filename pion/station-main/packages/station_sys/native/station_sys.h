@@ -355,9 +355,12 @@ int32_t sts_clone_file(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_file_only(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_tree(const char *src_dir, const char *dst_dir);
 
-// Worktree warm CoW helpers (implemented in client/shell):
-void *sts_worktree_warm_json(const char *req_json, int64_t *out_len);
-void *sts_worktree_warm_apply_json(const char *req_json, int64_t *out_len);
+// Private staging only. The caller must sync the batch before publishing.
+int32_t sts_stage_clone(const char *src, const char *dst);
+int32_t sts_sync_dir(const char *path, int32_t batch);
+int32_t sts_rename_excl(const char *src, const char *dst);
+int32_t sts_entry_info(const char *path, int64_t *info);
+int64_t sts_flock_shared_nofollow(const char *path);
 
 // Build a safe `cmd.exe /d /v:off /s /c "..."` command line for launching a Windows `.cmd`/`.bat`
 // script without BatBadBut (`"`/`\r`/`\n`) injection or `%VAR%` expansion. Returns a heap-allocated

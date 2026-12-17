@@ -29,6 +29,7 @@ let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
+  pub managed_by_org : Bool
   pub sub : String
   pub email : String
   pub name : String
@@ -47,7 +48,7 @@ pub struct Viewer {
 pub fn Viewer::read_only(self : Viewer) -> Bool { self.role == "viewer" }
 
 // Manages the station itself (credential.ts `managesStation`).
-pub fn Viewer::manages(self : Viewer) -> Bool { self.role == "owner" || self.role == "admin" }
+pub fn Viewer::manages(self : Viewer) -> Bool { !self.managed_by_org && (self.role == "owner" || self.role == "admin") }
 
 // A member's request: its path after `/admin/api`, its query included. Answer it once.
 pub struct MemberAsk {
@@ -177,16 +178,17 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
       let _ = self.queued.fetch_add(-1)
       match n {
         Told(_, _, _, key) => {
-          let keys = self.told_keys.lock()
-          let _ = keys.remove(key)
-          self.told_keys.unlock()
+          self.told_keys.with_lock(fn(keys) {
+            let _ = keys.remove(key)
+          })
           Some(n)
         }
         ToldTo(_, _, _, key) if key != "" => {
-          let latest = self.told_to_latest.lock()
-          let cur = latest.get(key)
-          let _ = latest.remove(key)
-          self.told_to_latest.unlock()
+          let cur = self.told_to_latest.with_lock(fn(latest) {
+            let cur = latest.get(key)
+            let _ = latest.remove(key)
+            cur
+          })
           match cur {
             Some((name, data, to_j)) => Some(MemberNote::ToldTo(name, data, to_j, key))
             None => Some(n)
@@ -204,21 +206,19 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   let mut told_to_key : Option[String] = None
   match note {
     Told(_, _, _, key) => {
-      let keys = self.told_keys.lock()
-      if keys.contains(key) {
-        self.told_keys.unlock()
-        // Coalesced with an already-queued untaken `Told` of the same key: return false so the caller skips a redundant wake.
-        return false
-      }
-      keys.set(key, true)
-      self.told_keys.unlock()
+      let added = self.told_keys.with_lock(fn(keys) {
+        if keys.contains(key) { false } else { keys.set(key, true); true }
+      })
+      // A queued Told with this key already has a wake.
+      if !added { return false }
       told_key = Some(key)
     }
     ToldTo(name, data, to_j, key) if key != "" => {
-      let latest = self.told_to_latest.lock()
-      let already = latest.contains(key)
-      latest.set(key, (name, data, to_j))
-      self.told_to_latest.unlock()
+      let already = self.told_to_latest.with_lock(fn(latest) {
+        let already = latest.contains(key)
+        latest.set(key, (name, data, to_j))
+        already
+      })
       if already {
         // Coalesced keeping latest payload: already queued untaken, skip redundant slot and wake.
         return false
@@ -234,17 +234,17 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
     let _ = self.queued.fetch_add(-1)
     match told_key {
       Some(key) => {
-        let keys = self.told_keys.lock()
-        let _ = keys.remove(key)
-        self.told_keys.unlock()
+        self.told_keys.with_lock(fn(keys) {
+          let _ = keys.remove(key)
+        })
       }
       None => ()
     }
     match told_to_key {
       Some(key) => {
-        let latest = self.told_to_latest.lock()
-        let _ = latest.remove(key)
-        self.told_to_latest.unlock()
+        self.told_to_latest.with_lock(fn(latest) {
+          let _ = latest.remove(key)
+        })
       }
       None => ()
     }
@@ -306,7 +306,7 @@ struct MemberAsked {
 
 // Who a member is to what is told them: their person, workspace and role (a renewal or a check that changes any of
 // them ends what was opened before it).
-fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
+fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + (if v.managed_by_org { "org" } else { "local" }) + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
   // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` (scripts/e2e-local.sh's stations alone): POST /lock takes a new `moved`.
@@ -442,7 +442,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   // closed, once this hello's answer is out: `member_completed`)
   if kept.anew { self.members.recheck = true }
   match role {
-    Ok(r) => Ok((Viewer::{..viewer,role:r},kept.lock_id,named,exp,iat,sid))
+    Ok(r) => Ok((Viewer::{..viewer,managed_by_org:store.managed_by_org(),role:r},kept.lock_id,named,exp,iat,sid))
     Err((why,reason)) => Err((Some(viewer),why,reason))
   }
 }
@@ -513,7 +513,7 @@ fn credential_member(line : base_codec::Json, accepted : station_cloud::Accepted
   if named != "owner" && named != "admin" && named != "member" && named != "viewer" { return Err(("not a member's credential","credential_refused")) }
   let proof = base_codec::json_get(line,"lock").unwrap_or(base_codec::json_null())
   let base = match station_common::json_str_field(proof,"device") { Some(d) if d.length() == 64 => Some(d); _ => station_common::json_str_field(proof,"base") }
-  Ok((Viewer::{sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
+  Ok((Viewer::{ managed_by_org: false,sub:text("sub"),email:text("email"),name:text("name"),role:named,workspace:ws,device:device,home:home,lock_base:base,lock_proof:station_common::json_str_field(proof,"proof")},named,exp,iat,sid))
 }
 
 fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member" => 1; _ => 0 } }
@@ -608,7 +608,8 @@ fn Plane::member_gone(self : Plane, door : Door, secs : Int64) -> mesh_door::Str
   let viewer = match door.viewer { Some(v) => v; None => return mesh_door::StreamGuardVerdict::Close(3,"credential_refused") }
   let store = self.client.store
   let membership = if store.removed() || store.rig_in(viewer.workspace).is_some() { None } else { store.membership(viewer.workspace,secs.to_double()) }
-  let m = match membership { Some(m) => m; None => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
+  let m = match membership { Some(m) if !m.is_restricted() => m; _ => return mesh_door::StreamGuardVerdict::Close(2,"station_removed") }
+  if viewer.managed_by_org != store.managed_by_org() { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
   for r in m.revocations {
     if door.iat <= r.at && ((r.kind == "sub" && r.id == viewer.sub) || (r.kind == "sid" && r.id == door.sid)) { return mesh_door::StreamGuardVerdict::Close(3,"credential_revoked") }
   }
@@ -988,6 +989,11 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   if api == "/lock/device-keys" { let (st,ans) = self.lock_device_keys_route(viewer,method,frame.body().to_string(),secs); reply_s1a(st, ans, want_zstd); return }
   if api == "/workspaces" || api.starts_with("/workspaces/") {
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => reply_s1a(status, answer, want_zstd); None => () }
+    return
+  }
+  if is_records_route(api) {
+    let (status,answer) = self.ws_records_route(viewer,method,api,frame.body().to_string())
+    reply_s1a(status, answer, want_zstd)
     return
   }
   if api == "/station-marks" || api == "/station-mark" {

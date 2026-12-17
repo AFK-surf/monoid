@@ -47,7 +47,7 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     let now = fn() -> Int64 { ticks += 1; at }
     db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
       if sql.contains("FROM profile_status WHERE") { per_profile_reads += 1 }
-      if sql.contains("FROM profile_status LIMIT") { batch_reads += 1 }
+      if sql.contains("FROM profile_status") && !sql.contains("WHERE") { batch_reads += 1 }
     }))
     let list = fn() -> Array[base_codec::Json] { dec_models_in(db, dir, cfg, Some(None), Some("w1"), now) }
     sched_must(list().length() == 0, "all eligible logins spent")
@@ -65,7 +65,8 @@ test "parity(decision-profiles): workspace models, priority and transport use fr
     for i in 0..<expected.length() { sched_must(transports[i].0 == expected[i], "transport order") }
     let (id, dc) = transports[0]
     sched_must(id == "p2" && dc.model == chosen && dc.provider == "jev" && dc.api_key == "fake-p2" && dc.endpoint == "https://example.invalid/v1/systemone", "first usable transport")
-    sched_must(ticks == 4 * n && per_profile_reads == 0 && batch_reads == 4, "zero per-profile SQL across all four enumerations")
+    // (the table read once and kept: nothing wrote it between the enumerations)
+    sched_must(ticks == 4 * n && per_profile_reads == 0 && batch_reads == 1, "zero per-profile SQL across all four enumerations")
     // Reusing preloaded statuses performs zero profile_status SQL queries.
     let preloaded = statuses_kept(db)
     batch_reads = 0

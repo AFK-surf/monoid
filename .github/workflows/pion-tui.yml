@@ -11,7 +11,15 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/pion.toml"
       - "pion/app/packages/core/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
   pull_request:
     paths:
@@ -22,7 +30,15 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/pion.toml"
       - "pion/app/packages/core/**"
+      - "pion/base/**"
+      - "pion/rules/**"
+      - "pion/client-core/**"
+      - "pion/station/packages/sqlite_ffi/**"
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - ".github/workflows/pion-tui.yml"
 
 concurrency:
@@ -97,7 +113,8 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: pion-tui, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        # (keep-testbin: `pionc test --release` above reuses its test binaries)
+        with: { mode: save, slot: pion-tui, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", keep-testbin: 'true' }
 
       - name: Warn if job exceeded 60s budget
         if: always()

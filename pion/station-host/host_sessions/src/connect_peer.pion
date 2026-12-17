@@ -83,9 +83,9 @@ fn handle_connect_bots(
     }
     _ => ()
   }
-  let m = told_bots.lock()
-  m.set(peer, bots)
-  told_bots.unlock()
+  told_bots.with_lock(fn(m) {
+    m.set(peer, bots)
+  })
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
@@ -93,15 +93,16 @@ fn handle_connect_bots(
 /// (Node `sessions/hub.ts:2906-2911`).
 fn is_told_bot_notice(told_bots : Mutex[Map[String, Array[String]]], user : String, text : String) -> Bool {
   if user == "" || !text.trim().ends_with(NOTICE_MARK) { return false }
-  let m = told_bots.lock()
-  let mut matched = false
-  for peer in m.keys() {
-    match m.get(peer) {
-      Some(bots) if bots.contains(user) => { matched = true; break }
-      _ => ()
+  let matched = told_bots.with_lock(fn(m) {
+    let mut matched = false
+    for peer in m.keys() {
+      match m.get(peer) {
+        Some(bots) if bots.contains(user) => { matched = true; break }
+        _ => ()
+      }
     }
-  }
-  told_bots.unlock()
+    matched
+  })
   matched
 }
 
@@ -212,27 +213,27 @@ fn claim_connect_upload_files(
 ) -> Result[(Array[(String, String, Int64)], Array[String]), String] {
   let items = values(files_json)
   if items.length() == 0 { return Ok(([], [])) }
-  let m = uploads.lock()
-  let claimed : Array[(String, String, Int64)] = []
-  let dirs : Array[String] = []
-  let keys : Array[String] = []
-  for item in items {
-    let p = field(item, "path")
-    let rec = match m.get(p) {
-      Some(r) if r.owner == owner => r
-      _ => {
-        uploads.unlock()
-        return Err("that file did not come here")
+  uploads.with_lock(fn(m) {
+    let claimed : Array[(String, String, Int64)] = []
+    let dirs : Array[String] = []
+    let keys : Array[String] = []
+    let mut valid = true
+    for item in items {
+      let p = field(item, "path")
+      let rec = match m.get(p) {
+        Some(r) if r.owner == owner => r
+        _ => { valid = false; break }
       }
+      let name = optional(field(item, "name")).unwrap_or(connect_upload_basename(p))
+      claimed.push((p, name, rec.size))
+      if !dirs.contains(rec.dir) { dirs.push(rec.dir) }
+      keys.push(p)
     }
-    let name = optional(field(item, "name")).unwrap_or(connect_upload_basename(p))
-    claimed.push((p, name, rec.size))
-    if !dirs.contains(rec.dir) { dirs.push(rec.dir) }
-    keys.push(p)
-  }
-  for k in keys { let _ = m.remove(k) }
-  uploads.unlock()
-  Ok((claimed, dirs))
+    if valid {
+      for k in keys { let _ = m.remove(k) }
+      Ok((claimed, dirs))
+    } else { Err("that file did not come here") }
+  })
 }
 
 fn cleanup_connect_upload_dirs(dirs : Array[String]) -> Unit {
@@ -360,9 +361,9 @@ fn execute_connect_call(
           }
         }
       }
-      let m = uploads.lock()
-      m.set(path, ConnectUploadRecord::{ owner, dir, size })
-      uploads.unlock()
+      uploads.with_lock(fn(m) {
+        m.set(path, ConnectUploadRecord::{ owner, dir, size })
+      })
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("path", base_codec::json_str(path))]))]), None))
     }
     "post" => {
@@ -499,7 +500,7 @@ fn execute_connect_call(
         }
         (Some(w), "telegram") => {
           let by = if args.length() > 4 { field(args[4], "by") } else { "" }
-          telegram_peer_card_ended(w, data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, by, end_by_ts)?
+          telegram_peer_card_ended(w, peer_stop(stop), data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, by, end_by_ts)?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (None, "slack") | (None, "feishu") | (None, "group") | (None, "telegram") => Err("world unavailable")
@@ -682,6 +683,7 @@ fn execute_connect_call(
               mts,
               status_text,
               stands_get(stands, skey),
+              on_not_authorized=slack_upgrade_here(w, data, local, status_text),
             ),
           )
           // (it works again: where it stood is no longer so)
@@ -690,7 +692,7 @@ fn execute_connect_call(
           }
         }
         (Some(w), "feishu", _) => feishu_working_dispatch(w, data, local, workspace, home_str, stands, ch, tts, mts, status_text, page_url)
-        (Some(_), "telegram", _) => telegram_peer_working(data, local, ch, tts, status_text)
+        (Some(w), "telegram", _) => telegram_peer_working(w, peer_stop(stop), data, local, ch, tts, status_text)
         (Some(_), "group", Some(bridge)) if ch != "" => {
           let _ = bridge.send_outbound(local, host_connects::GroupOutboundCmd::Live(workspace, ch, host_connects::group_topic_of_thread(ch, tts), status_text, mts))
         }

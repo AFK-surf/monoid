@@ -24,7 +24,7 @@ jobs:
       # One at a time: the mesh's tests compare real round trips, and locks/rigs start local clouds, relays and stations.
       max-parallel: 1
       matrix:
-        part: [core-ts, core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
+        part: [core-abi, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, locks-pion, locks-moved-pion, locks-as-moved-pion, rigs-pion, rigs-as-moved-pion, cloud]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -37,12 +37,11 @@ jobs:
         uses: ./.github/actions/apptools
         with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
-      - if: endsWith(matrix.part, '-pion')
+      # (the locks', rigs' and move's devices are still.fail's Pion core, e2e/pion-core-driver.ts: its stdio driver built
+      # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part)
+      - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
-        with: { slot: side-pion-core, token: "${{ secrets.PION_TOKEN }}" }
-      - if: matrix.part == 'core-ts'
-        run: pnpm install --frozen-lockfile && cd client/core-ts && pnpm install --frozen-lockfile
+        with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: matrix.part == 'station-pion' || matrix.part == 'pion-scale'
         run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       - if: matrix.part == 'cloud'
@@ -83,7 +82,6 @@ jobs:
           set -- $(picked duo)
           if [ $# -eq 2 ]; then u=$($S create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; ($S boot "$u" >/dev/null 2>&1 &); fi
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       # (the simulators' pictures as the tests took them, kept when one fails: a tap on the Duo's inner panel that opened
       # nothing for a minute could not be told from its log alone, 41636490524)
@@ -116,7 +114,6 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile
       - name: side (station-pion)
         run: sh scripts/side.sh station-pion
@@ -130,7 +127,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-        with: { harness: 'true' }
       # (the .debs kept in the cache: fetched bare from Ubuntu's mirror they took the job past its 5 minutes, 44303560210)
       - uses: ./.github/actions/apt
         with:

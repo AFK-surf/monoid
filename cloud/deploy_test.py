@@ -11,6 +11,24 @@ deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 
 
+class AfkOidc(unittest.TestCase):
+    def test_optional_deploy_secrets(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "afk-oidc.json"
+            with mock.patch.object(deploy, "AFK_OIDC", path):
+                self.assertEqual(deploy.afk(), {})
+                data = {"issuer": " https://id.example.test ", "client_id": " test ", "client_secret": " secret "}
+                expected = {"AFK_OIDC_ISSUER": "https://id.example.test", "AFK_OIDC_CLIENT_ID": "test", "AFK_OIDC_CLIENT_SECRET": "secret"}
+                path.write_text(json.dumps(data))
+                self.assertEqual(deploy.afk(), expected)
+                path.write_text(json.dumps({**data, "name": " Example "}))
+                self.assertEqual(deploy.afk(), {**expected, "AFK_OIDC_NAME": "Example"})
+                for invalid in ["{", "[]", "{}", json.dumps({**data, "client_secret": 3}), json.dumps({**data, "name": " "})]:
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        path.write_text(invalid)
+                        deploy.afk()
+
+
 class RelayContainer(unittest.TestCase):
     def test_monoid_keeps_the_container_bound_to_its_relay_namespace(self):
         template = deploy.read_template(deploy.PARTS['relay'])
@@ -94,7 +112,10 @@ class StatusPage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(deploy, 'REPO', Path(root)):
             out = deploy.status_site('monoid')
             page = (out / 'status.html').read_text()
+            headers = (out / '_headers').read_text()
         self.assertEqual(out, Path(root) / 'dist' / 'cloud-status')
+        self.assertIn('Strict-Transport-Security: max-age=31536000\n', headers)
+        self.assertIn('X-Frame-Options: DENY\n', headers)
         self.assertIn('<a class="brand" href="/">monoid</a>', page)
         self.assertIn('https://app.monoid.build/v1/status', page)
         self.assertIn('<title>状态 · monoid</title>', page)

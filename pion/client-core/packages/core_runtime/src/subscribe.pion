@@ -20,6 +20,13 @@ fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_co
   sub.kept_token = None
   sub.source = v
   sub.walks = protocol::DiffWork::new()
+  // (what goes next goes whole; what was read of its rows let go of with its value)
+  sub.last_typed = None
+  sub.last_typed_chat = None
+  if v is None {
+    sub.chats_memo.clear()
+    sub.chat_memo.clear()
+  }
   let (ag, vg) = runtime_gens(sess, sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
@@ -115,8 +122,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
             protocol::CoreEvent::Value(_, _, _) | protocol::CoreEvent::Err(_, _) => take_runtime_chat_opening(sess, sub)
             _ => None
           }
-          let (j, b) = sess.core.encode_sub_event(sub.topic, sev)
-          emit_event_wire(sev, j, b)
+          emit_runtime(sess, sub, sev)
           finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, sev is protocol::CoreEvent::Err(_, _))
           if sub.last_val.is_some() { pool_chats_sent(sess, sub.topic) }
         }
@@ -194,6 +200,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
     cpu_known: true,
     sql_n: 0L,
     sql_us: 0L,
+    cache_miss: 0L,
+    cache_known: true,
     core: sess.core,
     spent_from: sess.core.spent_now(),
     sql_from: sess.core.spent_sql_now(),
@@ -279,6 +287,10 @@ fn runtime_subscribe(
         auth_gen: ag,
         vault_gen: vg,
         asked: if waiting { Some((have, from_id)) } else { None },
+        chats_memo: Map::new(),
+        last_typed: None,
+        chat_memo: core_bus::ChatMemo::new(),
+        last_typed_chat: None,
       }
       let previous = sess.runtime_subs.get(id)
       sess.runtime_subs.set(id, topic, protocol::topic_key(topic), sub)
@@ -309,8 +321,7 @@ fn runtime_subscribe(
       let first_opening = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
       let timed_emit = topic.name == "chat"
       let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
-      let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
-      emit_event_wire(out_ev, out_j, out_b)
+      emit_runtime(sess, sub, out_ev, whole=val_opt)
       if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
       if waiting {
         match opening {
@@ -321,7 +332,11 @@ fn runtime_subscribe(
         finish_runtime_chat_opening(sess, first_opening, sess.sh.rt.now(), began, mark, err_opt.is_some())
       }
       if val_opt.is_some() { pool_chats_sent(sess, topic) }
-      let _ = drain_and_emit(sess)
+      if topic.name == "chat" {
+        let _ = drain_and_emit(sess)
+      } else {
+        drain_giving_way(sess)
+      }
       return true
     }
     None => ()
@@ -365,17 +380,14 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
             Some(last) => {
               // kept without what is never kept, told by that kept value's token (`sanitizeKeptValue`)
               let tok = sess.core.router.kept.remember(removed.topic, last, ag, vg, removed.kept_token)
-              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
-              emit_wire(uj, payload=ub)
+              emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, Some(tok)))
             }
             None => {
-              let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
-              emit_wire(uj, payload=ub)
+              emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
             }
           }
         } else {
-          let (uj, ub) = sess.core.encode_sub_event(removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
-          emit_wire(uj, payload=ub)
+          emit_sub(sess.core, removed.topic, protocol::CoreEvent::Unsubscribed(id, None))
         }
       }
       let _ = drain_and_emit(sess)

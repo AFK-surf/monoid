@@ -8,7 +8,7 @@ class Storage {
   removeItem(k: string) { this.#m.delete(k); }
 }
 (globalThis as unknown as { localStorage?: Storage }).localStorage = new Storage();
-const { Handover, HANDOVER } = await import("../web/src/mbui/handover.ts");
+const { Handover, HANDOVER } = await import("../web/src/app/handover.ts");
 const { handedOn } = await import("../web/src/login/handed.ts");
 
 const lin = { sub: "s1", email: "lin@example.com", name: "Lin", picture: "", access: "a1", refresh: "r1", accessExpires: 1 };
@@ -87,7 +87,7 @@ test("a successful handover ends the wait even if clearing its storage is refuse
   put([]);
 });
 
-const { CoreWorker } = await import("../web/src/mbui/core-worker.ts");
+const { CoreWorker } = await import("../web/src/app/core-worker.ts");
 
 class FakeWorker {
   posted: unknown[] = [];

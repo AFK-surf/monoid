@@ -98,12 +98,16 @@ fn Plane::hub_expire_members(self : Plane, secs : Int64) -> Unit {
 fn Plane::hub_recheck(self : Plane, secs : Int64) -> Unit {
   for id in self.hub.streams.keys() {
     let stream = match self.hub.streams.get(id) { Some(st) => st; None => continue }
+    if stream.viewer.managed_by_org != self.client.store.managed_by_org() {
+      self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "station management changed")
+      continue
+    }
     if self.hub_locked(stream.viewer.workspace, secs) {
       self.hub_reset(id, stream.priority, station_mesh::HUB_WORKSPACE_LOCKED, "workspace lock active")
       continue
     }
     let m = match self.client.store.membership(stream.viewer.workspace, secs.to_double()) {
-      Some(m) if m.rig.is_none() => m
+      Some(m) if !m.is_restricted() => m
       _ => { self.hub_reset(id, stream.priority, station_mesh::HUB_AUTH_REVOKED, "workspace membership withdrawn"); continue }
     }
     for revoked in m.revocations {
@@ -151,7 +155,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
     return
   }
   let path = hub_route_path(meta.path)
-  if !member_path_allowed(path) || path.starts_with("//") || station_mesh::hub_client_iroh_only_path(path) {
+  if !member_path_allowed(path) || path.starts_with("//") || station_mesh::hub_client_iroh_only_path(path, method=meta.method) {
     self.hub_reset(id, priority, station_mesh::HUB_UNSUPPORTED, "route requires direct iroh")
     return
   }
@@ -188,6 +192,7 @@ fn Plane::hub_member_open(self : Plane, id : Int64, flags : Int, ws : String, st
       return
     }
   }
+  let viewer = Viewer::{ ..viewer, managed_by_org: store.managed_by_org() }
   let headers = hub_member_headers(meta.headers)
   let request_head = base_codec::json_obj([("headers", headers)])
   if core_too_old(request_head) {
@@ -287,7 +292,7 @@ fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Boo
   stream.size = 0
   let path = hub_route_path(stream.meta.path)
   let headers = base_codec::json_stringify(hub_member_headers(stream.meta.headers))
-  if path == "/ways" || path == "/station-marks" || path == "/station-mark" {
+  if path == "/ways" || path == "/station-marks" || path == "/station-mark" || is_records_route(path) {
     self.hub_door_request(stream, path, headers, request, now, secs)
     return
   }
@@ -317,6 +322,8 @@ fn Plane::hub_door_request(self : Plane, stream : HubMember, path : String, head
   if waits { return }
   let (status, answer) = if path == "/ways" {
     self.ways_route(stream.viewer, method, body, now, secs, clock_now_ms_host())
+  } else if is_records_route(path) {
+    self.ws_records_route(stream.viewer, method, path, body)
   } else {
     self.hub_marks_route(stream.viewer, method, path, body)
   }

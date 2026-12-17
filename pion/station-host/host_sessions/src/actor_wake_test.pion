@@ -56,12 +56,12 @@ test "an index's archived sessions' job ends flushed with one wake are all taken
   let arch_n = 4
   // What a full mailbox left undelivered, sent again by `flush_workspace_activity_ready` with a single wake.
   let fill = fn() -> Unit {
-    let st = WORKSPACE_ACTIVITY_SINKS.lock()
-    st.undelivered.set(key, true)
-    let q : Array[(String, Int64, String)] = []
-    for i in 0..<arch_n { q.push(("s-arch-" + i.to_string(), 1000L + i.to_int64(), "")) }
-    st.undelivered_archived_stops.set(key, q)
-    WORKSPACE_ACTIVITY_SINKS.unlock()
+    WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+      st.undelivered.set(key, true)
+      let q : Array[(String, Int64, String)] = []
+      for i in 0..<arch_n { q.push(("s-arch-" + i.to_string(), 1000L + i.to_int64(), "")) }
+      st.undelivered_archived_stops.set(key, q)
+    })
   }
   // Without the actor waking itself again, that one wake takes the first request alone.
   fill()

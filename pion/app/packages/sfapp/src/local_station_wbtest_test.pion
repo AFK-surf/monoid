@@ -87,7 +87,7 @@ test "添加这台 Mac in a workspace in safe mode: the installer is handed the 
 test "添加这台 Mac names the station after this machine, its .local cut" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  t.set_env("MBUI_MACHINE", "Pengs-Mac-Mini-2.local")
+  t.set_env("INVAR_MACHINE", "Pengs-Mac-Mini-2.local")
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
   t.run_for(ui::move_most_ms)
@@ -213,7 +213,7 @@ fn desktop_apps_station(more : collections::OrderedMap[String, codec::Json]) -> 
 test "built in still.fail's desktop app's place, the station that app ran here is made a service as it is" {
   new_run()
   let src = sffixture::fixture("home")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("MBUI_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:216:11-216:114@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:216:11-216:114@stillfail")
   t.set_app_said("local_station", desktop_apps_station(collections::ordered_map_new()))
   sfbase::local_station_carry_on()
   let acts = t.app_told("local_station_act")
@@ -232,14 +232,14 @@ test "a station carried on only when still.fail's desktop app alone ran it" {
     let (why, more) = one
     new_run()
     let src = sffixture::fixture("home")
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("MBUI_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:243:13-243:116@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:243:13-243:116@stillfail")
     t.set_app_said("local_station", desktop_apps_station(more))
     sfbase::local_station_carry_on()
     if t.app_told("local_station_act") != [] {
       panic("abort: fail at local_station_wbtest.mbt:247: carried on, \{why}")
     }
   }
-  // nor by an app of its own (still.fail mbui), whatever is here
+  // nor by an app of its own (still.fail preview), whatever is here
   new_run()
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:253:11-253:89@stillfail")
@@ -473,7 +473,7 @@ test "a workspace's first station: 添加这台 Mac for a station here in anothe
 ///|
 test "大屏: 本机 Station taken away from its card's menu, asked first; 正在卸载 while the host does it, 已卸载 after, and never installed again as the app starts" {
   let calls : Array[Made] = []
-  let t = wide_tester(calls, env=[("MBUI_OWN", "1")])
+  let t = wide_tester(calls, env=[("INVAR_OWN", "1")])
   t.host_says_finger(Some(false))
   t.set_app_said("local_station", (
     #|{"data":"~/.stillfail","runner":"service","version":"0.1.4600","installed":true,"service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","name":"星火工作室","stationName":"Willow","removed":false}}

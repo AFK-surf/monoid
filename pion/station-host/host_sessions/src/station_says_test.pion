@@ -143,3 +143,12 @@ test "the station's own entries are written through station_says_in_tx, but for 
     }
   }
 }
+
+test "a session failure is said in no thread of a durable-cursor transport: WeChat's and Telegram's offset is held for the message to come again" {
+  debug_assert(session_failed_unsaid("weixin", "weixin:b1", "c1"), "weixin: not said")
+  debug_assert(session_failed_unsaid("telegram", "telegram:c1", "tg_1"), "telegram: not said")
+  debug_assert(session_failed_unsaid("telegram-edit", "telegram:c1", "tg_1"), "a telegram edit: not said")
+  debug_assert(session_failed_unsaid("slack-edit", "telegram:c1", "tg_1"), "a telegram edit as `slack-edit` is known by its surface")
+  debug_assert(session_failed_unsaid("slack", "slack:T1", ""), "no channel: not said")
+  debug_assert(!session_failed_unsaid("slack-edit", "slack:T1", "C1") && !session_failed_unsaid("slack", "slack:T1", "C1") && !session_failed_unsaid("feishu", "feishu:a", "c1"), "the others are said")
+}

@@ -1,0 +1,94 @@
+// The accounts' rows kept of a station's profiles, made again of a patch on real SQLite (`sqlite_shell`): each made
+// with what was prepared before (`views::rewrite_kept_profiles_parsed` given it, as `overview_fit` is) writes the same
+// `profile_row` bytes and digest as one made whole of nothing, every time.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "sql"
+import "views"
+
+fn kpr_row(db : sql::Sql, key : String) -> (String, String) {
+  match db.all("SELECT rows, profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(DL_ST), base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => (sql::col_text(rs[0], 0), sql::col_text(rs[0], 1))
+    _ => panic("kept profiles patch rows: no row")
+  }
+}
+
+fn kpr_rev(db : sql::Sql) -> Int64 {
+  match db.all("SELECT profiled_rev FROM station_part_profiles WHERE address = ?", params=[base_codec::json_str(DL_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int64(rs[0], 0)
+    _ => panic("kept profiles patch rows: no part")
+  }
+}
+
+fn kpr_write(db : sql::Sql, key : String, lang : String, profs : Array[base_codec::Json], rev : Int64, previous : Option[views::PreparedProfiles]) -> Option[views::PreparedProfiles] {
+  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
+  match views::rewrite_kept_profiles_parsed(db, DL_ST, key, lang, profs, rev, previous, present::fm_served, decorate) {
+    sql::SqlResult::Ok(next) => next
+    sql::SqlResult::Err(e) => panic("kept profiles patch rows: " + e.message)
+  }
+}
+
+test "kept profiles: rows made with what was prepared are written as those made whole" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let db = core.db
+  let rev = kpr_rev(db)
+  for lang in ["en", "zh"] {
+    let key = "pion/1/" + lang + "/accounts-v6"
+    let mut profs : Array[base_codec::Json] = []
+    for p in ow_profiles() { profs.push(p) }
+    let base_n = profs.length()
+    for i in 0..<(50 - base_n) { profs.push(pcs_sub("q-" + i.to_string(), "Q " + i.to_string(), "q" + i.to_string() + "@example.com", i % 3 != 0)) }
+    let mut prepared = kpr_write(db, key, lang, profs, rev, None)
+    pcs_must(prepared.is_some(), "written")
+    for step in 0..<6 {
+      // (one replaced, every one replaced, grown, shrunk, the same again, one in the middle)
+      let next : Array[base_codec::Json] = []
+      let upto = if step == 3 { profs.length() - 1 } else { profs.length() }
+      for i in 0..<upto {
+        let p = profs[i]
+        let changed = match step {
+          0 => i == 3
+          1 => true
+          5 => i == profs.length() / 2
+          _ => false
+        }
+        next.push(if changed { present::cj_merge(p, base_codec::json_obj([("name", base_codec::json_str("n" + step.to_string()))])) } else { p })
+      }
+      if step == 2 { next.push(pcs_sub("grown", "G", "g@example.com", true)) }
+      prepared = kpr_write(db, key, lang, next, rev, prepared)
+      let (rows, digest) = kpr_row(db, key)
+      let _ = kpr_write(db, key, lang, next, rev, None)
+      let (whole_rows, whole_digest) = kpr_row(db, key)
+      pcs_must(rows == whole_rows && digest == whole_digest, lang + " step " + step.to_string() + ": same bytes")
+      pcs_must(Some(digest) == views::profile_rows_digest(rows) && digest != crypto::sha256_hex(rows.to_bytes()), lang + " step " + step.to_string() + ": digest of the rows' items")
+      profs = next
+    }
+  }
+  s.dispose()
+}
+
+test "kept profiles: a profile put in place in the caller's array is made again, never taken as the one prepared" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  let db = core.db
+  let rev = kpr_rev(db)
+  let key = "pion/1/en/accounts-v6"
+  let profs : Array[base_codec::Json] = []
+  for i in 0..<12 { profs.push(pcs_sub("a-" + i.to_string(), "A " + i.to_string(), "a" + i.to_string() + "@example.com", true)) }
+  let first = kpr_write(db, key, "en", profs, rev, None)
+  let (_, d0) = kpr_row(db, key)
+  // (the very array handed over, one profile put in it in place)
+  profs[5] = present::cj_merge(profs[5], base_codec::json_obj([("name", base_codec::json_str("moved"))]))
+  let _ = kpr_write(db, key, "en", profs, rev, first)
+  let (rows, d1) = kpr_row(db, key)
+  let _ = kpr_write(db, key, "en", profs, rev, None)
+  let (whole_rows, whole_d) = kpr_row(db, key)
+  pcs_must(d1 != d0, "the digest moved with the profile put in place")
+  pcs_must(rows == whole_rows && d1 == whole_d, "written as made whole")
+  pcs_must(rows.contains("moved"), "the profile put in place is in the rows")
+  s.dispose()
+}

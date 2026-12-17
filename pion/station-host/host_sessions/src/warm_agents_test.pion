@@ -238,7 +238,7 @@ test "a runner a Node station left is taken up by what the system says of its ag
     // (on the account and tools its agent, this process, has)
     let env : Array[(String, String)] = []
     for k in identity_vars(kind) { env.push((k, env_value(proc_said(me, 0).unwrap_or("").split("\u{0}"), k))) }
-    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), cwd: cwd, env: env }
+    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), cwd: cwd, env: env.to_imm() }
     let taken = runs_as(runners, id, spec, "sig")
     debug_assert(taken == (kind is Agy), "no digest: " + station_drivers::runtime_kind_to_str(kind) + " " + taken.to_string())
   }
@@ -258,7 +258,7 @@ test "Node-origin agy runner adoption checks program/args transport and never fe
     ..warm_spec(station_drivers::RuntimeKind::Agy),
     program: "agy",
     cwd: cwd,
-    env: env,
+    env: env.to_imm(),
     bridge_script: None,
     mcp_config_json: Some("[{\"name\":\"stillfail\",\"httpUrl\":\"http://127.0.0.1:9999/mcp\",\"headers\":{\"Authorization\":\"Bearer secret\"}}]"),
   }
@@ -367,7 +367,7 @@ test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost 
 }
 
 test "evict_idle_runner cancels idle warm runner without dropping pending notices" {
-  let dir = "/tmp/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let skey = "chat:agy-toggle-notice"
@@ -391,7 +391,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     warm: Map::new(), left: Map::new(), warm_count: 0, warm_grace: 0L, accounts: Map::new(),
     events: ev_box, active: Map::new(), box: req_box, data: dir, port: 0,
     nudging: Map::new(), asked_to_name: Map::new(), stopping: Map::new(),clearing: Map::new(),switching: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(),
-    interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
+    interrupted: Map::new(), read_back: Map::new(), afresh_pending: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [],
     borrow: Borrowing::new(None), comma_bridge: host_connects::CommaBridge::new(),
     group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(),
     tar_waiters: Map::new(), tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L,

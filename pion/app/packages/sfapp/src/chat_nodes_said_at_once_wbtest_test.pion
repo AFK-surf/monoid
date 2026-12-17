@@ -14,7 +14,7 @@ import "view"
 // the viewer's row and, under the card, the card answered and its agent's working line; as the core's word comes, and
 // till its station has what was sent, the list is as it is in the same run where the core never answers, its keys,
 // each row's top and height, each row the same node; with no card, from the press to rest no row over the newest goes
-// down (under a card that is the list's way's to hold, mbui's View::scrolls_window). An option picked on the card goes to the
+// down (under a card that is the list's way's to hold, Invar's View::scrolls_window). An option picked on the card goes to the
 // core and its answer's row comes as the core has it (the old page's design): the card answered, that row and the
 // agent's working line in one change at the core's word, nothing seen changing as the station has it.
 
@@ -299,7 +299,7 @@ fn sao_pick_faults(late : Double, looks : Array[SaoLook], press : Double, before
 
 ///|
 /// Case `case` on each screen at each of sao_lates: what breaks the principle, each run's said, (c) apart from (a) and
-/// (b) (each its own block: (c) is the list's way, mbui's View::scrolls_window); `downs` which of the two are held (each
+/// (b) (each its own block: (c) is the list's way, Invar's View::scrolls_window); `downs` which of the two are held (each
 /// run made once for both); `on_pixels`, sao_run's.
 fn sao_case(case : SaoCase, downs~ : Array[Bool], on_pixels? : Bool) -> Unit {
   let on_pixels = match on_pixels { Some(v) => v, None => false }

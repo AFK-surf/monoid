@@ -126,7 +126,7 @@ test "transcript soon: a cursor and a transcript share the earlier deadline in e
   }
 }
 
-test "transcript soon: opening, stopping and an ordinary write each settle the batch early" {
+test "transcript soon: stop and ordinary writes commit early, opening shares the original deadline" {
   for mode in ["open", "stop", "write"] {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
@@ -135,17 +135,26 @@ test "transcript soon: opening, stopping and an ordinary write each settle the b
     for i in 0..<4 { tf_append(core, i) }
     heard_elapsed(core, 50)
     tr_must(heard_count(sh, start, "COMMIT") == 0, "still pending")
+    let opened = core.choose_now()
+    let use_sql = "SELECT opened FROM log_use WHERE kind = 'transcript' AND station = ? AND id = 'k' AND evicted = 0"
     if mode == "open" {
       core.transcript_topic_shown(tf_watch(core, "live"))
       let _ = rt.run_ready()
+      tr_must(heard_count(sh, start, "COMMIT") == 0 && core.db.has_soon_open(), "open keeps the batch")
+      tr_must(store::transcript_numbers(core.db, OR_ST, "k").length() == 4, "all visible before commit")
+      tr_must(rk_int(core.db, use_sql, params=[base_codec::json_str(OR_ST)]) == opened, "use visible before commit")
+      heard_elapsed(core, 1950)
     } else if mode == "stop" {
       core.stop()
     } else {
       let _ = core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('test', '1')")
     }
-    tr_must(heard_count(sh, start, "COMMIT") == 1, "early commit " + mode)
+    tr_must(heard_count(sh, start, "COMMIT") == 1, "one commit " + mode)
     let other = prb_open(sh, "transcript-early")
     tr_must(store::transcript_numbers(other, OR_ST, "k").length() == 4, "all visible " + mode)
+    if mode == "open" {
+      tr_must(rk_int(other, use_sql, params=[base_codec::json_str(OR_ST)]) == opened, "use committed at original deadline")
+    }
     other.close()
     heard_elapsed(core, 2000)
     tr_must(heard_count(sh, start, "COMMIT") == 1, "cancelled " + mode)

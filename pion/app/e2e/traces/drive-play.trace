@@ -2,7 +2,7 @@
 {"start":"signal-play-snapshot-v1"}
 {"step":"drive-seed 105609"}
 {"step":"drive-media 105609"}
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794121583}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-drive_play/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794121583}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-drive_play/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794121307945.638}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794121307946.18}
@@ -15,7 +15,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794121308042.773}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794121308051.861}
 {"step":"timeout 90000","w":1794121308051.876}
-{"step":"#env MBUI_PLATFORM=android","w":1794121308051.889}
+{"step":"#env INVAR_PLATFORM=android","w":1794121308051.889}
 {"step":"answered client.device","w":1794121308051.895}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WZCAF5XEXE0K85E3P3PNRB","name":"Dev","role":"owner","created_at":1794121279,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794121279000,"ago":"刚刚","full":"11/8 15:01:19","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794121308052.09}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794121308052.118}
@@ -42,7 +42,7 @@
 {"out":{"id":19,"subscribe":{"topic":"notify"},"keyed":true},"w":1794121308074.767}
 {"out":{"id":20,"subscribe":{"topic":"notify","workspace":"01M6WZCAF5XEXE0K85E3P3PNRB"},"keyed":true},"w":1794121308074.795}
 {"step":"#before drive-media 105609","w":1794121308081.472}
-{"step":"#env MBUI_OPEN_PAGE=files","w":1794121308081.48}
+{"step":"#env STILLFAIL_OPEN_PAGE=files","w":1794121308081.48}
 {"step":"answered notify.permission","w":1794121308081.486}
 {"out":{"id":5,"unsubscribe":true},"w":1794121308081.511}
 {"in":{"id":14,"value":{"groups":[],"lit":false,"ids":[]}},"w":1794121308082}

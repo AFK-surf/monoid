@@ -4,7 +4,7 @@ import "base_codec"
 import "station_sys"
 
 fn cw_dir() -> String {
-  let dir = "/tmp/stillfail-config-written-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-config-written-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::unlink(dir + "/config.json")
   dir
@@ -19,12 +19,13 @@ fn cw_set(data : String, key : String, value : Bool, write : Bool) -> Result[Uni
 
 test "config written: listeners told after a write, not after a change that writes nothing, and no longer once off" {
   let data = cw_dir()
-  let mut told = 0
-  let id = on_config_written(fn() -> Unit { told += 1 })
-  debug_assert(cw_set(data, "autoUpdate", false, true) is Ok(_) && told == 1, "told once written: " + told.to_string())
-  debug_assert(cw_set(data, "autoUpdate", false, false) is Ok(_) && told == 1, "nothing written, nothing told")
+  let wake = host_runtime::WakeBell::new()
+  let id = on_config_written(wake)
+  debug_assert(cw_set(data, "autoUpdate", false, true) is Ok(_) && wake.take_pending(), "told once written")
+  debug_assert(!wake.take_pending(), "told once")
+  debug_assert(cw_set(data, "autoUpdate", false, false) is Ok(_) && !wake.take_pending(), "nothing written, nothing told")
   off_config_written(id)
-  debug_assert(cw_set(data, "autoUpdate", true, true) is Ok(_) && told == 1, "off: not told")
+  debug_assert(cw_set(data, "autoUpdate", true, true) is Ok(_) && !wake.take_pending(), "off: not told")
 }
 
 test "config written: the updates' door is woken by a write from anywhere in the process" {

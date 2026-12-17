@@ -896,6 +896,12 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let body = p_pick_into([("from", base_codec::json_str(from))], params, ["module", "item", "all"])
     return make_station_op(params, "POST", "/move/back", Some(body), OpEffect::Move)
   }
+  if op == "move.pause" {
+    return make_station_op(params, "POST", "/move/pause", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
+  if op == "move.resume" {
+    return make_station_op(params, "POST", "/move/resume", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
   if op == "move.stop" {
     return make_station_op(params, "POST", "/move/stop", Some(base_codec::json_obj([])), OpEffect::Move)
   }
@@ -925,22 +931,10 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "screenService.set" {
     return make_station_op(params, "PUT", "/screen-service", Some(p_pick(params, ["on"])), OpEffect::Overview)
   }
-  if op == "automaticDecisions.save" {
-    let body = match p_get(params, "input") { Some(v) => v; None => base_codec::json_obj([]) }
-    return make_station_op(params, "PUT", "/automatic-decisions", Some(body), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.review" {
-    return make_station_op(params, "POST", "/automatic-decisions/review", Some(base_codec::json_obj([])), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.policy" {
-    let body = match p_get(params, "input") { Some(v) => v; None => base_codec::json_obj([]) }
-    return make_station_op(params, "PUT", "/automatic-decisions/policy", Some(body), OpEffect::Overview)
-  }
-  if op == "automaticDecisions.refresh" {
-    return make_station_op(params, "POST", "/automatic-decisions/refresh", Some(base_codec::json_obj([])), OpEffect::Overview)
-  }
   if op == "archiving.save" {
-    return make_station_op(params, "PUT", "/archiving", Some(p_pick(params, ["days", "slackDays", "reviewed"])), OpEffect::Overview)
+    // (`reviewed: false` beside the days: a station from before refuses a save without it, and archives by no review)
+    let body = present::cj_with(p_pick(params, ["days", "slackDays"]), "reviewed", base_codec::json_bool(false))
+    return make_station_op(params, "PUT", "/archiving", Some(body), OpEffect::Overview)
   }
   if op == "autoChats.save" {
     return make_station_op(params, "PUT", "/auto-chats", Some(p_pick(params, ["enabled"])), OpEffect::Overview)

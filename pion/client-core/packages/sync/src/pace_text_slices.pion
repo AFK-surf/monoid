@@ -1,0 +1,227 @@
+// The bytes belong to the immutable JSON node, never to the station or its database row.
+import "base_codec"
+import "protocol"
+
+struct PaceTextSlices {
+  mut profiles : Map[String, (base_codec::Json, String)]
+  mut speed_h : Option[(base_codec::Json, String)]
+  mut speed_q : Option[(base_codec::Json, String)]
+  mut cache_h : Option[(base_codec::Json, String)]
+  mut cache_q : Option[(base_codec::Json, String)]
+}
+
+fn pace_empty_slices() -> PaceTextSlices {
+  PaceTextSlices::{ profiles: Map::new(), speed_h: None, speed_q: None, cache_h: None, cache_q: None }
+}
+
+fn PaceTextSlices::list(self : PaceTextSlices, key : String) -> Option[(base_codec::Json, String)] {
+  match key {
+    "speedHours" => self.speed_h
+    "speedQuarters" => self.speed_q
+    "cacheHours" => self.cache_h
+    "cacheQuarters" => self.cache_q
+    _ => None
+  }
+}
+
+fn PaceTextSlices::keep(self : PaceTextSlices, key : String, node : base_codec::Json, text : String) -> Unit {
+  let entry = Some((node, text))
+  match key {
+    "speedHours" => self.speed_h = entry
+    "speedQuarters" => self.speed_q = entry
+    "cacheHours" => self.cache_h = entry
+    "cacheQuarters" => self.cache_q = entry
+    _ => ()
+  }
+}
+
+let PACE_KEYS : Array[String] = ["compact", "fromHour", "profiles", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters", "nowAt"]
+
+fn pace_matching_text(entry : Option[(base_codec::Json, String)], node : base_codec::Json) -> Option[String] {
+  match entry {
+    Some((v, text)) if physical_equal(v, node) => Some(text)
+    _ => None
+  }
+}
+
+fn pace_ordered(fs : Array[(String, base_codec::Json)]) -> Bool {
+  for i in 1..<fs.length() {
+    if protocol::compare_utf16(fs[i - 1].0, fs[i].0) >= 0 { return false }
+  }
+  true
+}
+
+fn pace_stringify_compact(c : base_codec::Json, slices : PaceTextSlices) -> String {
+  match pace_compact_text(c, slices) {
+    Some(t) => t
+    None => {
+      slices.profiles.clear()
+      slices.speed_h = None
+      slices.speed_q = None
+      slices.cache_h = None
+      slices.cache_q = None
+      base_codec::json_stringify(c)
+    }
+  }
+}
+
+fn pace_compact_text(c : base_codec::Json, slices : PaceTextSlices) -> Option[String] {
+  let fields = match c {
+    base_codec::Json::Obj(a) if a.length() == 7 || a.length() == 8 => a
+    _ => return None
+  }
+  for i in 0..<fields.length() {
+    if fields[i].0 != PACE_KEYS[i] { return None }
+  }
+  if !pace_int_canonical(fields[0].1) || pace_int_opt(fields[0].1) != Some(1) || !pace_int_canonical(fields[1].1) ||
+  (fields.length() == 8 && !pace_num(fields[7].1)) { return None }
+  let fs = match fields[2].1 {
+    base_codec::Json::Obj(a) if pace_ordered(a) => a
+    _ => return None
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"compact\":1,\"fromHour\":")
+  base_codec::json_write_to(sb, fields[1].1)
+  sb.write_string(",\"profiles\":{")
+  let next : Map[String, (base_codec::Json, String)] = Map::new()
+  for i in 0..<fs.length() {
+    let (id, node) = fs[i]
+    if i > 0 { sb.write_byte(44 as Byte) }
+    base_codec::json_write_string_to(sb, id)
+    sb.write_byte(58 as Byte)
+    let text = match pace_matching_text(slices.profiles.get(id), node) {
+      Some(t) => t
+      None => match pace_inspect_profile(node) {
+        PaceInspect::Canonical => base_codec::json_stringify(node)
+        _ => return None
+      }
+    }
+    next.set(id, (node, text))
+    sb.write_string(text)
+  }
+  sb.write_byte(125 as Byte)
+  for i in 3..<7 {
+    let (key, node) = fields[i]
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":")
+    match pace_matching_text(slices.list(key), node) {
+      Some(t) => sb.write_string(t)
+      None => match pace_inspect_list(Some(node), i >= 5) {
+        PaceInspect::Canonical => {
+          let text = base_codec::json_stringify(node)
+          slices.keep(key, node, text)
+          sb.write_string(text)
+        }
+        _ => return None
+      }
+    }
+  }
+  if fields.length() == 8 {
+    sb.write_string(",\"nowAt\":")
+    base_codec::json_write_to(sb, fields[7].1)
+  }
+  sb.write_byte(125 as Byte)
+  slices.profiles = next
+  Some(sb.to_string())
+}
+
+// Walk only an already parsed document. Fractions, exponents, -0 and large integers keep their
+// spelling in Json::Num. Tuple arrays contain no objects. Reject escapes and external whitespace.
+fn pace_array_end(raw : String, start : Int) -> (Int, Bool) {
+  let mut depth = 0
+  let mut quoted = false
+  let mut clean = true
+  let mut i = start
+  while i < raw.length() {
+    let b = raw.code_unit_at(i)
+    if b == 34 {
+      quoted = !quoted
+    } else if quoted {
+      if b == 92 { clean = false; i += 1 }
+    } else if b == 91 {
+      depth += 1
+    } else if b == 93 {
+      depth -= 1
+      if depth == 0 { return (i + 1, clean) }
+    } else if b <= 32 || b == 123 {
+      clean = false
+    }
+    i += 1
+  }
+  (-1, false)
+}
+
+// Walk fields in parser order. A duplicate key collapses in the parser and cannot match the
+// next delimiter and field count. Do not publish any tentative entries on a mismatch.
+fn pace_seed_fields(raw : String, start : Int, fs : Array[(String, base_codec::Json)], profiles : Bool, out : PaceTextSlices, merged : Option[base_codec::Json]) -> Int {
+  if start >= raw.length() || raw.code_unit_at(start) != 123 { return -1 }
+  let mut i = start + 1
+  for k in 0..<fs.length() {
+    let (key, node) = fs[k]
+    if k > 0 {
+      if i >= raw.length() || raw.code_unit_at(i) != 44 { return -1 }
+      i += 1
+    }
+    let end = i + key.length() + 3
+    if end >= raw.length() || raw.code_unit_at(i) != 34 || !raw.view(i + 1, end - 2).eq_str(key) ||
+    raw.code_unit_at(end - 2) != 34 || raw.code_unit_at(end - 1) != 58 { return -1 }
+    i = end
+    if !profiles && key == "profiles" {
+      match node {
+        base_codec::Json::Obj(ps) => i = pace_seed_fields(raw, i, ps, true, out, match merged { Some(c) => base_codec::json_get(c, key); None => None })
+        _ => return -1
+      }
+    } else if raw.code_unit_at(i) == 91 && (profiles || key == "speedHours" || key == "speedQuarters" || key == "cacheHours" || key == "cacheQuarters") {
+      let (stop, clean) = pace_array_end(raw, i)
+      if clean {
+        // A full merge or a canonical cold row already proved the order of retained nodes.
+        let canonical = match merged {
+          Some(obj) => match base_codec::json_get(obj, key) { Some(v) => physical_equal(v, node); None => false }
+          None => {
+            let inspected = if profiles { pace_inspect_profile(node) } else { pace_inspect_list(Some(node), key.starts_with("cache")) }
+            match inspected { PaceInspect::Canonical => true; _ => false }
+          }
+        }
+        if canonical {
+          if profiles { out.profiles.set(key, (node, raw.slice(i, stop))) } else { out.keep(key, node, raw.slice(i, stop)) }
+        }
+      }
+      i = stop
+    } else {
+      i = ots_value_end(raw, i)
+    }
+    if i < 0 { return -1 }
+  }
+  if i < raw.length() && raw.code_unit_at(i) == 125 { i + 1 } else { -1 }
+}
+
+fn pace_seed_raw_slices(raw : String, compact : base_codec::Json, merged : Option[base_codec::Json] = None, previous : Option[PaceTextSlices] = None) -> PaceTextSlices {
+  let out = pace_empty_slices()
+  match compact {
+    base_codec::Json::Obj(fs) if pace_seed_fields(raw, 0, fs, false, out, merged) == raw.length() => {
+      // A full answer can reuse old nodes whose numeric spelling differs from the response.
+      // Keep their own text, never the new bytes for a merely equal value.
+      match (previous, merged) {
+        (Some(old), Some(c)) => {
+          for f in pace_fields(c, "profiles").unwrap_or([]) {
+            if !out.profiles.contains(f.0) {
+              if pace_matching_text(old.profiles.get(f.0), f.1) is Some(t) { out.profiles.set(f.0, (f.1, t)) }
+            }
+          }
+          for i in 3..<7 {
+            let key = PACE_KEYS[i]
+            if out.list(key).is_none() {
+              if base_codec::json_get(c, key) is Some(v) {
+                if pace_matching_text(old.list(key), v) is Some(t) { out.keep(key, v, t) }
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      out
+    }
+    _ => pace_empty_slices()
+  }
+}

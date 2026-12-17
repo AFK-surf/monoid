@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Build a single self-contained static archive (`libpion_core.a`) combining:
-# - Pion `packages/core_runtime` (`libpion_core_runtime.a`)
+# - Pion `packages/core_runtime_direct` (`libpion_core_runtime.a`)
 # - `pion_rt.o` (Pion C runtime)
 # - `shell_pion.o` (`pion/base/packages/shell/native/shell_pion.c`)
 # - `core_pion.o` (`packages/core_abi/native/core_pion.c`, 6-function `core_api.h` C ABI)
@@ -28,11 +28,11 @@ mkdir -p "$(dirname "$OUT_LIB")"
 if [ -n "$TARGET" ]; then
   pionc build --no-main --target "$TARGET" \
     --emit-staticlib "$WORK_DIR/libpion_core_runtime.a" \
-    "$ROOT/pion/client-core/packages/core_runtime"
+    "$ROOT/pion/client-core/packages/core_runtime_direct"
 else
   pionc build --no-main \
     --emit-staticlib "$WORK_DIR/libpion_core_runtime.a" \
-    "$ROOT/pion/client-core/packages/core_runtime"
+    "$ROOT/pion/client-core/packages/core_runtime_direct"
 fi
 
 CC_BIN="${CC:-cc}"
@@ -40,7 +40,7 @@ CFLAGS_COMMON="-O2"
 
 "$CC_BIN" $CFLAGS_COMMON -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$WORK_DIR/pion_rt.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror -c \

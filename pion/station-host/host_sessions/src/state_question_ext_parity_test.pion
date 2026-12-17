@@ -11,7 +11,7 @@ import "station_jobs"
 import "station_store"
 
 test "parity(state-question-reader): external commit tx rejects rebound connect preserving message and resolves default pending card" {
-  let dir = "/tmp/sq-ext-r7-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sq-ext-r7-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }

@@ -11,6 +11,7 @@ import { pionSqliteOwner } from "./pion-sqlite.ts";
 import { pionZstd } from "./pion-zstd.ts";
 import { WEB_METER } from "./wasm-sql.ts";
 import { WebStorage } from "./web-idb.ts";
+import { fetchWithProgress, retryBoot, retryUrl, type RetryBootOptions } from "../app/boot-fetch.ts";
 
 export type PickedFileEntry = readonly [number, Blob];
 
@@ -32,6 +33,7 @@ export type StartPionWebOptions = {
   loadIroh?: LoadIroh | undefined;
   onFatal: (reason: string, error: unknown) => void;
   onReport?: ((error: Error) => void) | undefined;
+  onProgress?: ((loaded: number, total?: number) => void) | undefined;
   origin?: string | undefined;
   dir?: string | undefined;
   build?: string | undefined;
@@ -52,15 +54,77 @@ const IDB_MESSAGES: Record<string, string> = {
 
 const decode = new TextDecoder("utf-8", { fatal: true });
 
+export type PionRuntimeModule = { createPionRuntime: Parameters<typeof loadAsyncPionCore>[1] };
+
+export type LoadPionCoreArtifactsOptions = {
+  fetch?: typeof globalThis.fetch;
+  compileStreaming?: typeof WebAssembly.compileStreaming;
+  compile?: typeof WebAssembly.compile;
+  importModule?: (url: string) => Promise<PionRuntimeModule>;
+  onProgress?: ((loaded: number, total?: number) => void) | undefined;
+  stallMs?: number;
+  retry?: RetryBootOptions;
+};
+
+const CORE_PROGRESS_BYTES = 64 * 1024;
+const CORE_PROGRESS_MS = 150;
+
+/** Fetch and compile `core.wasm` plus the Pion runtime module with stall timeouts and transient retries. */
+export async function loadPionCoreArtifacts(
+  urls: PionCoreUrls,
+  opts: LoadPionCoreArtifactsOptions = {},
+): Promise<[WebAssembly.Module, PionRuntimeModule]> {
+  const compileStreaming = opts.compileStreaming ?? WebAssembly.compileStreaming;
+  const compile = opts.compile ?? WebAssembly.compile;
+  const importModule = opts.importModule ?? ((url: string) => import(/* @vite-ignore */ url) as Promise<PionRuntimeModule>);
+
+  let lastSentBytes = 0;
+  let lastSentAt = 0;
+  const reportProgress = opts.onProgress
+    ? (loaded: number, total?: number) => {
+        const now = Date.now();
+        const reset = loaded < lastSentBytes;
+        const done = total !== undefined && loaded >= total;
+        if (lastSentBytes === 0 || reset || done || loaded - lastSentBytes >= CORE_PROGRESS_BYTES || now - lastSentAt >= CORE_PROGRESS_MS) {
+          lastSentBytes = loaded;
+          lastSentAt = now;
+          opts.onProgress!(loaded, total);
+        }
+      }
+    : undefined;
+
+  const fetchOpts = {
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(reportProgress ? { onProgress: reportProgress } : {}),
+  };
+
+  return Promise.all([
+    retryBoot(async (attempt) => {
+      const response = await fetchWithProgress(retryUrl(urls.wasmUrl, attempt), fetchOpts);
+      const mime = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      const canStream = typeof compileStreaming === "function" && response.body !== null && mime === "application/wasm";
+      if (canStream) {
+        try {
+          return await compileStreaming(response);
+        } catch (error) {
+          if (!response.bodyUsed && !response.body?.locked) return await compile(await response.arrayBuffer());
+          void response.body?.cancel().catch(() => undefined);
+          throw error;
+        }
+      }
+      return await compile(await response.arrayBuffer());
+    }, opts.retry),
+    retryBoot((attempt) => importModule(retryUrl(urls.rtUrl, attempt)), opts.retry),
+  ]);
+}
+
 export async function startPionWeb(options: StartPionWebOptions): Promise<PionWebCore> {
-  const { emit, testChannel, loadIroh, onFatal, onReport, urls } = options;
+  const { emit, testChannel, loadIroh, onFatal, onReport, onProgress, urls } = options;
   const dir = options.dir ?? "stillfail-core";
   const origin = options.origin ?? (typeof self !== "undefined" && self.location?.origin && self.location.origin !== "null" ? self.location.origin : "");
 
-  const [module, rtMod] = await Promise.all([
-    WebAssembly.compileStreaming(fetch(urls.wasmUrl)),
-    import(/* @vite-ignore */ urls.rtUrl) as Promise<{ createPionRuntime: Parameters<typeof loadAsyncPionCore>[1] }>,
-  ]);
+  const [module, rtMod] = await loadPionCoreArtifacts(urls, { onProgress });
 
   const storage = new WebStorage(key => IDB_MESSAGES[key] ?? key);
   const meter = WEB_METER;

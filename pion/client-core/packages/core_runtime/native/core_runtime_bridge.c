@@ -1,5 +1,5 @@
 // Thin C bridge registering the compiled Pion `core_runtime` driver callbacks
-// into `packages/core_abi/native/core_pion.c` (`apps/mbui/src/host/core_api.h`),
+// into `packages/core_abi/native/core_pion.c` (`host/core_api.h`),
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
@@ -721,13 +721,10 @@ int32_t pion_core_utc_offset_min(int64_t ms) {
 // Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`).
 // When linked into a pure-Pion host executable (`-DPION_CORE_IN_PION_APP`), `pionc`'s generated
 // `main` has already initialized `core_runtime` and all transitive package constants before entry.
-// Otherwise the root package's `init_consts` (which runs every dependency's first) is called once here. `pionc` names
-// it `pion_<prefix>init_consts` (`qbe.pion` `qbe_pkg_prefix_for`): `pkg_<name>_` for a name of letters and digits
-// only, else `pkg_0L<len>_<escaped>_` with each `_` of the name escaped `_u` (`core_runtime` -> `0L13_core_uruntime`),
-// so `pion_pkg_core_runtime_init_consts` is no symbol of it; a link that fails on this name means that naming changed.
+// Standalone C hosts link core_runtime_direct. Initialize both packages before installing the driver.
 #ifndef PION_CORE_IN_PION_APP
-#define PION_CORE_RUNTIME_INIT_CONSTS pion_pkg_0L13_core_uruntime_init_consts
-extern void PION_CORE_RUNTIME_INIT_CONSTS(void);
+extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
+extern void pion_sql_native_install(void);
 #endif
 extern int32_t pion_core_runtime_start(
     const char *data_dir,
@@ -809,7 +806,8 @@ static _Atomic int g_bridge_active = 0;
 
 static void init_pion_consts_once(void) {
 #ifndef PION_CORE_IN_PION_APP
-    PION_CORE_RUNTIME_INIT_CONSTS();
+    pion_pkg_0L21_core_uruntime_udirect_init_consts();
+    pion_sql_native_install();
 #endif
 }
 

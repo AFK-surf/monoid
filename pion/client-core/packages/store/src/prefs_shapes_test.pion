@@ -88,17 +88,22 @@ test "prefs.set: listScope kept by workspace as prefs.ts listScopeOf keeps it" {
   ps_must(ps_field(b, "listScope") == "{}", "none deletes its entry: " + ps_field(b, "listScope"))
 }
 
-test "prefs.set: notification windows and keeping them on top can be disabled independently" {
+test "prefs.set: notification windows and keeping them on top can be configured independently" {
   let empty = base_codec::json_obj([])
-  let both = ps_ok(empty, "{\"noticeWindow\":\"off\",\"noticeWindowOnTop\":\"off\"}")
-  for field in ["noticeWindow", "noticeWindowOnTop"] {
-    let other = if field == "noticeWindow" { "noticeWindowOnTop" } else { "noticeWindow" }
-    ps_must(ps_field(both, field) == "\"off\"", field + " kept")
-    let cleared = ps_ok(both, "{\"" + field + "\":null}")
-    ps_must(ps_field(cleared, field) == "absent" && ps_field(cleared, other) == "\"off\"", field + " alone cleared")
-    for value in ["\"on\"", "true", "false", "0"] {
-      ps_must(ps_err(both, "{\"" + field + "\":" + value + "}") == "invalid:" + field, field + " refused " + value)
-    }
+  let both = ps_ok(empty, "{\"noticeWindow\":\"on\",\"noticeWindowOnTop\":\"off\"}")
+  ps_must(ps_field(both, "noticeWindow") == "\"on\"", "noticeWindow kept")
+  ps_must(ps_field(both, "noticeWindowOnTop") == "\"off\"", "noticeWindowOnTop kept")
+  let compat_off = ps_ok(both, "{\"noticeWindow\":\"off\"}")
+  ps_must(ps_field(compat_off, "noticeWindow") == "\"off\"" && ps_field(compat_off, "noticeWindowOnTop") == "\"off\"", "legacy noticeWindow off accepted")
+  let cleared_window = ps_ok(both, "{\"noticeWindow\":null}")
+  ps_must(ps_field(cleared_window, "noticeWindow") == "absent" && ps_field(cleared_window, "noticeWindowOnTop") == "\"off\"", "noticeWindow alone cleared")
+  let cleared_top = ps_ok(both, "{\"noticeWindowOnTop\":null}")
+  ps_must(ps_field(cleared_top, "noticeWindowOnTop") == "absent" && ps_field(cleared_top, "noticeWindow") == "\"on\"", "noticeWindowOnTop alone cleared")
+  for value in ["\"yes\"", "true", "false", "0"] {
+    ps_must(ps_err(both, "{\"noticeWindow\":" + value + "}") == "invalid:noticeWindow", "noticeWindow refused " + value)
+  }
+  for value in ["\"on\"", "true", "false", "0"] {
+    ps_must(ps_err(both, "{\"noticeWindowOnTop\":" + value + "}") == "invalid:noticeWindowOnTop", "noticeWindowOnTop refused " + value)
   }
 }
 
@@ -191,6 +196,12 @@ test "prefs.set: the maps prefs.ts checks whole are checked" {
   ps_must(ps_err(empty, "{\"trouble\":{\"x\":\"y\"}}") == "invalid:trouble", "trouble's keys")
   ps_must(ps_field(ps_ok(empty, "{\"trouble\":{\"x\\nseen\":\"y\"}}"), "trouble") != "absent", "trouble")
   ps_must(ps_err(empty, "{\"jobsSeen\":{\"ws\":[1]}}") == "invalid:jobsSeen", "jobs seen are strings")
+}
+
+test "Geist Mono is a code face without CJK glyphs" {
+  let face = match font_entry("geist-mono") { Some(e) => e; None => panic("Geist Mono missing") }
+  ps_must(face.mono && !face.has_cjk, "Geist Mono classification")
+  ps_must(font_known(base_codec::json_str(face.id), "code") == Some(face.id), "Geist Mono as code")
 }
 
 test "prefs.set: fonts put place by place, a face not known and a value not an object refused, null none kept" {

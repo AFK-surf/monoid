@@ -14,7 +14,7 @@ import "station_sys"
 // - station/test/mb-share-skills.test.ts
 
 fn mb_up_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-mb-up-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-mb-up-" + tag + "-" + station_sys::proc_ppid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }

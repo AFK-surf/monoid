@@ -363,10 +363,10 @@ test("shell OSC 7 and OSC 9;9 keep a terminal's folder live across chunks", asyn
   await settle();
   r.out("\x1b]7;file://host/Users/ann/monoid");
   await settle();
-  r.out("/apps/mbui\x07$ ");
+  r.out("/pion/app\x07$ ");
   await settle();
-  assert.equal(terminals.list("w1")[0]!.cwd, "/Users/ann/monoid/apps/mbui");
-  assert.equal(a.states().at(-1).cwd, "/Users/ann/monoid/apps/mbui");
+  assert.equal(terminals.list("w1")[0]!.cwd, "/Users/ann/monoid/pion/app");
+  assert.equal(a.states().at(-1).cwd, "/Users/ann/monoid/pion/app");
   a.send(null);
   await given(ad, "the view ends");
 });

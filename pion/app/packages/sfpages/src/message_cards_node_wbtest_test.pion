@@ -760,3 +760,34 @@ test "trusted devices: rig outside opens Security without deciding" {
   check_security_link("rig", "r-1")
   for call in calls { if call.0 == "rig.decide" { panic("decided on the way to Security") } }
 }
+
+///|
+test "Comma phone and rig cards have a single refusal left of Allow; an old phone or web rig keeps its dismissal" {
+  for scenario in [
+    (card_phone_src("chat-phone"), card_phone(""), true),
+    (card_src("chat-rig"), card_rig(""), true),
+    (card_phone_src("chat-phone", old=true), card_phone(""), false),
+    (card_src("chat-rig-web"), card_rig(""), false),
+  ] {
+    let (src, post, active) = scenario
+    let t = card_new(760.0, src, fn() { post }, begun=fn() { sf::set_comma_look(true) })
+    t.run_for(ui::move_most_ms)
+    let denials = t.all(.Button, label="拒绝")
+    let allows = t.all(.Button, label="允许")
+    let faults = t.corner_faults()
+    sf::set_comma_look(false)
+    if denials.length() != 1 || !faults.is_empty() {
+      panic("expected one refusal and concentric corners: " + faults.join(", "))
+    }
+    let (x, y, w, h) = denials[0].rect
+    if active {
+      if allows.length() != 1 { panic("expected one approval") }
+      let (ax, ay, aw, ah) = allows[0].rect
+      if x + w > ax || y != ay || w < settings::comma_ask_btn_min_w || aw < settings::comma_ask_btn_min_w || h != 32.0 || ah != h {
+        panic("expected refusal and approval side by side in the tray")
+      }
+    } else if !allows.is_empty() || w >= settings::comma_ask_btn_min_w {
+      panic("expected only the top dismissal")
+    }
+  }
+}

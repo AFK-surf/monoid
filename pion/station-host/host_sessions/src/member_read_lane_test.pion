@@ -18,7 +18,7 @@ fn capture_lane(data : String) -> MemberReadLane {
     fast: LaneQueue::new(0, LANE_FAST_MOST),
     slow: LaneQueue::new(0, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
-    stop_word: sql_db::stop_word(),
+    stop_word: stop_word_addr(sql_db::stop_word()),
     gate: Mutex::new(()),
     held_next: Mutex::new([]),
     held_in_sql: Mutex::new([]),
@@ -121,9 +121,7 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
   let two = BringBudget::{ ..BringBudget::with_clock(fn() -> Int64 { 0L }, false), steps: 2 }
   debug_assert(bring_on(conn1, missing, host_runtime::CancelToken::new(), Some(two)) == Err(BRING_OVER), "past its steps the read is not ready")
   debug_assert(!mrl_list_complete(db1), "the list is not complete after 2 of 3 steps")
-  let p = b.pending.lock()
-  let left = p.contains(KEY_SESSION_LIST)
-  b.pending.unlock()
+  let left = b.pending.with_lock(fn(p) { p.contains(KEY_SESSION_LIST) })
   debug_assert(left, "what is left is the builder's (KEY_SESSION_LIST pending)")
   set_active_read_index_builder(None)
   db1.close()
@@ -141,7 +139,7 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
 }
 
 test "read lane: bring_on held off by another writer leaves the rest to the builder, the read not ready" {
-  let dir = "/tmp/read-lane-held-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-held-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)
@@ -160,9 +158,7 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
   debug_assert(held.is_ok(), "the holder's write")
   debug_assert(got.length() == 1 && got[0] == Err(BRING_OVER), "held off, the read is not ready (503), never failed: " + got.length().to_string())
   debug_assert(!mrl_list_complete(seeded), "nothing brought on while held")
-  let p = b.pending.lock()
-  let left = p.contains(KEY_SESSION_LIST)
-  b.pending.unlock()
+  let left = b.pending.with_lock(fn(p) { p.contains(KEY_SESSION_LIST) })
   debug_assert(left, "the list is the builder's (KEY_SESSION_LIST pending)")
   // (let go of, the same read brings it on)
   debug_assert(bring_on(conn, "session list index is still being prepared", host_runtime::CancelToken::new(), Some(BringBudget::with_clock(fn() -> Int64 { 0L }, true))) == Ok(true), "brought on once let go")
@@ -198,11 +194,11 @@ test "read lane: a store in memory is refused, never read some other way" {
 }
 
 test "read lane: an actor's read is kept till its ask is answered, handed to the queue its wait says, refused busy when full" {
-  let dir = "/tmp/read-lane-kept-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-kept-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
-  let v = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let ask1 = host_mesh::MemberAsk::new(v, "GET", "/threads/1/entries?after=3", "{}", "", 1L, inbox)
   let r1 = read_later(owner, ask1, LaneAsked::Route("/threads/1/entries", "after=3", None), wait=read_wait_of("/threads/1/entries", "after=3"))
   debug_assert(is_later(r1) && r1.body == dir, "a kept read's reply is no answer")
@@ -255,9 +251,7 @@ test "read lane: what the actor's connection ran serving a read is told by the m
   turns.note(ran, whole)
   debug_assert(turns.gate.load() == 3 && turns.gate_most.load() == 3, "the gate's three: " + turns.gate.load().to_string())
   debug_assert(turns.reads.load() == 1 && turns.writes.load() == 1 && turns.lost.load() == 0, "one other read, one write")
-  let prints = turns.read_prints.lock()
-  let named = prints.get(sql_db::fingerprint_of("SELECT n FROM kept WHERE n > ?1"))
-  turns.read_prints.unlock()
+  let named = turns.read_prints.with_lock(fn(prints) { prints.get(sql_db::fingerprint_of("SELECT n FROM kept WHERE n > ?1")) })
   debug_assert(named is Some(_), "the other read named by its fingerprint")
   // (the statement just before the mark is not this read's, however close in time)
   let (all, _) = db.ran_since(before)
@@ -274,7 +268,7 @@ test "read lane: what the actor's connection ran serving a read is told by the m
 }
 
 test "read lane: once its stop word is said a lane's connections start nothing, the writer bring_on opens too" {
-  let dir = "/tmp/read-lane-stop-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-stop-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)
@@ -336,6 +330,7 @@ test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step 
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let shared_reply : Channel[SharedOfDone] = Channel::new(1)
   let sjob = SharedOfJob::{
+    dirty_gen: 0L,
     data: dir,
     db_path: dir + "/stillfail.db",
     names: [].to_imm(),

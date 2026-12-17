@@ -19,7 +19,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)]).is_ok(), "ts")
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-wp',?1,1,'input',1000)", [base_codec::json_str(key)]).is_ok(), "turn")
 
-  let owner = wt_test_owner("/tmp/wp-test-" + clock_monotonic_us().to_string())
+  let owner = wt_test_owner(station_sys::tmpdir() + "/wp-test-" + clock_monotonic_us().to_string())
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
@@ -27,6 +27,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   // 1. Call top-level `post_state_at` with wall-clock now_ms=1700000000000 and monotonic now_mono_ms=10000ms.
@@ -208,6 +209,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-ho-1", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   // Warm runner stays alive across settle (joined channel never receives -> left_turns keeps turn-ho-1).
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
@@ -242,6 +244,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     input: next_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-ho-1", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   let (claimed_a, _) = claim_handover_file(run_dir)
   restore_handed(db, next_owner, claimed_a, 1700000010000L, 2000000L)
@@ -282,7 +285,6 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     done: host_http::Pending::waiting(late_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
-    on_busy: None,
   }
   late_job.run_with_clock(fn() -> Int64 { 1700000100500L })
   let late_rep = match late_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("Part B: late StateWriteRetryJob must deliver HTTP 200 fallback") }

@@ -25,6 +25,13 @@ fn ClientCore::clear_inflight_confirm_for_station(self : ClientCore, station : S
       self.inflight_confirm_refresh.remove(ks[i])
     }
   }
+  match self.station_events(station) {
+    Some(ev) => {
+      ev.handoff.confirm_refresh_active = None
+      ev.handoff.confirm_refresh_rerun = None
+    }
+    None => ()
+  }
   self.chat_peeks.invalidate_station(station)
 }
 
@@ -67,6 +74,17 @@ pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams :
   self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) })))
 }
 
+/// The default station reached over one transport of its own (core_runtime `attach_loopback_transport`, a station on
+/// this machine): its events, its sync and the outbox's writes all go on it, so it is reached as a station attached
+/// for it is (`projects_reached`), never by the outbox's fallback transport, which is no link of it.
+pub fn ClientCore::use_default_transport(self : ClientCore, transport : StationTransport, event_stream : Option[StationEventStream], streams : StationStreams) -> Unit {
+  self.events.set_transport(transport)
+  self.events.set_event_stream(event_stream)
+  self.sync.set_transport(transport)
+  self.local_outbox.register_station_transport(self.station, transport)
+  self.set_station_streams(self.station, streams)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -99,13 +117,19 @@ pub fn ClientCore::attach_station_transport(
   if !self.membership.is_workspace_readable(target_ws) {
     return
   }
-  match self.membership.bind_station_checked(target_ws, station) {
+  let canon = match self.membership.bind_station_checked(target_ws, station) {
     Err(_) => return
-    Ok(_) => ()
+    Ok(c) => c
   }
   let _ = self.membership.persist_station_bindings(self.db)
   self.auth.ensure_workspace(target_ws)
+  // (a station linked outside the roster the workspace's rows were found of may keep rows of its own: found again)
+  match self.ws_inventory_clean.get(target_ws) {
+    Some(c) if !c.wanted.contains(canon) && !c.wanted.contains(station) => self.ws_inventory_clean.remove(target_ws)
+    _ => ()
+  }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
+  self.sidebar_lanes.remove(station)
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
@@ -168,6 +192,7 @@ pub fn ClientCore::attach_station_transport(
       (Some(ev), Some(sy)) => {
         if ev.workspace == target_ws && sy.workspace == target_ws {
           reuse_existing = true
+          ev.woke.reports = Some(self.client_reports)
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
@@ -236,7 +261,9 @@ pub fn ClientCore::attach_station_transport(
     self.local_outbox.flush_station_offline(self.rt, station)
   }
   self.retry_failed_chat_peeks_for_station(station)
+  self.retry_failed_linked_meta_for_station(station)
   self.search_station_attached(station)
+  self.puts_rebind_station(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -354,6 +381,11 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
   }
   if self.events.workspace == ws && self.is_station_admitted_for_pending(self.station) {
     self.events.resume_after_admission(self.rt)
+    if !self.membership.has_pending_auth_confirm(ws) &&
+    self.events.link.state == "online" &&
+    (self.events.heard_owes("threads") || self.events.heard_owes("sessions")) {
+      self.history_stream_opened(self.station)
+    }
   }
   let ks = self.extra_events.keys()
   for i in 0..<ks.length() {
@@ -361,6 +393,11 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
     match self.extra_events.get(st) {
       Some(ev) => if ev.workspace == ws && self.is_station_admitted_for_pending(st) {
         ev.resume_after_admission(self.rt)
+        if !self.membership.has_pending_auth_confirm(ws) &&
+        ev.link.state == "online" &&
+        (ev.heard_owes("threads") || ev.heard_owes("sessions")) {
+          self.history_stream_opened(st)
+        }
       }
       None => ()
     }
@@ -376,42 +413,106 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
   resource_key : String,
   thread : Option[Int] = None,
 ) -> Unit {
+  let _ = self.ensure_confirmed_station_refresh_started(station, resource_key, thread=thread)
+}
+
+fn ClientCore::ensure_confirmed_station_refresh_started(
+  self : ClientCore,
+  station : String,
+  resource_key : String,
+  thread : Option[Int] = None,
+) -> Bool {
   let sy = match self.station_sync(station) {
     Some(s) => s
-    None => return
+    None => return false
   }
   let ws = sy.workspace
   let req_ep = match self.membership.required_cred_epoch_of(ws) {
     Some(e) => e
-    None => return
+    None => return false
   }
   if self.station_admitted_cred_epoch(station) < req_ep {
-    return
+    return false
   }
   if self.can_read_station_key(station, resource_key) {
-    return
+    return false
   }
   let dedup_key = self.account_epoch.to_string() + "|" + station + "|" + sy.transport_epoch().to_string() + "|" + resource_key
   if self.inflight_confirm_refresh.get(dedup_key).is_some() {
-    return
+    if resource_key == "chats:" + station {
+      match self.station_events(station) {
+        Some(ev) if !ev.stopped && ev.connection_state() is ConnectionState::Connected => {
+          let now_live = ev.live_epoch()
+          let now_heard = ev.heard_epoch()
+          let same_epoch = match ev.handoff.confirm_refresh_active {
+            Some((_, a_live, a_heard)) => a_live == now_live && a_heard == now_heard
+            None => false
+          }
+          if !same_epoch {
+            ev.handoff.confirm_refresh_rerun = Some((now_live, now_heard))
+          }
+        }
+        _ => ()
+      }
+    }
+    return false
   }
   self.inflight_confirm_refresh.set(dedup_key, true)
+  let acct = self.account_epoch
+  let tr_ep = sy.transport_epoch()
   let clear_flag = fn() -> Unit {
-    self.inflight_confirm_refresh.remove(dedup_key)
+    match self.station_sync(station) {
+      Some(cur_sy) if self.account_epoch == acct && physical_equal(cur_sy, sy) && cur_sy.transport_epoch() == tr_ep =>
+      self.inflight_confirm_refresh.remove(dedup_key)
+      _ => ()
+    }
   }
   if resource_key == "chats:" + station {
-    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
-    let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
-    let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-        clear_flag()
-        match self.station_events(station) {
-          Some(ev) => ev.heard_shared_snapshot(heard_epoch, ex is effect::Exit::Succeeded(_))
-          None => ()
+    let ev_opt = self.station_events(station)
+    let req_id = match ev_opt {
+      Some(ev) => {
+        ev.handoff.confirm_refresh_req_id += 1L
+        let id = ev.handoff.confirm_refresh_req_id
+        ev.handoff.confirm_refresh_active = Some((id, ev.live_epoch(), ev.heard_epoch()))
+        ev.handoff.confirm_refresh_rerun = None
+        id
+      }
+      None => 0L
+    }
+    let finish_chats = fn() -> Unit {
+      let same_objs = match (self.station_sync(station), self.station_events(station), ev_opt) {
+        (Some(cur_sy), Some(cur_ev), Some(orig_ev)) =>
+        self.account_epoch == acct && physical_equal(cur_sy, sy) && cur_sy.transport_epoch() == tr_ep && physical_equal(cur_ev, orig_ev)
+        (Some(cur_sy), None, None) =>
+        self.account_epoch == acct && physical_equal(cur_sy, sy) && cur_sy.transport_epoch() == tr_ep
+        _ => false
+      }
+      if !same_objs {
+        return
+      }
+      match ev_opt {
+        Some(ev) => {
+          let owned = match ev.handoff.confirm_refresh_active {
+            Some((id, _, _)) => id == req_id
+            None => false
+          }
+          if !owned {
+            return
+          }
+          clear_flag()
+          ev.handoff.confirm_refresh_active = None
+          self.drain_confirmed_chats_rerun(station, ws, sy, ev)
+          self.retry_failed_linked_meta_for_station(station)
         }
-        k(effect::Exit::Succeeded(()))
-      })
-    })
+        None => clear_flag()
+      }
+    }
+    self.schedule_marks_read(station, sy, [], [], true, at_once=true)
+    // (and its overview, which its stream opening held back for the confirmation as its lists: `cc_station_hooks.pion`)
+    match ev_opt { Some(ev) => ev.read_overview_again(); None => () }
+    let heard_epoch = match ev_opt { Some(ev) => ev.heard_epoch(); None => 0 }
+    self.read_shared_list(sy, heard_epoch, on_done=Some(finish_chats))
+    true
   } else if resource_key == "jobs:" + station {
     let _ = self.rt.fork_quiet_named("confirm-jobs:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sy.fetch_jobs_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit {
@@ -419,6 +520,7 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
         k(effect::Exit::Succeeded(()))
       })
     })
+    true
   } else if resource_key.starts_with("chatJobs:") {
     match thread {
       Some(th) => {
@@ -428,8 +530,12 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
             k(effect::Exit::Succeeded(()))
           })
         })
+        true
       }
-      None => clear_flag()
+      None => {
+        clear_flag()
+        false
+      }
     }
   } else if resource_key.starts_with("chat:") {
     match thread {
@@ -440,11 +546,16 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
             k(effect::Exit::Succeeded(()))
           })
         })
+        true
       }
-      None => clear_flag()
+      None => {
+        clear_flag()
+        false
+      }
     }
   } else {
     clear_flag()
+    false
   }
 }
 
@@ -623,12 +734,17 @@ pub fn ClientCore::refresh_station_after_downgrade(self : ClientCore, station : 
     Some(req_ep) => if self.station_admitted_cred_epoch(station) < req_ep { return }
     None => ()
   }
-  self.ensure_confirmed_station_refresh(station, "chats:" + station)
-  if self.live {
+  let resuming_stream = self.live && match self.station_events(station) {
+    Some(ev) => ev.is_paused_for_admission() || !ev.is_running()
+    None => false
+  }
+  if resuming_stream {
     match self.station_events(station) {
       Some(ev) => ev.resume_after_admission(self.rt)
       None => ()
     }
+  } else {
+    self.ensure_confirmed_station_refresh(station, "chats:" + station)
   }
   self.refresh_active_station_topic_keys(station)
   self.usage_auth_refreshed(station)
@@ -734,6 +850,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.sidebar_lanes.remove(station)
   self.client_reports.cancel_station_read(station)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
@@ -742,6 +859,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.profiles_overview.forget_station(st_ws, station)
   self.forget_profile_rows_workspace(st_ws)
   self.profile_parts.forget_station(station)
+  self.chat_gpus_kept.forget("", stations=[station])
   self.search_stamps.clear()
   self.workspace_marks.changed(station, [])
   self.chat_move_reads.remove(station)
@@ -863,17 +981,23 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()
+  self.sidebar_lanes.clear()
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
   // (a session list, a session's detail or a history page asked before the stop answers nothing: what its station says
   // late is never written, nor left in a deferred batch the stop's own flush below no longer commits)
   self.transcripts.epoch += 1L
+  self.transcripts.sessions_reading.clear()
+  self.transcripts.sessions_waiters.clear()
   self.history.epoch += 1L
   self.job_chats_memo.clear()
   self.history.clear_thread_lists()
   // (the account's gates and what waits for them: nothing read again on a core stopped)
   self.limited_forget()
+  // (presence's settle and heartbeat, and a rest's wake at its end: none says anything after a stop)
+  self.presence_let_go()
+  self.notify_rest.rest_gen = self.notify_rest.rest_gen + 1L
   self.restore_check_seqs.clear()
   self.status_reset()
   self.clear_client_spans()
@@ -897,8 +1021,10 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.reconnect_bg_clear()
   self.archive_slots_clear()
   self.pace_write_due.clear()
+  self.pace_legacy_swept.clear()
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()
+  self.chat_gpus_kept.clear()
   self.attention_made.clear()
   self.made.clear()
   self.chat_rows_moved.clear()
@@ -914,6 +1040,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.choose.presets_held = None
   self.chat_pages.clear()
   self.opened_kept.clear()
+  self.moved_cache.clear()
+  self.linked_meta_asks.kept.clear()
+  self.file_kept_cache.clear()
   self.transcripts.histories.clear()
   self.rows_memo = views::RowsMemo::new()
   self.rollback_unconfirmed_held_reads_on_stop()

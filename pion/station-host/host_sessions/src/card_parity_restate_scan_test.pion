@@ -11,7 +11,7 @@ import "sql_db"
 import "station_store"
 
 fn crs_tmp_path(name : String) -> String {
-  "/tmp/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn crs_open(path : String) -> sql_db::Db {
@@ -452,13 +452,12 @@ test "parity(card-outbox-worker): busy retry, handover gating, stale reread, 4-s
   let stop_e = host_runtime::CancelToken::new()
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let box_e = match box_r { Ok(b) => b; Err(e) => panic("box_e: " + e) }
-  let run_inline = fn(task : () -> Unit) -> Unit { task() }
   // Before serving=true: nothing runs.
-  let _ = actor_card_tick(run_inline, dbe, epath, 5000L, false, true, aw, stop_e, box_e)
+  let _ = actor_card_tick(None, dbe, epath, 5000L, false, true, aw, stop_e, box_e)
   debug_assert(station_store::card_outcome_heads(dbe, "0").unwrap_or([]).length() == 3, "no work before serving")
   // After serving=true: drive actor_card_tick until outbox drains.
   for tick_i in 0..<20 {
-    let _ = actor_card_tick(run_inline, dbe, epath, 5000L + (tick_i * 5).to_int64(), true, true, aw, stop_e, box_e)
+    let _ = actor_card_tick(None, dbe, epath, 5000L + (tick_i * 5).to_int64(), true, true, aw, stop_e, box_e)
     if station_store::card_outcome_heads(dbe, "0").unwrap_or([]).length() == 0 && aw.scanning.length() == 0 {
       break
     }

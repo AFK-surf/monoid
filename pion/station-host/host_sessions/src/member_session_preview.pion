@@ -116,7 +116,7 @@ enum SessionPreviewKind {
 struct SessionPreviewJob {
   stop : host_runtime::CancelToken
   data : String
-  names : Map[String, String]
+  names : ImmArray[(String, String)]
   kind : SessionPreviewKind
   ask : host_mesh::MemberAsk
 }
@@ -224,7 +224,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
   let argv = ["git", "-C", repo, "cat-file", "blob", ref_name + ":" + file]
   let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
     Ok(c) => c
-    Err(e) => return Err("git cat-file failed: " + e)
+    Err(e) => return Err("git cat-file failed: " + e.to_string())
   }
   proc::child_close_stdin(w, child)
   let chunks : Array[Bytes] = []
@@ -258,7 +258,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       }
       Ok(proc::ReadChunk::Eof) => break
       Ok(proc::ReadChunk::Timeout) => continue
-      Err(e) => { failed_msg = e; break }
+      Err(e) => { failed_msg = e.to_string(); break }
     }
   }
   if early || failed_msg != "" { let _ = proc::child_kill_tree(w, child) }
@@ -270,7 +270,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       Ok(proc::ExitStatus::Exited(0)) => ()
       Ok(proc::ExitStatus::Exited(c)) => return Err("git cat-file exited with " + c.to_string())
       Ok(_) => return Err("git cat-file terminated by signal")
-      Err(e) => return Err(e)
+      Err(e) => return Err(e.to_string())
     }
   }
   Ok(concat_bytes(chunks, collected))
@@ -642,7 +642,7 @@ fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {
   }
   match self.kind {
     SessionPreviewKind::Peek(key, path_param, lang, asked_line) => {
-      match resolve_session_place(w, self.data, self.names, key, path_param, lang) {
+      match resolve_session_place(w, self.data, names_of(self.names), key, path_param, lang) {
         Err(rep) => self.ask.answer(rep.status, "application/json", rep.body)
         Ok(found) => {
           let rep = run_session_peek(w, self.stop, found, asked_line)
@@ -651,7 +651,7 @@ fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {
       }
     }
     SessionPreviewKind::Open(key, path_param, lang, raw, have, has_range, range) => {
-      match resolve_session_place(w, self.data, self.names, key, path_param, lang) {
+      match resolve_session_place(w, self.data, names_of(self.names), key, path_param, lang) {
         Err(rep) => self.ask.answer(rep.status, "application/json", rep.body)
         Ok(found) => run_session_open(w, self.stop, found, raw, have, has_range, range, self.ask)
       }
@@ -682,8 +682,7 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
   if action != "peek" && action != "open" && action != "poster" { return None }
   let key = http::url_decode(parts[2].replace("+", "%2B"))
   let params = parse_query_map(query)
-  let copied : Map[String, String] = Map::new()
-  for k in owner.names.keys() { match owner.names.get(k) { Some(v) => copied.set(k, v); None => () } }
+  let copied = names_copy(owner.names)
   if action == "poster" {
     let name = params.get("name").unwrap_or("")
     if !wanted_poster(name) { return Some(Some(generic(404, "no poster"))) }

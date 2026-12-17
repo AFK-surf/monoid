@@ -782,7 +782,7 @@ test "hub wire whole response stops at STATION_DECODE_MOST including the final c
 test "hub wire answer of 18 MiB, past the mesh's 16 MiB, comes whole" {
   let h = FakeHub::new()
   let out : Array[effect::Exit[HttpReply]] = []
-  h.get("/threads?archived=0", out)
+  h.get("/threads?archived=0&page=", out)
   h.welcome()
   let piece = Bytes::new(HUB_CHUNK)
   let want = 18 * 1024 * 1024
@@ -1234,8 +1234,9 @@ test "hub wire: an /events stream fallen back to the P2P link while the Hub lost
     h.station.mesh_transport, h.station.mesh_streams,
     StationEventStream::{
       open_live_k: None,
-      // (the P2P link's stream: open until cut short)
-      open_k: fn(_path : String, _h : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (the P2P link's stream: its head at once, then open until cut short)
+      open_k: fn(_path : String, _h : Array[(String, String)], head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        head([])
         effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
             effect::Exit::Interrupted => mesh_ended.push("interrupted")
@@ -1414,14 +1415,22 @@ test "hub wire refreshes a sleeping roster after reconnect without waking the st
   h.receive = 0L
   h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
   h.drain()
+  // (in the Hub's backoff a passive request dials neither transport: the station as last heard, asleep)
   h.get("/overview", out)
-  hub_must(out.length() == 2 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request waits for the new roster")
+  hub_must(out.length() == 3 && out[2] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) &&
+    h.opened == 1 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request in the backoff stays asleep, nothing dialled")
+  h.rt.advance(2000)
+  h.drain()
   h.welcome()
-  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the second socket requests a fresh roster")
+  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the probe's socket requests a fresh roster")
+  for text in h.text {
+    hub_must(j_str(text, "type") != "client.wake", "the station is never woken")
+  }
+  h.get("/overview", out)
   hub_must(h.sent.length() == 1 && h.fallback.length() == 0, "the online roster opens only a Hub stream")
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, #|{"status":200,"headers":[]}
     , Bytes::new(0)))
-  hub_must(hub_test_status(out, 2) == 200, "the passive request succeeds after a wake elsewhere")
+  hub_must(hub_test_status(out, 3) == 200, "the passive request succeeds after a wake elsewhere")
   h.stop()
 }
 
@@ -1603,19 +1612,26 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
   routes.set("a", "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes)
 
-  // Start probing; hold token response for 12s (> HUB_HANDSHAKE_MS=10s, < HUB_TOKEN_MS=20s).
+  // Start probing; hold token response for 18s (HUB_TOKEN_MS - 2000), then verify post-grant
+  // handshake still gets its own full HUB_HANDSHAKE_MS (25s) budget (total 42s > 25s).
   pool.probe_connectors("a")
   let _ = rt.run_ready()
   hub_must(token_cbs.length() == 1 && calls.length() == 0, "waiting on slow /v1/hub/token")
-  clock[0] = (HUB_HANDSHAKE_MS + 2000).to_int64()
+  clock[0] = (HUB_TOKEN_MS - 2000).to_int64()
   rt.tick()
   let _ = rt.run_ready()
-  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "12s slow token fetch must NOT be killed by 10s HUB_HANDSHAKE_MS")
+  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "18s slow token fetch must NOT be killed before HUB_TOKEN_MS")
   // Grant arrives normalized from https:// -> wss://.../v1/hub/ws.
   (token_cbs[0])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"https://hub.example.com\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
   let _ = rt.run_ready()
   hub_must(calls.length() == 1 && calls[0].op == "ws.open", "ws.open starts after slow token resolves")
   hub_must(j_int(calls[0].args, "timeoutMs") == HUB_OPEN_MS, "ws.open uses HUB_OPEN_MS")
+  sh.answer(calls[0].id, base_codec::json_obj([("id", base_codec::json_int(1))]))
+  let _ = rt.run_ready()
+  clock[0] = clock[0] + (HUB_HANDSHAKE_MS - 1000).to_int64()
+  rt.tick()
+  let _ = rt.run_ready()
+  hub_must(pool.active_link("a").is_some(), "post-grant handshake still alive at HUB_HANDSHAKE_MS - 1000 (total 42s > 25s)")
   pool.close()
   let _ = rt.run_ready()
 
@@ -2029,6 +2045,7 @@ test "hub wire cold /events semaphore is scoped per SharedHubLink across distinc
     stream_k: fn(_p, _h, _c, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
   }
   let dummy_sx = StationStreams::{
+    note_answering: None,
     bulk_lanes: fn() -> Int { 1 },
     read_k: fn(_m, _p, _h, _b, _oh, _op, k) { k(effect::Exit::Failed(hub_error("no_mesh"))) },
     duplex_k: None,

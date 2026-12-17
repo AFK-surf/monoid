@@ -1,3 +1,4 @@
+import { orgByod, orgOfWorkspace, orgWritable } from "./orgs";
 // A workspace's connected compute provider (L4ES, the only one) and the stations Monoid runs there for it.
 //
 // The binding (`workspace_l4es`) is what an owner or admin granted Monoid by OAuth 2.0 on L4ES (src/l4es.ts): the
@@ -88,6 +89,7 @@ export class DirectoryCompute {
   /** An authorization begun by a manager (`state` and PKCE `verifier` kept until it comes back, once). */
   beginGrant(sub: string, workspace: string, url: string, state: string, verifier: string): void {
     this.#db.role(sub, workspace, MANAGERS);
+    orgByod(this.#db, workspace);
     this.#db.run("DELETE FROM l4es_grants WHERE expires_at <= ?", nowSeconds());
     this.#db.run("INSERT INTO l4es_grants (state, workspace, sub, url, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
       state, workspace, sub, url, verifier, nowSeconds() + L4ES_GRANT_TTL_SEC);
@@ -118,9 +120,11 @@ export class DirectoryCompute {
    */
   async connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): Promise<{ l4es: WorkspaceL4es }> {
     this.#db.role(sub, workspace, MANAGERS);
+    orgByod(this.#db, workspace);
     const sealed = await this.#sealer.seal(granted.token);
     // (asked again after the await)
     this.#db.role(sub, workspace, MANAGERS);
+    orgByod(this.#db, workspace);
     const was = this.#db.one("SELECT l4es_url, l4es_org_id FROM workspace_l4es WHERE workspace = ?", workspace);
     const elsewhere = !was || was.l4es_url !== granted.url || was.l4es_org_id !== granted.org_id;
     if (elsewhere && this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
@@ -139,6 +143,7 @@ export class DirectoryCompute {
   /** The binding dropped, its token retired (l4es_retired's trigger) for the worker to give back to L4ES. */
   disconnect(sub: string, workspace: string): { l4es: null } {
     this.#db.role(sub, workspace, MANAGERS);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
     managedGuard(this.#db, workspace, false);
     this.#db.run("DELETE FROM workspace_l4es WHERE workspace = ?", workspace);
     this.#host.changed(workspace, false, [], null, "none");
@@ -151,6 +156,7 @@ export class DirectoryCompute {
    */
   async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
+    orgByod(this.#db, workspace);
     const l4es = await this.#usable(workspace);
     if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -159,6 +165,7 @@ export class DirectoryCompute {
     const hash = await digest(token);
     // (asked again after the awaits: what was checked may have changed while they ran)
     this.#db.role(sub, workspace, MANAGERS);
+    orgByod(this.#db, workspace);
     if (!this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE workspace = ?", workspace)) fail(409, "l4es_not_connected");
     const created_at = nowSeconds();
     const macos = system === "macos";

@@ -193,11 +193,11 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
     }, fn(b) {
       b
       .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+      .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
       .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       .gap(.Is(proj_s1), loc="src/sfpages/chat_project_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+      .radius(.Is(sf::icon_key_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
       .max_width(.By(fn() { Some(sf::node_sp(b, 148.0)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
       |> ignore
       sf::hover_ground_node(b)
@@ -223,10 +223,10 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
       }, fn(b) {
         b
         .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
         .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.Is(sf::icon_key_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .max_width(.By(fn() { Some(sf::node_sp(b, 104.0)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
@@ -252,12 +252,12 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
       sf::action_box_node(add_wrap, fn() { proj_t("web-main.projects.tags_add") }, fn(at) { open_chat_tag_picker(src, r, view, from=.Node(at)) }, fn(b) {
         b
         .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_width(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .min_height(.Is(Some(sf::bar_key_side)), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_width(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
         .padding(.Is((proj_s1, 0.0, proj_s1, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.Is(999.0), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.Is(sf::icon_key_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -429,7 +429,7 @@ fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatCl
 fn proj_picker_item_row(parent : view::View, label : () -> String, selected : () -> Bool, on_pick : () -> Unit) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_pick() }, highlighted=sf::lit_node, fn(b) {
     sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-    b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+    b.radius(.Is(sf::menu_item_corner()), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     sf::focus_ring_node(b)
     b.box(fn(w) {
       w.grow(.Is(1.0), loc="src/sfpages/chat_project_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
@@ -450,7 +450,7 @@ fn proj_picker_item_row(parent : view::View, label : () -> String, selected : ()
 fn proj_picker_action_row(parent : view::View, icon : String, label : () -> String, on_press : () -> Unit) -> Unit {
   sf::panel_content_row_node(parent, label, fn(_) { on_press() }, highlighted=sf::lit_node, fn(b) {
     sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")
-    b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+    b.radius(.Is(sf::menu_item_corner()), loc="src/sfpages/chat_project_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
     sf::focus_ring_node(b)
     if icon != "" {
       sf::icon_node(b, icon, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
@@ -780,7 +780,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
         }), loc="src/sfpages/chat_project_node.pion@stillfail")
         .gap(.Is(if in_sheet { 12.0 } else { 10.0 }), loc="src/sfpages/chat_project_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-        .radius(.By(fn() { if in_sheet { 1.0e6 } else { ui::tree_theme().corner(sf::panel_in) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
+        .radius(.By(fn() { if in_sheet && sf::comma_look_now() { sf::comma_control_corner } else if in_sheet { 1.0e6 } else { ui::tree_theme().corner(sf::panel_in) } }), loc="src/sfpages/chat_project_node.pion@stillfail")
         |> ignore
         if active {
           sf::hover_ground_node(row, lit=Some(fn() { sf::lit_node(row) }), color=sf::panel_row_hover_color(box))

@@ -316,18 +316,15 @@ fn delete_if_table(
   table : String,
   sql : String,
   params : Array[base_codec::Json],
-) -> Result[Unit, sql_db::SqlError] {
+) -> Result[Int, sql_db::SqlError] {
   let exists = match t.has_schema("table", table) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   if !exists {
-    return Ok(())
+    return Ok(0)
   }
-  match t.run(sql, params) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
-  }
+  t.run(sql, params)
 }
 
 /// store.ts `insertSession` in a write of its own.
@@ -426,6 +423,33 @@ pub fn touch_session(db : sql_db::Db, key : String, now : Int64) -> Result[Unit,
   }
 }
 
+// Gives `session` the message `n` of `thread` (store.ts `deliver`) and, as hub.ts `give` does, marks it active at `now`
+// so its chat comes up in the lists while a turn is under way. Every delivery of a message goes through here. A
+// delivery already there is not marked again, but one still waiting is where `retry_pending` gives it again (hub.ts
+// `retryPending`). `MAX` keeps a message given late from moving the chat back. Answers whether it was added.
+pub fn deliver_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String, now : Int64, retry_pending : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  let key = base_codec::json_str(session)
+  let added = t.run("INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])? > 0
+  let waiting = if added || !retry_pending { false } else {
+    t.first("SELECT 1 AS w FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), key])?.is_some()
+  }
+  if added || waiting { mark_active_in_tx(t, session, now)? }
+  Ok(added)
+}
+
+// Gives `session` the letter `n` of its chat's own log `thread` (store.ts `deliverLetter`) and marks it active at `now`
+// as hub.ts `deliverLetter` does. Answers whether it was added.
+pub fn deliver_letter_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session : String, now : Int64) -> Result[Bool, sql_db::SqlError] {
+  let added = t.run("INSERT OR IGNORE INTO letter_deliveries (thread, n, session) VALUES (?1, ?2, ?3)", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(session)])? > 0
+  if added { mark_active_in_tx(t, session, now)? }
+  Ok(added)
+}
+
+fn mark_active_in_tx(t : sql_db::Db, session : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE sessions SET last_active_at = MAX(last_active_at, ?1) WHERE key = ?2", [sql_db::int64_to_json(now), base_codec::json_str(session)])?
+  Ok(())
+}
+
 pub fn Store::set_session_running(self : Store, key : String, running : Bool) -> Result[Bool, sql_db::SqlError] {
   with_write_tx(self.db, "st_set_running", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
@@ -446,7 +470,7 @@ fn delete_tables_for_arg(
   for i in 0..<stmts.length() {
     let (tbl, sql) = stmts[i]
     match delete_if_table(t, tbl, sql, [arg]) {
-      Ok(_) => ()
+      Ok(n) => if tbl == "jobs" && n > 0 { note_jobs_deleted() }
       Err(e) => return Err(e)
     }
   }
@@ -561,6 +585,7 @@ fn delete_session_in_tx(
     ("session_creators", "DELETE FROM session_creators WHERE session_key = ?1"),
     ("cap_admitted", "DELETE FROM cap_admitted WHERE session = ?1"),
     ("session_compactions", "DELETE FROM session_compactions WHERE session = ?1"),
+    ("session_read_back", "DELETE FROM session_read_back WHERE session = ?1"),
     ("cloud_channel_sessions", "DELETE FROM cloud_channel_sessions WHERE chat_key = ?1"),
     ("cloud_channel_inbound", "DELETE FROM cloud_channel_inbound WHERE chat_key = ?1"),
     ("cloud_channel_outbox", "DELETE FROM cloud_channel_outbox WHERE chat_key = ?1"),
@@ -761,7 +786,7 @@ pub fn Store::update_thread_metadata(
   }
   with_write_tx(self.db, "st_update_thread_meta", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match t.run(
-      "UPDATE threads SET title = " + title_expr + ", project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
+      "UPDATE threads SET title = " + title_expr + ", project_rev = project_rev + (CASE WHEN ?2 IS NOT NULL AND ?2 IS NOT project THEN 1 ELSE 0 END), project = COALESCE(?2, project), project_locked = COALESCE(?3, project_locked), tags = COALESCE(?4, tags) WHERE id = ?5",
       [
         opt_str_to_json(title),
         opt_str_to_json(project),
@@ -1111,13 +1136,7 @@ pub fn insert_message_in_tx(
     Err(e) => return Err(e)
   }
   for i in 0..<deliver_to.length() {
-    match t.run(
-      "INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)",
-      [tid_j, sql_db::int64_to_json(next_n), base_codec::json_str(deliver_to[i])],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = deliver_in_tx(t, msg.thread, next_n, deliver_to[i], msg.at)?
   }
   match bring_back_in_tx(t, msg.thread, msg.author_kind, msg.author) {
     Ok(_) => ()
@@ -1328,11 +1347,31 @@ pub fn Store::search_chat_threads(
   // Empty-query fast path (`chat-list.ts` `SEARCH_CHAT_PAGE`): count and page in SQL without
   // reading `merged` texts or per-thread `thread_sessions` rows outside the returned page.
   if q_lower.length() == 0 && !has_model_filter && !has_creator_filter && limit <= 500 {
-    let archived_param = match filter.archived {
-      Some(true) => base_codec::json_int(1)
-      Some(false) => base_codec::json_int(0)
-      None => base_codec::json_null()
+    let scoped = ws is Some(_)
+    let project_mode = match filter.project { None => 0, Some("") => 1, Some(_) => 2 }
+    let archived_mode = match filter.archived { None => 0, Some(false) => 1, Some(true) => 2 }
+    let terms : Array[String] = []
+    let mut next = if scoped { 3 } else { 1 }
+    if project_mode == 2 {
+      terms.push("t.project IS NOT NULL AND t.project != '' AND t.project = ?" + next.to_string() + " AND typeof(t.project) = 'text'")
+      next = next + 1
     }
+    if project_mode == 1 {
+      terms.push("(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ''")
+    }
+    let member = "(SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home)"
+    if archived_mode == 1 {
+      terms.push("t.hidden_at IS NULL AND (h.archived_at IS NULL OR NOT EXISTS " + member + ")")
+    }
+    if archived_mode == 2 {
+      terms.push("(t.hidden_at IS NOT NULL OR (h.archived_at IS NOT NULL AND EXISTS " + member + "))")
+    }
+    if scoped { terms.push("(" + scope_where + ")") }
+    let clause = if terms.length() == 0 { "" } else { "\n  WHERE " + terms.join("\n    AND ") }
+    let params : Array[base_codec::Json] = if scoped { [opt_str_to_json(ws), opt_str_to_json(home_ws)] } else { [] }
+    if project_mode == 2 { params.push(opt_str_to_json(filter.project)) }
+    params.push(base_codec::json_int(limit))
+    params.push(base_codec::json_int(offset))
     let page_sql =
     "WITH scoped AS MATERIALIZED (" +
     " SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at" +
@@ -1340,30 +1379,16 @@ pub fn Store::search_chat_threads(
     " LEFT JOIN sessions h ON h.key = t.home" +
     " LEFT JOIN thread_state s ON s.thread = t.id" +
     " LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'" +
-    " WHERE (" + scope_where + ")" +
-    "  AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)" +
-    "  AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR" +
-    "    (h.archived_at IS NOT NULL AND EXISTS (" +
-    "      SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)" +
+    clause +
     "), page AS MATERIALIZED (" +
-    " SELECT p.* FROM scoped p ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC LIMIT ?5 OFFSET ?6" +
+    " SELECT p.* FROM scoped p ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC LIMIT ?" + next.to_string() + " OFFSET ?" + (next + 1).to_string() +
     ")" +
     " SELECT c.page_total, t.*" +
     " FROM (SELECT COUNT(*) AS page_total FROM scoped) c" +
     " LEFT JOIN page p ON TRUE" +
     " LEFT JOIN threads t ON t.id = p.id" +
     " ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC"
-    let rows = match self.db.all(
-      page_sql,
-      [
-        opt_str_to_json(ws),
-        opt_str_to_json(home_ws),
-        opt_str_to_json(filter.project),
-        archived_param,
-        base_codec::json_int(limit),
-        base_codec::json_int(offset),
-      ],
-    ) {
+    let rows = match self.db.all(page_sql, params) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
@@ -1732,20 +1757,59 @@ pub fn mark_handed_delivered_db(
   now_ms : Int64,
 ) -> Result[Int, sql_db::SqlError] {
   if handed.length() == 0 { return Ok(0) }
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    mark_handed_rows(t, session, handed, now_ms)
+  })
+}
+
+/// `mark_handed_delivered_db` with what `session` has yet to take after it, counted in the same transaction
+/// (store.ts `markDelivered`'s `{ type: "session", key, pending }`); none counted where nothing was handed.
+pub fn mark_handed_delivered_with_pending_db(
+  db : sql_db::Db,
+  session : String,
+  handed : Array[HandedToken],
+  now_ms : Int64,
+) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+  if handed.length() == 0 { return Ok((0, None)) }
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+    let marked = mark_handed_rows(t, session, handed, now_ms)?
+    Ok((marked, Some(count_pending_in_tx(t, session)?)))
+  })
+}
+
+fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
   let now = sql_db::int64_to_json(now_ms)
   let s = base_codec::json_str(session)
-  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let mut marked = 0
-    for h in handed {
-      let sql = if h.apart {
-        "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      } else {
-        "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      }
-      marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s])?
+  let mut marked = 0
+  for h in handed {
+    let sql = if h.apart {
+      "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    } else {
+      "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
     }
-    Ok(marked)
-  })
+    marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s])?
+  }
+  Ok(marked)
+}
+
+pub let PENDING_COUNT_SQL : String =
+"SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + " +
+"(SELECT COUNT(*) FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL) AS n"
+
+/// How many messages and letters `session` has yet to take (store.ts `markDelivered`'s `pending`, the same SQL), read
+/// on `t`, the transaction that marked what it took, so what is told is what that transaction left.
+/// A store made by `core_schema_ddl` alone (no `letter_deliveries`, no store.ts migration) counts its deliveries.
+pub fn count_pending_in_tx(t : sql_db::Db, session : String) -> Result[Int64, sql_db::SqlError] {
+  let s = [base_codec::json_str(session)]
+  let row = match t.first(PENDING_COUNT_SQL, s) {
+    Ok(r) => r
+    Err(e) if e.message.contains("no such table: letter_deliveries") => t.first("SELECT COUNT(*) AS n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL", s)?
+    Err(e) => return Err(e)
+  }
+  match row {
+    Some(r) => Ok(row_i64(r, "n"))
+    None => Ok(0L)
+  }
 }
 
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──

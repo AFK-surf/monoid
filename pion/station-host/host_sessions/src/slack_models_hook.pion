@@ -53,6 +53,57 @@ fn slack_models_hook_cb(
   slack_models_hook_in_dir(data, connect_id, user, first_only, clock_now_ms(w))
 }
 
+// Where host_connects' Slack workers ask for a connect's models and a manifest's upgrade (`host_connects::SlackHooksTo`),
+// registered as the actor starts and woken with it.
+fn slack_hooks_open() -> host_connects::SlackHooksTo {
+  let to = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(16), upgrades: host_runtime::BoundedChan::new(4), wake: 1L }
+  host_connects::register_slack_hooks(Some(to))
+  to
+}
+
+// What they asked since, handed to `pool` (never answered on the actor); refused at once where it is full.
+fn take_slack_asks(to : host_connects::SlackHooksTo, pool : WaitPool) -> Unit {
+  while true {
+    match to.models.try_recv() {
+      Ok(Some(ask)) => if !pool.submit(Job::SlackModels(ask)) { let _ = ask.reply.send([]) }
+      _ => break
+    }
+  }
+  while true {
+    match to.upgrades.try_recv() {
+      Ok(Some(ask)) => if !pool.submit(Job::SlackUpgrade(ask)) { let _ = ask.reply.send(Err("station busy")) }
+      _ => break
+    }
+  }
+}
+
+// What a pool's job does when Slack says the app may not set a status: the manifest upgraded on its own thread
+// (deduplicated by host_connects' tracker), never asked of a pool it may be waiting in (`SlackHooksTo`).
+fn slack_upgrade_here(w : World, data : String, connect_id : String, status_text : String) -> Option[() -> Bool] {
+  if status_text == "" { return None }
+  Some(fn() -> Bool { host_connects::slack_status_upgrade_inline(w, data, connect_id, upgrade_slack_connect_manifest) })
+}
+
+// The station stopping: nothing more is asked (a worker holding the old queues has its ask refused at once, as they
+// are closed), and what was is refused.
+fn slack_hooks_close(to : host_connects::SlackHooksTo) -> Unit {
+  host_connects::register_slack_hooks(None)
+  to.models.close()
+  to.upgrades.close()
+  while true {
+    match to.models.try_recv() {
+      Ok(Some(ask)) => { let _ = ask.reply.send([]) }
+      _ => break
+    }
+  }
+  while true {
+    match to.upgrades.try_recv() {
+      Ok(Some(ask)) => { let _ = ask.reply.send(Err("station stopping")) }
+      _ => break
+    }
+  }
+}
+
 fn slack_file_basename(path : String) -> String {
   let mut sep = -1
   for i in 0..<path.length() {
@@ -137,42 +188,45 @@ fn slack_thread_serial_key(local : String, ch : String, tts : String) -> String 
 }
 
 fn slack_thread_serial_gens(key : String) -> (Int64, Int64) {
-  let st = SLACK_THREAD_SERIAL.lock()
-  let res = match st.threads.get(key) {
-    Some(s) => (s.latest_gen, s.latest_working_start_gen)
-    None => (0L, 0L)
-  }
-  SLACK_THREAD_SERIAL.unlock()
+  let res = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let res = match st.threads.get(key) {
+      Some(s) => (s.latest_gen, s.latest_working_start_gen)
+      None => (0L, 0L)
+    }
+    res
+  })
   res
 }
 
 fn slack_thread_serial_clear(key : String) -> Unit {
-  let st = SLACK_THREAD_SERIAL.lock()
-  st.threads.remove(key)
-  SLACK_THREAD_SERIAL.unlock()
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    st.threads.remove(key)
+  })
 }
 
 fn slack_thread_serial_pop_next(key : String) -> Option[LocalSlackLiveJob] {
-  let st = SLACK_THREAD_SERIAL.lock()
-  let next_opt : Option[LocalSlackLiveJob] = match st.threads.get(key) {
-    Some(slot) if slot.head < slot.queue.length() => {
-      let item = slot.queue[slot.head]
-      slot.head = slot.head + 1
-      Some(item)
+  let next_opt = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let next_opt : Option[LocalSlackLiveJob] = match st.threads.get(key) {
+      Some(slot) if slot.head < slot.queue.length() => {
+        let item = slot.queue[slot.head]
+        slot.head = slot.head + 1
+        Some(item)
+      }
+      _ => {
+        st.threads.remove(key)
+        None
+      }
     }
-    _ => {
-      st.threads.remove(key)
-      None
-    }
-  }
-  SLACK_THREAD_SERIAL.unlock()
+    next_opt
+  })
   next_opt
 }
 
 fn slack_thread_serial_count() -> Int {
-  let st = SLACK_THREAD_SERIAL.lock()
-  let n = st.threads.length()
-  SLACK_THREAD_SERIAL.unlock()
+  let n = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let n = st.threads.length()
+    n
+  })
   n
 }
 
@@ -190,37 +244,38 @@ fn submit_local_slack_live(
   if ch == "" || tts == "" || local == "" { return }
   let key = slack_thread_serial_key(local, ch, tts)
   let is_working_start = match action { Working(s, _) => s != ""; _ => false }
-  let st = SLACK_THREAD_SERIAL.lock()
-  st.next_gen = st.next_gen + 1L
-  let my_gen = st.next_gen
-  let slot = match st.threads.get(key) {
-    Some(s) => s
-    None => {
-      let s = SlackThreadQueue::{ running: false, latest_gen: 0L, latest_working_start_gen: 0L, head: 0, queue: [] }
-      st.threads.set(key, s)
-      s
+  let (job, dispatch_now) = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    st.next_gen = st.next_gen + 1L
+    let my_gen = st.next_gen
+    let slot = match st.threads.get(key) {
+      Some(s) => s
+      None => {
+        let s = SlackThreadQueue::{ running: false, latest_gen: 0L, latest_working_start_gen: 0L, head: 0, queue: [] }
+        st.threads.set(key, s)
+        s
+      }
     }
-  }
-  slot.latest_gen = my_gen
-  if is_working_start { slot.latest_working_start_gen = my_gen }
-  let job = LocalSlackLiveJob::{
-    data,
-    local,
-    workspace,
-    stands,
-    ch,
-    tts,
-    action,
-    gen: my_gen,
-  }
-  let dispatch_now = if !slot.running {
-    slot.running = true
-    true
-  } else {
-    slot.queue.push(job)
-    false
-  }
-  SLACK_THREAD_SERIAL.unlock()
+    slot.latest_gen = my_gen
+    if is_working_start { slot.latest_working_start_gen = my_gen }
+    let job = LocalSlackLiveJob::{
+      data,
+      local,
+      workspace,
+      stands,
+      ch,
+      tts,
+      action,
+      gen: my_gen,
+    }
+    let dispatch_now = if !slot.running {
+      slot.running = true
+      true
+    } else {
+      slot.queue.push(job)
+      false
+    }
+    (job, dispatch_now)
+  })
   if dispatch_now {
     match submit_routed_forward(connect_pool, waits, Job::LocalSlackLive(job)) {
       Handled => ()
@@ -250,7 +305,7 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
         }
         if !skip {
           let skey = "slack-work:\n" + cur.local + "\n" + cur.ch + "\n" + cur.tts
-          // Leave `on_not_authorized` unset so `host_connects::slack_call_working` uses `SLACK_UPGRADE_TRACKER`.
+          // (an app manifest upgraded on this thread: `slack_upgrade_here`)
           stands_set(
             cur.stands,
             skey,
@@ -265,6 +320,7 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
               mts,
               status_text,
               stands_get(cur.stands, skey),
+              on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
             ),
           )
           // Re-check generation after the HTTP call: never clear a standsAt produced while we were in flight.

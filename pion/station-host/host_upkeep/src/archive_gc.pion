@@ -19,33 +19,35 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
   // A migrated receipt has only a target ID. Group it with later deletions
   // from the same destination, but still check its original path and ID.
   let targets = self.targets(false)
-  let all = archive_busy.lock()
-  let busy = all.get(self.cfg.data).unwrap_or(Map::new())
-  let items = station_store::cloud_delete_queue_list(db,limit=most,ready_only=true,busy=busy.keys())
   let groups : Map[String,Array[station_store::CloudDeleteItem]] = Map::new()
-  match items {
-    Err(e) => { archive_busy.unlock(); return Err(e.message) }
-    Ok(rows) => {
-      let mut group = ""
-      for item in rows {
-        // A chain is contiguous. Validate each receipt again in delete_batch.
-        if busy.contains(item.chain) { groups[group].push(item); continue }
-        busy.set(item.chain,true)
-        let mut domain = item.target_scope
-        if domain=="" {
-          domain="id:"+item.target_id
-          for t in targets {
-            if t.id==item.target_id && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
+  let listed = archive_busy.with_lock(fn(all) {
+    let busy = all.get(self.cfg.data).unwrap_or(Map::new())
+    let items = station_store::cloud_delete_queue_list(db,limit=most,ready_only=true,busy=busy.keys())
+    match items {
+      Err(e) => Err(e.message)
+      Ok(rows) => {
+        let mut group = ""
+        for item in rows {
+          // A chain is contiguous. Validate each receipt again in delete_batch.
+          if busy.contains(item.chain) { groups[group].push(item); continue }
+          busy.set(item.chain,true)
+          let mut domain = item.target_scope
+          if domain=="" {
+            domain="id:"+item.target_id
+            for t in targets {
+              if t.id==item.target_id && assert_delete_target(item,t).is_ok() { domain=delete_target_scope(t); break }
+            }
           }
+          group=cloud_delete_group(domain,item.ws,item.origin)
+          if !groups.contains(group) { groups.set(group,[]) }
+          groups[group].push(item)
         }
-        group=cloud_delete_group(domain,item.ws,item.origin)
-        if !groups.contains(group) { groups.set(group,[]) }
-        groups[group].push(item)
+        if rows.length()>0 { all.set(self.cfg.data,busy) }
+        Ok(())
       }
-      if rows.length()>0 { all.set(self.cfg.data,busy) }
     }
-  }
-  archive_busy.unlock()
+  })
+  if let Err(e) = listed { return Err(e) }
   let mut searched = recovered
   let mut done = 0
   for group in groups.keys() {
@@ -75,11 +77,11 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
         Err(e) => { blocked.set(job.chain,e); let _ = station_store::cloud_delete_queue_fail(db,job.id,e) }
       }
     }
-    let held = archive_busy.lock()
-    let active = held[self.cfg.data]
-    for job in jobs { let _ = active.remove(job.chain) }
-    if active.length()==0 { let _ = held.remove(self.cfg.data) }
-    archive_busy.unlock()
+    archive_busy.with_lock(fn(held) {
+      let active = held[self.cfg.data]
+      for job in jobs { let _ = active.remove(job.chain) }
+      if active.length()==0 { let _ = held.remove(self.cfg.data) }
+    })
     cloud_delete_group_settled(self.cfg.data,group)
     match result { Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e); Ok(_) => wake_manual_compaction() }
   }
@@ -104,26 +106,33 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     let defer_shared = self.has_unverified_recovery(db,t)?
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
-    let cat = self.catalog(db,t,first.ws,origin)?
-    self.display=None
-    let texts : Map[String,String] = Map::new()
-    let mut ready = cat.ready_deletes(jobs,failed,texts)?
-    if failed.length()>0 {
-      // A transfer can depend on a failed predecessor even without a shared name.
-      let deferred : Map[String,String] = Map::new()
-      ready=[]
-      for job in jobs {
-        if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
-        match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+    let stopping = fn() { self.is_stopping() }
+    let cat = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Catalog,String] {
+      let cat = self.catalog(db,t,first.ws,origin)?
+      self.display=None
+      let texts : Map[String,String] = Map::new()
+      let mut ready = cat.ready_deletes(jobs,failed,texts)?
+      if failed.length()>0 {
+        // A transfer can depend on a failed predecessor even without a shared name.
+        let deferred : Map[String,String] = Map::new()
+        ready=[]
+        for job in jobs {
+          if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
+          match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+        }
       }
-    }
-    if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
-    self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
+      if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
+      self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared)?
+      Ok(cat)
+    })?
     let now = (self.cfg.now)()
     if !cat.compaction_due(now,false)? { return Ok(()) }
-    let next = self.catalog(db,t,first.ws,origin)?
-    next.compact_bundles(now,false)?
-    if next.changed() { next.commit([],now)? }
+    with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
+      let next = self.catalog(db,t,first.ws,origin)?
+      next.compact_bundles(now,false)?
+      if next.changed() { next.commit([],now)? }
+      Ok(())
+    })?
     return Ok(())
   }
   Err("Archive target unavailable")
@@ -145,7 +154,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
     for pair in cloud_catalog_scopes(db,t)? {
       if workspace!="" && workspace!=pair.0 { continue }
       if force && self.is_stopping() { return Err("Backup cleanup stopped") }
-      let result = fn() -> Result[Unit,String] {
+      let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,pair.0,pair.1)?
         if cat.root_rows.contains("v:pending") {
           let domain = delete_target_scope(t)+"\n"+cat.base
@@ -160,7 +169,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         if cat.changed() { cat.commit([],now)? }
         if sweep { record_sweep(db,cat,now)? }
         Ok(())
-      }()
+      })
       match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }

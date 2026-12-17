@@ -6,9 +6,9 @@ import "signals"
 import "ui"
 
 ///|
-test "topic_policy_gen covers all 126 protocol topics and rejects unknown names" {
-  let all_topics : Array[String] = ["accounts", "workspaces", "workspace", "link", "overview", "sessions", "session", "live", "host", "memory", "presets", "profilePace", "stationMove", "net", "hubNet", "way", "threads", "thread", "letters", "chatRows", "slackApp", "jobs", "jobLog", "machineLogins", "machineLogin", "machineLoginScreen", "loginSessions", "chats", "projects", "project", "tags", "chatRow", "stations", "station", "stationPart", "profiles", "profile", "profilesOverview", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "hub", "stationDiag", "status", "notices", "connection", "draft", "composer", "notify", "chatSearch", "archivedRows", "archive", "search", "stationSearch", "linkPreview", "filePeek", "messagePeek", "chatPeek", "newChat", "preset", "otherPresets", "boardDrafts", "shareIn", "pick", "chatJobs", "chatGpus", "chatLetters", "chatFeedback", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "stationUsage", "stationRates", "stationWorkload", "usage", "agentRates", "usageWorkload", "fleet", "stationUpdates", "settings", "stationResources", "resources", "job", "drive", "drivePlace", "prefs", "doing", "adbShare", "adbCard", "rigs", "devices", "previewLoad", "slackTokens", "connectFlow", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "changelog", "releases", "fonts", "workspaceMarks", "workspaceWays", "lock", "joinable", "memberships", "screens", "terminals", "screenCard", "terminalCard", "lockDraft", "lockLive", "lockPrompts", "vaults", "vaultItems", "driveTransfers", "driveBrowse", "filesTabs", "downloads", "vaultUses"]
-  if !(all_topics.length() == 126) { panic("assert_eq failed at topic_policy_wbtest.mbt:20") }
+test "topic_policy_gen covers all 124 protocol topics and rejects unknown names" {
+  let all_topics : Array[String] = ["accounts", "workspaces", "workspace", "link", "overview", "sessions", "session", "live", "host", "memory", "presets", "profilePace", "stationMove", "net", "hubNet", "way", "threads", "thread", "letters", "chatRows", "slackApp", "jobs", "jobLog", "machineLogins", "machineLogin", "machineLoginScreen", "loginSessions", "chats", "projects", "project", "tags", "chatRow", "stations", "station", "stationPart", "profiles", "profile", "profilesOverview", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "hub", "stationDiag", "status", "notices", "connection", "draft", "composer", "notify", "chatSearch", "archivedRows", "archive", "search", "stationSearch", "linkPreview", "filePeek", "messagePeek", "chatPeek", "newChat", "preset", "otherPresets", "boardDrafts", "shareIn", "pick", "chatJobs", "chatGpus", "chatLetters", "chatFeedback", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "stationUsage", "stationRates", "stationWorkload", "usage", "agentRates", "usageWorkload", "fleet", "stationUpdates", "settings", "stationResources", "resources", "job", "drive", "drivePlace", "prefs", "doing", "adbShare", "adbCard", "rigs", "devices", "previewLoad", "slackTokens", "connectFlow", "agentEnvForm", "profileFlow", "changelog", "releases", "fonts", "workspaceMarks", "workspaceWays", "lock", "joinable", "memberships", "screens", "terminals", "screenCard", "terminalCard", "lockDraft", "lockLive", "lockPrompts", "vaults", "vaultItems", "driveTransfers", "driveBrowse", "filesTabs", "downloads", "vaultUses"]
+  if !(all_topics.length() == 124) { panic("assert_eq failed at topic_policy_wbtest.mbt:20") }
   let empty = codec::Json::Object(collections::ordered_map_new())
   for name in all_topics {
     if !(topic_policy_known(name, empty)) { panic("assertion failed at topic_policy_wbtest.mbt:23: expected true") }
@@ -64,7 +64,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
       if topic_policy_show_kept_by("stationPart", p, true, policy) { panic("assertion failed at topic_policy_wbtest.mbt:80: expected false") }
     }
   }
-  for part in ["archiving", "automaticDecisions", "unknownPart"] {
+  for part in ["archiving", "unknownPart"] {
     let p = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String("w1")), ("station", codec::Json::String("w1/s1")), ("part", codec::Json::String(part))]; collections::ordered_map_from_array(pairs) }))
     if topic_policy_sensitive("stationPart", p) { panic("assertion failed at topic_policy_wbtest.mbt:85: expected false") }
     if !(topic_kept_by("stationPart", p, true) == 0) { panic("assert_eq failed at topic_policy_wbtest.mbt:86") }
@@ -141,7 +141,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     if !(topic_policy_keep_by(name, empty, false, false) == 0) { panic("assert_eq failed at topic_policy_wbtest.mbt:178") }
   }
 
-  // workspaces remains LIVE regardless of MBUI_TOPIC_POLICY
+  // workspaces remains LIVE regardless of STILLFAIL_TOPIC_POLICY
   if topic_policy_lasting_by("workspaces", empty, true) { panic("assertion failed at topic_policy_wbtest.mbt:182: expected false") }
   if topic_policy_lasting_by("workspaces", empty, false) { panic("assertion failed at topic_policy_wbtest.mbt:183: expected false") }
   if !(topic_policy_keep_by("workspaces", empty, true, true) == 0) { panic("assert_eq failed at topic_policy_wbtest.mbt:184") }

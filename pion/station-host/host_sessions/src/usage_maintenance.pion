@@ -9,6 +9,7 @@
 //   retired usage tables, backfills historical 15-minute quarters, and notifies readers.
 
 import "builders_core"
+import "builders_usage"
 import "host_runtime"
 import "sql_db"
 import "station_store"
@@ -21,21 +22,22 @@ struct UsageMaintSlot {
 let USAGE_MAINT_SLOT : Mutex[Array[UsageMaintSlot]] = Mutex::new([])
 
 fn set_usage_maint_slot(slot : Option[UsageMaintSlot]) -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  cur.clear()
-  match slot {
-    Some(s) => cur.push(s)
-    None => ()
-  }
-  USAGE_MAINT_SLOT.unlock()
+  USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    cur.clear()
+    match slot {
+      Some(s) => cur.push(s)
+      None => ()
+    }
+  })
 }
 
 /// Wake the background usage maintenance worker (e.g. after workspace/session moves dirty chat stats).
 /// Strictly lock-free (`AtomicInt`), so callers can never block or deadlock.
 pub fn enqueue_usage_maintenance() -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
-  USAGE_MAINT_SLOT.unlock()
+  let slot = USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
+    slot
+  })
   match slot {
     Some(s) => {
       let _ = s.woken.fetch_add(1)
@@ -46,10 +48,11 @@ pub fn enqueue_usage_maintenance() -> Unit {
 
 /// Stop the active usage maintenance worker on station shutdown.
 pub fn stop_usage_maintenance() -> Unit {
-  let cur = USAGE_MAINT_SLOT.lock()
-  let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
-  cur.clear()
-  USAGE_MAINT_SLOT.unlock()
+  let slot = USAGE_MAINT_SLOT.with_lock(fn(cur) {
+    let slot = if cur.length() > 0 { Some(cur[0]) } else { None }
+    cur.clear()
+    slot
+  })
   match slot {
     Some(s) => host_runtime::cancel(s.stop)
     None => ()
@@ -73,11 +76,14 @@ fn usage_maint_install_all(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_
   db.has_schema("table", "usage_files_session_meta")? &&
   db.has_schema("table", "agent_writers_letters_meta")? &&
   station_store::has_compact_usage(db)? &&
+  builders_usage::has_usage_cache(db)? &&
+  builders_usage::has_usage_cache_dirty_meta(db)? &&
   !has_retired_triggers
   if had_all {
     return Ok(false)
   }
   station_store::install_usage_15m(db, now_ms)?
+  station_store::install_usage_cache(db, now_ms)?
   station_store::install_usage_files_session(db)?
   station_store::install_agent_writers(db)?
   station_store::install_card_outcomes(db)?
@@ -255,7 +261,7 @@ pub fn run_usage_maintenance(
 ) -> Unit {
   if host_runtime::cancelled(token) { return }
   let db = match sql_db::Db::attach(db_path, wait_ms=250) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
     Err(_) => return
   }
   let slot = UsageMaintSlot::{

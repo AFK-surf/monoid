@@ -1,6 +1,6 @@
 ---
 name: stillfail-viz
-description: Create inline native mbui widgets (.mbui), sandboxed Wasm mini-programs (.wasm), charts, comparisons or interactive diagrams in still.fail chats. Use when a visual or interactive widget explains better than prose; Slack receives an attached file.
+description: Create inline native widgets (.mbui files), sandboxed Wasm mini-programs (.wasm), charts, comparisons or interactive diagrams in still.fail chats. Use when a visual or interactive widget explains better than prose; Slack receives an attached file.
 ---
 
 # Inline visualizations (`.mbui` & `.wasm`)
@@ -9,8 +9,9 @@ description: Create inline native mbui widgets (.mbui), sandboxed Wasm mini-prog
   someone asks for is a Markdown table; a static structure that labeled nodes and edges explain fully is a Mermaid code
   fence (it draws natively in still.fail's colours without a file). Use a `.mbui` widget or `.wasm` mini-program for
   charts, metrics, comparisons, interactive calculators/simulators, tabs/toggles, checklists and follow-up actions.
-- Prefer `.mbui` / `.wasm` over `.html`: `.mbui` and `.wasm` widgets are rendered natively by still.fail's `mbui` engine
-  (`@view.View` + `@sf` components + `@signals.Signal` + Skia canvas) with zero WebView overhead, synchronous layout
+- A `.mbui` file is still.fail's native widget format (the file extension `.mbui`, kept for compatibility).
+- Prefer `.mbui` / `.wasm` over `.html`: `.mbui` and `.wasm` widgets are drawn natively by the still.fail app (pure Pion
+  on Invar: its views, still.fail's components, signals, the GPU canvas) with zero WebView overhead, synchronous layout
   height on the very first frame, 120 fps scrolling, automatic light/dark theme tokens, and direct rendering in
   chat-to-image exports.
 - A request for a site, an app page or a change to a project is not an inline widget: build that in the project.
@@ -26,7 +27,7 @@ staying in Slack.
 
 ## `.mbui` Widget Schema
 
-A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body` array of declarative `mbui` nodes:
+A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body` array of declarative widget nodes:
 
 ```json
 {
@@ -61,7 +62,7 @@ A `.mbui` file is a UTF-8 JSON object with optional initial `state` and a `body`
               "height": 180,
               "labels": ["解析", "首帧布局", "主题切换", "长图导出"],
               "series": [
-                { "name": "mbui 原生", "values": [0.2, 0.4, 0.1, 1.2], "tone": "green" },
+                { "name": "原生组件", "values": [0.2, 0.4, 0.1, 1.2], "tone": "green" },
                 { "name": "HTML WebView", "values": [14.0, 48.0, 18.0, 95.0], "tone": "yellow" }
               ]
             }
@@ -138,8 +139,8 @@ conversions and bulk memory, each module validated before it runs):
 - **Cross-platform & iOS-ready**: interpreted in pure Pion (0 ms during list scrolling/animations) with zero JIT
   requirement.
 - **Deterministic sandbox**:
-  - Capability-based host function allowlist (the `mbui` functions, imported from `mbui`, `env` or `spectest`, each
-    `(module, name)` under one signature; any other function import, WASI, filesystem or network, is rejected at
+  - Capability-based host function allowlist (the host functions below, imported from module `mbui`, kept for
+    compatibility, `env` or `spectest`, each `(module, name)` under one signature; any other function import, WASI, filesystem or network, is rejected at
     instantiation). An imported memory, table or global (a
     linker's `env.memory`, `__stack_pointer`, `__indirect_function_table`) is given empty by the sandbox.
   - Per-invocation instruction gas metering (`"gas_limit"`, default `1,000,000` instructions per event) that traps

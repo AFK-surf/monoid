@@ -37,7 +37,12 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
     fn(topic : protocol::Topic, value : base_codec::Json, stamp : String) -> Option[base_codec::Json] {
       self.new_chat_read_once(fn() -> Option[base_codec::Json] { self.new_chat_retained_answer(topic, value, stamp) })
     },
-    fn(read : () -> Unit) -> Unit { self.new_chat_read_once(read) },
+    fn(read : () -> Unit) -> Unit {
+      let outer = self.overview_cache.page_pool
+      self.overview_cache.page_pool = None
+      self.new_chat_read_once(read)
+      self.overview_cache.page_pool = outer
+    },
   ))
 }
 
@@ -121,7 +126,10 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // refresh updates the displayed count without reading every online station on reopen.
   if choose_can_assign(kept, picked) {
     let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
-    let candidates = self.choose_auto_pool(up, choose_allowlisted(up))
+    let candidates = match self.overview_cache.page_pool {
+      Some((ws, pool)) if ws == scope_ws => pool
+      _ => self.choose_auto_pool(up, choose_allowlisted(up))
+    }
     let auto = self.choose_is_auto_mode(scope_ws, up, picked, pool=candidates, kept=kept)
     chosen.push(base_codec::json_bool(auto))
     chosen.push(base_codec::json_int(candidates.length()))

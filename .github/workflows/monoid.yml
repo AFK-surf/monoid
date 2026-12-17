@@ -32,7 +32,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the app's page, each of the web app's pages; contains: web and web-beta)
-      # (the pure-Pion UI's pionc, its checkouts and a CAS slot; binaryen's wasm-opt and esbuild as mbui-web pins them)
+      # (the pure-Pion UI's pionc, its checkouts and a CAS slot; binaryen's wasm-opt and esbuild as app-web pins them)
       - if: contains(inputs.parts, 'web')
         uses: ./.github/actions/pion-ui
         with: { slot: monoid-web, token: "${{ secrets.PION_TOKEN }}" }

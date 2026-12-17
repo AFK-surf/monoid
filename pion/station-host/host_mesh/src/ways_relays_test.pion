@@ -108,8 +108,8 @@ test "ways: the cloud's word of a workspace kept nowhere yet is told to its devi
 }
 
 test "ways: a station from before is level, a rig is brought level as a station is" {
-  debug_assert(ways_before("unknown method ways.get") && ways_before("Unknown ways method") && ways_before("no such method") && ways_before("not found"), "before()")
-  debug_assert(!ways_before("peer request timed out"), "a timeout is tried again")
+  debug_assert(peer_sync_unavailable("unknown method ways.get", include_not_found=true) && peer_sync_unavailable("Unknown ways method", include_not_found=true) && peer_sync_unavailable("no such method", include_not_found=true) && peer_sync_unavailable("not found", include_not_found=true), "before()")
+  debug_assert(!peer_sync_unavailable("peer request timed out", include_not_found=true), "a timeout is tried again")
   let p = wr_plane(wr_cloud(",\"rigs\":[{\"id\":\"" + WR_RIG + "\",\"name\":\"R\",\"owner\":\"o\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\"}]"))
   debug_assert(rigs_of(p.client.store, "w1", WR_SECS) == [WR_RIG], "the workspace's rig")
   debug_assert(rig_peer(p.client.store, "w1", WR_RIG, WR_SECS).is_some() && rig_peer(p.client.store, "w1", "st-x", WR_SECS).is_none(), "only its rig asked")
@@ -193,7 +193,7 @@ test "ways: relays turned off while the endpoint binds are taken out once it is 
 
 test "ways: a refused change keeps no copy of the cloud's word" {
   let p = wr_plane(wr_cloud(",\"ways\":{\"relays\":[\"" + WR_OWN + "\"],\"off\":[]}"))
-  let viewer = Viewer::{ sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let (bad, _) = p.ways_route(viewer, "POST", "{\"relays\":[\"" + WR_OWN + "\",7]}", 1000L, WR_SECS, 1000L)
   debug_assert(bad == 400 && p.ways.record("w1").is_none(), "a malformed list refused, nothing kept")
   let (bad2, _) = p.ways_route(viewer, "POST", "{\"way\":\"nowhere\"}", 1000L, WR_SECS, 1000L)

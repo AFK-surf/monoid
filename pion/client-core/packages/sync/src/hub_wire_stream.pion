@@ -721,8 +721,12 @@ fn SharedHubLink::exchange_k(
       match ex {
         effect::Exit::Succeeded(_) => if !st.received_head && !read.headed && st.error.is_none() && !st.remote_ended && !ended[0] {
           st.stop(hub_error(HUB_TIMEOUT))
-          // (its socket under suspicion at once, judged after one probe's grace: `suspect_on_timeout`)
-          self.suspect_on_timeout()
+          // Only suspect the Hub socket when this stream actually sent OPEN and waited on the wire for
+          // at least half of `req_timeout_ms`, so a stream queued in `out_q` or cold-start with only a
+          // few seconds on the wire falls back without marking a healthy Hub suspect for other stations.
+          if st.sent_open && self.sh.rt.now() - st.opened_at >= (self.req_timeout_ms / 2).to_int64() {
+            self.suspect_on_timeout()
+          }
           self.reset_stream(st, HUB_CANCEL)
           let _ = opened.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
         }

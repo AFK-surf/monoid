@@ -21,6 +21,9 @@ export const SKEW_MS = 5_000;
 /// A later read takes the sessions with a turn running or ended this long before the last read began (the Rust's
 /// EVERY, the margin it reads them again with).
 const MARGIN_MS = 60_000;
+/// The timing backfill version a startup pass (`timeFrom`) keeps in `usage_counter.timed_v` once it looked back
+/// (stillfail-pion `USAGE_TIMING_BACKFILL_VERSION`).
+export const USAGE_TIMING_BACKFILL_VERSION = 1;
 /// How much of a transcript is read and parsed at a time.
 const CHUNK = 1 << 20;
 /// Bytes before a saved position: a file can be replaced and grow past that position between reads.
@@ -1009,6 +1012,10 @@ export class ReferenceUsageCounter {
     if (only === null) this.#first = last === 0;
     const store = this.#store;
     const cursor = store.usageCounter();
+    // builders_usage `USAGE_TIMING_BACKFILL_VERSION`: a store whose startup pass looked back once already skips it.
+    const hasTimedV = (store.db.prepare("SELECT 1 FROM pragma_table_info('usage_counter') WHERE name = 'timed_v'").get()) !== undefined;
+    const timedV = hasTimedV ? ((store.db.prepare("SELECT timed_v FROM usage_counter WHERE id = 1").get() as { timed_v: number } | undefined)?.timed_v ?? 0) : 0;
+    const needTimingBackfill = timedV < USAGE_TIMING_BACKFILL_VERSION;
     const recent = only !== null ? [] : store.usageActiveSessions(Math.max(cursor.since, (last || cursor.through) - MARGIN_MS));
     const recentAny = recent.length > 0;
     const wanted = only !== null ? new Set(only) : new Set(recent);
@@ -1017,7 +1024,7 @@ export class ReferenceUsageCounter {
     // 2. Bounded recent/running turn candidates via `turns_ended` for `agy`-only backfill, kept separate from `wanted`
     //    so non-agy sessions (e.g. Codex) never trigger transcript directory walks on startup.
     const agyOnlyWanted: string[] = [];
-    if (only === null && this.#timeFrom !== null) {
+    if (only === null && this.#timeFrom !== null && needTimingBackfill) {
       for (const r of store.db.prepare(UNTIMED_SESSIONS).all(this.#timeFrom) as { session_key: string }[]) wanted.add(r.session_key);
       for (const key of recentTimingCandidates(store.db, this.#timeFrom)) {
         if (!wanted.has(key)) agyOnlyWanted.push(key);
@@ -1074,7 +1081,8 @@ export class ReferenceUsageCounter {
       }
       return undefined;
     };
-    const claudeRoots = await distinct(ways("claude"));
+    // Claude Code's directories are looked for only when a session of its is read.
+    const claudeRoots = sessions.some((s) => s.runtime === "claude") ? await distinct(ways("claude")) : [];
     const seenFiles = new Set<string>();
     // A chat may have left a runtime while its final turn was still writing. Count each earlier segment with the
     // runtime that wrote it, even when the session now runs on another one.
@@ -1163,6 +1171,11 @@ export class ReferenceUsageCounter {
     added += this.#flush();
     if (only === null) {
       if (recentAny) store.advanceUsageCounter(started);
+      if (this.#timeFrom !== null && needTimingBackfill) {
+        // The first sweep that looked back adds the column (stillfail-pion `Counter::read`), never `Store.open`.
+        if (!hasTimedV) store.db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0");
+        store.db.prepare("UPDATE usage_counter SET timed_v = MAX(timed_v, ?) WHERE id = 1").run(USAGE_TIMING_BACKFILL_VERSION);
+      }
       this.#last = started;
       this.#first = false;
     }
@@ -1256,7 +1269,8 @@ export class ReferenceUsageCounter {
         if (kept !== undefined) this.#files!.set(name, { ...kept, speed: savedSpeed });
       }
     }
-    if (archived && !replaced && size === before.offset) return 0;
+    // Nothing new since it was read (put away or not): not opened again.
+    if (!replaced && size === before.offset) return 0;
     // A session created after the counter began can have its first call timestamped just before that boundary when
     // the runtime's clock is behind. Use the same clock-skew allowance already used to attribute calls to a session.
     const firstNewAt = session.createdAt >= since ? Math.min(since, session.createdAt - SKEW_MS) : since;

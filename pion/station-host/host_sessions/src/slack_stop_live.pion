@@ -207,9 +207,7 @@ fn take_slack_stop(
   ev : host_connects::ConnectInboundEvent,
 ) -> Unit {
   let ack = ev.ack
-  let on_done : Option[(World, Bool) -> Unit] = Some(fn(_w : World, ok : Bool) -> Unit {
-    slack_stop_send_ack(ack, ok)
-  })
+  let on_done : Option[ForwardDone] = Some(ForwardDone::Ack(ack))
   let route = maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done)
   match route {
     Handled | ForwardFailed => slack_stop_settle_forward_route(route, ack)

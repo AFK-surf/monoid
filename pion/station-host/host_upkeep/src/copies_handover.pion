@@ -4,7 +4,8 @@
 //   `.dropping-*` rename under the gate after re-checking `active == 0 && seq == seq_before && !taking`.
 // - Fails closed on any corrupted/unverified head (`kept_held_strict`) or unfinished generation (`head == None && batches > 0`).
 // - Drops a kept copy ONLY after every new keeper holds at least as much as this station, under the gate.
-// - Applies `should_put_head` (never downgrades `th.to > mh.to`) and `wire_head` (D72a: always inline `transcriptFiles`).
+// - Applies `should_put_head` (never downgrades `th.to > mh.to`); a head naming a manifest goes as it is to a keeper saying
+//   it takes such heads (`heads`: `manifest`), its parts sent with every file first, else inline (`wire_head`).
 
 import "base_codec"
 import "host_mesh"
@@ -25,63 +26,52 @@ fn kept_write_gate_new() -> Mutex[Map[String, (Int, Int64, Int64)]] {
 }
 
 fn kept_write_begin(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  st.set(wk, (cur + 1, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    st.set(wk, (cur + 1, now_ms, seq + 1L))
+  })
 }
 
 fn kept_write_end(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  let next = if cur <= 1 { 0 } else { cur - 1 }
-  st.set(wk, (next, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    let next = if cur <= 1 { 0 } else { cur - 1 }
+    st.set(wk, (next, now_ms, seq + 1L))
+  })
 }
 
 // Returns `Some(seq_before)` if handover may inspect & transfer `key`, or `None` if an active write,
 // `HANDOVER_QUIET_MS` quiet window (when `accept_others` is true), or `taking` blocks it.
 fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, now_ms : Int64, accept_others : Bool) -> (Option[Int64], Int64) {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 {
-    gate.unlock()
-    return (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
-  }
-  if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
-    let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
-    gate.unlock()
-    return (None, if rem > 0L { rem } else { 1L })
-  }
-  gate.unlock()
-  (Some(seq), 0L)
+  gate.with_lock(fn(st) {
+    let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 {
+      (None, if accept_others { HANDOVER_QUIET_MS } else { RETRY_MS })
+    } else if accept_others && last_at >= 0L && now_ms - last_at < HANDOVER_QUIET_MS {
+      let rem = HANDOVER_QUIET_MS - (now_ms - last_at)
+      (None, if rem > 0L { rem } else { 1L })
+    } else {
+      (Some(seq), 0L)
+    }
+  })
 }
 
 // Atomically renames `<ws_dir>/<origin>` to `<ws_dir>/.dropping-<origin>-<mono>` under the write gate
 // ONLY if `active == 0 && !taking && seq == seq_before`, so no concurrent `replica.put`/`replica.drop`
 // can race the rename; recursive removal then runs outside the gate.
 fn kept_write_try_claim_drop(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, seq_before : Int64, ws_dir : String) -> Option[String] {
-  let st = gate.lock()
-  if st.get("t:" + origin) is Some(_) {
-    gate.unlock()
-    return None
-  }
-  let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
-  if active > 0 || seq != seq_before {
-    gate.unlock()
-    return None
-  }
-  let src = ws_dir + "/" + origin
-  let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
-  let ok = station_sys::rename(src, dropping)
-  gate.unlock()
-  if ok { Some(dropping) } else { None }
+  gate.with_lock(fn(st) {
+    let (active, _, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if st.get("t:" + origin) is Some(_) || active > 0 || seq != seq_before {
+      None
+    } else {
+      let src = ws_dir + "/" + origin
+      let dropping = ws_dir + "/.dropping-" + origin + "-" + clock_monotonic_us().to_string()
+      if station_sys::rename(src, dropping) { Some(dropping) } else { None }
+    }
+  })
 }
 
 fn keepers_for_origin(ws : String, origin : String, eligible : Array[String]) -> Array[String] {
@@ -288,7 +278,9 @@ fn hand_over_one_kept_track(
   if mine.has_unverified_head { return (false, false, None) }
   let mut target_zstd = false
   let set_zstd = fn(z : Bool) -> Unit { target_zstd = z }
-  let theirs = match place_held_with(ask, ws, origin, on_zstd=set_zstd) {
+  let mut target_manifest = false
+  let set_manifest = fn(m : Bool) -> Unit { target_manifest = m }
+  let theirs = match place_held_with(ask, ws, origin, on_zstd=set_zstd, on_manifest=set_manifest) {
     Ok(h) => h
     Err(f) => return (false, false, Some(f))
   }
@@ -357,7 +349,8 @@ fn hand_over_one_kept_track(
       None => None
     }
     if should_put_head(mh, th_opt, mine_tf, theirs_tf_opt) {
-      let wh = wire_head(mh, Some(mine_tf), None)
+      // (its manifest's parts are among the files sent above: every one of them went, or none of this goes)
+      let wh = if target_manifest && mh.transcript_manifest is Some(_) { mh } else { wire_head(mh, Some(mine_tf), None) }
       match put_head_with(ask, ws, wh, peer_zstd=target_zstd, on_zstd=set_zstd) { Err(f) => return (false, uploaded, Some(f)); Ok(_) => () }
       uploaded = true
     }

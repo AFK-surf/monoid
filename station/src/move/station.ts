@@ -361,6 +361,11 @@ export class Moves {
         name: (id) => d.roster(d.home() ?? "")?.find((r) => r.id === id)?.name || id.slice(0, 12),
         vaultsOf: (keys, ws) => new Map([...v.grantOwners(keys)].map(([k, owners]) => [k, owners.map((o) => `${vaultItemId(o)}@${ws}`)])),
         jobs: { keep: async (keys, why) => void (await this.jobs.keep(keys, why)), startKept: (keys) => this.jobs.startKept(keys) },
+        profilePresent: (pid, ws) => {
+          const home = d.home();
+          const p = d.profiles().find((x) => x?.id === pid);
+          return p !== undefined && p.enabled !== false && (ws === undefined || allowedIn(p, ws === home ? null : ws, home));
+        },
       }),
       this.jobs,
       connectsModule({
@@ -847,6 +852,18 @@ export class Moves {
     })();
   }
   #looking = false;
+  /// Called after `configure()` updates a session's runtime/profile: if its chat was stopped waiting on an account it
+  /// no longer needs (and its active account(s) are locally present), immediately clears `stopped.log` and resumes it.
+  async sessionConfigured(key: string): Promise<boolean> {
+    if (!this.scheduler.waitsOn("accounts")) return false;
+    const chatId = this.handover.chatOf(key);
+    let released = await this.scheduler.settleItem({ module: "chats", id: chatId });
+    if (!released && chatId !== key) {
+      released = await this.scheduler.settleItem({ module: "chats", id: key });
+    }
+    return released;
+  }
+
   /// This station's logins changed (config.json's profiles, as live.ts hears it): what is stopped here for a login is
   /// looked at again, as one may have come by no move of the other's (a third station sharing it with this one too), a
   /// burst as one: while one look goes on, one more after it.

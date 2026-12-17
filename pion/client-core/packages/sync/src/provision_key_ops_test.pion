@@ -1,0 +1,63 @@
+import "base_codec"
+import "protocol"
+
+///|
+fn pk_op_is(op : String, extra : Array[(String, base_codec::Json)], method : String, path : String, body : Option[base_codec::Json]) -> Unit {
+  let pairs : Array[(String, base_codec::Json)] = [("account", base_codec::json_str("owner")), ("workspace", base_codec::json_str("ws1"))]
+  for p in extra {
+    pairs.push(p)
+  }
+  match ops_request(op, base_codec::json_obj(pairs)) {
+    OpResult::Ok(req) => {
+      if req.method != method || req.path != path { panic(op + ": route") }
+      if !(req.target is OpTarget::Cloud("owner")) { panic(op + ": account") }
+      match (req.body, body) {
+        (Some(got), Some(want)) => if !protocol::json_equal(got, want) { panic(op + ": body") }
+        (None, None) => ()
+        _ => panic(op + ": body presence")
+      }
+    }
+    _ => panic(op + ": missing operation")
+  }
+}
+
+test "provision key operations route to cloud and track in-flight doing policy" {
+  pk_op_is(
+    "workspace.createProvisionKey",
+    [("name", base_codec::json_str("Fleet")), ("days", base_codec::json_int(30))],
+    "POST",
+    "/v1/workspaces/ws1/provision-keys",
+    Some(base_codec::json_obj([("name", base_codec::json_str("Fleet")), ("days", base_codec::json_int(30))])),
+  )
+  pk_op_is(
+    "workspace.revokeProvisionKey",
+    [("key", base_codec::json_str("pk_01DEMO"))],
+    "DELETE",
+    "/v1/workspaces/ws1/provision-keys/pk_01DEMO",
+    None,
+  )
+  match call_doing_policy("workspace.revokeProvisionKey", base_codec::json_obj([])) {
+    CallDoingPolicy::TrackInFlight => ()
+    _ => panic("workspace.revokeProvisionKey must use TrackInFlight doing policy")
+  }
+}
+
+test "demoting workspace role to member or viewer scrubs cached provision_keys" {
+  let existing = base_codec::json_obj([
+    ("id", base_codec::json_str("ws1")),
+    ("name", base_codec::json_str("Home")),
+    ("role", base_codec::json_str("admin")),
+    ("provision_keys", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("pk_1"))])])),
+  ])
+  for next_role in ["member", "viewer"] {
+    let me_item = base_codec::json_obj([
+      ("id", base_codec::json_str("ws1")),
+      ("name", base_codec::json_str("Home")),
+      ("role", base_codec::json_str(next_role)),
+    ])
+    let merged = merge_me_summary_into_workspace_row(Some(existing), me_item)
+    if base_codec::json_get(merged, "provision_keys").is_some() {
+      panic("demoted " + next_role + " row must not keep cached provision_keys")
+    }
+  }
+}

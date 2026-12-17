@@ -1,4 +1,4 @@
-// still.fail's `secure.*` for the Pion core on Windows (core_secure.h), as apps/mbui/src/host/win_core.c answers them
+// still.fail's `secure.*` for the Pion core on Windows (core_secure.h), as host/win_core.c answers them
 // for the Hermes core, kept where that one keeps them so either app reads what the other kept: sealed with DPAPI for
 // this Windows user (CryptProtectData, entropy "fail.still.mbui.core", no prompt of DPAPI's) in files of
 // <data>\secure, one a key (its UTF-8 in hex, `.user` after a `user` one's: read only as it was kept), written whole or

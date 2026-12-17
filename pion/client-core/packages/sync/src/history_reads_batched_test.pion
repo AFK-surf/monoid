@@ -35,7 +35,7 @@ fn hrb_count_entry_numbers(ran : Array[String]) -> Int {
 fn hrb_count_batch_queries(ran : Array[String]) -> Int {
   let mut n = 0
   for s in ran {
-    if s == store::sql_history_entries_batch() {
+    if s == store::sql_history_entries_batch() || s == store::sql_history_entry_spans_batch() {
       n += 1
     }
   }
@@ -232,7 +232,7 @@ test "history_start deterministic barrier cancels stale sweep after slice 1 with
         batches_before_sweep2_ids[0] = total_batches[0]
       }
     }
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") { warm_batches[0] = warm_batches[0] + 1 }
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json") { warm_batches[0] = warm_batches[0] + 1 }
     if stmt == store::sql_history_entries_batch() {
       total_batches[0] = total_batches[0] + 1
       match core_box[0] {
@@ -291,7 +291,7 @@ test "history_idle_on releases station lane on Preempt so focused task runs befo
   let order : Array[String] = []
   let idle_slices : Array[Int] = [0]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") || stmt == store::sql_history_entries_batch() {
+    if stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json") || stmt == store::sql_history_entries_batch() {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           idle_slices[0] = idle_slices[0] + 1
@@ -396,7 +396,7 @@ test "history_threads_last_batch SQL error during history_idle_on fails closed a
   let core_box : Array[Option[ClientCore]] = [None]
   let fail_idle_batch : Array[Bool] = [true]
   let (core, _sh) = hrb_open_with_hook(rt, fn(_op : String, stmt : String) -> Option[shell::AskResult] {
-    if fail_idle_batch[0] && stmt.starts_with("SELECT k.value, COALESCE(t.last, 0) FROM json_each") {
+    if fail_idle_batch[0] && stmt.starts_with("SELECT k.value, COALESCE(t.last, 0), CASE WHEN instr(t.json") {
       match core_box[0] {
         Some(c) if c.history_link(DL_ST).first_done == 1 => {
           return Some(shell::AskResult::Err(shell::ShellError::{ message: "database is locked" }))

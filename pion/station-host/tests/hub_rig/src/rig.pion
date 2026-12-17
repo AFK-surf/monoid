@@ -269,10 +269,11 @@ fn HubTestRig::start_in_dir(
           member_q.unlock()
         }
         Some(host_mesh::PlaneMessage::Told(tok, status, _kind, body)) => {
-          let ws = member_waiters.lock()
-          let ch = ws.get(tok)
-          let _ = ws.remove(tok)
-          member_waiters.unlock()
+          let ch = member_waiters.with_lock(fn(ws) {
+            let ch = ws.get(tok)
+            let _ = ws.remove(tok)
+            ch
+          })
           match ch {
             Some(c) => { let _ = c.send((status, body)) }
             None => ()
@@ -300,9 +301,10 @@ fn HubTestRig::start_in_dir(
       match launch_ch.recv() {
         None => break
         Some(req) => {
-          let st = next_start_err.lock()
-          let injected : Option[String] = st.pop()
-          next_start_err.unlock()
+          let injected = next_start_err.with_lock(fn(st) {
+            let injected : Option[String] = st.pop()
+            injected
+          })
           match injected {
             Some(msg) => {
               let _ = req.reply.send(Err(msg))
@@ -323,9 +325,7 @@ fn HubTestRig::start_in_dir(
                 sessions: launch.sessions,
                 inbox: launch.inbox,
               }
-              let log = turns_log.lock()
-              log.push(ft)
-              turns_log.unlock()
+              turns_log.with_lock(fn(log) { log.push(ft) })
               let _ = req.reply.send(Ok(()))
               let _ = turns_ch.send(ft)
             }
@@ -471,16 +471,14 @@ fn HubTestRig::start(
 }
 
 fn HubTestRig::fail_next_start(self : HubTestRig, msg : String) -> Unit {
-  let st = self.next_start_err.lock()
-  st.push(msg)
-  self.next_start_err.unlock()
+  self.next_start_err.with_lock(fn(st) { st.push(msg) })
 }
 
 fn HubTestRig::serving(self : HubTestRig) -> Unit {
   if self.box.send(host_sessions::Request::Serving) {
     host_sessions::wake()
   }
-  let _ = self.http(host_sessions::Command::ListChats)
+  self.list_barrier()
 }
 
 fn HubTestRig::http(self : HubTestRig, cmd : host_sessions::Command) -> host_http::Reply {
@@ -488,10 +486,22 @@ fn HubTestRig::http(self : HubTestRig, cmd : host_sessions::Command) -> host_htt
   let pending = host_http::Pending::waiting(ch)
   rig_assert(self.box.send(host_sessions::Request::Http(cmd, pending)), "send http request to actor")
   host_sessions::wake()
-  match ch.recv_timeout(10000L) {
-    Ok(Some(rep)) => rep
-    _ => host_http::Reply::{ status: 599, body: "hub rig http timeout" }
+  match rig_http_reply(ch) {
+    Ok(rep) => rep
+    Err(e) => panic(e)
   }
+}
+
+fn rig_http_reply(ch : Channel[host_http::Reply]) -> Result[host_http::Reply, String] {
+  match ch.recv_timeout(10000L) {
+    Ok(Some(rep)) => Ok(rep)
+    _ => Err("hub rig HTTP reply missing")
+  }
+}
+
+fn HubTestRig::list_barrier(self : HubTestRig) -> Unit {
+  let rep = self.http(host_sessions::Command::ListChats)
+  rig_assert(rep.status == 200, "ListChats barrier failed: " + rep.status.to_string() + " " + rep.body)
 }
 
 fn HubTestRig::open_chat(
@@ -638,7 +648,7 @@ fn HubTestRig::try_wait_turn(self : HubTestRig, timeout_ms~ : Int64 = 150L) -> O
 fn HubTestRig::advance_ms(self : HubTestRig, dt_ms : Int64) -> Unit {
   self.clock.advance(dt_ms)
   host_sessions::wake()
-  let _ = self.http(host_sessions::Command::ListChats)
+  self.list_barrier()
 }
 
 fn HubTestRig::is_running(self : HubTestRig, key : String) -> Bool {
@@ -730,9 +740,7 @@ fn HubTestRig::entries_texts(self : HubTestRig, tid : String) -> Array[String] {
 }
 
 fn HubTestRig::turn_count(self : HubTestRig) -> Int {
-  let log = self.turns_log.lock()
-  let n = log.length()
-  self.turns_log.unlock()
+  let n = self.turns_log.with_lock(fn(log) { log.length() })
   n
 }
 
@@ -752,10 +760,8 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
   self.member_q.unlock()
   let tok = self.member_seq.fetch_add(1).to_int64()
   let ch : Channel[(Int, String)] = Channel::new(1)
-  let wmap = self.member_waiters.lock()
-  wmap.set(tok, ch)
-  self.member_waiters.unlock()
-  let viewer = host_mesh::Viewer::{
+  self.member_waiters.with_lock(fn(wmap) { wmap.set(tok, ch) })
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u-rig",
     email: "alice@example.com",
     name: "Alice",

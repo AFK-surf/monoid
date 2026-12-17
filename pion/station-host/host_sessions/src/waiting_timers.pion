@@ -35,6 +35,8 @@ struct WaitingTimer {
   seconds : Int64
 }
 
+// timer: backoff. How long a wait over holds off while its afresh still cannot be done (`ensure_pending_afresh`).
+let AFRESH_PENDING_RETRY_MS : Int64 = 60000L
 let MID_WAIT_BUSY_BACKOFF_INIT_MS : Int64 = 50L
 let MID_WAIT_BUSY_BACKOFF_MAX_MS : Int64 = 500L
 
@@ -102,6 +104,19 @@ fn cancel_mid_turn_wait(owner : TurnOwner, key : String, decl_seq : Int64 = 0L) 
       _ => { let _ = m.remove(sk) }
     }
   })
+}
+
+// What is left of turn `turn`'s mid-turn wait, in ms (none: it has none), as it ends.
+fn mid_turn_wait_left(owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64) -> Option[Int64] {
+  let sk = carry_slot_key(owner.data, key)
+  let mut left : Option[Int64] = None
+  MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+    match m.get(sk) {
+      Some(w) if w.turn == turn => left = Some(if w.due_mono_ms > now_mono_ms { w.due_mono_ms - now_mono_ms } else { 0L })
+      _ => ()
+    }
+  })
+  left
 }
 
 // Snapshot remaining mid-turn wait timers (`midWaitingMs`, `midWaitingSeconds`, `midWaitingDeclSeq`) for handover.json.
@@ -418,6 +433,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     _ => return
   }
   if is_rate_limit_refill(row) {
+    // (a compaction kept as a turn by a host from before, taken up as handed over: never waits for a refill)
     if text_column(row, "kind") == "compact" { return }
     let eff_now = if now_wall_ms > 0L { now_wall_ms } else { match w_opt { Some(w) => owner.wall_ms(w); None => 0L } }
     if eff_now <= 0L { return }
@@ -499,34 +515,26 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     Err(_) => return
   }
   for row in rows {
-    let key = text_column(row, "key")
-    if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
-    if !wait_outcome_eligible(row) { continue }
-    if is_rate_limit_refill(row) {
-      let secs = wait_seconds_of(row)
-      let eff_secs = if secs > 0L { secs } else { 1L }
-      let clamped = match sql_db::row_val(row, "ended_at") {
-        Num(e, _) if secs > 0L => {
-          let left_ms = e.to_int64() + secs * 1000L - now_wall_ms
-          if left_ms > 0L { left_ms } else { 0L }
-        }
-        _ => 0L
-      }
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + clamped, seconds: eff_secs })
-      continue
-    }
-    let secs = wait_seconds_of(row)
-    if secs <= 0L { continue }
-    let ended = match sql_db::row_val(row, "ended_at") {
-      Num(e, _) => e.to_int64()
-      _ => continue
-    }
-    let left_ms = ended + secs * 1000L - now_wall_ms
-    let clamped = if left_ms > 0L { left_ms } else { 0L }
-    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + clamped, seconds: secs })
+    restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
   }
   // (waits on a model not reached among them: one of a runtime tries at a time, net_retry.pion)
   net_waits_taken(db, owner)
+}
+
+fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let key = text_column(row, "key")
+  if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { return }
+  if !wait_outcome_eligible(row) { return }
+  let secs = wait_seconds_of(row)
+  if secs <= 0L && !is_rate_limit_refill(row) { return }
+  let left = match sql_db::row_val(row, "ended_at") {
+    Num(e, _) if secs > 0L => e.to_int64() + secs * 1000L - now_wall_ms
+    _ => if is_rate_limit_refill(row) { 0L } else { return }
+  }
+  owner.waiting.set(key, WaitingTimer::{
+    due_mono_ms: now_mono_ms + (if left > 0L { left } else { 0L }),
+    seconds: if secs > 0L { secs } else { 1L },
+  })
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
@@ -732,6 +740,16 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
     if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
       continue
+    }
+    // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context, the wait asked
+    // again after a while)
+    match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
+      Err(err) => {
+        io_eprintln(w, err)
+        owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + AFRESH_PENDING_RETRY_MS, seconds: if secs > 0L { secs } else { 1L } })
+        continue
+      }
+      Ok(_) => ()
     }
     let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
       Err(err) => {

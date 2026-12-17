@@ -6,7 +6,7 @@
 // binary was given here.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -44,7 +44,8 @@ function binary(t: { skip: (msg: string) => void }): string | null {
 /// CHAT_TEXT, station notices among them, an edit, attached files, more sessions than CHAT_SESSIONS, one left), chats whose
 /// numbers begin as another's does, and an archived one. Its generation's directory, and the chats.
 async function copied(): Promise<{ data: string; dir: string; big: number; small: number[]; archived: number; odd: number }> {
-  const data = dataDir("chatsw");
+  // Keep a fixed 29-byte data path on POSIX so serialized session/attachment paths stay within the fixed CHAT_BYTES expectation.
+  const data = process.platform === "win32" ? dataDir("chatsw") : mkdtempSync("/tmp/sft-rcb-00-chatsw-");
   cleanup.push(data);
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const big = chat(store, data, "chat:big", null, 0);

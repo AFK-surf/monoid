@@ -1,0 +1,75 @@
+import "hostapi"
+import "pixels"
+import "sf"
+import "sfbase"
+import "ui"
+import "view"
+
+fn cm_has_log(logs : Array[String], needle : String) -> Bool {
+  for line in logs {
+    if line.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn cm_rgba_2x2() -> FixedArray[Byte] {
+  let rgba = FixedArray::make(16, 255.to_byte())
+  rgba[0] = 20.to_byte()
+  rgba[1] = 180.to_byte()
+  rgba[2] = 90.to_byte()
+  rgba
+}
+
+test "context_menu_node: image copy logs and toasts on ok, readback failure, and clipboard refusal" {
+  sf::set_words(sfbase::fill)
+  context_reset()
+  let t = ui::Tester::tree(fn(r : view::View) { context_menu_node(r) }, w=640.0, h=480.0, loc="src/sfdesk/image_copy_feedback_wbtest_test.pion:28:11-28:95@stillfail")
+  t.add_pixels("img://ctx-ok", 2, 2, cm_rgba_2x2())
+  t.draw()
+  let host = hostapi::host()
+  let prev_then = host.clipboard_set_image_then
+
+  // 1. Success path
+  let written : Array[Bytes] = []
+  host.clipboard_set_image_then = Some(fn(b, done) {
+    written.push(b)
+    done(true)
+  })
+  hostapi::clear_test_logs()
+  context.window = 0
+  context_copying.v.set("img://ctx-ok")
+  t.draw()
+  t.draw()
+  let logs_ok = hostapi::take_test_logs()
+  if written.length() != 1 || !pixels::is_png(written[0]) { panic("context_menu should write PNG") }
+  if !cm_has_log(logs_ok, "copy-image: start source=context-menu key=img://ctx-ok") { panic("missing context-menu start log") }
+  if !cm_has_log(logs_ok, "copy-image: pixels-read source=context-menu key=img://ctx-ok w=2 h=2 rgba=16") { panic("missing context-menu pixels-read log") }
+  if !cm_has_log(logs_ok, "copy-image: ok source=context-menu bytes=") { panic("missing context-menu ok log") }
+  if sfbase::toast_words() != sf::t("common.copied") { panic("expected common.copied toast from context_menu") }
+
+  // 2. PixelsFailed path
+  hostapi::clear_test_logs()
+  context_copying.v.set("img://ctx-missing")
+  t.draw()
+  t.draw()
+  let logs_pf = hostapi::take_test_logs()
+  if written.length() != 1 { panic("failed context_menu readback must not write clipboard") }
+  if !cm_has_log(logs_pf, "copy-image: start source=context-menu key=img://ctx-missing") { panic("missing ctx-missing start log") }
+  if !cm_has_log(logs_pf, "copy-image: pixels-failed source=context-menu key=img://ctx-missing") { panic("missing ctx-missing pixels-failed log") }
+  if sfbase::toast_words() != sf::t("common.copyFailed") { panic("expected common.copyFailed toast on context_menu readback failure") }
+
+  // 3. Clipboard refusal path
+  host.clipboard_set_image_then = Some(fn(_, done) { done(false) })
+  hostapi::clear_test_logs()
+  context_copying.v.set("img://ctx-ok")
+  t.draw()
+  t.draw()
+  let logs_refuse = hostapi::take_test_logs()
+  if !cm_has_log(logs_refuse, "copy-image: clipboard-failed source=context-menu bytes=") { panic("missing context-menu clipboard-failed log") }
+  if sfbase::toast_words() != sf::t("common.copyFailed") { panic("expected common.copyFailed toast on context_menu clipboard refusal") }
+
+  host.clipboard_set_image_then = prev_then
+  context_reset()
+}

@@ -62,6 +62,7 @@ pub struct NewChatStays {
   pub fresh : sfbase::FreshChat
   pub sends : NewChatSends
   pub failed : (sfbase::ChatRef) -> Unit
+  pub committed : () -> Unit
 }
 
 ///|
@@ -180,6 +181,14 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
       // (its stations not read yet: the page as it will be on the station it last started on)
       _ => On
     }
+  }
+  if frame.stays is Some(_) {
+    v.owns(fn() { side_send_signal(draft).set(Option::None) }) |> ignore
+    v.reacts(kind, fn(k) {
+      if k != NewKind::On {
+        side_send_signal(draft).set(Option::None)
+      }
+    })
   }
   // (its ground none as it leaves: what is left of it seen over the chat it became, as new_chat_left's)
   v.grow(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail").ground(.By(fn() { if going() { 0L } else { (frame.ground)(v) } }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -315,6 +324,65 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
   // takes no words, sending or with no station to start on)
   let draft = new_frame_draft(on.frame, on.w)
   let w_draft = signals::untracked(fn() { sfbase::writing(on.src, draft) })
+  if on.frame.stays is Some(_) {
+    let armed = side_send_signal(draft)
+    let auto_state = fn() {
+      let snap = armed.get()
+      guard snap is Some((armed_seq, expected_text)) && !(on.going)() else { return 0 }
+      // Subscribe to draft content signals so any local edit while waiting disarms auto-send immediately.
+      let _ = w_draft.text.get()
+      let files = w_draft.files.get()
+      let quotes = w_draft.quotes.get()
+      if sfbase::writing_local_seq(w_draft) != armed_seq ||
+      sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
+      !files.is_empty() ||
+      !quotes.is_empty() {
+        return -1
+      }
+      let addr = on.address()
+      let nv = (on.view)()
+      if (on.held)() {
+        return if (on.error)() != "" { -1 } else { 0 }
+      }
+      if (on.error)() != "" || addr == "" {
+        return -1
+      }
+      if settings::flag(nv, "waiting") {
+        return 0
+      }
+      if settings::text(nv, "runtime") == "" || settings::field(nv, "model") is Option::None {
+        return -1
+      }
+      if settings::text(nv, "next") == "" {
+        return 0
+      }
+      if !composer_ready(w_draft, locked=false) {
+        return 0
+      }
+      1
+    }
+    v.reacts(auto_state, fn(st) {
+      if st < 0 {
+        armed.set(Option::None)
+      } else if st > 0 {
+        let snap = signals::untracked(fn() { armed.get() })
+        armed.set(Option::None)
+        ui::after_frame(fn() {
+          guard v.alive() && !signals::untracked(on.going) else { return }
+          guard snap is Some((armed_seq, expected_text)) else { return }
+          if sfbase::writing_local_seq(w_draft) != armed_seq ||
+          sfbase::refs_serialized(w_draft.key, w_draft.field) != expected_text ||
+          !signals::untracked(fn() { w_draft.files.get().is_empty() && w_draft.quotes.get().is_empty() }) {
+            return
+          }
+          let addr = signals::untracked(fn() { on.address() })
+          guard addr != "" else { return }
+          let name = signals::untracked(fn() { settings::text((on.station)(), "name") })
+          composer_submit(on.src, w_draft, addr, locked=false, fn(d) { new_send_node(on, addr, name, d) }) |> ignore
+        })
+      }
+    })
+  }
   let composes = fn() { !(on.going)() && !((on.held)() && on.address() == "") }
   ui::paths_into(v, w_draft.field, fn(paths) {
     if signals::untracked(composes) {
@@ -627,10 +695,11 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       settings::flag(v, "waiting"),
       settings::field(v, "pick") is Option::None || settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None,
       settings::text((on.station)(), "name") != "",
+      sfbase::new_chat_folder(on.w.id),
     )
   }
   row.pick(key, at_once=true, fn(r, k) {
-    let (held, address, waiting, none, named) = k
+    let (held, address, waiting, none, named, folder) = k
     if floating {
       sf::style_node(r, fn() { new_choosers_row() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
@@ -648,6 +717,7 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       }, error=on.error, note=fn() { sf::WaitNote::{ reading: (on.error)() == "", text: "", failing: [] } }, loc="src/sfpages/new_chat_node.pion@stillfail")
       return
     }
+    new_chat_folder_capsule(r, on.src, on.w.id, folder, floating)
     new_preset_control_node(r, on, address, floating)
     if named {
       new_station_control_node(r, on, on.station, on.view, floating)
@@ -692,11 +762,14 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   sf::ripple_button_node(parent, label, fn() { if made.v is Some(b) { press(b) } }, fn(b, state) {
     made.v = Some(b)
+    sf::style_node(b, fn() {
+      if floating {
+        if marked() { glass_chooser_marked_box() } else { glass_chooser_box() }
+      } else if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() }
+    }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
     if floating {
-      sf::style_node(b, fn() { if marked() { glass_chooser_marked_box() } else { glass_chooser_box() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::glass_capsule_node(b, interactive=true, trigger=true, keep_radius=true) |> ignore
     } else {
-      sf::style_node(b, fn() { if marked() { new_capsule_in_row_marked() } else { new_capsule_in_row() } }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
       sf::hover_ground_node(b, lit=Some(fn() { state.hovered() || state.pressed() || state.focus_shown() }))
     }
     // (as wide as what it holds needs, never cut by its row: what is beside it gives way, the model's control leaving
@@ -704,7 +777,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
     // row says (View::drops), it as wide as what it keeps of them (View::fits))
     b.shrink(.Is(0.0), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     body(b)
-    .Is(if floating { glass_chooser_corner } else { 1.0e6 })
+    .Is(if floating { glass_chooser_corner } else { sf::capsule_control_corner() })
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
 }

@@ -45,9 +45,10 @@ let INCLUDED_CACHE : Mutex[Map[String, Included]] = Mutex::new(Map::new())
 /// or wait-condition changes fetch it at most once (`station/src/updates/updates.ts`).
 fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> Result[String, String]) -> Option[Included] {
   if inc.sha256 != "" {
-    let cache = INCLUDED_CACHE.lock()
-    let hit = cache.get(inc.sha256)
-    INCLUDED_CACHE.unlock()
+    let hit = INCLUDED_CACHE.with_lock(fn(cache) {
+      let hit = cache.get(inc.sha256)
+      hit
+    })
     match hit {
       Some(v) => return Some(v)
       None => ()
@@ -67,9 +68,9 @@ fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> 
   match base_codec::json_get(j, "commits") { Some(Arr(xs)) => { for x in xs { match x { Str(c) => commits.push(c); _ => () } } }; _ => () }
   let parsed = Included::{ prs: nums("prs"), fixes: nums("fixes"), commits: commits.to_imm() }
   if inc.sha256 != "" {
-    let cache = INCLUDED_CACHE.lock()
-    cache.set(inc.sha256, parsed)
-    INCLUDED_CACHE.unlock()
+    INCLUDED_CACHE.with_lock(fn(cache) {
+      cache.set(inc.sha256, parsed)
+    })
   }
   Some(parsed)
 }

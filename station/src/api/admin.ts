@@ -36,6 +36,7 @@ import { routes as progressRoutes } from "./routes/progress.ts";
 import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
+import { routes as sidebarOrderRoutes } from "./routes/sidebar-order.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
 import { routes as diagnosticsSettings } from "./routes/diagnostics.ts";
 import { routes as drive } from "./routes/drive.ts";
@@ -59,7 +60,6 @@ import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
-import { reviewUndecided } from "../sessions/review.ts";
 import { tr } from "../ops/i18n.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
@@ -281,7 +281,7 @@ export class Admin {
                 return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
               },
             },
-            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, r) },
+            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, r) },
             // A person closes one (a tab of the browser): it leaves the list as it goes (`screens` on the event stream).
             { method: "POST", pattern: /^\/screens\/([^/]+)\/close$/, handle: async (r: Request, [raw]: string[]) => closeScreen(deps.screens!, deps.store, r, raw!) },
             { method: "POST", pattern: /^\/screens\/([^/]+)\/open-url$/, handle: async (r: Request, [raw]: string[]) => openScreenUrl(deps.screens!, deps.store, r, raw!) },
@@ -772,8 +772,9 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.config && agents.managedMcp ? mcpServersRoutes({ config: agents.config, managedMcp: agents.managedMcp, changed: () => deps.events?.overviewChanged() }) : []),
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
-    ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe() }) : []),
+    ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),
     ...(agents.hub
       ? presetProjectRoutes({
@@ -792,7 +793,6 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           accounts: agents.accounts,
           sharing: agents.sharing,
           overview: (r) => agents.overview(r.viewer, r.lang),
-          ...(deps.store ? { policies: { store: deps.store, review: () => void reviewUndecided(agents.hub).catch(() => {}) } } : {}),
         })
       : []),
     ...(agents.overview ? [{ method: "GET", pattern: /^\/overview$/, handle: async (r: Request) => json(200, JSON.stringify(await agents.overview(r.viewer, r.lang))) }] : []),
@@ -917,15 +917,30 @@ async function actScreen(screens: ScreenHub, store: Store | undefined, r: Reques
   }
 }
 
-async function openBrowserScreen(screens: ScreenHub, r: Request): Promise<Answer> {
+async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r: Request): Promise<Answer> {
   let url: unknown;
   let id: unknown;
+  let from: unknown;
   try {
-    ({ url, id } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown });
+    ({ url, id, from } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown; from?: unknown });
   } catch {
     return error(400, tr(r.lang, "station.screen.badUrl"));
   }
   if (typeof url !== "string") return error(400, tr(r.lang, "station.screen.badUrl"));
+  if (from !== undefined) {
+    if (typeof from !== "string" || from.trim() === "") return error(400, "from: screen id");
+    const fromId = from.trim();
+    if (id !== undefined) return error(400, "from and id cannot both be set");
+    if (readOnly(r.viewer)) return error(403, "a read-only member does not open a browser tab");
+    if (!screenVisible(screens, store, r, fromId)) return error(404, tr(r.lang, "station.screen.notFound"));
+    try {
+      const screen = await screens.openBrowser(url, undefined, { screen: fromId, workspace: r.viewer.workspace ?? null });
+      return json(200, JSON.stringify({ screen }));
+    } catch (e) {
+      if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
+      return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    }
+  }
   // (the id the app made for it, so its view opened as it was pressed: `u_` and 12 hex digits)
   if (id !== undefined && (typeof id !== "string" || !USER_TAB_ID.test(id))) return error(400, "id: u_ and 12 hex digits");
   try {

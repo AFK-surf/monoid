@@ -108,6 +108,31 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
   Ok(())
 }
 
+/// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened
+/// via the v13 fast path.
+pub fn ensure_thread_project_rev_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  match db.has_schema("table", "threads") {
+    Ok(true) => ()
+    Ok(false) => return Ok(())
+    Err(e) => return Err(e)
+  }
+  match db.first("SELECT 1 AS x FROM pragma_table_info('threads') WHERE name = 'project_rev' LIMIT 1", []) {
+    Ok(Some(_)) => Ok(())
+    Ok(None) => match db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0") {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Existing v13 chats retain automatic project selection when opened on the fast path.
+pub fn ensure_thread_auto_project_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "threads")? { return Ok(()) }
+  let _ = add_column_if_missing(db, "threads", "auto_project", "INTEGER NOT NULL DEFAULT 1")?
+  Ok(())
+}
+
 /// O(1) column migration for `turns.state_seq` and `turns.progress_seq` on existing v13
 /// databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

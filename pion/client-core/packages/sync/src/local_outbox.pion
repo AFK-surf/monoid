@@ -90,6 +90,9 @@ pub struct ChangingOverlay {
   pub is_restore : Bool
   pub mut restore_guard : Bool
   pub mut raw_json : String
+  pub mut done_watermark : Option[String]
+  mut superseded : Bool
+  pub mut done_reconcile_epoch : Int
   pub mut done_rev : Option[Int]
   /// The card a `decision.dismiss` / `decision.close` names, read once as it is made or loaded.
   pub decision_seq : Option[Int]
@@ -119,6 +122,7 @@ pub struct LocalOutbox {
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
+  overlay_targets : Array[OverlayTarget]
   mut last_slot : Int64
   message_keys : Map[String, Int]
   awaiting : Map[String, Int]
@@ -150,12 +154,17 @@ pub struct LocalOutbox {
   in_flight_threads : OutboxByStation[OutboxAttempt]
   delivering_threads : OutboxByStation[OutboxDelivery]
   in_flight_pending : OutboxByStation[Int]
+  /// The threads with a refusal kept in memory whose write failed (`keep_refused_send`): nothing more of theirs goes
+  /// till it is written, and their pages are told which sends it holds (`refused_keys`).
+  refusal_dirty : OutboxByStation[Bool]
   mut first_flight_seq : Int
   in_flight_overlays : OutboxByStation[(Int64, Int)]
   station_epochs : Map[String, Int64]
   mut on_moved_reply : (String, String) -> Unit
   mut move_draft : (String, String, String) -> Bool
   station_rows_revs : Map[String, Int]
+  committed_cursors : Map[String, String]
+  mut reconcile_epoch : Int
   archive_rows : Map[String, base_codec::Json]
   archive_rows_order : Array[String]
   mut pending_load_failed : Bool
@@ -178,6 +187,7 @@ pub struct LocalOutbox {
   pub mut lang : String
   pub mut origin : String
   pub mut on_overlay_changed : (String) -> Unit
+  mut shared_slices : Option[Map[String, Map[String, Bool]]]
   pub mut on_restore_done : (String, Int) -> Unit
   /// An archive held for its station refused by it as it was reached (station, session, why): told as a failed call is.
   pub mut on_held_refused : (String, String, String) -> Unit
@@ -237,6 +247,7 @@ pub fn LocalOutbox::new(
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
+    overlay_targets: [],
     last_slot: 0L,
     message_keys: Map::new(),
     awaiting: Map::new(),
@@ -265,12 +276,15 @@ pub fn LocalOutbox::new(
     in_flight_threads: OutboxByStation::new(),
     delivering_threads: OutboxByStation::new(),
     in_flight_pending: OutboxByStation::new(),
+    refusal_dirty: OutboxByStation::new(),
     first_flight_seq: 0,
     in_flight_overlays: OutboxByStation::new(),
     station_epochs: Map::new(),
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},
     move_draft: fn(_origin : String, _dest : String, _session : String) -> Bool { false },
     station_rows_revs: Map::new(),
+    committed_cursors: Map::new(),
+    reconcile_epoch: 0,
     archive_rows: Map::new(),
     archive_rows_order: [],
     pending_load_failed: true,
@@ -292,6 +306,7 @@ pub fn LocalOutbox::new(
     lang: "zh",
     origin: "https://app.still.fail",
     on_overlay_changed: fn(_st : String) -> Unit {},
+    shared_slices: None,
     on_restore_done: fn(_st : String, _op_id : Int) -> Unit {},
     on_held_refused: fn(_st : String, _session : String, _why : String) -> Unit {},
     on_outbox_db_changed: None,
@@ -335,7 +350,9 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_threads.clear()
   self.delivering_threads.clear()
   self.in_flight_pending.clear()
+  self.refusal_dirty.clear()
   self.in_flight_overlays.clear()
+  self.committed_cursors.clear()
   self.station_rows_revs.clear()
   self.archive_rows.clear()
   self.archive_rows_order.clear()
@@ -405,6 +422,7 @@ pub fn LocalOutbox::station_epoch(self : LocalOutbox, station : String) -> Int64
 /// Clear all queued messages, pending chats, overlays, in-flight markers, and transport for
 /// `station`, advancing its epoch so late HTTP replies from before `drop_workspace` are discarded.
 pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit {
+  self.overlay_targets.clear()
   if station.length() == 0 {
     return
   }
@@ -428,7 +446,9 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.in_flight_threads.forget(station)
   self.delivering_threads.forget(station)
   self.in_flight_pending.forget(station)
+  self.refusal_dirty.forget(station)
   self.in_flight_overlays.forget(station)
+  self.committed_cursors.remove(station)
   self.station_rows_revs.remove(station)
   let aks = self.archive_rows.keys()
   for i in 0..<aks.length() {
@@ -595,7 +615,10 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
           let body_raw = base_codec::json_get(cj, "body")
           // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
           // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
-          if kind_s == "classify" || is_legacy_credential_change(kind_s, path_s, body_raw) {
+          // (a deletion for good never answered before the run ended is let go of, never sent again unasked: its row
+          // shows till its station says it went)
+          let unanswered_delete = kind_s == "session.delete" && !(base_codec::json_get(cj, "done") is Some(base_codec::Json::Obj(_)))
+          if kind_s == "classify" || unanswered_delete || is_legacy_credential_change(kind_s, path_s, body_raw) {
             let _ = self.write_changing(cr.station, cr.id, None)
             continue
           }
@@ -605,14 +628,12 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               Some(v) => Some(v)
             }
             // A confirmed restore still guards its row until this station confirms the shared list.
-            let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some()
+            let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some() ||
+            kind_s == "chat.unarchive" || ((kind_s == "chat.archive" || kind_s == "archive") &&
+              (method_s == "DELETE" || j_opt_bool(cj, "archived") == Some(false)))
             let done = match base_codec::json_get(cj, "done") {
               Some(base_codec::Json::Bool(false)) | Some(base_codec::Json::Null) => None
               other => other
-            }
-            if done.is_some() && !restore {
-              let _ = self.write_changing(cr.station, cr.id, None)
-              continue
             }
             let cid = j_str(cj, "chat")
             let rsess = j_opt_str(cj, "session")
@@ -624,7 +645,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               Some(th) => "t:" + th.to_string()
               None => rsess.unwrap_or(cid)
             }
-            self.queue_overlay(ChangingOverlay::{
+            let ov = ChangingOverlay::{
               order: 0L,
               station: cr.station,
               op_id: cr.id,
@@ -645,12 +666,31 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               is_restore: restore,
               restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: raw,
+              done_watermark: match done { Some(j) if is_chat_row_changing_op(kind_s) => valid_watermark(j_opt_str(j, "at")); _ => None },
+              superseded: false,
+              done_reconcile_epoch: 0,
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
               decision_seq: decision_overlay_seq_of(kind_s, raw),
               held: j_bool(cj, "held"),
               releasing: false,
               on_done: None,
-            })
+            }
+            if let Some(wm) = ov.done_watermark {
+              if self.already_committed(cr.station, wm) {
+                self.forget_restored_row(ov)
+                let _ = self.write_changing(cr.station, cr.id, None)
+                continue
+              }
+              ov.done_rev = Some(0)
+            } else if ov.done && !restore {
+              if !overlay_row_pending(self.db, cr.station, ov) {
+                let _ = self.write_changing(cr.station, cr.id, None)
+                continue
+              }
+              // Station row revisions restart at zero. The first removal can have the old ACK's revision.
+              ov.done_rev = Some(0)
+            }
+            self.queue_overlay(ov)
           }
         }
         base_codec::JsonParseResult::Err(_) => ()
@@ -680,6 +720,15 @@ pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
 
 pub fn LocalOutbox::set_online(self : LocalOutbox, online : Bool) -> Unit {
   self.online = online
+  if !online {
+    // Never let a delete waiting behind an archive run when the link comes back.
+    for ov in self.queued_overlays.values() {
+      if !ov.done && is_delete_overlay(ov) {
+        let _ = self.release_overlay_lane(ov.lane_key, self.station_epoch(ov.station), ov.op_id)
+        self.undo_overlay(ov, "offline", network_error_hint(ov.station), None)
+      }
+    }
+  }
 }
 
 fn LocalOutbox::failed_chat_sends(self : LocalOutbox) -> Map[String, Map[Int, String]] {
@@ -785,6 +834,27 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
   obj
 }
 
+/// The chat's newest entry as far as this device knows it now (`views.ts` `outboxAdd`'s `after`): its thread's `last`,
+/// the newest entry held and the newest a send of it was answered with, whichever is furthest. A send is settled only
+/// by an entry past it, so its words already said in the chat never take it; a read that fails is said, never taken
+/// as none (a send gone with too low an `after` could take an earlier message for its own).
+fn LocalOutbox::thread_after(self : LocalOutbox, station : String, thread : Int) -> sql::SqlResult[Int] {
+  let mut after = 0
+  match store::get_thread(self.db, station, thread) {
+    sql::SqlResult::Ok(Some(t)) => match t.last { Some(l) => if l > after { after = l }; None => () }
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match store::log_max_n(self.db, "entry", station, thread) {
+    sql::SqlResult::Ok(n) => if n > after { after = n }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  for m in self.thread_messages(station, thread) {
+    match m.seq { Some(s) => if s > after { after = s }; None => () }
+  }
+  sql::SqlResult::Ok(after)
+}
+
 /// A reply confirms delivery before the transcript arrives. Keep that state with the
 /// message so a chat move can carry it to the destination without sending it again.
 fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key : String, n : Int) -> Bool {
@@ -881,12 +951,18 @@ pub fn LocalOutbox::send_message(
   extra : Array[(String, base_codec::Json)] = [],
   restore : Option[String] = None,
   on_kept : () -> Unit = fn() -> Unit { () },
+  // (the card it answers, where it answers one: its `after` never below it, however far its thread was read)
+  answers : Int = 0,
 ) -> sql::SqlResult[Unit] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
     None => ()
   }
   let st = resolve_station(self.station, station)
+  let after = match self.thread_after(st, thread) {
+    sql::SqlResult::Ok(a) => if a < answers { answers } else { a }
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
   let msg_id = if client_key.length() > 0 {
     client_key
   } else {
@@ -905,7 +981,9 @@ pub fn LocalOutbox::send_message(
     ("attachments", att_j),
     ("quotes", q_j),
     ("queued", base_codec::json_bool(true)),
-    ("after", base_codec::json_int(0)),
+    ("after", base_codec::json_int(after)),
+    // (its `after` read as it was made: an older Pion core wrote 0 whatever the chat held, `chat_settle.pion`)
+    ("afterKnown", base_codec::json_bool(true)),
     ("createdAt", base_codec::json_int64(now)),
     ("at", base_codec::json_int64(now)),
     ("state", base_codec::json_str("sending")),
@@ -974,6 +1052,10 @@ fn LocalOutbox::pump_thread(self : LocalOutbox, rt : effect::Runtime, station : 
   }
   let fk = thread_flight_key(station, thread)
   if self.in_flight_threads.get(fk).is_some() {
+    return
+  }
+  // (a refusal not written yet is written first: nothing after it goes till it is)
+  if !self.flush_refusal_if_dirty(station, thread) {
     return
   }
   if self.threads.ready(fk, outbox_active) is Some(msg) {

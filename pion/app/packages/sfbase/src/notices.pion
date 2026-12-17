@@ -79,6 +79,8 @@ pub struct NoticeState {
   pub mut synced : Bool
   pub mut token : String
   pub mut src : Option[Source]
+  /// How many chats' notifications the core said to take off had been taken off (`notify`'s `withdraw.seq`).
+  pub mut withdrawn_seq : Double
 }
 
 ///|
@@ -94,6 +96,7 @@ fn notices_reset() -> Unit {
   notice_state.from_switch = false
   notice_state.synced = false
   notice_state.token = ""
+  notice_state.withdrawn_seq = 0.0
   notice_cancelled_by.clear()
   notice_targets.clear()
   notice_target_order.clear()
@@ -133,8 +136,8 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
         let registration : Option[collections::OrderedMap[String, codec::Json]] = match (notice_host.v.service)() {
           "apns" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
           "apns-sandbox" => Some(({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("apns")), ("token", codec::Json::String(token)), ("sandbox", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
-          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
-          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/mbui/core.ts)
+          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/app/core.ts)
+          // a browser's: its push subscription as the page has it (`{endpoint, keys}`, web/src/app/core.ts)
           "web" =>
           match (match codec::parse_json(token) { Ok(x) => Some(x), Err(_) => None }) {
             Some(.Object(sub)) =>
@@ -358,7 +361,7 @@ pub fn notices_window_chat(wid : Int, chat : Option[ChatRef]) -> Unit {
       let tag = r.station + "/" + r.session
       if was != tag {
         notice_cancelled_by.set(wid, tag)
-        (notice_host.v.cancel)(tag)
+        cancel_chat_tags(r.station, r.session)
       }
     }
     None => if was != "" { notice_cancelled_by.remove(wid) }
@@ -393,6 +396,7 @@ fn follow_notices(src : Source, workspace : String) -> Unit {
     notice_state.following = workspace
   }
   let v = src.topic("notify", notify_params(workspace)).get().value
+  take_off_withdrawn(v)
   for n in settings::items(v, "show") {
     let id = settings::text(Some(n), "id")
     if id == "" || collections::ordered_map_contains_mapkey(notice_state.taken, id) {
@@ -406,6 +410,47 @@ fn follow_notices(src : Source, workspace : String) -> Unit {
       }
     })
   }
+}
+
+///|
+/// Both of a chat's notifications taken off (`<workspace>/<station>/<session>` for its done and messages, the same with
+/// `#urgent` for what asks something: the core's `chatTag`), `station_addr` its `<workspace>/<station>`.
+pub fn cancel_chat_tags(station_addr : String, session : String) -> Unit {
+  cancel_base_tag(station_addr + "/" + session)
+}
+
+///|
+fn cancel_base_tag(tag : String) -> Unit {
+  (notice_host.v.cancel)(tag)
+  (notice_host.v.cancel)(tag + "#urgent")
+}
+
+///|
+/// The chats the core says were read, archived or put aside (on this device or another, `notify`'s `withdraw`): those
+/// said since the last look taken off, at most the latest it keeps.
+fn take_off_withdrawn(v : Option[codec::Json]) -> Unit {
+  let w = settings::field(v, "withdraw")
+  let seq = match settings::field(w, "seq") {
+    Some(codec::Json::Number(n, _)) => n
+    _ => return
+  }
+  // (a core started again counts from none: what it says is taken as new)
+  if seq < notice_state.withdrawn_seq {
+    notice_state.withdrawn_seq = 0.0
+  }
+  if seq <= notice_state.withdrawn_seq {
+    return
+  }
+  let tags = settings::items(w, "tags")
+  let fresh = (seq - notice_state.withdrawn_seq).to_int()
+  let from = if fresh >= tags.length() { 0 } else { tags.length() - fresh }
+  for i in from..<tags.length() {
+    match tags[i] {
+      codec::Json::String(t) if t != "" => cancel_base_tag(t)
+      _ => ()
+    }
+  }
+  notice_state.withdrawn_seq = seq
 }
 
 ///|

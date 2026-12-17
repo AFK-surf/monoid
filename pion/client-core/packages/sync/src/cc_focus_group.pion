@@ -1,0 +1,56 @@
+// The last grouped projection can discharge a pure place change for its
+// exact reader. Other readers and changes use the usual refresh.
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+struct ShownGroup {
+  topic : protocol::Topic
+  value : base_codec::Json
+  body : base_codec::Json
+  ws : String
+  db : sql::Sql
+  mut writes : Int64
+  mut place : Option[(String, String)]
+  epoch : Int64
+  auth : Int
+  minute : Int64
+  offset : Int
+  lang : String
+  paging : views::GroupPaging
+}
+
+fn ClientCore::keep_shown_group(self : ClientCore, topic : protocol::Topic, ws : String, host : TopicHost, paging : views::GroupPaging, value : base_codec::Json) -> Unit {
+  self.chats_windows.last_group = None
+  if self.prefs_override.is_some() || !store::row_cache_trusted(self.db) { return }
+  let body = match paging.shown_body() { Some(v) => v; None => return }
+  self.chats_windows.last_group = Some(ShownGroup::{
+    topic, value, body, ws, place: None, db: self.db, writes: self.db.write_generation(), epoch: self.account_epoch,
+    auth: self.auth.aggregate_auth_gen(), minute: host.now_ms / 60000L, offset: host.utc_offset_min, lang: host.lang, paging,
+  })
+}
+
+/// Only the recent-chat record and the device's return place may advance
+/// this stamp. Any intervening write invalidates it, including Arc order or pins.
+fn ClientCore::advance_group_write(self : ClientCore, before : Int64) -> Unit {
+  if self.chats_windows.last_group is Some(g) && g.writes == before {
+    g.writes = self.db.write_generation()
+  }
+}
+
+pub fn ClientCore::keep_focus_group(self : ClientCore, topic : protocol::Topic, source : base_codec::Json, host : TopicHost) -> Bool {
+  let g = match self.chats_windows.last_group { Some(last) => last; None => return false }
+  if !physical_equal(g.topic, topic) || !physical_equal(g.value, source) || !physical_equal(g.db, self.db) ||
+  g.writes != self.db.write_generation() || g.epoch != self.account_epoch || g.auth != self.auth.aggregate_auth_gen() ||
+  g.minute != host.now_ms / 60000L || g.offset != host.utc_offset_min || g.lang != host.lang ||
+  self.prefs_override.is_some() || !store::row_cache_trusted(self.db) || self.db.is_closed() ||
+  !self.can_read_workspace(g.ws) || self.membership.has_pending_auth_confirm(g.ws) ||
+  (topic_text(topic, "scope") == "" && self.workspace != g.ws) ||
+  self.pending_dirty_rows.length() > 0 || self.pending_dirty_stations.length() > 0 ||
+  self.local_outbox.made_here.length() > 0 || self.local_outbox.failed_chat_sends().length() > 0 ||
+  self.local_outbox.going_firsts().length() > 0 { return false }
+  let binding = match self.current_binding() { Some(b) => b; None => return false }
+  g.paging.take_visible(self.db, source, g.body, host.now_ms, binding.hits, g.place)
+}

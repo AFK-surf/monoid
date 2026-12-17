@@ -1,0 +1,73 @@
+import "collections"
+import "ui"
+import "view"
+
+// A wide table's bar under it (table_node's): its track as far in at each end as the table stands from the pane's
+// edges (its bleeds, the start's and the end's apart: a chat's outline rail leaving the end less), never out past
+// the table's left edge where the start's bleed is the larger.
+
+///|
+/// The ink of the window's one sideways bar's thumb (x, w): its node less what a press takes round it.
+fn tbc_thumb(tr : view::Tree) -> (Double, Double) {
+  let th = tr.thumbs_now()
+  guard th.length() > 0 else { return (-1.0, -1.0) }
+  let grab = ui::tree_scroll_bar().grab
+  for d in tr.drawn() {
+    if d.id == th[0] {
+      return (d.x + grab, d.w - grab - grab)
+    }
+  }
+  (-1.0, -1.0)
+}
+
+///|
+test "a wide table's bar keeps to the table: from its left edge where its start's bleed is the larger, to its right edge scrolled to its end" {
+  let (text, tree) = tw_table(
+    ["列一", "列二", "列三", "列四", "列五", "列六", "列七", "列八"],
+    [["较长单元格内容A1", "较长单元格内容B1", "较长单元格内容C1", "较长单元格内容D1", "较长单元格内容E1", "较长单元格内容F1", "较长单元格内容G1", "较长单元格内容H1"]],
+  )
+  let pane_w = 900.0
+  let side = 80.0
+  let be = 16.0
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=pane_w, h=400.0, platform=0, loc="table_bar_clear_wbtest_test.pion@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(col) {
+      col.fills_across(.Is(true)).padding(.Is((side, 0.0, side, 0.0))) |> ignore
+      table_node(col, fn() { text }, bleed=side, bleed_end=be, tree=fn() { Some(tree) }, loc="table_bar_clear_wbtest_test.pion@ui")
+    })
+    |> ignore
+  })
+  tt.draw()
+  let tr = match ui::view_tree() {
+    Some(t) => t
+    Option::None => panic("no tree")
+  }
+  let (x0, w0) = tbc_thumb(tr)
+  if w0 <= 0.0 {
+    panic("the wide table draws no bar")
+  }
+  // (the table's left edge: its first column's words, in from it by its cells' padding)
+  let mut first_x = -1.0
+  for d in tr.drawn() {
+    if d.words == "列一" {
+      first_x = d.x
+      break
+    }
+  }
+  if x0 < side - 0.5 {
+    panic("the bar's thumb starts at \{x0}, out past the table's left edge \{side} (its first column at \{first_x})")
+  }
+  if x0 > side + 8.0 {
+    panic("the bar's thumb starts at \{x0}, not at the table's left edge \{side}")
+  }
+  // (scrolled to its end: the thumb's end at the table's right edge, the pane's less the end's bleed's room)
+  let (_, row_y) = collections::opt_unwrap(tt.find("列一"))
+  tr.wheel_at(side + 100.0, row_y, 5000.0, 0.0, 0, tt.time() + 16.0) |> ignore
+  tt.run_for(ui::move_most_ms)
+  let (x1, w1) = tbc_thumb(tr)
+  let right = pane_w - side
+  if x1 + w1 > right + 0.5 || x1 + w1 < right - 8.0 {
+    panic("scrolled to its end, the bar's thumb ends at \{x1 + w1}, not at the table's right edge \{right}")
+  }
+}

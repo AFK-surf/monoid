@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
+import { createRetryableLoader } from "../web/src/app/boot-fetch.ts";
 
 // Run the worker in a separate realm per tab. Supply its imports and Vite's build flags here.
 const source = (name: string) => readFileSync(new URL(`../web/src/core/${name}.ts`, import.meta.url), "utf8");
@@ -53,7 +54,7 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, CORE_LOCK: coreLock, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
+      BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
       addEventListener() {}, close() {}, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
       startPionWeb({ emit: send }: { emit: typeof emit }) {
@@ -169,7 +170,8 @@ test("a tab holds its own lock before the leader can watch it leave", async (t) 
   assert.deepEqual(a.disconnected, []);
   a.reply({ auth: true });
   b.send(a.sent.at(-1));
-  assert.deepEqual(b.page, [{ auth: true }]);
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { coreReady: true }]);
+  assert.deepEqual(b.page, [{ coreReady: true }, { auth: true }]);
   b.exit();
   await settled();
   assert.deepEqual(a.disconnected, [1]);
@@ -238,8 +240,8 @@ test("hellos before the grant and a late hello keep one slow core and preserve m
   b.ready();
   await settled();
   c.send(b.sent.at(-1));
-  assert.deepEqual(b.page, [{ coreHolder: "b" }, { rejoin: true }]);
-  assert.deepEqual(c.page, [{ rejoin: true }]);
+  assert.deepEqual(b.page, [{ coreReady: true }, { coreHolder: "b" }, { rejoin: true }]);
+  assert.deepEqual(c.page, [{ coreReady: true }, { rejoin: true }]);
   assert.deepEqual(c.sent.at(-1), { from: "c", to: "b", up: { join: true } });
 });
 

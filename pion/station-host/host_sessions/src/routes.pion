@@ -11,6 +11,8 @@ import "station_common"
 
 pub enum Command {
   JobUpkeep
+  // A pass asked by hand: the ended jobs it cached are looked up again (`JobUpkeepGate::request`).
+  JobUpkeepFresh
   StopJob(String)
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
@@ -22,7 +24,6 @@ pub enum Command {
   JobLog(String, Int)
   ListChats
   PutArchiving(String)
-  PutDecisionPolicy(Option[String], String)
   GetOverview(Option[String])
   PutConnect(String, String)
   DeleteConnect(String)
@@ -125,12 +126,16 @@ pub enum Request {
   ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
   // A station-generated notice (e.g. kernel OOM kill) for a remote task, persisted on the sessions single writer.
   RemoteJobNotice(String,String)
   // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
   StopJobNow(String)
+  // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
+  // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
+  TracePayload(String)
   // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
   MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
@@ -195,6 +200,9 @@ pub enum Request {
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
+  // them up, as it does after any request it takes.
+  StoreChanged
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
@@ -240,8 +248,6 @@ pub enum Request {
   Titled(TitleDone)
   // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).
   LoginRelayed(String, Option[station_devices::LoginPerson])
-  // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
-  Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
   ProfileCreated(String, host_mesh::MemberAsk, Bool, String)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
@@ -383,8 +389,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
       let query = req.query
       let last_id = req.head.header("last-event-id")
-      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
-        serve_local_events_fd(hw, box, query, last_id, fd, tok)
+      host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+        spawn(workers, fn() -> Unit {
+          conn.serve(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+            serve_local_events_fd(hw, box, query, last_id, fd, tok)
+          })
+        })
       })
     }))
     if data != "" {
@@ -483,10 +493,6 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     }))
     routes.add("PUT","/admin-api/archiving",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutArchiving(text), done) })
-    }))
-    routes.add("PUT","/admin-api/automatic-decisions/policy",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-      let ws = req.params.get("ws")
-      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutDecisionPolicy(ws, text), done) })
     }))
     match share {
       // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
@@ -660,9 +666,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 
 // The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
 // pool's thread never held by a sessions actor that stalled.
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request], fresh : Bool = false) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+  let command = if fresh { Command::JobUpkeepFresh } else { Command::JobUpkeep }
+  if box.try_send(Request::Http(command, host_http::Pending::waiting(done))) { wake() }
 }
 
 // Only the disk worker waits for relief. A rejected ask must wake it too.

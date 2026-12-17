@@ -8,7 +8,7 @@ import { duplexPair } from "node:stream";
 import { test } from "node:test";
 import { statusServer } from "../src/api/status.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { PoolBrowserKind as Kind, poolBrowserAction, poolBrowserFrame, poolBrowserRead, poolBrowserUpgrade } from "../src/browser/pool-browser-wire.ts";
+import { POOL_BROWSER_CAPS_HEADER, POOL_BROWSER_CLIPBOARD_MOST, PoolBrowserKind as Kind, poolBrowserAction, poolBrowserFrame, poolBrowserHasCap, poolBrowserRead, poolBrowserUpgrade } from "../src/browser/pool-browser-wire.ts";
 import { poolCallbackPort, poolRequestAllowed, poolTabUrl } from "../src/browser/pool-navigation.ts";
 
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
@@ -528,5 +528,193 @@ test("status.sock upgrades the opened login, keeps input moving during a cursor 
     browser.detach();
     tabs.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("status.sock forwards pool browser clipboard frames only when X-Monoid-Pool-Browser-Caps includes clipboard", { timeout: 5000 }, async () => {
+  assert.equal(poolBrowserHasCap("clipboard", "clipboard"), true);
+  assert.equal(poolBrowserHasCap(["foo", " Clipboard "], "clipboard"), true);
+  assert.equal(poolBrowserHasCap(undefined, "clipboard"), false);
+  assert.equal(poolBrowserFrame(Kind.clipboard, Buffer.alloc(POOL_BROWSER_CLIPBOARD_MOST)).length, POOL_BROWSER_CLIPBOARD_MOST + 5);
+  assert.throws(() => poolBrowserFrame(Kind.clipboard, Buffer.alloc(POOL_BROWSER_CLIPBOARD_MOST + 1)));
+
+  const legacyView = new BrowserFixture();
+  const capView = new BrowserFixture();
+  const bindingReady = Promise.withResolvers<string>();
+  capView.respond = (method, params) => {
+    if (method === "Target.attachToTarget") return Promise.resolve({ sessionId: "view-session-1" });
+    if (method === "Runtime.addBinding" && params.name === "__stillfailCopied") {
+      bindingReady.resolve("added");
+    }
+    if (method === "Page.addScriptToEvaluateOnNewDocument") return Promise.resolve({ identifier: "copy-hook-1" });
+    return undefined;
+  };
+  let views = 0;
+  const { browser, tabs } = await poolFixture(() => views++ === 0 ? legacyView : capView);
+  const root = await mkdtemp(join(tmpdir(), "sf-pool-clip-"));
+  const path = join(root, "status.sock");
+  const clock = new Fibers("pool-clip-test");
+  let opened = false;
+  const job: LoginJob = { profile: "login-1", runtime: "claude", state: "needs_code", url: null, userCode: null, error: null, startedAt: 1, expiresAt: 1000, pool: true };
+  const logins = new PoolLogins({
+    isPool: () => true, now: () => 1, profile: () => undefined, newLogin: async () => ({ id: job.profile, job }),
+    startLogin: async () => job, dropLogin: async () => true, cancel: () => true, job: () => job,
+    pending: () => ({ created: null, error: null }), submitCode: async () => job,
+    browserAvailable: () => true, openBrowser: async () => { opened = true; return browser; },
+    browser: () => opened ? browser : null,
+  });
+  const { server, close } = statusServer(() => { throw new Error("not a status read"); }, () => () => {}, clock, () => ({
+    logins, state: async () => ({}), put: async () => ({}),
+  }));
+  const sockets = new Set<Socket>();
+  const ask = async (request: string) => {
+    const result = await statusRequest(path, request);
+    sockets.add(result.socket);
+    return result;
+  };
+  try {
+    server.listen(path);
+    await once(server, "listening");
+    await logins.start({ id: "active", runtime: "claude" });
+    const post = await ask("POST /v1/pool/logins/active/browser HTTP/1.1\r\nHost: station\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    assert.match(post.head, /^HTTP\/1\.1 200 /);
+    post.socket.destroy();
+
+    // Legacy client without capability header: no clipboard binding installed.
+    const legacy = await ask("GET /v1/pool/logins/active/browser/stream HTTP/1.1\r\nHost: station\r\nConnection: Upgrade\r\nUpgrade: monoid-pool-browser\r\n\r\n");
+    assert.match(legacy.head, /^HTTP\/1\.1 101 Switching Protocols/);
+    const legacyReader = poolBrowserRead(legacy.read, legacy.carry);
+    assert.equal((await legacyReader.next())?.kind, Kind.tabs);
+    assert.equal((await legacyReader.next())?.kind, Kind.config);
+    assert.equal(legacyView.sent.some((c) => c.method === "Runtime.addBinding"), false);
+
+    // Capable client: clipboard binding installed, unprompted copy ignored, human gesture + copy emits kind 7.
+    const cap = await ask(`GET /v1/pool/logins/active/browser/stream HTTP/1.1\r\nHost: station\r\nConnection: Upgrade\r\nUpgrade: monoid-pool-browser\r\n${POOL_BROWSER_CAPS_HEADER}: clipboard\r\n\r\n`);
+    assert.match(cap.head, /^HTTP\/1\.1 101 Switching Protocols/);
+    const capReader = poolBrowserRead(cap.read, cap.carry);
+    await bindingReady.promise;
+    const attach = capView.sent.find((c) => c.method === "Runtime.addBinding");
+    assert.ok(attach?.sessionId);
+    // Unprompted copy before any human gesture must be ignored.
+    capView.emit("Runtime.bindingCalled", { name: "__stillfailCopied", payload: "unprompted-ignore" }, attach.sessionId);
+    // Send a human click gesture, then trigger copy binding.
+    cap.socket.write(poolBrowserFrame(Kind.input, Buffer.from(JSON.stringify({ t: "pointer", kind: "down", x: 0.5, y: 0.5, buttons: 1 }))));
+    while (!capView.sent.some((c) => c.method === "Input.dispatchMouseEvent" && c.params.type === "mousePressed")) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    capView.emit("Runtime.bindingCalled", { name: "__stillfailCopied", payload: "copied-auth-code" }, attach.sessionId);
+    for (let frame = await capReader.next(); ; frame = await capReader.next()) {
+      assert.ok(frame);
+      if (frame.kind === Kind.clipboard) {
+        assert.equal(frame.payload.toString("utf8"), "copied-auth-code");
+        break;
+      }
+    }
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    close();
+    await logins.close();
+    await clock.close();
+    browser.detach();
+    tabs.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("pool browser skips leading about:blank in navigation history and handles nav errors cleanly", async () => {
+  const { cdp, tabs, browser, primary } = await poolFixture();
+  try {
+    const history = {
+      currentIndex: 1,
+      entries: [
+        { id: 10, url: "about:blank" },
+        { id: 11, url: "https://example.com/login" },
+      ],
+    };
+    const navCalls: Array<{ method: string; params: any }> = [];
+    let failNav = false;
+    cdp.respond = (method, params) => {
+      if (method === "Page.getNavigationHistory") return Promise.resolve({ ...history, entries: [...history.entries] });
+      if (method === "Page.navigateToHistoryEntry") {
+        navCalls.push({ method, params });
+        if (failNav) return Promise.reject(new Error("Cannot navigate"));
+        const idx = history.entries.findIndex((e) => e.id === params.entryId);
+        if (idx >= 0) history.currentIndex = idx;
+        return Promise.resolve({});
+      }
+      if (method === "Page.reload") {
+        navCalls.push({ method, params });
+        if (failNav) return Promise.reject(new Error("Reload aborted"));
+        return Promise.resolve({});
+      }
+      return undefined;
+    };
+
+    // On first real page (index 1 after about:blank), Back must be disabled and navigating back is a no-op.
+    let s = await browser.state(primary);
+    assert.equal(s?.canBack, false);
+    assert.equal(s?.canForward, false);
+    await browser.navigate(primary, "back", () => true);
+    assert.equal(navCalls.length, 0);
+
+    // Navigate to a second real page: Back becomes enabled and goes to entry 11 (not about:blank).
+    history.entries.push({ id: 12, url: "https://example.com/verify" });
+    history.currentIndex = 2;
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, true);
+    assert.equal(s?.canForward, false);
+
+    await browser.navigate(primary, "back", () => true);
+    assert.deepEqual(navCalls.at(-1), { method: "Page.navigateToHistoryEntry", params: { entryId: 11 } });
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, false);
+    assert.equal(s?.canForward, true);
+
+    await browser.navigate(primary, "forward", () => true);
+    assert.deepEqual(navCalls.at(-1), { method: "Page.navigateToHistoryEntry", params: { entryId: 12 } });
+    s = await browser.state(primary);
+    assert.equal(s?.canBack, true);
+    assert.equal(s?.canForward, false);
+
+    // Reload and navigation CDP errors are swallowed without closing the browser.
+    failNav = true;
+    await browser.navigate(primary, "reload", () => true);
+    await browser.navigate(primary, "back", () => true);
+    assert.equal(browser.open, true);
+  } finally {
+    browser.detach();
+    tabs.close();
+  }
+});
+
+test("pool browser tracks main-frame loading and refreshes on main-frame Page.frameNavigated", async () => {
+  const { cdp, tabs, browser, primary } = await poolFixture();
+  try {
+    let changes = 0;
+    browser.watch({ changed: () => { changes++; }, ended() {} });
+    const sid = `session-${primary}`;
+
+    // Main frame starts loading -> loading = true.
+    cdp.emit("Page.frameStartedLoading", { frameId: primary }, sid);
+    assert.equal((await browser.state(primary))?.loading, true);
+
+    // Subframe stops loading -> must NOT clear main frame's loading state.
+    const beforeSub = changes;
+    cdp.emit("Page.frameStoppedLoading", { frameId: "subframe-1" }, sid);
+    assert.equal((await browser.state(primary))?.loading, true);
+    assert.equal(changes, beforeSub);
+
+    // Subframe frameNavigated -> must NOT trigger refresh; main frame frameNavigated -> triggers refresh.
+    cdp.emit("Page.frameNavigated", { frame: { id: "subframe-1", parentId: primary } }, sid);
+    assert.equal(changes, beforeSub);
+    cdp.emit("Page.frameNavigated", { frame: { id: primary } }, sid);
+    assert.equal(changes, beforeSub + 1);
+
+    // Main frame stops loading -> loading = false.
+    cdp.emit("Page.frameStoppedLoading", { frameId: primary }, sid);
+    assert.equal((await browser.state(primary))?.loading, false);
+  } finally {
+    browser.detach();
+    tabs.close();
   }
 });

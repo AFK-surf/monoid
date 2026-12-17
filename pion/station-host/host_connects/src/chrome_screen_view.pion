@@ -19,6 +19,9 @@ struct BrowserViewOpen {
 }
 
 fn ChromeHost::browser_view(self : ChromeHost, w : World, s : Scope, id : String, read_only : Bool, peek : Bool) -> Result[BrowserViewOpen,(Int,String)] {
+  if account_screen_parts(id).is_some() {
+    return match self.account_view(w,id) { Some(view) => Ok(view); None => Err((404,"This screen is no longer on this station")) }
+  }
   if valid_chrome_target(id) {
     if let Some(process) = self.running() {
       if let Some(source) = self.login_tab_view(w,process,id) { return Ok(source) }
@@ -292,6 +295,101 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   res
 }
 
+fn chrome_key_ascii_lower(raw : String) -> String {
+  let out = StringBuilder()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c >= 65 && c <= 90 { out.write_byte((c + 32).to_byte()) } else { out.write_byte(c.to_byte()) }
+  }
+  out.to_string()
+}
+
+fn chrome_key_is_single_scalar(raw : String) -> Bool {
+  if raw.length() == 0 { return false }
+  let mut count = 0
+  for i in 0..<raw.length() {
+    if (raw.code_unit_at(i) & 0xC0) != 0x80 {
+      count += 1
+      if count > 1 { return false }
+    }
+  }
+  count == 1
+}
+
+fn chrome_key_code(key : String, code : String) -> Int {
+  let named = match key {
+    "Backspace" => 8
+    "Tab" => 9
+    "Enter" => 13
+    "Shift" => 16
+    "Control" => 17
+    "Alt" => 18
+    "Pause" => 19
+    "CapsLock" => 20
+    "Escape" => 27
+    " " => 32
+    "PageUp" => 33
+    "PageDown" => 34
+    "End" => 35
+    "Home" => 36
+    "ArrowLeft" => 37
+    "ArrowUp" => 38
+    "ArrowRight" => 39
+    "ArrowDown" => 40
+    "Insert" => 45
+    "Delete" => 46
+    "Meta" => 91
+    "ContextMenu" => 93
+    _ => 0
+  }
+  if named != 0 { return named }
+  if key.length() == 2 && key.code_unit_at(0) == 70 {
+    let d = key.code_unit_at(1)
+    if d >= 49 && d <= 57 { return 111 + (d - 48) }
+  } else if key.length() == 3 && key.code_unit_at(0) == 70 {
+    let d1 = key.code_unit_at(1)
+    let d2 = key.code_unit_at(2)
+    if d1 >= 49 && d1 <= 50 && d2 >= 48 && d2 <= 57 {
+      let n = (d1 - 48) * 10 + (d2 - 48)
+      if n >= 10 && n <= 24 { return 111 + n }
+    }
+  }
+  if code.length() == 4 && code.starts_with("Key") {
+    let c = code.code_unit_at(3)
+    if c >= 65 && c <= 90 { return c }
+  }
+  if code.length() == 6 && code.starts_with("Digit") {
+    let c = code.code_unit_at(5)
+    if c >= 48 && c <= 57 { return c }
+  }
+  if code.length() == 7 && code.starts_with("Numpad") {
+    let c = code.code_unit_at(6)
+    if c >= 48 && c <= 57 { return 96 + (c - 48) }
+  }
+  let by_code = match code {
+    "Space" => 32
+    "Semicolon" => 186
+    "Equal" => 187
+    "Comma" => 188
+    "Minus" => 189
+    "Period" => 190
+    "Slash" => 191
+    "Backquote" => 192
+    "BracketLeft" => 219
+    "Backslash" => 220
+    "BracketRight" => 221
+    "Quote" => 222
+    _ => 0
+  }
+  if by_code != 0 { return by_code }
+  if key.length() == 1 {
+    let c = key.code_unit_at(0)
+    if c >= 97 && c <= 122 { return c - 32 }
+    if c >= 65 && c <= 90 || c >= 48 && c <= 57 { return c }
+  }
+  0
+}
+
 fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int, last_pointer : Option[(Double,Double)] = None) -> Result[Option[(Double,Double)],String] {
   let kind = tab_string(doc,"kind")
   let mut at_after = last_pointer
@@ -330,10 +428,33 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
     "key" => {
       let key = tab_string(doc,"key")
       let code = tab_string(doc,"code")
-      let modifiers = station_common::json_int_field(doc,"mods").unwrap_or(0)
-      let event = if kind == "down" { "keyDown" } else { "keyUp" }
-      let fields = [input_word("type",event),input_word("key",key),input_word("code",code),input_int("modifiers",modifiers)]
-      if kind == "down" && key.length() == 1 && (modifiers&7) == 0 { fields.push(input_word("text",key)) }
+      let modifiers = station_common::json_int_field(doc,"mods").unwrap_or(0) & 15
+      let vk = chrome_key_code(key,code)
+      let fields = [input_word("key",key),input_word("code",code),input_int("modifiers",modifiers),input_int("windowsVirtualKeyCode",vk),input_int("nativeVirtualKeyCode",vk)]
+      if kind == "up" {
+        fields.push(input_word("type","keyUp"))
+      } else {
+        let shortcut = (modifiers & 6) != 0
+        let text = if key == "Enter" { "\r" } else if !shortcut && chrome_key_is_single_scalar(key) { key } else { "" }
+        if text != "" {
+          fields.push(input_word("type","keyDown"))
+          fields.push(input_word("text",text))
+          fields.push(input_word("unmodifiedText",text))
+        } else {
+          fields.push(input_word("type","rawKeyDown"))
+          if shortcut {
+            let cmd = match chrome_key_ascii_lower(key) {
+              "a" => "selectAll"
+              "c" => "copy"
+              "x" => "cut"
+              "v" => "paste"
+              "z" => if (modifiers & 8) != 0 { "redo" } else { "undo" }
+              _ => ""
+            }
+            if cmd != "" { fields.push(("commands",base_codec::json_arr([base_codec::json_str(cmd)]))) }
+          }
+        }
+      }
       let _ = request("Input.dispatchKeyEvent",fields)?
     }
     "text" => { let _ = request("Input.insertText",[input_word("text",tab_string(doc,"text"))])? }
@@ -362,7 +483,7 @@ pub fn serve_browser_screen(w : World, stop : host_runtime::CancelToken, fd : In
 }
 
 fn browser_screen_link(w : World, link : SocketStream, data : String, assets : String, connects : ConnectsHandle, reader : ScreenReader, screen : String, options : String, read_only : Bool, workspace : String, session_visible : (String) -> Bool, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths]) -> Result[Unit,String] {
-  let key = match browser_screen_segment(screen) { Some(key) if valid_user_screen(key) || valid_chrome_target(key) || valid_farview_target(key) => key; _ => return screen_failure(link,w,404,"This screen is no longer on this station") }
+  let key = match browser_screen_segment(screen) { Some(key) if valid_user_screen(key) || valid_chrome_target(key) || valid_farview_target(key) || account_screen_parts(key).is_some() => key; _ => return screen_failure(link,w,404,"This screen is no longer on this station") }
   let doc = match base_codec::json_parse(options) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let video = desktop_video_options(doc)
   let peek = video.peek

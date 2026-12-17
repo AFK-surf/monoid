@@ -36,6 +36,7 @@ test "overview profiles replace the first row, leave parsed events intact and re
     profile_edits: ProfileEdits::new(),
     profile_patch_failed: false,
     seq: 0,
+    fiber: None,
   }
   read.heard("overview-patch", full)
   read.heard("overview-patch", first)

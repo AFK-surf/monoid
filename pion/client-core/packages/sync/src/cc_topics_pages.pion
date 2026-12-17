@@ -35,7 +35,11 @@ fn ClientCore::profiles_overview_of(self : ClientCore, st : String) -> base_code
     Some(o) => {
       let ps : Array[base_codec::Json] = []
       for p in present::cj_arr(o, "profiles") {
-        ps.push(present::present_profile(self.profile_shown(st, p), self.lang))
+        // (one shown deleted is none: `profile_removed`)
+        match self.profile_shown(st, p) {
+          base_codec::Json::Null => ()
+          shown => ps.push(present::present_profile(shown, self.lang))
+        }
       }
       present::cj_with(o, "profiles", base_codec::json_arr(ps))
     }
@@ -149,7 +153,13 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   let cid = topic_text(topic, "id")
   if st == "hub" {
     let value = if topic.name == "connectCandidates" {
-      present::as_shaped("HubModelCandidates", self.hub_model_candidates(ws, cid, infos))
+      let asked = fn(name : String) {
+        match topic.param(name) {
+          Some(base_codec::Json::Str(v)) => Some(v)
+          _ => None
+        }
+      }
+      present::as_shaped("HubModelCandidates", self.hub_model_candidates(ws, cid, infos, asked("runtime"), asked("stations")))
     } else {
       self.hub_connect_page(ws, cid)
     }
@@ -197,15 +207,16 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   if !present::cj_is_obj(connect) {
     return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
-  let sessions = store::sessions_listed(self.db, st)
   let shown_of = fn(c : present::PresentClock) -> (base_codec::Json) -> base_codec::Json {
     fn(x : base_codec::Json) -> base_codec::Json { present::present_times(self.session_shown_of(x, c), c) }
   }
   if topic.name == "connectCandidates" {
     let c = self.station_clock()
-    let v = present::connect_candidates(connect, connects, sessions, shown_of(c), c)
+    let v = present::connect_candidates(connect, connects, store::sessions_listed(self.db, st), shown_of(c), c)
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("ConnectCandidates", v), None))
   }
+  let rows = store::connect_page_rows(self.db, st, cid, cj_string(connect, "session"))
+  let sessions = match rows { Some(_) => []; None => store::sessions_listed(self.db, st) }
   let me = if self.viewer_marks.me == "" { None } else { Some(self.viewer_marks.me) }
   let members = self.live_members_index(ws)
   let hub_flags = self.hub_connect_flags(ws)
@@ -222,6 +233,11 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       }
     }
   }
+  // (a Telegram connect's pairing code its viewer holds, with its link as a QR code, as its station's overview says it)
+  let pairing = if cj_string(connect, "kind") == Some("telegram") {
+    present::fm_telegram_pairing_in(overview, base_codec::json_obj([("connect", base_codec::json_str(cid))]))
+  } else { base_codec::Json::Null }
+  let pairing_qr = if present::cj_none(pairing) { None } else { present::telegram_pairing_qr(pairing, present::qr_code) }
   // (as it went out while it is made the same, its sessions' words of the moment it was made in this minute:
   // `output.ts` `kept`, the store keeping a page made again equal as it was, `collections.ts` `share`)
   let value = self.made_value(topic, self.station_clock(), fn(c : present::PresentClock) -> base_codec::Json {
@@ -231,9 +247,15 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
       ("connect", match present::cv_connect_shown(connect, me, members, false, self.lang) { Some(x) => x; None => base_codec::Json::Null }),
       ("runtimeChanges", base_codec::json_bool(present::cj_true(overview, "connectRuntimeChange"))),
     ]
+    if !present::cj_none(pairing) { fs.push(("telegramPairing", pairing)) }
+    match pairing_qr { Some(q) => fs.push(("telegramPairingQr", q)); None => () }
     match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }
     match present::connect_visibility(connect) { Some(v) => fs.push(("defaultVisibility", base_codec::json_str(v))); None => () }
-    for f in present::connect_sessions(connect, sessions, shown_of(c), chat_of, self.lang) {
+    let fields = match rows {
+      Some(r) => present::connect_session_page(connect, r.0, r.1, r.2, shown_of(c), chat_of, self.lang)
+      None => present::connect_sessions(connect, sessions, shown_of(c), chat_of, self.lang)
+    }
+    for f in fields {
       fs.push(f)
     }
     for f in hub_flags { fs.push(f) }

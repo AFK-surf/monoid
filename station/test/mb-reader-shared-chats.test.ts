@@ -24,7 +24,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [{ id: "team", kind: "slack", slack: { botName: "Helper", team: { id: "T1", name: "Team One" } } }, { id: "plain" }, { id: "blank", slack: { botName: "" } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "Co" } } }],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:T1:U1": { person: { name: "Una", email: "una@x", picture: "https://p/una.png" } },
@@ -68,8 +67,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'a1', ?)").run(both, withdrawn, now - 4000);
   say(both, "agent", "a1", "last one?", { card: options, declared: "need_decision" });
   const last = Number(db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(both)!.n);
-  db.prepare("INSERT INTO archive_suggestions (thread, version, at) VALUES (?, ?, 1)").run(both, last);
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, ?, 2, ?)").run(both, last, JSON.stringify({ option: 1, name: "keep", archive: false }));
   // A need without a card: the agent's turn ended needing help, its message the latest.
   const need = chat("need", null, ["a3"]);
   say(need, "person", "local", "can you");
@@ -79,7 +76,6 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   const quoted = chat("quoted", "Quoted", ["solo"]);
   say(quoted, "agent", "solo", "hi");
   say(quoted, "person", "p@x", "  ", { quotes: [{ author: "x", text: "y", comment: "" }] });
-  db.prepare("INSERT INTO archive_verdicts (thread, version, at, verdict) VALUES (?, 0, 2, '[1,2]')").run(quoted);
   // Two cards before a person writes: the first is not the one answered.
   const twice = chat("twice", "Twice", ["t1"]);
   say(twice, "agent", "t1", "one", { card: options });
@@ -236,7 +232,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     const said = JSON.stringify(first);
     for (const sign of ["\"decision\":", "\"answeredBy\":", "\"closed\":true", "\"quoted\":true", "\"need\":", "\"quotedOnly\":true", "\"name\":\"Una\"",
       "\"channelName\":\"general\"", "\"teamName\":\"Team One\"", "\"authorName\":\"Pat\"", "\"watch\":", "\"opener\":", "\"opened\":", "\"xshare\":",
-      "\"archiveRecommended\":true", "\"archiveCheck\":", "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
+      "\"process\":\"running\"", "\"clientKey\":\"ck-1\"", "\"title\":\"Lone\"", "\"authorModel\":\"opus\"",
       "\"authorRuntime\":", "\"said\":{", "\"via\":\"local\"", "\"picture\":\"https://p/una.png\"", "\"via\":\"feishu\"", "\"authorName\":\"blank\"", "\"dismissed\":true", "\"selves\":[\"U1\"]", "\"team\":\"Team One\"", "\"fs\":\"Co\"", "\"hidden\":[", "\"muted\":[", "\"pins\":{\"a1\":5}", "\"assignee\":\"p@x\"", "\"assignee\":\"q@x\""])
       assert.ok(said.includes(sign), sign);
     // Put away apart, put away whole: no row of either in the list; each in the archive as its chat.
@@ -355,6 +351,62 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
     assert.deepEqual(aliceChats, aliceChatsTs);
   } finally {
     worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("only a live chat that owns exactly one session offers permanent deletion", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-deletion-"));
+  writeFileSync(join(data, "config.json"), "{}");
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const program = readersOf(data, binary);
+  const reference = readersOf(data, null);
+  try {
+    for (const key of ["single", "first", "second", "borrowed", "old", "solo", "group", "member", "home", "left", "external", "elsewhere"]) {
+      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 2, ws: "w", createdBy: "p@x" });
+    }
+    const chat = (key: string, members: string[], home: string | null) => {
+      const id = store.openThread("ember", "CHAT", key, key, null).id;
+      for (const member of members) store.joinThread(id, member, "ember");
+      store.db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(home, id);
+      return id;
+    };
+    const single = chat("single", ["single"], "single");
+    const multi = chat("multi", ["first", "second"], "first");
+    const borrowed = chat("foreign", ["borrowed"], null);
+    const archived = chat("old", ["old"], "old");
+    store.db.prepare("UPDATE sessions SET archived_at = 3, archived_by = 'manual' WHERE key = 'old'").run();
+    store.db.prepare("UPDATE threads SET hidden_at = 3 WHERE id = ?").run(archived);
+    store.db.prepare("UPDATE sessions SET conv = 'group' WHERE key = 'member'").run();
+    // A former member of the birth thread keeps its conversation even though it never joined the home chat.
+    const birth = store.openThread("slack:T1", "C1", "1000.2", null, null).id;
+    store.joinThread(birth, "home", "team");
+    store.joinThread(birth, "left", "team");
+    store.leaveThread(birth, "left");
+    store.db.prepare("UPDATE sessions SET conv = 'home' WHERE key IN ('home', 'left')").run();
+    const home = chat("home", ["home"], "home");
+    // The second member has a chat of its own and does not appear on the external row.
+    store.db.prepare("UPDATE sessions SET conv = 'external' WHERE key IN ('external', 'elsewhere')").run();
+    const elsewhere = chat("elsewhere", ["elsewhere"], "elsewhere");
+    for (const r of [program, reference]) {
+      const { rows } = JSON.parse(await r.read("sharedOf", { sessions: null, threads: null }, "en"));
+      const row = (thread: number) => rows.find((x: any) => x.thread === thread);
+      assert.equal(row(single).ownsSession, true);
+      assert.equal(row(multi).ownsSession, undefined);
+      assert.equal(row(borrowed).ownsSession, undefined);
+      const external = rows.find((x: any) => x.session === "external");
+      assert.equal(row(home).agents.length, 1);
+      assert.equal(external.agents.length, 1);
+      assert.deepEqual([row(home).ownsSession, external.ownsSession, row(elsewhere).ownsSession], [undefined, undefined, undefined]);
+      assert.equal(rows.find((x: any) => x.session === "solo").ownsSession, true);
+      assert.equal(rows.find((x: any) => x.session === "group").ownsSession, undefined);
+      const old = JSON.parse(await r.read("chats", { viewer: { email: "p@x", workspace: "w", home: true }, archived: true }, "en"));
+      assert.equal(old.find((x: any) => x.thread === archived).ownsSession, undefined);
+    }
+  } finally {
+    program.close();
+    reference.close();
     store.close();
     rmSync(data, { recursive: true, force: true });
   }

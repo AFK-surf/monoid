@@ -8,19 +8,15 @@ import { hasLegacyAgent, legacyAgentNeedsWork } from "./legacy-agent-build.ts";
 import { hasLegacyLoginCards, legacyLoginCardsNeedsWork } from "./legacy-login-cards.ts";
 import { hasLegacyEdits, legacyEditsNeedsWork } from "./legacy-edits-build.ts";
 import { pageLetterGcNeedsWork } from "./page-letter-index.ts";
-import { archivePolicyIndexNeedsWork, hasLegacyArchivePolicy } from "./archive-policy-index.ts";
 import { hasJobEnds, jobEndsNeedsWork } from "./job-ends.ts";
 import { hasJobEndedTime, jobEndedTimeNeedsWork } from "./job-ended-time.ts";
 import { hasJobWorkloadEnded, jobWorkloadEndedNeedsWork } from "./job-workload-ended.ts";
 import { hasTurnWorkloadEnded, turnWorkloadEndedNeedsWork } from "./turn-workload-ended.ts";
 import { hasUsageFilesSession, usageFilesSessionNeedsWork } from "./usage-files-session.ts";
 import { agentWritersLettersNeedsWork, agentWritersSaidNeedsWork, hasAgentWriters } from "./agent-writers.ts";
-import { decisionTimeIndexNeedsWork, hasLegacyDecisionTime } from "./legacy-decision-time.ts";
-import { decisionSessionIndexNeedsWork, decisionSessionRepairNeedsWork,
-  hasLegacyDecisionSession, hasSharedDecisionSession, installDecisionSessionIndex } from "./legacy-decision-session.ts";
 import type { Store } from "./store.ts";
 
-type Kind = "legacy-said" | "legacy-agent" | "legacy-login" | "legacy-edits" | "legacy-policy" | "legacy-decision-time" | "legacy-decision-session" | "legacy-decision-session-repair" | "page-letter-gc" | "job-ends" | "job-ended-time" | "job-workload-ended" | "turn-workload-ended" | "usage-files-session" | "agent-writers-said" | "agent-writers-letters";
+type Kind = "legacy-said" | "legacy-agent" | "legacy-login" | "legacy-edits" | "page-letter-gc" | "job-ends" | "job-ended-time" | "job-workload-ended" | "turn-workload-ended" | "usage-files-session" | "agent-writers-said" | "agent-writers-letters";
 type Lookup = { kind: Kind; needsWork: () => boolean };
 interface LookupWorker extends EventEmitter {
   readonly threadId: number;
@@ -31,7 +27,7 @@ interface LookupWorker extends EventEmitter {
 type StartLookupWorker = (binary: string, args: string[], priority: SharedArrayBuffer | undefined, pauseMs: number) => LookupWorker;
 
 const PERIODIC_MS = 5_000;
-/// When only ongoing `page-letter-gc` maintenance remains and decision sessions are settled, local thread deletions
+/// When only ongoing `page-letter-gc` maintenance remains, local thread deletions
 /// already wake the builder via `store.subscribe`; back off the out-of-process periodic probe so `PRAGMA schema_version`
 /// does not run on the station's main thread every 5 s indefinitely.
 const PAGE_LETTER_GC_PERIODIC_MS = 5 * 60_000;
@@ -42,28 +38,13 @@ const PAGE_LETTER_GC_PERIODIC_MS = 5 * 60_000;
 /// A test can give `startWorker` to decide when each batch answers without starting a process.
 function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kind[], binary?: string,
   startWorker?: StartLookupWorker): {
-  ready: Promise<boolean>; waitForDecisionSessions: () => Promise<boolean>;
+  ready: Promise<boolean>;
   wake: () => void; close: () => Promise<void>;
 } {
   const { promise: ready, resolve } = Promise.withResolvers<boolean>();
-  let decisionSessionsReady = Promise.withResolvers<boolean>();
-  let decisionSessionsSettled = false;
-  let decisionProbeCancel: (() => void) | null = null;
-  let allowed = false, handoverFailed = false, closed = false, requested = false, retryMs = 250, next = 0, periodicMs = 0;
+  let allowed = false, closed = false, requested = false, retryMs = 250, next = 0, periodicMs = 0;
   let off: () => void = () => {}, periodicCancel: () => void = () => {};
   let schedulePeriodic = () => {};
-  const finishDecisionSessions = (value: boolean) => {
-    if (!decisionSessionsSettled) {
-      decisionSessionsSettled = true;
-      decisionSessionsReady.resolve(value);
-      decisionProbeCancel?.();
-      decisionProbeCancel = null;
-      if (periodicMs !== 0) schedulePeriodic();
-    }
-  };
-  const checkDecisionSessions = () => {
-    if (!decisionSessionsSettled && store.decisionSessionsReady()) finishDecisionSessions(true);
-  };
   const lookups: Lookup[] = [];
   if (kinds.includes("legacy-said") && hasLegacySaid(store.db)) lookups.push({ kind: "legacy-said",
     needsWork: () => legacySaidNeedsWork(store.db) });
@@ -75,8 +56,6 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     needsWork: () => legacyEditsNeedsWork(store.db) });
   if (kinds.includes("page-letter-gc")) lookups.push({ kind: "page-letter-gc",
     needsWork: () => pageLetterGcNeedsWork(store.db) });
-  if (kinds.includes("legacy-policy") && hasLegacyArchivePolicy(store.db) && archivePolicyIndexNeedsWork(store.db)) lookups.push({ kind: "legacy-policy",
-    needsWork: () => archivePolicyIndexNeedsWork(store.db) });
   if (kinds.includes("job-ends") && hasJobEnds(store.db) && jobEndsNeedsWork(store.db)) lookups.push({ kind: "job-ends",
     needsWork: () => jobEndsNeedsWork(store.db) });
   if (kinds.includes("job-ended-time") && hasJobEndedTime(store.db) && jobEndedTimeNeedsWork(store.db)) lookups.push({ kind: "job-ended-time",
@@ -91,42 +70,24 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     needsWork: () => agentWritersSaidNeedsWork(store.db) });
   if (kinds.includes("agent-writers-letters") && hasAgentWriters(store.db) && agentWritersLettersNeedsWork(store.db)) lookups.push({ kind: "agent-writers-letters",
     needsWork: () => agentWritersLettersNeedsWork(store.db) });
-  if (kinds.includes("legacy-decision-time") && hasLegacyDecisionTime(store.db) && decisionTimeIndexNeedsWork(store.db)) lookups.push({ kind: "legacy-decision-time",
-    needsWork: () => decisionTimeIndexNeedsWork(store.db) });
-  // An older opener may already have installed the native index. Keep the old table for live connections, but do not
-  // finish copying it when this Store does not read it.
-  if (kinds.includes("legacy-decision-session") && !store.decisionSessionsReady()
-    && hasLegacyDecisionSession(store.db) && decisionSessionIndexNeedsWork(store.db)) lookups.push({ kind: "legacy-decision-session",
-    needsWork: () => !store.decisionSessionsReady() && decisionSessionIndexNeedsWork(store.db) });
-  if (kinds.includes("legacy-decision-session") && !store.decisionSessionsReady()
-    && decisionSessionRepairNeedsWork(store.db)) lookups.push({ kind: "legacy-decision-session-repair",
-    needsWork: () => !store.decisionSessionsReady() && decisionSessionRepairNeedsWork(store.db) });
-  checkDecisionSessions();
-  if (!decisionSessionsSettled && !lookups.some((lookup) => lookup.kind === "legacy-decision-time" || lookup.kind === "legacy-decision-session" || lookup.kind === "legacy-decision-session-repair"))
-    finishDecisionSessions(false);
   const path = store.db.location();
   const work = new Fibers("old message lookup", store.clock);
   let worker: LookupWorker | null = null;
   let retryCancel: (() => void) | null = null;
   const periodicInterval = () =>
-    decisionSessionsSettled && lookups.every((lookup) => lookup.kind === "page-letter-gc")
+    lookups.every((lookup) => lookup.kind === "page-letter-gc")
       ? PAGE_LETTER_GC_PERIODIC_MS
       : PERIODIC_MS;
   const stopPeriodic = () => { periodicCancel(); periodicCancel = () => {}; periodicMs = 0; };
-  // Login, policy, decision keys and jobs' ends are kept current by their triggers and have no later reconciliation queue. Once
+  // Login keys and jobs' ends are kept current by their triggers and have no later reconciliation queue. Once
   // published, these scans cannot become unfinished again; stop probing them on each message and periodic wake.
   const retireComplete = () => {
-    // Another opener can finish a lookup before this worker starts or between its batches.
-    checkDecisionSessions();
     for (let index = lookups.length - 1; index >= 0; index--) {
       const lookup = lookups[index]!;
-      if ((lookup.kind !== "legacy-login" && lookup.kind !== "legacy-policy" && lookup.kind !== "job-ends" && lookup.kind !== "job-ended-time" && lookup.kind !== "job-workload-ended" && lookup.kind !== "turn-workload-ended" && lookup.kind !== "usage-files-session" && lookup.kind !== "agent-writers-said" && lookup.kind !== "agent-writers-letters" && lookup.kind !== "legacy-decision-time"
-        && lookup.kind !== "legacy-decision-session" && lookup.kind !== "legacy-decision-session-repair") || lookup.needsWork()) continue;
+      if ((lookup.kind !== "legacy-login" && lookup.kind !== "job-ends" && lookup.kind !== "job-ended-time" && lookup.kind !== "job-workload-ended" && lookup.kind !== "turn-workload-ended" && lookup.kind !== "usage-files-session" && lookup.kind !== "agent-writers-said" && lookup.kind !== "agent-writers-letters") || lookup.needsWork()) continue;
       lookups.splice(index,1);
       if (index < next) next--;
     }
-    // The native index may have appeared between the first check and retiring the session lookup.
-    checkDecisionSessions();
     if (next >= lookups.length) next = 0;
     if (lookups.length === 0) { off(); off = () => {}; stopPeriodic(); }
     else if (periodicMs !== 0 && periodicInterval() !== periodicMs) schedulePeriodic();
@@ -158,7 +119,6 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     if (path === null) {
       // (no step in TypeScript to fall back to)
       log.warn("store", "the old message lookup's backfill requires a file-backed store");
-      finishDecisionSessions(false);
       resolve(false);
       return;
     }
@@ -197,13 +157,6 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
         void current.terminate();
       } else {
         retryMs = 250;
-        try { checkDecisionSessions(); }
-        catch (error) {
-          failed = true;
-          log.warn("store", "the decision-session lookup could not be checked", { error: (error as Error).message });
-          void current.terminate();
-          return;
-        }
         send();
       }
     });
@@ -231,7 +184,6 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     periodicCancel = work.every(nextMs, () => {
       if (closed || worker !== null) return;
       try {
-        checkDecisionSessions();
         if (!allowed) return;
         retireComplete();
         if (lookups.length === 0) { requested = false; resolve(true); }
@@ -252,58 +204,15 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     // An older connection's writes do not notify this Store. Probe one indexed key periodically once handover ends.
     schedulePeriodic();
   } else resolve(true);
-  // A session index can disappear after all startup work has retired, so keep the handover state even for an idle
-  // builder. A later reader can add a bounded repair without starting a second worker.
   void previous.then(() => { allowed = true; wake(); }, (error) => {
-    handoverFailed = true;
     log.warn("store", "could not wait for the previous station before preparing messages", { error: (error as Error).message });
-    finishDecisionSessions(false);
     resolve(false);
   });
-  const ensureDecisionSessions = () => {
-    installDecisionSessionIndex(store.db);
-    const add = (lookup: Lookup) => { if (!lookups.some((existing) => existing.kind === lookup.kind)) lookups.push(lookup); };
-    if (hasSharedDecisionSession(store.db) && decisionTimeIndexNeedsWork(store.db)) add({ kind: "legacy-decision-time",
-      needsWork: () => decisionTimeIndexNeedsWork(store.db) });
-    if (hasLegacyDecisionSession(store.db) && decisionSessionIndexNeedsWork(store.db)) add({ kind: "legacy-decision-session",
-      needsWork: () => !store.decisionSessionsReady() && decisionSessionIndexNeedsWork(store.db) });
-    if (decisionSessionRepairNeedsWork(store.db)) add({ kind: "legacy-decision-session-repair",
-      needsWork: () => !store.decisionSessionsReady() && decisionSessionRepairNeedsWork(store.db) });
-    schedulePeriodic();
-    wake();
-  };
   return {
     ready, wake,
-    waitForDecisionSessions: () => {
-      if (closed) return Promise.resolve(false);
-      if (store.decisionSessionsReady()) return Promise.resolve(true);
-      if (handoverFailed) return Promise.resolve(false);
-      if (decisionSessionsSettled) { decisionSessionsReady = Promise.withResolvers<boolean>(); decisionSessionsSettled = false; }
-      const probe = () => {
-        try {
-          checkDecisionSessions();
-          if (!decisionSessionsSettled) {
-            // An index can disappear between batches. Recheck while a reader is waiting so the worker can retire
-            // the now-useless lookup and start the bounded repair instead of leaving that reader waiting forever.
-            ensureDecisionSessions();
-            checkDecisionSessions();
-          }
-        }
-        catch (error) {
-          log.warn("store", "the decision-session lookup could not be checked", { error: (error as Error).message });
-          finishDecisionSessions(false);
-        }
-      };
-      probe();
-      // Another process can finish the lookup while handover is still in progress. Probe promptly only while a
-      // reader is actually waiting; the ordinary maintenance check continues at its slower interval otherwise.
-      if (!decisionSessionsSettled && decisionProbeCancel === null) decisionProbeCancel = work.every(250, probe);
-      return decisionSessionsReady.promise;
-    },
     close: async () => {
       if (closed) return;
       closed = true;
-      finishDecisionSessions(false);
       resolve(false);
       off(); stopPeriodic(); retryCancel?.();
       await work.close();
@@ -320,7 +229,7 @@ export function buildLegacySaid(store: Store, previous: Promise<void>, binary?: 
 /// Prepare the old lookups a store needs after the old station has handed over.
 export function buildLegacyEntryLookups(store: Store, previous: Promise<void>, binary?: string,
   startWorker?: StartLookupWorker): ReturnType<typeof buildLookups> {
-  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","legacy-policy","job-ends","job-ended-time","job-workload-ended","turn-workload-ended","usage-files-session","agent-writers-said","agent-writers-letters","legacy-decision-time","legacy-decision-session","page-letter-gc"],binary,startWorker);
+  return buildLookups(store,previous,["legacy-said","legacy-agent","legacy-login","legacy-edits","job-ends","job-ended-time","job-workload-ended","turn-workload-ended","usage-files-session","agent-writers-said","agent-writers-letters","page-letter-gc"],binary,startWorker);
 }
 
 /// Copy only the jobs' ends (job-ends.ts) of an old store (its own tests).

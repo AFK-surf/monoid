@@ -151,12 +151,13 @@ fn claim_keep_tcp_boot(
   if port == PHONE_TCP_PORT.to_string() || !is_valid_boot_id(boot) {
     return false
   }
-  let m = tcp_asked.lock()
-  let seen = m.get(boot).unwrap_or(false)
-  if !seen {
-    m.set(own_str(boot), true)
-  }
-  tcp_asked.unlock()
+  let seen = tcp_asked.with_lock(fn(m) {
+    let seen = m.get(boot).unwrap_or(false)
+    if !seen {
+      m.set(own_str(boot), true)
+    }
+    seen
+  })
   !seen
 }
 
@@ -228,9 +229,9 @@ fn push_phone_state_locked(
   ph.state = ev
   ph.link.version = ph.link.version + 1L
   if !ph.link.state_wake_released {
-    let q = ph.state_queue.lock()
-    q.push(own_str(ev.to_json()))
-    ph.state_queue.unlock()
+    ph.state_queue.with_lock(fn(q) {
+      q.push(own_str(ev.to_json()))
+    })
     let sent = ph.state_wake.send(1)
     notify_phone_link_change(store, event_subs, ph.owner_email, ph.workspace, adb_state, now_ms)
     sent

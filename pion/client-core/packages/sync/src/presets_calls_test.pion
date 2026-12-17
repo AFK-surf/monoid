@@ -216,3 +216,18 @@ test "preset.add: the device's records unreadable: never written over, refused, 
   }
   ch_must(st1.count("GET", "/presets/kept") == 0, "nothing carried")
 }
+
+test "a new chat opened in a folder asks for it beside its preset's copy, before the preset's default project" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let at = ch_st("st1")
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{\"before\":[\"st1\"]}")
+  let _ = store::put_workspace_pref(core.db, CH_WS, "choice:preset", "{\"id\":\"pr1\",\"station\":\"" + at + "\"}")
+  let p = base_codec::json_obj([("id", base_codec::json_str("pr1")), ("name", base_codec::json_str("Saved")), ("instructions", base_codec::json_str("first"))])
+  core.set_station_presets(at, base_codec::json_obj([("presets", base_codec::json_arr([p]))]))
+  let _ = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + at + "\",\"project\":\" Ops \"}")
+  let _ = rt.run_ready()
+  let body = st.body_of("POST", "/sessions")
+  ch_must(body.contains("\"project\":\"Ops\"") && body.contains("\"presetCopy\":{\"id\":\"pr1\""), "opened in a folder: " + body)
+}

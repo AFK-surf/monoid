@@ -13,6 +13,16 @@ import "sql_db"
 let SKEW_MS : Double = 5000.0
 
 let MARGIN_MS : Double = 60000.0
+/// The timing backfill a startup sweep (`timeFrom`) does: once `usage_counter.timed_v` reaches it, a restart skips
+/// looking back for untimed transcripts. The column is added by the first sweep that finished looking back, never as
+/// the store opens (its schema stays as Node's `Store.open` makes it). Raise it with a new timing format so every
+/// station looks back once more.
+pub let USAGE_TIMING_BACKFILL_VERSION : Int = 1
+
+/// The turns running, then those ended since `?1` (store/usage.ts `ACTIVE_SESSIONS`, word for word). A turn never ended
+/// counts only while its session runs or it began since `?1`: one a stopped or archived session left open would bring
+/// its session, and every transcript of its runtimes in every profile's home, into every read.
+pub let ACTIVE_SESSIONS_SQL : String = "SELECT t.session_key FROM turns t JOIN sessions s ON s.key = t.session_key\n  WHERE t.ended_at IS NULL AND (s.running = 1 OR t.started_at >= ?1)\n  UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?1"
 
 let WRITE_BATCH : Int = 64
 
@@ -53,7 +63,10 @@ pub struct Counter {
   client : builders_core::ShellClient
   db : sql_db::Db
   sep : String
-  finder : locate::Finder
+  // A finder for one pass at a time, keeping what directories hold for that pass alone (`Counter::read`).
+  mut finder : locate::Finder
+  // How many times the last pass's finder asked the shell (`Finder::asked`): what a test bounds.
+  mut finder_asked : Int
   schema : Schema
   mut files : Option[Map[String, Counted]]
   codex_paths : Map[String, Map[String, String]]
@@ -68,6 +81,30 @@ pub struct Counter {
   // The saved positions this pass read ahead (`preload_known`), and the sessions read so since `files` was made.
   mut preload : Map[String, Counted]
   mut preloaded : Map[String, Bool]
+  // The most positions kept between passes (`FILES_KEPT_MOST`; `release_files`).
+  pub mut files_kept_most : Int
+}
+
+/// The most transcripts' positions kept between passes (`files`): each is the store's (`usage_files`), read again by
+/// the next pass that needs it (`position`, `preload_known`), so letting them go changes nothing counted. A first
+/// sweep over every recent transcript reads tens of thousands; they are not held for the rest of the process.
+pub let FILES_KEPT_MOST : Int = 2048
+
+/// After a pass: past `files_kept_most` positions, all of them let go (with the sessions read ahead, so the next pass
+/// reads its own ahead again).
+pub fn Counter::release_files(self : Counter) -> Unit {
+  match self.files {
+    Some(f) if f.length() > self.files_kept_most => {
+      self.files = None
+      self.preloaded = Map::new()
+    }
+    _ => ()
+  }
+}
+
+/// How many positions are kept between passes (`files`).
+pub fn Counter::kept_files(self : Counter) -> Int {
+  match self.files { Some(f) => f.length(); None => 0 }
 }
 
 pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : String) -> Counter {
@@ -76,6 +113,7 @@ pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : 
     db: db,
     sep: sep,
     finder: locate::Finder::new(client, sep),
+    finder_asked: 0,
     schema: Schema::new(),
     files: None,
     codex_paths: Map::new(),
@@ -88,6 +126,7 @@ pub fn Counter::new(client : builders_core::ShellClient, db : sql_db::Db, sep : 
     missed: Map::new(),
     preload: Map::new(),
     preloaded: Map::new(),
+    files_kept_most: FILES_KEPT_MOST,
   }
 }
 
@@ -771,7 +810,8 @@ fn Counter::read_file(
     }
     _ => ()
   }
-  if archived && !replaced && sized == before.offset {
+  // Nothing new since it was read (put away or not): not opened again.
+  if mar.is_none() && !replaced && sized == before.offset {
     return Ok(0)
   }
   let first_new_at = if session.created_at >= since { min_d(since, session.created_at - SKEW_MS) } else { since }
@@ -913,6 +953,11 @@ fn Counter::read_file(
   }
 }
 
+/// How many times the last whole pass's finder asked the shell about the filesystem.
+pub fn Counter::last_finder_asked(self : Counter) -> Int {
+  self.finder_asked
+}
+
 pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_codec::Json, String] {
   let started = match builders_core::json_get_last(ask, "started") {
     Some(base_codec::Json::Num(s, _)) => s
@@ -956,12 +1001,25 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
     Some(h) => h
     None => base_codec::json_null()
   }
+  // What directories hold is read once a pass (each profile's home asked once, not once a transcript), never kept
+  // into the next, which must see files made since.
+  self.finder = locate::Finder::new(self.client, self.sep, cache_dirs=true)
   self.finder.use_hints(hints_in)
   self.time_from = match builders_core::json_get_last(ask, "timeFrom") {
     Some(base_codec::Json::Num(t, _)) => Some(t)
     _ => None
   }
-  let cursor = match db_one(self.db, "SELECT since, through FROM usage_counter WHERE id = 1", []) {
+  // A `usage_counter` with no `timed_v` yet reads as never backfilled.
+  let has_timed_v = match self.db.has_column("usage_counter", "timed_v") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let cursor_sql = if has_timed_v {
+    "SELECT since, through, timed_v FROM usage_counter WHERE id = 1"
+  } else {
+    "SELECT since, through FROM usage_counter WHERE id = 1"
+  }
+  let cursor = match db_one(self.db, cursor_sql, []) {
     Ok(Some(r)) => r
     Ok(None) => return Err("no usage counter")
     Err(e) => return Err(e)
@@ -974,6 +1032,11 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
     Some(v) => v
     None => 0.0
   }
+  let timed_v = match num_of(row_field(cursor, "timed_v")) {
+    Some(v) => v.to_int()
+    None => 0
+  }
+  let need_timing_backfill = timed_v < USAGE_TIMING_BACKFILL_VERSION
 
   let keys : Array[String] = match only {
     Some(ks) => ks
@@ -981,7 +1044,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
       let base = if last != 0.0 { last } else { through }
       let from = max_d(since, base - MARGIN_MS)
       let rows = match self.db.all(
-        "SELECT session_key FROM turns WHERE ended_at IS NULL UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?",
+        ACTIVE_SESSIONS_SQL,
         [base_codec::json_num(from)],
       ) {
         Ok(rs) => rs
@@ -1013,7 +1076,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
   let agy_only_wanted : Array[String] = []
   let indexed = usage_files_session_complete(self.db)?
   match (only, self.time_from) {
-    (None, Some(tf)) => {
+    (None, Some(tf)) if need_timing_backfill => {
       let recent_cands = match recent_timing_candidates(self.db, tf) {
         Ok(cs) => cs
         Err(e) => return Err(e)
@@ -1094,7 +1157,15 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
 
   let claude_roots : Array[String] = []
   let real_roots : Map[String, Bool] = Map::new()
-  let cways = self.ways(data, homes, "claude")
+  // Claude Code's directories are looked for only when a session of its is read.
+  let mut any_claude = false
+  for s in sessions {
+    if s.runtime == "claude" {
+      any_claude = true
+      break
+    }
+  }
+  let cways = if any_claude { self.ways(data, homes, "claude") } else { [] }
   for i in 0..<cways.length() {
     let r = cways[i]
     if !is_dir(self.client, r) {
@@ -1137,15 +1208,42 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
   }
   self.sources_cache = Map::new()
   self.preload = Map::new()
+  self.release_files()
 
   let only_none = match only {
     None => true
     Some(_) => false
   }
-  if only_none && recent_any {
+  // The backfill is marked done only here, after every file it brought was read and flushed.
+  let ran_timing_backfill = only_none && self.time_from is Some(_) && need_timing_backfill
+  if only_none && (recent_any || ran_timing_backfill) {
+    let version = base_codec::json_num(USAGE_TIMING_BACKFILL_VERSION.to_double())
+    let (sql, params) = if recent_any && ran_timing_backfill {
+      (
+        "UPDATE usage_counter SET through = MAX(through, ?1), timed_v = MAX(timed_v, ?2) WHERE id = 1",
+        [base_codec::json_num(started), version],
+      )
+    } else if ran_timing_backfill {
+      ("UPDATE usage_counter SET timed_v = MAX(timed_v, ?1) WHERE id = 1", [version])
+    } else {
+      ("UPDATE usage_counter SET through = MAX(through, ?1) WHERE id = 1", [base_codec::json_num(started)])
+    }
     let upd = self.db.tx_err(
       fn(tx_db : sql_db::Db) -> Result[Unit, String] {
-        match tx_db.run("UPDATE usage_counter SET through = MAX(through, ?) WHERE id = 1", [base_codec::json_num(started)]) {
+        if ran_timing_backfill {
+          // Looked at again under the write lock: another process may have added it since.
+          let has = match tx_db.has_column("usage_counter", "timed_v") {
+            Ok(b) => b
+            Err(e) => return Err(e.message)
+          }
+          if !has {
+            match tx_db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0") {
+              Ok(_) => ()
+              Err(e) => return Err(e.message)
+            }
+          }
+        }
+        match tx_db.run(sql, params) {
           Ok(_) => Ok(())
           Err(e) => Err(e.message)
         }
@@ -1158,6 +1256,9 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
     }
   }
 
+  let hints_out = self.finder.hints()
+  self.finder_asked = self.finder.asked()
+  self.finder = locate::Finder::new(self.client, self.sep)
   let counted_json : Array[base_codec::Json] = []
   for i in 0..<self.counted.length() {
     counted_json.push(base_codec::json_str(self.counted[i]))
@@ -1168,7 +1269,7 @@ pub fn Counter::read(self : Counter, ask : base_codec::Json) -> Result[base_code
       ("added", base_codec::json_num(added.to_double())),
       ("sessions", base_codec::json_arr(counted_json)),
       ("from", from_json),
-      ("hints", self.finder.hints()),
+      ("hints", hints_out),
     ]),
   )
 }
@@ -1248,7 +1349,9 @@ pub fn run_usage_counter(db_path : String, sep : String) -> Int {
           Some(v) => v
           None => base_codec::json_null()
         }
-        let answer = format_wire_answer(id, counter.read(ask))
+        let cpu0 = sql_db::thread_cpu_ns()
+        let read = counter.read(ask)
+        let answer = sql_db::with_cpu_ms(format_wire_answer(id, read), sql_db::thread_cpu_ms_since(cpu0))
         let _ = client.say_line(sql_db::stringify_json(answer))
       }
     }

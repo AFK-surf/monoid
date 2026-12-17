@@ -203,16 +203,16 @@ fn ColdPackQueue::new() -> ColdPackQueue {
 }
 
 fn ColdPackQueue::acquire(self : ColdPackQueue, key : String) -> Option[Channel[Bool]] {
-  let q = self.queue.lock()
-  if q.length() == 0 {
-    q.push((key, None))
-    self.queue.unlock()
-    return None
-  }
-  let ch : Channel[Bool] = Channel::new(1)
-  q.push((key, Some(ch)))
-  self.queue.unlock()
-  Some(ch)
+  self.queue.with_lock(fn(q) {
+    if q.length() == 0 {
+      q.push((key, None))
+      None
+    } else {
+      let ch : Channel[Bool] = Channel::new(1)
+      q.push((key, Some(ch)))
+      Some(ch)
+    }
+  })
 }
 
 fn ColdPackQueue::acquire_cancellable(self : ColdPackQueue, t : host_runtime::CancelToken, key : String) -> Result[Bool, String] {
@@ -246,39 +246,39 @@ fn ColdPackQueue::acquire_cancellable(self : ColdPackQueue, t : host_runtime::Ca
 }
 
 fn ColdPackQueue::cancel_pack(self : ColdPackQueue, key : String) -> Bool {
-  let q = self.queue.lock()
-  let mut cancelled_any = false
-  if q.length() > 1 {
-    let active = q[0]
-    let kept : Array[(String, Option[Channel[Bool]])] = [active]
-    for i in 1..<q.length() {
-      let w = q[i]
-      if w.0 == key {
-        if let Some(ch) = w.1 { let _ = ch.send(false) }
-        cancelled_any = true
-      } else {
-        kept.push(w)
+  let cancelled_any = self.queue.with_lock(fn(q) {
+    let mut cancelled_any = false
+    if q.length() > 1 {
+      let active = q[0]
+      let kept : Array[(String, Option[Channel[Bool]])] = [active]
+      for i in 1..<q.length() {
+        let w = q[i]
+        if w.0 == key {
+          if let Some(ch) = w.1 { let _ = ch.send(false) }
+          cancelled_any = true
+        } else {
+          kept.push(w)
+        }
       }
+      q.clear()
+      for w in kept { q.push(w) }
     }
-    q.clear()
-    for w in kept { q.push(w) }
-  }
-  self.queue.unlock()
+    cancelled_any
+  })
   cancelled_any
 }
 
 fn ColdPackQueue::release(self : ColdPackQueue) -> Unit {
-  let q = self.queue.lock()
-  if q.length() <= 1 {
-    q.clear()
-    self.queue.unlock()
-    return
-  }
-  let next = q[1]
-  let kept : Array[(String, Option[Channel[Bool]])] = [(next.0, None)]
-  for i in 2..<q.length() { kept.push(q[i]) }
-  q.clear()
-  for w in kept { q.push(w) }
-  if let Some(ch) = next.1 { let _ = ch.send(true) }
-  self.queue.unlock()
+  self.queue.with_lock(fn(q) {
+    if q.length() <= 1 {
+      q.clear()
+    } else {
+      let next = q[1]
+      let kept : Array[(String, Option[Channel[Bool]])] = [(next.0, None)]
+      for i in 2..<q.length() { kept.push(q[i]) }
+      q.clear()
+      for w in kept { q.push(w) }
+      if let Some(ch) = next.1 { let _ = ch.send(true) }
+    }
+  })
 }

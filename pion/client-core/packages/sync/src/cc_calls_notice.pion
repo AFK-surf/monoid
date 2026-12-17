@@ -93,7 +93,7 @@ fn ClientCore::call_notice_pushed(self : ClientCore, id : Int64, params : base_c
     Some(w) => !self.notify_muted.contains(w)
     None => true
   }
-  let show = self.notify_on && !self.attend_visible && wanted && heard
+  let show = self.notify_on && !self.notify_resting() && !self.attend_visible && wanted && heard
   let fields = [("show", base_codec::json_bool(show))]
   match (ws, param_opt_str(p, "title")) {
     (Some(w), Some(t)) => fields.push(("title", base_codec::json_str(self.notice_titled(w, t))))
@@ -169,7 +169,7 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
         let th = match self.notice_thread_of(st, session) {
           Some(t) => Some(t)
           None =>
-          match notice_detail_thread(base_codec::json_get(store::session_detail(self.db, st, session).unwrap_or(base_codec::json_null()), "threads")) {
+          match notice_detail_thread(Some(base_codec::json_arr(store::session_detail_threads_of(self.db, st, session).unwrap_or([])))) {
             Some(t) => Some(t)
             None => notice_detail_thread(base_codec::json_get(said, "threads"))
           }
@@ -254,10 +254,7 @@ fn ClientCore::notice_conversation_of(self : ClientCore, st : String, session : 
   let src = match store::session_summary(self.db, st, session) {
     Some(s) => s
     None =>
-    match store::session_detail(self.db, st, session) {
-      Some(d) => base_codec::json_get(d, "session").unwrap_or(base_codec::json_null())
-      None => base_codec::json_null()
-    }
+    store::session_detail_session(self.db, st, session).unwrap_or(base_codec::json_null())
   }
   match base_codec::json_get(src, "conv") {
     Some(base_codec::Json::Str(c)) => if c.length() > 0 { c } else { session }
@@ -306,7 +303,7 @@ fn ClientCore::notice_bring_entries(self : ClientCore, id : Int64, st : String, 
   }
   // (the thread goes at least to the message a push names, kept: `#held.raise`)
   match seq {
-    Some(n) => store::history_raise_last(self.db, st, th, n)
+    Some(n) => self.history_raise_last(st, th, n)
     None => ()
   }
   self.notice_entry_step(Some(id), st, th, seq, seq.unwrap_or(0), fence, self.entry_walk(st))

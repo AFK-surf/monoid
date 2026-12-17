@@ -19,6 +19,7 @@ const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf
 
 const jobs = [...pipeline.matchAll(/^  ([\w-]+):\n([\s\S]*?)(?=^  [\w-]+:\n|(?![\s\S]))/gm)].map((m) => ({ name: m[1]!, body: m[2]! }));
 const checking = jobs.filter((j) => /scripts\/check\.sh (all|full)/.test(j.body));
+const partRe = /^(?:      |          )STILLFAIL_CHECK_PART: (.+)$/m;
 
 // part() as check.sh has it: any part when none is named.
 const part = (parts: string, p: string) => parts.trim() === "" || ` ${parts} `.includes(` ${p} `);
@@ -27,11 +28,11 @@ const runsCloud = (parts: string) =>
 
 test("every job that runs check.sh names its parts", () => {
   assert.ok(checking.length >= 5, `found ${checking.map((j) => j.name)}`);
-  for (const j of checking) assert.match(j.body, /^      STILLFAIL_CHECK_PART: \S/m, `${j.name} names STILLFAIL_CHECK_PART`);
+  for (const j of checking) assert.match(j.body, partRe, `${j.name} names STILLFAIL_CHECK_PART`);
 });
 
 test("the cloud's tests run in exactly one of them", () => {
-  const cloud = checking.filter((j) => runsCloud(j.body.match(/^      STILLFAIL_CHECK_PART: (.+)$/m)![1]!));
+  const cloud = checking.filter((j) => runsCloud(j.body.match(partRe)![1]!));
   assert.deepEqual(cloud.map((j) => j.name), ["check-base"]);
 });
 
@@ -150,10 +151,45 @@ test("a change deleting a listed directory whole still selects the cloud's tests
   }
 });
 
+test("cloud_inputs selects only cloud-consumed i18n files", () => {
+  for (const f of [
+    "client/i18n/brand.ts",
+    "client/i18n/catalog/en/common.json",
+    "client/i18n/catalog/zh/cloud.json",
+    "client/i18n/catalog/zh-TW/common.json",
+    "client/i18n/catalog/ja/cloud.json",
+    "client/i18n/catalog/ko/common.json",
+    "client/i18n/catalog/zh/core-views.json",
+  ]) {
+    assert.equal(selects(f), true, `${f} selects cloud tests`);
+  }
+  for (const f of [
+    "client/i18n/catalog/en/web-pages.json",
+    "client/i18n/catalog/en/web-main.json",
+    "client/i18n/catalog/en/web-login.json",
+    "client/i18n/catalog/en/desktop.json",
+    "client/i18n/catalog/en/android-misc.json",
+    "client/i18n/catalog/en/core-views.json",
+    "client/i18n/catalog/en/station.json",
+    "client/i18n/catalog/en/station.refused.json",
+    "client/i18n/notice-code.ts",
+  ]) {
+    assert.equal(selects(f), false, `${f} does not select cloud tests`);
+  }
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/cloud.json"), true);
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/zh/core-views.json"), true);
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "client/i18n/catalog/en/web-pages.json"), false);
+});
+
 // Exercise the actual selection, with dependencies and commands recorded instead of launched.
 test("a console input runs the admin tests once in full ts checks, including when the root suite runs", () => {
-  const parts = checking.filter((j) => part(j.body.match(/^      STILLFAIL_CHECK_PART: (.+)$/m)![1]!, "ts"));
-  assert.deepEqual(parts.map((j) => j.name), ["check-linux"]);
+  const parts = checking.filter((j) => part(j.body.match(partRe)![1]!, "ts"));
+  assert.deepEqual(parts.map((j) => j.name), ["plan", "check-linux"]);
+  const planJob = checking.find((j) => j.name === "plan")!;
+  assert.match(planJob.body, /steps\.plan\.outputs\.check_linux.*false/);
+  assert.match(planJob.body, /STILLFAIL_NO_PREP:\s*'?1'?/);
+  const linuxJob = checking.find((j) => j.name === "check-linux")!;
+  assert.match(linuxJob.body, /needs\.plan\.outputs\.check_linux == 'true'/);
   const start = check.indexOf("if part ts; then");
   const end = check.indexOf("  # The clients' types", start);
   assert.ok(start >= 0 && end > start);
@@ -161,19 +197,19 @@ test("a console input runs the admin tests once in full ts checks, including whe
     ${check.match(/^part\(\).*$/m)![0]}
     ${check.match(/^touches\(\).*$/m)![0]}
     ${check.match(/^touches_but\(\).*$/m)![0]}
-    prep() { case "$1" in root) root=1;; core) core=1;; esac; }
-    step() { echo "$root$core $*"; }
+    prep() { case "$1" in root) root=1;; esac; }
+    step() { echo "$root $*"; }
     wasm_pkg() { :; }
     remembered() { :; }
     later() { :; }
-    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 core=0 ts_cloud='^cloud/'
+    changed=$1 full=$2 STILLFAIL_CHECK_PART=$3 tests_ran=0 root=0 ts_cloud='^cloud/'
     ${check.slice(start, end)}
     fi`;
   const dir = mkdtempSync(join(tmpdir(), "admin-check-"));
   try {
     const run = (file: string, full = 1, parts = "ts") =>
       execFileSync("sh", ["-ec", selection, "sh", file, String(full), parts], { cwd: dir, encoding: "utf8" }).trim();
-    const admin = "11 tests: admin after root after core node --test --test-concurrency=1 test/admin-*.test.ts";
+    const admin = "1 tests: admin after root node --test --test-concurrency=1 test/admin-*.test.ts";
     for (const file of [
       "web/admin/index.html", "web/src/admin/views/admin.ts", "web/src/login/signin.ts", "web/src/channel.ts",
       "web/src/ui.tsx", "web/src/styles.css.ts", "web/ui/src/words.ts", "web/ui/package.json", "web/public/_headers",
@@ -189,7 +225,7 @@ test("a console input runs the admin tests once in full ts checks, including whe
     assert.equal(run(both), admin, "root suite deferred without wasm");
     mkdirSync(join(dir, "web/src/core/iroh-pkg"), { recursive: true });
     writeFileSync(join(dir, "web/src/core/iroh-pkg/built.js"), "");
-    assert.equal(run(both), "11 tests after root after core after station pnpm test");
+    assert.equal(run(both), "1 tests after root after station pnpm test");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

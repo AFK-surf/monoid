@@ -53,6 +53,14 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
           sess.core.hub_connector_changed(ws, available)
         }
       })
+      pool.set_on_rtt(Some(fn(ms : Int) -> Unit {
+        if !sess.stopped && sess.core.db_account_sub == Some(account) {
+          match sess.slots.station_mesh {
+            Some(sm) => sm.note_rtt_hint(ms)
+            None => ()
+          }
+        }
+      }))
       pool.configure(linked_hub_routes(sess))
       sess.hub_pool = Some(pool)
       sess.core.local_outbox.station_sleeping = fn(st : String) -> Bool {
@@ -66,6 +74,8 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
           emit_topic_refresh(sess, "connectCandidates")
           emit_topic_refresh(sess, "hub")
           emit_topic_refresh(sess, "hubNet")
+          // (a Hub connect's model control: its options and binding read of the Hub's list)
+          emit_topic_refresh(sess, "pick")
         }
       })
       pool
@@ -80,6 +90,7 @@ fn take_hub_pool(sess : RuntimeSession) -> Option[sync::HubClientPool] {
   sess.core.set_hub_connector_pool(None, fn() {})
   if pool is Some(value) {
     value.set_connector_changed(fn(_ : String, _ : Bool) -> Unit {})
+    value.set_on_rtt(None)
   }
   pool
 }

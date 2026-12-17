@@ -243,7 +243,11 @@ test "cache.clearAll: every trigger on what is cleared is one the plan knows, an
   for r in mt_rows(core.db, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('entry', 'letter', 'transcript', 'said', 'entry_preview', 'entry_thing', 'file_kept', 'md_kept') ORDER BY name") {
     on.push(sql::col_text(r, 0))
   }
-  let known = store::cleared_triggers()
+  // (the triggers of `entry_span` filling stand only in place of its whole ones: one state at a time)
+  let known : Array[String] = []
+  for t in store::cleared_triggers() {
+    if !t.starts_with("entry_span_fill_") { known.push(t) }
+  }
   known.sort()
   cca_must(on.join(",") == known.join(","), "known: " + on.join(","))
   let a = cca_answered(core, rt, 1, "cache.clearAll", "{}")

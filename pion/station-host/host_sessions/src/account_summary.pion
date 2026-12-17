@@ -158,7 +158,7 @@ fn account_summary_due() -> Unit { ACCOUNT_SUMMARY_DUE.store(1) }
 // those the other stations sharing it run, which the share says of the account under each of its shares (the same
 // number under each: the largest, never their sum). `active`: the turns under way by profile id; `view`:
 // `Borrowing::slots_snapshot`.
-fn account_loads(db : sql_db::Db, cfg : base_codec::Json, data : String, active : Map[String,Int], view : Map[String,String], caps~ : Option[Map[String,Int]] = None) -> Map[String,Int] {
+fn account_loads(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : String, active : Map[String,Int], view : Map[String,String], caps~ : Option[Map[String,Int]] = None) -> Map[String,Int] {
   let here : Map[String,Int] = Map::new()
   let elsewhere : Map[String,Int] = Map::new()
   for entry in values(prop(cfg,"profiles")) {
@@ -166,7 +166,7 @@ fn account_loads(db : sql_db::Db, cfg : base_codec::Json, data : String, active 
     if id == "" { continue }
     let remote = host_upkeep::remote_active_in(view,entry)
     for runtime in resolved_profile_runtimes(entry) {
-      let of = account_of(runtime,entry_account(db,data,entry,runtime))
+      let of = account_of(runtime,entry_account(snap,data,entry,runtime))
       // A cap move needs the tightest limit across all aliases, including ones
       // outside its allowed list. Fold it here alongside the same account count.
       if let Some(limits) = caps {
@@ -191,13 +191,13 @@ fn account_of(runtime : String, account : String) -> String { runtime + "\u{0}" 
 
 // Which account a profile of config.json's is of, as the pick tells accounts apart (failover.pion
 // `resolve_account_key`), read of the entry itself so one turned off is still of its account.
-fn entry_account(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String) -> String {
+fn entry_account(snap : ProfileStatusSnapshot, data : String, entry : base_codec::Json, runtime : String) -> String {
   let id = field(entry,"id")
-  match stored_account_key(db,id) { Some(key) => return key; None => () }
+  match snap.account_key(id) { Some(key) => return key; None => () }
   let on : Array[(String,base_codec::Json)] = []
   match entry { Obj(fields) => { for kv in fields { if kv.0 != "enabled" { on.push(kv) } } }; _ => () }
   match parse_profile_config(base_codec::json_obj([("profiles",base_codec::json_arr([base_codec::json_obj(on)]))]),data,id,runtime) {
-    Ok(prof) => resolve_account_key(db,prof)
+    Ok(prof) => snap.resolve_account_key(prof)
     Err(_) => id
   }
 }
@@ -257,9 +257,12 @@ fn profile_models_off(prof : station_drivers::Profile) -> Array[String] {
 // one snapshot of the share's slots (`view`), never from the file again.
 fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], view : Map[String,String], now_ms : Int64) -> Array[UsableAccount] {
   let off = string_items(prop(cfg,"disabledRuntimes"))
-  let loads = account_loads(db,cfg,owner.data,active,view)
+  let snap = ProfileStatusSnapshot::load(db)
+  let loads = account_loads(snap,cfg,owner.data,active,view)
   let out : Array[UsableAccount] = []
-  for entry in values(prop(cfg,"profiles")) {
+  let profiles = values(prop(cfg,"profiles"))
+  let positions = Some(first_profile_positions(profiles))
+  for entry in profiles {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
     let explicit_rt = field(entry,"runtime")
@@ -267,20 +270,20 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
       if (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
-      let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-      let account = resolve_account_key(db,prof)
-      let health = candidate_health_at(db,id,Some(owner),now_ms,account_key=account)
+      let prof = match parse_profile_config(cfg,owner.data,id,runtime,positions~) { Ok(p) => p; Err(_) => continue }
+      let account = snap.resolve_account_key(prof)
+      let health = snap.health_at(id,Some(owner),now_ms,account_key=account)
       if station_drivers::quota_unavailable(health) { continue }
       let circuit = account_circuit(owner,id,account,health.quota,now_ms)
       match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
-      let eff_prof = live_catalog(db, prof)
+      let eff_prof = snap.live_catalog(prof)
       if ((eff_prof.allowed_models is Some(_)) && eff_prof.models.length() == 0) || agy_all_live_models_disabled(eff_prof, runtime, health.check) { continue }
       let quota = station_drivers::quota_for_model(health.quota, eff_prof.model)
       match quota { Some(q) if q.state == "blocked" => continue; _ => () }
       if !circuit.open() && station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
       // (one that listed its models, or whose check did, and runs none of them now, each turned off or its catalog's no
       // more, runs nothing)
-      let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(stored_check_json(db, id)).length() > 0
+      let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(snap.check_json(id)).length() > 0
       let models = if eff_prof.allowed_models is Some(_) { Some(eff_prof.models) } else if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {

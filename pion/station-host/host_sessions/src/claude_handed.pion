@@ -232,7 +232,7 @@ fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64
 fn without_renewal_env(spec : station_drivers::DriverLaunchSpec) -> station_drivers::DriverLaunchSpec {
   let env : Array[(String, String)] = []
   for e in spec.env { if e.0 != "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH" && e.0 != "CLAUDE_CODE_ENTRYPOINT" { env.push(e) } }
-  station_drivers::DriverLaunchSpec::{ ..spec, env: env }
+  station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() }
 }
 
 // A local Claude login read on the wait pool, told the actor (`Request::ClaudeHanded`): kept while still its login's
@@ -371,7 +371,7 @@ fn wait_login_start_with(owner : TurnOwner, st : LoginStart, set_running : () ->
 // The opening run a session waiting for its login holds its place with.
 fn held_run(profile : String, turn : String, tried : Array[String], prompt : String) -> Result[Running,String] {
   let held : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
-  Ok(Running::{progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true, direct_ack: 0})
+  Ok(Running::{progress_post:false,progress_seq:0L,pending:None,tried:tried,profile:profile,prompt:prompt,steerable:false,stop:host_runtime::CancelToken::new(),turn:turn,input:held,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true, direct_ack: 0, compact: false})
 }
 
 // What asked for a process on `profile` kept (`p`, of session `key`) while its login is read, its session's place held

@@ -5,7 +5,7 @@ import test from "node:test";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
 import { routeOf } from "../selfhost/router.ts";
-import { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
+import staticWorker, { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
 import { harness, OIDC_ISSUER } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -19,7 +19,7 @@ test("the config names none of still.fail's hosts: every name and key is read fr
     assert.match(config, new RegExp(`\\(name = "${name}", fromEnvironment = "${name}"\\)`), name);
   }
   // Each of the API's Durable Objects, SQLite where its migration says so; the relay's own is not there (it is iroh-relay).
-  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus"]) {
+  for (const cls of ["Account", "Directory", "Station", "LoginAttempt", "LoginLimiter", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "OrgAudit"]) {
     assert.match(config, new RegExp(`className = "${cls}", uniqueKey = "stillfail-cloud-${cls}", enableSql = true`), cls);
   }
   assert.doesNotMatch(config, /className = "Relay"/);
@@ -41,6 +41,11 @@ test("the routes are the wrangler files' on the cloud's own hosts: the API's pat
   assert.equal(to("https://cloud.example/w/1/s/2"), "web");
   assert.equal(to("https://admin.cloud.example/v1/admin/users"), "api");
   assert.equal(to("https://admin.cloud.example/users"), "admin");
+  const org = { ...env, ORG_ORIGIN: "https://org.cloud.example" };
+  assert.equal(to(org.ORG_ORIGIN), null);
+  assert.equal(routeOf(org, new URL("/v1/orgs", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/v1/events", org.ORG_ORIGIN)), "api");
+  assert.equal(routeOf(org, new URL("/org_x/stations", org.ORG_ORIGIN)), "org");
   assert.equal(to("https://preview.cloud.example/_stillfail/frame"), "preview");
   assert.equal(to("https://preview.cloud.example/v1/me"), "preview", "the preview host has no API");
   assert.equal(to("https://elsewhere.example/v1/me"), null);
@@ -84,7 +89,7 @@ function site(files: Record<string, string>, handling: StaticEnv["HANDLING"]): S
 }
 
 test("a site's files are served as Cloudflare's assets are: pages without .html, a directory's index, its _headers, what is missing as its wrangler file says", async () => {
-  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n" };
+  const files = { "/index.html": "<p>app", "/terms.html": "<p>terms", "/docs/index.html": "<p>docs", "/a.js": "1", "/404.html": "gone", "/_headers": "/a.js\n  Cache-Control: no-cache\n/x/*\n  X-Test: yes\n/*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n" };
   const spa = site(files, { html: "auto-trailing-slash", notFound: "single-page-application" });
   const get = async (env: StaticEnv, path: string) => {
     const answer = await serveFiles(new Request(`https://cloud.example${path}`), env);
@@ -103,6 +108,14 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.deepEqual(parseHeaders("# a comment\n/a\n  A: 1\n  B: two: 2\n"), [{ path: "/a", headers: [["A", "1"], ["B", "two: 2"]] }]);
   assert.equal(typeOf("/x.wasm"), "application/wasm");
   assert.equal(typeOf("/x.unknown"), "application/octet-stream");
+  // HSTS from _headers over HTTPS only: a cloud served over plain HTTP pins nothing, its other headers kept.
+  const secure = await serveFiles(new Request("https://cloud.example/a.js"), spa);
+  assert.equal(secure.headers.get("strict-transport-security"), "max-age=31536000");
+  assert.equal(secure.headers.get("x-content-type-options"), "nosniff");
+  const plain = await serveFiles(new Request("http://cloud.example/a.js"), spa);
+  assert.equal(plain.headers.get("strict-transport-security"), null);
+  assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(plain.headers.get("cache-control"), "no-cache");
 });
 
 /** The cloud's sign-in page for a browser, from its start. */
@@ -246,5 +259,67 @@ test("a workspace open to sign-in gives each the role the OpenID provider gives 
     assert.equal(await role(owner), "owner");
   } finally {
     await h.close();
+  }
+});
+
+test("the organization origin serves account org calls but no operator or personal workspace routes", async () => {
+  const h = await harness();
+  try {
+    const account = await h.login("alice");
+    const get = (path: string) => h.fetchWorker("api", "https://org.relay.example" + path, { headers: { authorization: `Bearer ${account.access_token}` } });
+    assert.deepEqual(await (await get("/v1/orgs")).json(), { orgs: [] });
+    assert.equal((await get("/v1/admin/me")).status, 404);
+    assert.equal((await get("/v1/workspaces")).status, 404);
+  } finally {
+    await h.close();
+  }
+});
+
+test("organization host serves Wasm and fonts, with routes falling back only outside assets", async () => {
+  const files = {
+    "/index.html": "<canvas>",
+    "/org_console_web.wasm": "wasm",
+    "/org_console_web.mjs": "module",
+    "/host.js": "host",
+    "/assets/inter-12345678.woff2": "inter",
+    "/assets/code-12345678.ttf": "mono",
+  };
+  const env = site(files, { html: "auto-trailing-slash", notFound: "single-page-application" });
+  env.SITE = "org";
+  const get = (path: string) => staticWorker.fetch(new Request("https://org.example.test" + path), env);
+  for (const [path, type] of Object.entries({
+    "/org_console_web.wasm": "application/wasm",
+    "/org_console_web.mjs": "text/javascript; charset=utf-8",
+    "/host.js": "text/javascript; charset=utf-8",
+    "/assets/inter-12345678.woff2": "font/woff2",
+    "/assets/code-12345678.ttf": "font/ttf",
+  })) {
+    const file = await get(path);
+    assert.equal(file.headers.get("content-type"), type);
+    assert.equal(file.headers.get("cache-control")?.includes("immutable") ?? false, path.startsWith("/assets/"));
+  }
+  for (const ext of ["wasm", "js", "mjs"]) {
+    for (const prefix of ["/", "/assets/"]) {
+      const path = prefix + "missing." + ext;
+      const response = await get(path);
+      assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
+      const plain = await staticWorker.fetch(new Request("http://org.example.test" + path), env);
+      assert.equal(plain.status, 404);
+      assert.equal(plain.headers.get("strict-transport-security"), null);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+      assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    }
+  }
+  const missing = await get("/assets/gone.wasm");
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get("cache-control"), "no-store");
+  for (const path of ["/", "/auth/callback", "/stations"]) {
+    const html = await get(path);
+    assert.equal(html.headers.get("cache-control"), "no-store");
+    assert.equal(html.headers.get("content-security-policy"), "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'");
+    assert.equal(await html.text(), "<canvas>");
   }
 });

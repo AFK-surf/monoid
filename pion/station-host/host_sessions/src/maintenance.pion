@@ -74,75 +74,79 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
 }
 
 fn RoomUses::is_busy_for_cascade(self : RoomUses, key : String) -> Bool {
-  let counts = self.counts.lock()
-  let busy_count = counts.get(key).unwrap_or(0) != 0
-  self.counts.unlock()
+  let busy_count = self.counts.with_lock(fn(counts) {
+    let busy_count = counts.get(key).unwrap_or(0) != 0
+    busy_count
+  })
   if busy_count { return true }
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
+  let is_closing = self.closing.with_lock(fn(closing) {
+    let is_closing = closing.contains(key)
+    is_closing
+  })
   if is_closing { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
 fn RoomUses::mark_cascade_closing(self : RoomUses, key : String) -> Bool {
-  let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let stopped = self.stopped.lock()
-  let ok = counts.get(key).unwrap_or(0) == 0 && !closing.contains(key) && !stopped.contains(key)
-  if ok { closing.set(key, true) }
-  self.stopped.unlock()
-  self.closing.unlock()
-  self.counts.unlock()
-  ok
+  self.counts.with_lock(fn(counts) {
+    self.closing.with_lock(fn(closing) {
+      self.stopped.with_lock(fn(stopped) {
+        let ok = counts.get(key).unwrap_or(0) == 0 && !closing.contains(key) && !stopped.contains(key)
+        if ok { closing.set(key, true) }
+        ok
+      })
+    })
+  })
 }
 
 fn RoomUses::clear_cascade_closing(self : RoomUses, keys : Array[String]) -> Unit {
   if keys.length() == 0 { return }
-  let closing = self.closing.lock()
-  for k in keys { let _ = closing.remove(k) }
-  self.closing.unlock()
+  self.closing.with_lock(fn(closing) {
+    for k in keys { let _ = closing.remove(k) }
+  })
 }
 
 fn RoomUses::set_cascade_usage_wait(self : RoomUses, key : String, op_id : Int64) -> Unit {
-  let m = self.cascade_usage_waits.lock()
-  m.set(key, op_id)
-  self.cascade_usage_waits.unlock()
+  self.cascade_usage_waits.with_lock(fn(m) {
+    m.set(key, op_id)
+  })
 }
 
 fn RoomUses::take_cascade_usage_wait(self : RoomUses, key : String) -> Option[Int64] {
-  let m = self.cascade_usage_waits.lock()
-  let out = m.get(key)
-  if out.is_some() { let _ = m.remove(key) }
-  self.cascade_usage_waits.unlock()
+  let out = self.cascade_usage_waits.with_lock(fn(m) {
+    let out = m.get(key)
+    if out.is_some() { let _ = m.remove(key) }
+    out
+  })
   out
 }
 
 fn RoomUses::drain_cascades_stopping(self : RoomUses) -> Array[CascadeWaiter] {
-  let map = self.cascades.lock()
-  let cuw = self.cascade_usage_waits.lock()
-  let closing = self.closing.lock()
-  let all : Array[CascadeWaiter] = []
-  let ids = map.keys()
-  for id in ids {
-    match map.get(id) {
-      Some(st) => {
-        for k in st.closing_keys { let _ = closing.remove(k) }
-        all.push(st.waiter)
-      }
-      None => ()
-    }
-    let _ = map.remove(id)
-  }
-  let ukeys = cuw.keys()
-  for k in ukeys { let _ = cuw.remove(k) }
-  self.closing.unlock()
-  self.cascade_usage_waits.unlock()
-  self.cascades.unlock()
-  all
+  self.cascades.with_lock(fn(map) {
+    self.cascade_usage_waits.with_lock(fn(cuw) {
+      self.closing.with_lock(fn(closing) {
+        let all : Array[CascadeWaiter] = []
+        let ids = map.keys()
+        for id in ids {
+          match map.get(id) {
+            Some(st) => {
+              for k in st.closing_keys { let _ = closing.remove(k) }
+              all.push(st.waiter)
+            }
+            None => ()
+          }
+          let _ = map.remove(id)
+        }
+        let ukeys = cuw.keys()
+        for k in ukeys { let _ = cuw.remove(k) }
+        all
+      })
+    })
+  })
 }
 
 fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
@@ -150,186 +154,111 @@ fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
 }
 
 fn RoomUses::has_usage_wait(self : RoomUses, key : String) -> Bool {
-  let uw = self.usage_waits.lock()
-  let has = uw.contains(key)
-  self.usage_waits.unlock()
+  let has = self.usage_waits.with_lock(fn(uw) {
+    let has = uw.contains(key)
+    has
+  })
   has
 }
 
 fn RoomUses::begin_usage_wait(self : RoomUses, key : String, gen : Int64) -> Unit {
-  let uw = self.usage_waits.lock()
-  let cur = uw.get(key).unwrap_or(0L)
-  if gen > cur { uw.set(key, gen) }
-  self.usage_waits.unlock()
+  self.usage_waits.with_lock(fn(uw) {
+    let cur = uw.get(key).unwrap_or(0L)
+    if gen > cur { uw.set(key, gen) }
+  })
 }
 
 fn RoomUses::take_ready_usage_waits(self : RoomUses, uc : UsageCounter) -> Array[String] {
   let ready : Array[String] = []
-  let uw = self.usage_waits.lock()
-  let keys = uw.keys()
-  for k in keys {
-    let gen = uw[k]
-    if uc.is_dead() || uc.flushed_at(k) >= gen || uc.failed_at(k) >= gen {
-      let _ = uw.remove(k)
-      ready.push(k)
+  self.usage_waits.with_lock(fn(uw) {
+    let keys = uw.keys()
+    for k in keys {
+      let gen = uw[k]
+      if uc.is_dead() || uc.flushed_at(k) >= gen || uc.failed_at(k) >= gen {
+        let _ = uw.remove(k)
+        ready.push(k)
+      }
     }
-  }
-  self.usage_waits.unlock()
+  })
   ready
 }
 
 fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : Int64) -> Unit {
-  let m = self.recovery_deferred.lock()
-  m.set(key, (turn, tid))
-  self.recovery_deferred.unlock()
+  self.recovery_deferred.with_lock(fn(m) {
+    m.set(key, (turn, tid))
+  })
 }
 
 fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(String, Int64)] {
-  let m = self.recovery_deferred.lock()
-  let out = m.get(key)
-  let _ = m.remove(key)
-  self.recovery_deferred.unlock()
+  let out = self.recovery_deferred.with_lock(fn(m) {
+    let out = m.get(key)
+    let _ = m.remove(key)
+    out
+  })
   out
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
-  let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
-  if is_closing {
-    self.counts.unlock()
-    return false
-  }
-  let n = counts.get(key).unwrap_or(0)
-  let ok = if exclusive { n == 0 } else { n >= 0 }
-  if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
-  self.counts.unlock()
-  ok
+  self.counts.with_lock(fn(counts) {
+    let is_closing = self.closing.with_lock(fn(closing) {
+      let is_closing = closing.contains(key)
+      is_closing
+    })
+    if is_closing { false } else {
+      let n = counts.get(key).unwrap_or(0)
+      let ok = if exclusive { n == 0 } else { n >= 0 }
+      if ok { counts.set(key,if exclusive { -1 } else { n+1 }) }
+      ok
+    }
+  })
 }
 
 fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
-  if is_closing {
-    self.counts.unlock()
-    return false
-  }
-  let n = counts.get(key).unwrap_or(0)
-  let ok = n == 0
-  if ok {
-    counts.set(key,-1)
-    let restoring = self.restoring.lock()
-    restoring.set(key,true)
-    self.restoring.unlock()
-  }
-  self.counts.unlock()
-  ok
+  self.counts.with_lock(fn(counts) {
+    let is_closing = self.closing.with_lock(fn(closing) {
+      let is_closing = closing.contains(key)
+      is_closing
+    })
+    if is_closing { false } else {
+      let n = counts.get(key).unwrap_or(0)
+      let ok = n == 0
+      if ok {
+        counts.set(key,-1)
+        self.restoring.with_lock(fn(restoring) {
+          restoring.set(key,true)
+        })
+      }
+      ok
+    }
+  })
 }
 
 /// Atomically marks `key` closing ONLY when no lease is active on `key`.
 /// Returns `false` immediately when busy without setting `closing` so the sessions
 /// actor never blocks or wedges the session.
 fn RoomUses::try_begin_close(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let idle = counts.get(key).unwrap_or(0) == 0
-  let closing = self.closing.lock()
-  let stopped = self.stopped.lock()
-  let uw = self.usage_waits.lock()
-  let ok = idle && !stopped.contains(key) && !uw.contains(key)
-  if ok { closing.set(key,true) }
-  self.usage_waits.unlock()
-  self.stopped.unlock()
-  self.closing.unlock()
-  self.counts.unlock()
-  ok
+  self.counts.with_lock(fn(counts) {
+    let idle = counts.get(key).unwrap_or(0) == 0
+    self.closing.with_lock(fn(closing) {
+      self.stopped.with_lock(fn(stopped) {
+        self.usage_waits.with_lock(fn(uw) {
+          let ok = idle && !stopped.contains(key) && !uw.contains(key)
+          if ok { closing.set(key,true) }
+          ok
+        })
+      })
+    })
+  })
 }
 
 fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
-  let closing = self.closing.lock()
-  let _ = closing.remove(key)
-  self.closing.unlock()
+  self.closing.with_lock(fn(closing) {
+    let _ = closing.remove(key)
+  })
 }
 
 fn RoomUses::add_close_waiter(self : RoomUses, key : String, done : CloseWaiter) -> Unit {
-  let waiters = self.close_waiters.lock()
-  let list = match waiters.get(key) {
-    Some(xs) => xs
-    None => {
-      let xs : Array[CloseWaiter] = []
-      waiters.set(key, xs)
-      xs
-    }
-  }
-  list.push(done)
-  self.close_waiters.unlock()
-}
-
-fn RoomUses::begin_delete_op(self : RoomUses, key : String) -> Int64 {
-  let op_id = self.delete_op_seq.fetch_add(1).to_int64() + 1L
-  let ops = self.delete_ops.lock()
-  ops.set(key, op_id)
-  self.delete_ops.unlock()
-  op_id
-}
-
-fn RoomUses::finish_delete_op(self : RoomUses, key : String, op_id : Int64) -> Option[Array[CloseWaiter]] {
-  let ops = self.delete_ops.lock()
-  let matched = match ops.get(key) {
-    Some(cur) => cur == op_id
-    None => false
-  }
-  if !matched {
-    self.delete_ops.unlock()
-    return None
-  }
-  let _ = ops.remove(key)
-  let closing = self.closing.lock()
-  let waiters = self.close_waiters.lock()
-  let out = match waiters.get(key) {
-    Some(xs) => xs
-    None => []
-  }
-  if out.length() > 0 { let _ = waiters.remove(key) }
-  let _ = closing.remove(key)
-  self.close_waiters.unlock()
-  self.closing.unlock()
-  self.delete_ops.unlock()
-  Some(out)
-}
-
-fn RoomUses::abort_close_and_take_waiters(self : RoomUses, key : String) -> Array[CloseWaiter] {
-  let ops = self.delete_ops.lock()
-  let closing = self.closing.lock()
-  let waiters = self.close_waiters.lock()
-  let _ = ops.remove(key)
-  let _ = closing.remove(key)
-  let out = match waiters.get(key) {
-    Some(xs) => xs
-    None => []
-  }
-  if out.length() > 0 { let _ = waiters.remove(key) }
-  self.close_waiters.unlock()
-  self.closing.unlock()
-  self.delete_ops.unlock()
-  out
-}
-
-/// Marks `key` closing immediately so any queued archive/restore behind the active one is skipped.
-/// Returns `true` if `key` is already idle and ready to dispose now (caller must call `finish_close`).
-/// Returns `false` if a lease or pre-delete usage flush is active and queues `done` to be answered when ready.
-fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWaiter) -> Bool {
-  let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let stopped = self.stopped.lock()
-  let uw = self.usage_waits.lock()
-  let already_closing = closing.contains(key)
-  closing.set(key, true)
-  let idle = !already_closing && counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key)
-  if !idle {
-    let waiters = self.close_waiters.lock()
+  self.close_waiters.with_lock(fn(waiters) {
     let list = match waiters.get(key) {
       Some(xs) => xs
       None => {
@@ -339,129 +268,201 @@ fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWait
       }
     }
     list.push(done)
-    self.close_waiters.unlock()
-  }
-  self.usage_waits.unlock()
-  self.stopped.unlock()
-  self.closing.unlock()
-  self.counts.unlock()
-  idle
+  })
+}
+
+fn RoomUses::begin_delete_op(self : RoomUses, key : String) -> Int64 {
+  let op_id = self.delete_op_seq.fetch_add(1).to_int64() + 1L
+  self.delete_ops.with_lock(fn(ops) {
+    ops.set(key, op_id)
+  })
+  op_id
+}
+
+fn RoomUses::finish_delete_op(self : RoomUses, key : String, op_id : Int64) -> Option[Array[CloseWaiter]] {
+  let out : Array[CloseWaiter] = []
+  let finished = self.delete_ops.with_lock(fn(ops) {
+    let matched = match ops.get(key) {
+      Some(cur) => cur == op_id
+      None => false
+    }
+    if !matched { false } else {
+      let _ = ops.remove(key)
+      self.closing.with_lock(fn(closing) {
+        self.close_waiters.with_lock(fn(waiters) {
+          if let Some(xs) = waiters.get(key) {
+            for x in xs { out.push(x) }
+            if xs.length() > 0 { let _ = waiters.remove(key) }
+          }
+          let _ = closing.remove(key)
+        })
+      })
+      true
+    }
+  })
+  if finished { Some(out) } else { None }
+}
+
+fn RoomUses::abort_close_and_take_waiters(self : RoomUses, key : String) -> Array[CloseWaiter] {
+  let out : Array[CloseWaiter] = []
+  self.delete_ops.with_lock(fn(ops) {
+    self.closing.with_lock(fn(closing) {
+      self.close_waiters.with_lock(fn(waiters) {
+        let _ = ops.remove(key)
+        let _ = closing.remove(key)
+        if let Some(xs) = waiters.get(key) {
+          for x in xs { out.push(x) }
+          if xs.length() > 0 { let _ = waiters.remove(key) }
+        }
+      })
+    })
+  })
+  out
+}
+
+/// Marks `key` closing immediately so any queued archive/restore behind the active one is skipped.
+/// Returns `true` if `key` is already idle and ready to dispose now (caller must call `finish_close`).
+/// Returns `false` if a lease or pre-delete usage flush is active and queues `done` to be answered when ready.
+fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWaiter) -> Bool {
+  self.counts.with_lock(fn(counts) {
+    self.closing.with_lock(fn(closing) {
+      self.stopped.with_lock(fn(stopped) {
+        self.usage_waits.with_lock(fn(uw) {
+          let already_closing = closing.contains(key)
+          closing.set(key, true)
+          let idle = !already_closing && counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key)
+          if !idle {
+            self.close_waiters.with_lock(fn(waiters) {
+              let list = match waiters.get(key) {
+                Some(xs) => xs
+                None => {
+                  let xs : Array[CloseWaiter] = []
+                  waiters.set(key, xs)
+                  xs
+                }
+              }
+              list.push(done)
+            })
+          }
+          idle
+        })
+      })
+    })
+  })
 }
 
 fn RoomUses::take_close_waiters(self : RoomUses, key : String) -> Array[CloseWaiter] {
-  let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let stopped = self.stopped.lock()
-  let uw = self.usage_waits.lock()
-  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key) && closing.contains(key)
-  let ready_list : Array[CloseWaiter] = if idle {
-    let waiters = self.close_waiters.lock()
-    let out = match waiters.get(key) {
-      Some(xs) => xs
-      None => []
-    }
-    if out.length() > 0 { waiters.remove(key) }
-    self.close_waiters.unlock()
-    out
-  } else {
-    []
-  }
-  self.usage_waits.unlock()
-  self.stopped.unlock()
-  self.closing.unlock()
-  self.counts.unlock()
-  ready_list
+  let out : Array[CloseWaiter] = []
+  self.counts.with_lock(fn(counts) {
+    self.closing.with_lock(fn(closing) {
+      self.stopped.with_lock(fn(stopped) {
+        self.usage_waits.with_lock(fn(uw) {
+          let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key) && closing.contains(key)
+          if idle {
+            self.close_waiters.with_lock(fn(waiters) {
+              if let Some(xs) = waiters.get(key) {
+                for x in xs { out.push(x) }
+                if xs.length() > 0 { let _ = waiters.remove(key) }
+              }
+            })
+          }
+        })
+      })
+    })
+  })
+  out
 }
 
 fn RoomUses::drain_close_waiters_stopping(self : RoomUses) -> Array[CloseWaiter] {
-  let ops = self.delete_ops.lock()
-  let closing = self.closing.lock()
-  let waiters = self.close_waiters.lock()
   let all : Array[CloseWaiter] = []
-  let keys = waiters.keys()
-  for k in keys {
-    match waiters.get(k) {
-      Some(xs) => {
-        for p in xs { all.push(p) }
-      }
-      None => ()
-    }
-    let _ = waiters.remove(k)
-    let _ = closing.remove(k)
-    let _ = ops.remove(k)
-  }
-  self.close_waiters.unlock()
-  self.closing.unlock()
-  self.delete_ops.unlock()
+  self.delete_ops.with_lock(fn(ops) {
+    self.closing.with_lock(fn(closing) {
+      self.close_waiters.with_lock(fn(waiters) {
+        let keys = waiters.keys()
+        for k in keys {
+          match waiters.get(k) {
+            Some(xs) => {
+              for p in xs { all.push(p) }
+            }
+            None => ()
+          }
+          let _ = waiters.remove(k)
+          let _ = closing.remove(k)
+          let _ = ops.remove(k)
+        }
+      })
+    })
+  })
   all
 }
 
 fn RoomUses::has_active_leases(self : RoomUses) -> Bool {
-  let counts = self.counts.lock()
-  let active = counts.length() > 0
-  self.counts.unlock()
+  let active = self.counts.with_lock(fn(counts) {
+    let active = counts.length() > 0
+    active
+  })
   active
 }
 
 fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  if is_closing {
-    self.closing.unlock()
-    return false
-  }
-  let stopped = self.stopped.lock()
-  stopped.set(key,true)
-  self.stopped.unlock()
-  self.closing.unlock()
-  true
+  self.closing.with_lock(fn(closing) {
+    if closing.contains(key) { false } else {
+      self.stopped.with_lock(fn(stopped) { stopped.set(key,true) })
+      true
+    }
+  })
 }
 
 fn RoomUses::end(self : RoomUses,key : String) -> Unit {
-  let counts = self.counts.lock()
-  let n = counts.get(key).unwrap_or(0)
-  if n > 1 {
-    counts.set(key,n-1)
-  } else {
-    let _ = counts.remove(key)
-    let restoring = self.restoring.lock()
-    let _ = restoring.remove(key)
-    self.restoring.unlock()
-  }
-  self.counts.unlock()
+  self.counts.with_lock(fn(counts) {
+    let n = counts.get(key).unwrap_or(0)
+    if n > 1 {
+      counts.set(key,n-1)
+    } else {
+      let _ = counts.remove(key)
+      self.restoring.with_lock(fn(restoring) {
+        let _ = restoring.remove(key)
+      })
+    }
+  })
 }
 
 fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
-  let stopped = self.stopped.lock()
-  let _ = stopped.remove(key)
-  self.stopped.unlock()
+  self.stopped.with_lock(fn(stopped) {
+    let _ = stopped.remove(key)
+  })
 }
 
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let excl = counts.get(key) == Some(-1)
-  self.counts.unlock()
+  let excl = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    excl
+  })
   if excl { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
 fn RoomUses::held_excluding_restore(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let excl = counts.get(key) == Some(-1)
-  let is_restore = if excl {
-    let restoring = self.restoring.lock()
-    let r = restoring.contains(key)
-    self.restoring.unlock()
-    r
-  } else { false }
-  self.counts.unlock()
+  let (excl, is_restore) = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    let is_restore = if excl {
+      let r = self.restoring.with_lock(fn(restoring) {
+        let r = restoring.contains(key)
+        r
+      })
+      r
+    } else { false }
+    (excl, is_restore)
+  })
   if excl && !is_restore { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
@@ -475,11 +476,11 @@ fn RoomUses::held_path(self : RoomUses, path : String, resolve : (String) -> Opt
   if path == "" { return false }
   let win = station_sys::os_name() == "win32"
   let paths : Array[String] = []
-  let counts = self.counts.lock()
-  for k in counts.keys() {
-    if counts.get(k) == Some(-1) && is_abs_path_for(k, win) { paths.push(k) }
-  }
-  self.counts.unlock()
+  self.counts.with_lock(fn(counts) {
+    for k in counts.keys() {
+      if counts.get(k) == Some(-1) && is_abs_path_for(k, win) { paths.push(k) }
+    }
+  })
   if paths.length() == 0 { return false }
   let cwd = match resolve(path) { Some(p) => p; None => return true }
   for k in paths {
@@ -529,9 +530,9 @@ fn lease_room(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,
 }
 
 fn RoomUses::writing(self : RoomUses, key : String) -> Bool {
-  let busy = self.writes.lock().contains(key)
-  self.writes.unlock()
-  busy
+  self.writes.with_lock(fn(items) {
+    items.contains(key)
+  })
 }
 
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
@@ -629,15 +630,21 @@ fn exclusive_paths(
   let mut after = ""
   while true {
     if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
-    let rows = match db.all("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)]) { Ok(rs) => rs; _ => return false }
-    for r in rows {
+    // Release the SQLite snapshot before resolving paths on disk.
+    let page : Array[(String, String)] = []
+    let paged = db.each_row("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)],fn(cur : sql_db::RowCursor) -> Unit {
+      page.push((cur.str(1), cur.str(2)))
+      after = cur.str(0)
+    })
+    if paged is Err(_) { return false }
+    for paths in page {
+      if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
+      let (workspace, cwd) = paths
       if let Some(room) = archive_room {
-        if archive_conflict(text_column(r,"workspace"), room, missing_workspace=true) ||
-        archive_conflict(text_column(r,"cwd"), room) { return false }
-      } else if same_room(text_column(r,"workspace"),ws) || same_room(text_column(r,"cwd"),ws) { return false }
-      after = text_column(r,"key")
+        if archive_conflict(workspace, room, missing_workspace=true) || archive_conflict(cwd, room) { return false }
+      } else if same_room(workspace, ws) || (cwd != workspace && same_room(cwd, ws)) { return false }
     }
-    if rows.length() < 256 { break }
+    if page.length() < 256 { break }
   }
   true
 }

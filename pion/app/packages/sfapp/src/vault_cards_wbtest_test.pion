@@ -314,8 +314,8 @@ test "comma look: the card's title alone at its head; the row to tick, then how 
     if !((chooser.3 - 32.0).abs() <= 0.5 && (deny.3 - 32.0).abs() <= 0.5 && (allow.3 - 32.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: Comma xs foot controls 32pt high")
     }
-    if !(deny.2 >= 72.0 - 0.5 && allow.2 >= 72.0 - 0.5) {
-      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 72pt wide")
+    if !(deny.2 >= settings::comma_ask_btn_min_w - 0.5 && allow.2 >= settings::comma_ask_btn_min_w - 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 56pt wide")
     }
     if !((allow.0 - (deny.0 + deny.2) - 4.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: 4pt gap between 拒绝 and 允许")
@@ -670,12 +670,13 @@ test "the vault's page's request where it is not this device's to answer, or dec
 ///|
 /// The vault page's card of request r1 in ws1, from the vaults topic (vault_request_node, the vault page's), alone in a
 /// phone's window, drawn.
-fn vault_ask(src : sfbase::Source) -> ui::Tester {
+fn vault_ask(src : sfbase::Source, comma? : Bool) -> ui::Tester {
   let w : sfbase::Workspace = sfbase::Workspace::{ id: "ws1", name: "", emoji: "", icon: "", email: "" }
   let asked : settings::Asked = settings::Asked::{ name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [], save_plain: false, mine: false, mine_ask: false }
   let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfapp/vault_cards_wbtest.mbt:429:11-429:69@stillfail")
   let core = sfbase::settings_core(src, w)
   ui::set_view_app(fn(root) {
+    sf::set_comma_look(comma.unwrap_or(false))
     root.box(fn(b) { settings::vault_request_node(b, core, fn() { "ws1" }, fn() { "r1" }, fn() { asked }) }, loc="src/sfapp/vault_cards_wbtest.mbt:432:5-432:109@stillfail") |> ignore
   })
   t.draw()
@@ -1401,4 +1402,37 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   t_unkeyed.click(.Button, label="拒绝")
   t_unkeyed.draw()
   if !(calls_unkeyed == ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"]) { panic("top-right dismiss on vault page noKey card must call vault.deny") }
+}
+
+///|
+test "Comma plugin, password and vault requests put their only refusal beside approval" {
+  for mode in ["chat-plugin-few", "chat-bitwarden-approve", "settings-vault-request"] {
+    let t = if mode == "settings-vault-request" {
+      new_run()
+      vault_ask(vault_src(["r1"], true, []), comma=true)
+    } else {
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      let made = fn() {
+        match kept.v {
+          Some(src) => src
+          None => {
+            let src = fixture_app(mode)
+            kept.v = Some(src)
+            src
+          }
+        }
+      }
+      ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1440.0, h=900.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/vault_cards_wbtest_test.pion:1417@stillfail")
+    }
+    t.run_for(ui::move_most_ms)
+    let denials = t.all(.Button, label="拒绝")
+    let approvals = t.all(.Button, label="允许")
+    sf::set_comma_look(false)
+    if denials.length() != 1 || approvals.length() != 1 { panic(mode + ": expected one refusal and one approval") }
+    let (x, y, w, h) = denials[0].rect
+    let (ax, ay, aw, ah) = approvals[0].rect
+    if x + w > ax || (y - ay).abs() > 0.5 || w < settings::comma_ask_btn_min_w || aw < settings::comma_ask_btn_min_w || h != 32.0 || ah != h {
+      panic("\{mode}: refusal (\{x}, \{y}, \{w}, \{h}), approval (\{ax}, \{ay}, \{aw}, \{ah}) must share a 32pt tray row")
+    }
+  }
 }

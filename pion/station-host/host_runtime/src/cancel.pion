@@ -25,19 +25,19 @@ pub fn cancelled(t : CancelToken) -> Bool {
 }
 
 pub fn cancel(t : CancelToken) -> Unit {
-  let wakes = t.wakes.lock()
-  if t.stopped.load() == 0 {
-    t.stopped.store(1)
-    for wake in wakes { wake.signal() }
-  }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    if t.stopped.load() == 0 {
+      t.stopped.store(1)
+      for wake in wakes { wake.signal() }
+    }
+  })
 }
 
 fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
-  let wakes = t.wakes.lock()
-  wakes.push(wake)
-  if t.stopped.load() != 0 { wake.signal() }
-  t.wakes.unlock()
+  t.wakes.with_lock(fn(wakes) {
+    wakes.push(wake)
+    if t.stopped.load() != 0 { wake.signal() }
+  })
   for p in t.parents {
     attach_wake(p, wake)
   }
@@ -45,19 +45,19 @@ fn attach_wake(t : CancelToken, wake : Wake) -> Unit {
 
 fn detach_wake(t : CancelToken, fd : Int) -> Option[Wake] {
   let mut found : Option[Wake] = None
-  let wakes = t.wakes.lock()
-  let mut i = 0
-  while i < wakes.length() {
-    let wake = wakes[i]
-    if wake.reader == fd {
-      wakes[i] = wakes[wakes.length() - 1]
-      let _ = wakes.pop()
-      found = Some(wake)
-      break
+  t.wakes.with_lock(fn(wakes) {
+    let mut i = 0
+    while i < wakes.length() {
+      let wake = wakes[i]
+      if wake.reader == fd {
+        wakes[i] = wakes[wakes.length() - 1]
+        let _ = wakes.pop()
+        found = Some(wake)
+        break
+      }
+      i = i + 1
     }
-    i = i + 1
-  }
-  t.wakes.unlock()
+  })
   for p in t.parents {
     let _ = detach_wake(p, fd)
   }

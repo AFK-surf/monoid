@@ -51,19 +51,21 @@ struct ChatPage {
   /// Its known end, what it showed and its station's stream when its tail was last looked at for it (`chat_tail_mend`):
   /// looked at once for each, so a tail the station cannot give costs no statement each time it is shown.
   mut mend_seen : (Int, Int, Int)
+  /// Last card checked on this page, by message, station stream and transport.
+  mut card_seen : (Int, Int, String)
 }
 
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, "") }
 }
 
-fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool) -> ChatPage {
+fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None) -> ChatPage {
   let key = chat_page_key(station, thread)
   match self.chat_pages.get(key) { Some(p) => return p; None => () }
-  let summary = match store::get_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(t) => t
+  let summary = match held_thread_read(self.db, held, station, thread) {
+    sql::SqlResult::Ok(t) => t.rec
     _ => None
   }
   let (at, at_offset) = match summary {
@@ -73,7 +75,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
   let mut page = ChatPage::new(weighted)
   match at {
     Some(n) if n > 0 => {
-      let latest = self.chat_latest(station, thread)
+      let latest = self.chat_latest(station, thread, held=held)
       if n <= latest {
         let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
         let held = self.entry_window_numbers(station, thread, from, n, false)
@@ -82,7 +84,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.md_store_for(station).note_opened("entry", thread.to_string(), self.rt.now())
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, "") }
         }
       }
     }
@@ -92,14 +94,14 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
   page
 }
 
-fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64, held : Option[ChatOpenHeld] = None) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match p.entries {
     Some(raw) if !p.tail_changed => return sql::SqlResult::Ok(raw)
     Some(raw) if raw.length() > 0 => {
       // Read only the new contiguous tail after the writer commits. A gap remains
       // visible until its missing entry comes in, even if a later entry came first.
       let first = raw[raw.length() - 1].0 + 1
-      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647)) {
+      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok((tail, gap)) => {
           let joined = raw.copy()
@@ -115,7 +117,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
   }
   let md = self.md_store_for(st)
   let result = match p.first {
-    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
+    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
         if raw.length() == 0 && gap && p.last.is_none() {
@@ -222,9 +224,9 @@ fn ClientCore::forget_chat_pages_for_stations(
 }
 
 /// The chat's last entry (its summary's `last`), else the last held.
-fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) -> Int {
-  let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
-  latest_of(match store::get_thread(self.db, station, thread) { sql::SqlResult::Ok(t) => t; _ => None }, held_last)
+fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int, held : Option[ChatOpenHeld] = None) -> Int {
+  let held_last = match held_entry_max_read(self.db, held, station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
+  latest_of(match held_thread_read(self.db, held, station, thread) { sql::SqlResult::Ok(t) => t.rec; _ => None }, held_last)
 }
 
 /// A thread's latest entry: its summary's `last` or the highest held (`held_last`), whichever is higher.
@@ -922,6 +924,24 @@ fn ClientCore::call_chat_around(self : ClientCore, id : Int64, params : base_cod
   }
 }
 
+/// Whether sorted `entries` holds sequence number `n`.
+fn page_entries_has(entries : Option[Array[(Int, base_codec::Json)]], n : Int) -> Bool {
+  match entries {
+    Some(raw) => {
+      let mut lo = 0
+      let mut hi = raw.length()
+      while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = raw[mid].0
+        if cur == n { return true }
+        if cur < n { lo = mid + 1 } else { hi = mid }
+      }
+      false
+    }
+    None => false
+  }
+}
+
 /// `token`: the window and the jump an `around` of a time took as it was asked (its own, not one taken now).
 fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : Int, at : Int, call : Option[OpenCall] = None, token : Option[(ChatPage, Int)] = None, fetched : Bool = false) -> Option[protocol::CoreEvent] {
   let answer = fn(seq : Option[Int]) -> protocol::CoreEvent { chat_around_answer(id, seq) }
@@ -948,8 +968,9 @@ fn ClientCore::chat_around_seq(self : ClientCore, id : Int64, st : String, th : 
   self.page_entries_said(page, st, th, base_rows)
   let first = page.first.unwrap_or(1)
   let end = page.shown_last()
-  // already in it, and not at its edge: left as it is
-  if !fetched && at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) {
+  // already held in the page, and not at its edge: keep the window and nudge chat_window in case a subscriber lagged
+  if !fetched && at >= first && at <= end && (at - first >= CHAT_AROUND || first == 1) && (end - at >= CHAT_AROUND || end >= latest) && page_entries_has(page.entries, at) {
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "thread:" + th.to_string(), "chat_window"))
     return Some(answer(Some(at)))
   }
   let from = if at - CHAT_PAGE < 1 { 1 } else { at - CHAT_PAGE }

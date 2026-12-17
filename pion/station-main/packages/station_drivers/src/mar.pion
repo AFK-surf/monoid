@@ -10,8 +10,9 @@ pub fn mar_programs(env : Array[(String, String)], assets : String, sep : String
     }
   }
   let names = ["agent-runtime", "mar"]
+  let suffix = if sep == "\\" { ".exe" } else { "" }
   for name in names {
-    let bundled = nodepath::join(sep, [assets, name])
+    let bundled = nodepath::join(sep, [assets, name + suffix])
     if has(bundled) { return [bundled] }
   }
   names
@@ -59,7 +60,7 @@ pub fn build_mar_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     runtime: RuntimeKind::Mar,
     program: mar_programs(opts.station_env, opts.assets_dir, opts.sep, opts.has_path)[0],
     args: ["monoid-rpc"],
-    env: env,
+    env: env.to_imm(),
     cwd: opts.cwd,
     bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None,
     patch_yaml: None, opening_meta_json: None, rules_dir: None,

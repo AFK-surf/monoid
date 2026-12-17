@@ -16,7 +16,7 @@ import { stationTools } from "./station-tools.ts";
 
 /// The factories the list (test/station-tools.ts `stationTools`) is made of, by the names their callers call them by.
 const FACTORIES = [
-  "chatTools", "projectTools", "archiveTools", "remoteTools", "workspaceSizeTools", "jobTools", "screenTools", "permissionTools", "computerTools", "forwardTools", "relayTools",
+  "chatTools", "projectTools", "remoteTools", "workspaceSizeTools", "jobTools", "screenTools", "permissionTools", "computerTools", "forwardTools", "relayTools",
   "phoneTools", "adbTools", "browserTools", "deviceTools", "feedbackTools", "feishuTools", "loginTools", "gitIdentityTools", "retireTools", "rigTools", "searchTools", "vaultTools", "passwordTools", "moveTools", "versionTools", "mcpServerTools",
 ];
 /// How many times the parts give tools (`parts.tools(`, anywhere in src/): one a factory above but adb's, which also

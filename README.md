@@ -99,14 +99,14 @@ Standard is unlocked with an invite code, or by referring 3 friends: each friend
 
 - **Station (`station/`, `pion/station/`).** TypeScript on bundled Node with prebuilt native parts (Rust launcher, runner, mesh, and screen, plus Swift Helper on macOS) and a Pion reader/builder (`pion/station/`) that does every read, index build, and output parse. A pure-Pion station (`pion/station-host/` on the packages in `pion/station-main/`) ships beside it as an opt-in engine. The station keeps agent sessions alive across restarts, connects outbound to Slack, Feishu, and Comma, and stores chats in local SQLite. Nothing reaches a station from outside except over the encrypted iroh mesh.
 - **Workspace and cloud (`cloud/`).** A workspace groups people and stations. The cloud (Cloudflare Workers or self-hosted `workerd`) is the account system and nothing else: accounts, workspaces, member credentials, station registry, and encrypted relays. Chat content never passes through its database.
-- **Clients (`pion/app/`, `pion/ui/`, `client/core-ts/`, `pion/client-core/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, written in Pion on `AFK-surf/invar`. Every native app (Android, iOS, macOS, Windows, Linux) runs the pure-Pion core (`pion/client-core/`) alone, with nothing of Hermes and no second core to switch or fall back to. The web app runs the same core compiled to WebAssembly in a worker. The TypeScript core (`client/core-ts/`) is the reference the Pion core is held to. The core caches workspace state locally and syncs with stations over the mesh.
+- **Clients (`pion/app/`, `pion/ui/`, `pion/client-core/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, written in Pion on `AFK-surf/invar`. Every native app (Android, iOS, macOS, Windows, Linux) runs the pure-Pion core (`pion/client-core/`) alone, with nothing of Hermes and no second core to switch or fall back to. The web app runs the same core compiled to WebAssembly in a worker. The core caches workspace state locally and syncs with stations over the mesh.
 
 ## Repository
 
 | Path | Contents |
 | --- | --- |
 | `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), and Docker setup (`station/docker/`) |
-| `client/` | The web's client core and the reference of the Pion one (`core-ts/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
+| `client/` | Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
 | `apps/extension/` | Chrome and Edge extension to send browser pages, links, and selections to a chat ([README](apps/extension/README.md)) |
 | `libs/` | `mesh-transport` (Rust mesh packet transport) |
 | `pion/` | Pion workspaces: the cross-platform app (`app`: Android, iOS, macOS, Windows, Linux, web) and its component library (`ui`), the terminal client (`tui`), the station's reader/builder (`station`), the pure-Pion station (`station-host`, `station-main`, `station-test-harness`), `client-core`, the station CLI (`cli`), the auto-updater (`updater`), scheduling (`sched`), plugins (`plugin_sdk`, `plugin_registry`) and their Wasm interpreter (`wasm_vm`), lock and vault rules (`rules`), `base`, and `tools` |

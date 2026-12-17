@@ -105,7 +105,10 @@ fn Catalog::check_members(self : Catalog, members : Array[String]) -> Result[Uni
   Ok(())
 }
 
-fn Catalog::open(client : station_replica::S3Client, ws : String, origin : String, access : Option[CatalogAccess], read : Option[CatalogRead] = None) -> Result[Catalog,String] {
+// `after`: an unpinned reader's reopen once its root went missing (a writer here or elsewhere committed and deleted it), the
+// revision it read and its error. Only a later revision may answer it; the same one again means the page is truly gone.
+fn Catalog::open(client : station_replica::S3Client, ws : String, origin : String, access : Option[CatalogAccess], read : Option[CatalogRead] = None,
+  after : Option[(Int64,String)] = None) -> Result[Catalog,String] {
   if access.is_some() && read.is_some() { return Err(catalog_bad) }
   let fence = catalog_s3(station_replica::S3Fence::new(client,ws,origin,ca_nonce))?
   let pin = match access { Some(a) => a.pin; None => match read { Some(r) => r.pin; None => None } }
@@ -134,6 +137,9 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
       }
     }
   }
+  if let Some(a) = after {
+    match state { Some(s) if s.pin.revision > a.0 => (); _ => return Err(a.1) }
+  }
   let old = match pin { Some(p) => p.hash; None => "" }
   let replayed = match state { Some(s) => s.pin.hash != old; None => false }
   match access {
@@ -160,7 +166,15 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let root = match state { Some(s) => s.root; None => None }
   match root {
     Some(id) => {
-      let rows = cat.load("C1",id)?
+      let rows = match cat.load("C1",id) {
+        Ok(r) => r
+        // (a read bound to the local pin reopens above it, with a pin read again: archive_read.pion)
+        Err(e) if access.is_none() && read.is_none() && after.is_none() && e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+          let revision = match state { Some(s) => s.pin.revision; None => 0L }
+          return Catalog::open(client,ws,origin,None,after=Some((revision,e)))
+        }
+        Err(e) => return Err(e)
+      }
       for k in rows.keys() {
         let v = rows.get(k).unwrap_or("")
         if k.starts_with("-") {
@@ -533,5 +547,16 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   (a.save)(next.pin,false)?
   ca_delete_objects_strict(self.client,self.retired.keys())?
   self.committed_hash = next.pin.hash
+  self.release_caches()
   Ok(())
+}
+
+/// Lets go of what was read to stage a commit: opened bundles, loaded leaves, staged items and the last frame. A
+/// committed catalog takes no more writes; a read after it loads its leaves again.
+fn Catalog::release_caches(self : Catalog) -> Unit {
+  self.opened.clear()
+  self.loaded.clear()
+  self.pending.clear()
+  self.plain = Bytes::new(0)
+  self.frame = ""
 }

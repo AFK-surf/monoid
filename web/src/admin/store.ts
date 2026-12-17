@@ -44,6 +44,7 @@ let begun = 0;
  */
 export function adminListsForWrite(at: string): string[] {
   if (at === "/v1/admin/me") return [];
+  if (at.startsWith("/v1/admin/orgs")) return ["orgs"];
   if (at.startsWith("/v1/admin/keys")) return [];
   if (at.startsWith("/v1/admin/hub")) return [];
   if (at.startsWith("/v1/admin/feedback")) return ["feedback"];
@@ -924,7 +925,7 @@ export function heard(sub: string, text: string): void {
     const whole = named !== null ? named.filter((l): l is string => typeof l === "string" && ADMIN_LISTS.includes(l)) : ADMIN_LISTS;
     void toldMany(sub, [
       ...(named === null || named.includes("feedback") ? ["feedback/"] : []),
-      ...["audit", "keys", "hub", "hub/load", "client-metrics"].filter((list) => named === null || named.includes(list)),
+      ...["audit", "keys", "orgs", "hub", "hub/load", "client-metrics"].filter((list) => named === null || named.includes(list)),
       ...whole,
     ]);
   }

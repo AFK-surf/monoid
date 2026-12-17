@@ -11,7 +11,7 @@ import "view"
 // its words, its icon and words, or its icon alone; those on lifted out of the track (the theme's lifted, a hairline
 // round it), another under the hand on a faint ground. The track and its buttons follow the corner rule: a track a
 // small corner round, its buttons as far in as the rule lets them stand and concentric with it (`Rounded`), or a capsule
-// track round capsules (`Pill`). What it is to the hand, the keyboard and a screen reader is mbui's toggle group
+// track round capsules (`Pill`). What it is to the hand, the keyboard and a screen reader is Invar's toggle group
 // (@headless.toggle_group: a group of toggle buttons read out pressed while on, one stop of Tab's, the arrow keys, Home
 // and End along it, Space or Enter turning the one the keyboard is on; at most one on at a time, `Single`, or each its
 // own); here its look.
@@ -83,14 +83,18 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
       }
     }
     // (the track's corner, and its buttons' concentric with it toggle_group_in in)
+    // (in Comma's look its segmented track's, radius-lg, whatever shape is asked: Comma has no capsule track)
+    let comma = comma_look_set.untracked()
     let outer = fn() {
       match shape {
+        _ if comma => comma_group_corner
         .Rounded => small_corner
         ToggleGroupShape::Pill => h_now() / 2.0 + toggle_group_in
       }
     }
     let inner = fn() {
       match shape {
+        _ if comma => paint::concentric(comma_group_corner, toggle_group_in)
         .Rounded => paint::concentric(small_corner, toggle_group_in)
         ToggleGroupShape::Pill => h_now() / 2.0
       }

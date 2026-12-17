@@ -56,3 +56,19 @@ test "a restart's cut-off notice is the catalog's, coded" {
   let (said, code) = cut_off_notice(tn_words("en"))
   debug_assert(said == tn_words("en").tr("station.notice.cutOffRestart", []) && tn_key(code) == "station.notice.cutOffRestart", "cutOffRestart")
 }
+
+test "a failure said in Japanese is cut by UTF-16 units, never half a character, and a short one is whole" {
+  let ja = host_upkeep::words_for("ja")
+  let not_renewed = ja.tr("station.share.notRenewed", [])
+  let (text, code) = failed_turn_notice_payload(not_renewed, words=Some(ja))
+  debug_assert(tn_key(code) == "station.notice.failedWhy" && text.contains(not_renewed), "the whole Japanese notRenewed is kept: " + text)
+  let long = StringBuilder::new()
+  for _ in 0..<300 { long.write_string("あ") }
+  let (cut, _) = failed_turn_notice_payload(long.to_string(), words=Some(ja))
+  debug_assert(cut.contains("あ…"), "a long one is cut whole characters and marked")
+  debug_assert(!cut.contains("�"), "no broken character")
+  let astral = StringBuilder::new()
+  for _ in 0..<150 { astral.write_string("𠮷") }
+  let (cut2, _) = failed_turn_notice_payload(astral.to_string(), words=Some(ja))
+  debug_assert(cut2.contains("𠮷…") && !cut2.contains("�"), "never half a surrogate pair")
+}

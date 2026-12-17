@@ -20,7 +20,7 @@ import { PrivateFile } from "../ops/files.ts";
 import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_RECORDS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -403,6 +403,7 @@ export class HubClient {
   #ask: AskHandler | null = null;
   #streams = false;
   #connectors = false;
+  #records = false;
   readonly connectorStreams: HubConnectorStreams;
   readonly #binaryListeners = new Set<(frame: Uint8Array) => void>();
   /// Counters (tests, metrics): frames sent and heard, connections opened.
@@ -447,6 +448,14 @@ export class HubClient {
   }
   carriesConnectors(workspace: string): boolean {
     return this.connected() && this.#connectors && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
+  }
+  /// Whether this connection's hub keeps records at all (`records` in its welcome).
+  servesRecords(): boolean {
+    return this.connected() && this.#records;
+  }
+  /// Whether the hub keeps `workspace`'s records (`records` state): its stations bring them level through it.
+  carriesRecords(workspace: string): boolean {
+    return this.connected() && this.#records && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
   }
   cursor(): HubCursor {
     return { ...this.#cursor, seen: [...this.#seen] };
@@ -593,7 +602,7 @@ export class HubClient {
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
-        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS],
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS, HUB_RECORDS],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
@@ -644,6 +653,7 @@ export class HubClient {
     this.#welcomed = false;
     this.#streams = false;
     this.#connectors = false;
+    this.#records = false;
     this.#ping?.();
     this.#ping = null;
     for (const [id, p] of this.#pending) {
@@ -721,6 +731,7 @@ export class HubClient {
         this.#welcomed = true;
         this.#streams = Array.isArray(f.caps) && f.caps.includes(STREAMS_V1);
         this.#connectors = Array.isArray(f.caps) && f.caps.includes(HUB_CONNECTORS);
+        this.#records = Array.isArray(f.caps) && f.caps.includes(HUB_RECORDS);
         this.#hubId = f.hubId;
         this.#retryWait = 0;
         this.#keepAlive();

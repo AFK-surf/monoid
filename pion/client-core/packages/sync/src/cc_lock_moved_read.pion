@@ -307,7 +307,7 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match next_logs {
       Some(l) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockLogs"), base_codec::json_str(mv_logs_json(l))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockLogs", mv_logs_json(l)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -315,13 +315,13 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
     }
     match next_bodies {
       Some(bs) =>
-      match b.run(store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("lockBodies"), base_codec::json_str(mv_bodies_json(bs))]) {
+      match store::put_workspace_pref_in_burst(b, ws, "lockBodies", mv_bodies_json(bs)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
       None => ()
     }
-    match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws), base_codec::json_str("lockSafe")]) {
+    match store::delete_workspace_pref_in_burst(b, ws, "lockSafe") {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(())
     }

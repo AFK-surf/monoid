@@ -1,3 +1,4 @@
+import { requiresOneway } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (tracing.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -17,7 +18,7 @@ const STATION_SEEN_WINDOW_SEC = 300;
 /** `gen`: as the Directory counted this socket's opening (stationConnected), said back as it closes. `origin`: a
  * guest's it connected on (guests.ts), which its state frames name in this cloud's place, so it stays where it is. */
 /** `member`: the membership token it was last given (when, for which workspaces and origin: grants.ts `membershipFrame`). */
-type Attachment = { station: string; at: number; gen: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
+type Attachment = { station: string; caps?: string; at: number; gen: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
 
 /** A station's relay token is given again once half its life has gone, at the heartbeat's check (`sweep`). */
 const RELAY_TOKEN_RENEW_MS = (RELAY_TOKEN_TTL_SEC * 1000) / 2;
@@ -48,6 +49,7 @@ export class Station extends DurableObject<Env> {
    * reconnect replacing a socket still open (the network blipped), of the same version within the window, only reads
    * its state (stationState), as each noting is a write on the Directory, which every request waits behind.
    */
+  #lastCaps = "";
   #lastVersion: string | null = null;
   #lastConnectedAt: number | null = null;
 
@@ -81,6 +83,7 @@ export class Station extends DurableObject<Env> {
    */
   async fetch(request: Request): Promise<Response> {
     const station = header(request, "station")!;
+    const caps = header(request, "caps") ?? "";
     const before = this.#letGo;
     this.#opening++;
     let said: { frame: string | null; gen: number };
@@ -89,7 +92,7 @@ export class Station extends DurableObject<Env> {
         this.#toldMeanwhile = false;
         this.#framesMeanwhile = [];
       }
-      said = await this.#opened(station, header(request, "version"));
+      said = await this.#opened(station, header(request, "version"), caps);
     } finally {
       this.#opening--;
     }
@@ -101,6 +104,10 @@ export class Station extends DurableObject<Env> {
       this.#gone();
       return Response.json({ error: "station_removed" }, { status: 404 });
     }
+    if (caps !== "org-oneway" && requiresOneway(said.frame)) {
+      this.#lastConnectedAt = null;
+      return Response.json({ error: "capabilities_changed" }, { status: 409 });
+    }
     if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
     const relayToken = await relayTokenFrame(this.env, station);
     for (const old of this.#open()) this.#drop(old, CLOSE.replaced, "replaced");
@@ -108,7 +115,7 @@ export class Station extends DurableObject<Env> {
     this.ctx.acceptWebSocket(pair[1]);
     const origin = header(request, "origin") ?? undefined;
     const at = Date.now();
-    pair[1].serializeAttachment({ station, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
+    pair[1].serializeAttachment({ station, caps, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
     pair[1].send(framed(said.frame, origin));
     pair[1].send(relayToken);
     await this.#member(pair[1], framed(said.frame, origin));
@@ -125,17 +132,18 @@ export class Station extends DurableObject<Env> {
    * What to tell a socket opening first, and its gen: read only, while the socket it replaces is still open, of the
    * same version and noted within STATION_SEEN_WINDOW_SEC (that socket's gen is the Directory's still); noted otherwise.
    */
-  async #opened(station: string, version: string | null): Promise<{ frame: string | null; gen: number }> {
+  async #opened(station: string, version: string | null, caps = ""): Promise<{ frame: string | null; gen: number }> {
     const now = nowSeconds();
-    if (this.#open().length > 0 && (version === null || version === this.#lastVersion) && this.#lastConnectedAt !== null && now >= this.#lastConnectedAt && now - this.#lastConnectedAt < STATION_SEEN_WINDOW_SEC) {
+    if (this.#open().length > 0 && caps === this.#lastCaps && (version === null || version === this.#lastVersion) && this.#lastConnectedAt !== null && now >= this.#lastConnectedAt && now - this.#lastConnectedAt < STATION_SEEN_WINDOW_SEC) {
       const frame = await this.state(station);
-      if (frame === null) return { frame: null, gen: 0 };
+      const refresh = frame === null || (caps !== "org-oneway" && (JSON.parse(frame).org?.managed || requiresOneway(frame)));
       // The socket it replaces may have gone while that was read (its close took it out of the Directory's `live`).
       const still = this.#open()[0];
-      if (still) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
+      if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
     }
-    const said = await this.connected(station, version);
+    const said = await this.connected(station, version, caps);
     if (said.frame !== null) {
+      this.#lastCaps = caps;
       this.#lastVersion = version ?? this.#lastVersion;
       this.#lastConnectedAt = nowSeconds();
     }
@@ -148,12 +156,13 @@ export class Station extends DurableObject<Env> {
   }
 
   /** The Directory notes its socket opening, and says what to tell it first (a test makes its answer late). */
-  protected async connected(station: string, version: string | null): Promise<{ frame: string | null; gen: number }> {
-    return this.#directory().stationConnected(station, version);
+  protected async connected(station: string, version: string | null, caps = ""): Promise<{ frame: string | null; gen: number }> {
+    return this.#directory().stationConnected(station, version, caps);
   }
 
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */
   async deliver(station: string, body: Delivery): Promise<{ live: boolean }> {
+    if (body.capsChanged) this.#lastConnectedAt = null;
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
     if (this.#opening > 0) {
       if (body.state) this.#toldMeanwhile = true;
@@ -170,6 +179,11 @@ export class Station extends DurableObject<Env> {
     if (frame === null) {
       this.#gone();
       return false;
+    }
+    if (requiresOneway(frame)) {
+      for (const ws of this.#open()) {
+        if ((ws.deserializeAttachment() as Attachment).caps !== "org-oneway") this.#drop(ws, CLOSE.replaced, "station capabilities changed");
+      }
     }
     this.#send(frame);
     for (const ws of this.#open()) await this.#member(ws, framed(frame, (ws.deserializeAttachment() as Attachment).origin));

@@ -116,7 +116,7 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
       PushLoginNotices(batches) => {
         notice_count += batches.length()
         for b in batches {
-          let txt = base_codec::json_stringify(b.1)
+          let txt = b.1
           if txt.contains("已被服务商限制") && txt.contains("lin@example.com") { saw_zh_restricted = true }
         }
       }
@@ -351,7 +351,7 @@ test "parity(fb68 & fb98): Probe D queued recheck refused by full WaitPool clean
   let plane = host_mesh::PlaneInbox::new()
   let _ = hdoor.handle_host_status_ask(None, hdb, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b", "{}", plane), 2000L)
   let jobs = ajq_drain_pool_jobs(hpool)
-  let ticket = match jobs[0].work { CheckAny(_, _, _, t, _, _) => t; _ => panic("CheckAny") }
+  let ticket = match jobs[0].work { CheckAny(_, _, _, t, _, _, _) => t; _ => panic("CheckAny") }
   let check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("detail", base_codec::json_str("")), ("checkedAt", sql_db::int64_to_json(2500L))])
   let qt = base_codec::json_stringify(quota_unanswered("429", 2500L))
   let words = failover_words_for(None, hdir)

@@ -24,9 +24,17 @@ const BUILT: &str = env!("CARGO_BIN_EXE_stillfail-station");
 /// The launcher, run once before any test starts it. macOS looks at each new executable the first time it runs, and
 /// the tests that start it at once all wait for that look.
 fn launcher() -> &'static str {
-    static LOOKED_AT: std::sync::Once = std::sync::Once::new();
-    LOOKED_AT.call_once(|| assert!(output(Command::new(BUILT).arg("handoff-version")).status.success()));
-    BUILT
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let bin = std::env::var("STILLFAIL_LAUNCHER_TEST_BIN").unwrap_or_else(|_| BUILT.to_owned());
+        assert!(output(Command::new(&bin).arg("handoff-version")).status.success());
+        bin
+    })
+}
+
+fn renew_launcher() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("STILLFAIL_LAUNCHER_TEST_RENEW_BIN").unwrap_or_else(|_| launcher().to_owned()))
 }
 
 /// The Node the station runs on (.node-version), where scripts/node-here.sh puts it, unless STILLFAIL_NODE says another.
@@ -362,7 +370,7 @@ fn release_launcher(station: &Station, script: &str) {
     let dir = station.app.join("mesh/target/release");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("stillfail-station");
-    write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{BUILT}'\n{script}"));
+    write_exec_script(&path, &format!("#!/bin/sh\nBUILT='{}'\n{script}", renew_launcher().replace('\'', "'\\''")));
 }
 
 #[test]
@@ -424,7 +432,7 @@ fn a_handover_makes_the_launcher_the_release_file_even_with_the_same_bytes() {
     let release = station.app.join("mesh/target/release/stillfail-station");
     // An update brought the very launcher running, as another file.
     std::fs::create_dir_all(release.parent().unwrap()).unwrap();
-    std::fs::copy(BUILT, &release).unwrap();
+    std::fs::copy(launcher(), &release).unwrap();
     station.conf("version=0.2.0\n");
     station.signal(libc::SIGUSR2);
     let after = until("station.json of the new version", || station.station_json().filter(|s| s["version"] == "0.2.0"));
@@ -862,7 +870,7 @@ fn a_changed_launcher_identity_replaces_the_front_but_the_same_identity_keeps_it
 
     // Give a copy a different Mach-O UUID and sign it afresh so macOS will run it.
     let changed = station.dir.join("different-launcher");
-    let mut image = std::fs::read(BUILT).unwrap();
+    let mut image = std::fs::read(launcher()).unwrap();
     assert_eq!(u32::from_ne_bytes(image[0..4].try_into().unwrap()), 0xfeedfacf);
     let end = 32 + u32::from_ne_bytes(image[20..24].try_into().unwrap()) as usize;
     let mut offset = 32;
@@ -999,10 +1007,12 @@ fn a_release_rolled_back_to_one_without_the_front_whose_launcher_takes_over_has_
 /// with its stdin. Its pid.
 fn orphan_front(station: &Station) -> i32 {
     let socket = station.data.join("run/front.sock");
-    let script = "sh -c 'trap \"\" HUP TERM; while :; do sleep 1; done' an-older-front --builder mesh --socket \"$1\" --shell-dir \"$1.d\" </dev/null >/dev/null 2>&1 & echo $!";
+    // output waits for the parent to exit and for the child to close stdout after exec and trap.
+    // The parent's $! alone can name a child that still has the parent's arguments.
+    let script = "sh -c 'trap \"\" HUP TERM; echo $$; exec >/dev/null 2>&1; while :; do sleep 1; done' an-older-front --builder mesh --socket \"$1\" --shell-dir \"$1.d\" </dev/null 2>/dev/null &";
     let out = output(Command::new("/bin/sh").arg("-c").arg(script).arg("sh").arg(&socket).stdin(Stdio::null()));
     let pid: i32 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
-    assert!(alive(pid));
+    assert!(pid > 1 && alive(pid));
     pid
 }
 
@@ -1501,4 +1511,90 @@ fn serverless_sleep_stops_the_child_and_exits_42() {
     let [child] = station.started().try_into().expect("one child, no restart");
     assert!(station.said(child, "got stop"));
     assert!(station.said(child, "exit"));
+}
+
+/// The release's Pion station as a stand-in: `--version` says `version` (role `whole`); run, it appends
+/// "<version> <pid>" to `<data>/pion-engines` and either becomes the Node stand-in (the same pid: fixtures/main.js,
+/// speaking the control socket) or, `crashes`, exits 1 at once.
+fn install_pion_station(station: &Station, version: &str, crashes: bool) {
+    let engines = station.data.join("pion-engines");
+    let run = if crashes {
+        "exit 1\n".to_string()
+    } else {
+        format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+    };
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '%s\\n' 'stillfail-station-pion {version} roles:whole commands:'\n  exit 0\nfi\necho \"{version} $$\" >> '{}'\n{run}",
+            engines.display()
+        ),
+    );
+}
+
+fn pion_engines(station: &Station) -> Vec<(String, i32)> {
+    std::fs::read_to_string(station.data.join("pion-engines"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (version, pid) = l.split_once(' ')?;
+            Some((version.to_string(), pid.parse().ok()?))
+        })
+        .collect()
+}
+
+// G6 with a last known good Pion, through the real launcher and real processes: v1 serves `stable` and is kept in
+// `<data>/run/pion-last-good/`; the release updates to a v2 that crash-loops; the third crash within 5 minutes starts
+// v1 from there (the release's v2 left in place), no Node at all, and the breaker says so.
+#[test]
+fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_without_node() {
+    let mut station = Station::new("g6-pion-prev");
+    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
+    install_pion_station(&station, "0.1.0", false);
+    station.conf("version=0.1.0\n");
+    let times = "stable=200,backoff=10,backoff_max=20";
+    station.start(times);
+    station.up();
+    let v1 = pion_engines(&station);
+    assert_eq!(v1.len(), 1, "{v1:?}");
+    assert_eq!(station.started(), vec![v1[0].1], "the station is the Pion stand-in, not Node");
+    let meta = station.data.join("run/pion-last-good/meta.json");
+    let kept = until("v1 kept as the last known good", || std::fs::read_to_string(&meta).ok());
+    assert!(kept.contains("\"version\":\"0.1.0\""), "{kept}");
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
+    let _ = std::fs::remove_file(station.data.join("run/station.json"));
+
+    // The update: a v2 that ends at once, each time.
+    install_pion_station(&station, "0.2.0", true);
+    station.start(times);
+    let record = until("the breaker tripped to pion-prev", || {
+        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    });
+    station.up();
+    assert_eq!(record["fallbackEngine"], "pion-prev", "{record}");
+    assert_eq!(record["pionVersion"], "0.2.0");
+    assert_eq!(record["fallbackPionVersion"], "0.1.0");
+    assert_eq!(record["crashes"].as_array().map(Vec::len), Some(3));
+    let engines = pion_engines(&station);
+    let versions: Vec<&str> = engines.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(versions, ["0.1.0", "0.2.0", "0.2.0", "0.2.0", "0.1.0"], "{engines:?}\n{}", station.launcher_log());
+    let prev = engines[4].1;
+    // Every station started was a Pion stand-in (no Node), the last the kept v1, given the release as before.
+    assert_eq!(station.started(), vec![engines[0].1, prev], "{}", station.launcher_log());
+    // (the ports of this launcher's, not the first one's)
+    let mcp: u16 = until("the kept v1 serving", || {
+        station.log().into_iter().find(|(_, p, w)| *p == prev && w.starts_with("ports ")).and_then(|(_, _, w)| w.split(' ').nth(1)?.parse().ok())
+    });
+    assert_eq!(answered_by(mcp), prev);
+    assert!(station.said(prev, &format!("start run --app {}", station.app.display())));
+    assert!(station.launcher_log().contains("falling back to a cold start of the last known good Pion 0.1.0"), "{}", station.launcher_log());
+    let events = station.file("launcher-events.jsonl").unwrap_or_default();
+    assert!(events.lines().any(|l| l.contains("engine_circuit_breaker_tripped") && l.contains("pion-prev")), "{events}");
+    // The release's file is v2 still, and the one kept v1.
+    let probe = |path: PathBuf| String::from_utf8(output(Command::new(path).arg("--version")).stdout).unwrap();
+    assert!(probe(station.app.join("station/stillfail-station-pion")).contains(" 0.2.0 "));
+    assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
+    station.signal(libc::SIGTERM);
+    assert!(station.wait().success());
 }

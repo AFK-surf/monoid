@@ -62,9 +62,7 @@ fn ChromeHost::context(self : ChromeHost, w : World, s : Scope, p : ChromeProces
         return Err(e)
       }
       self.contexts.set(session,id)
-      let states = self.site_passkeys.lock()
-      states.set(id,Mutex::new(Map::new()))
-      self.site_passkeys.unlock()
+      self.site_passkeys.with_lock(fn(states) { states.set(id,Mutex::new(Map::new())) })
       Ok(id)
     }
     _ => Err("Chrome did not create the chat's browser context")

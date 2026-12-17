@@ -226,7 +226,7 @@ fn lws_check_e2_lock_role(
   for dev in devices {
     let (sub, pk, seed) = dev
     let want = common_st.devices.contains(pk)
-    let viewer = Viewer::{
+    let viewer = Viewer::{ managed_by_org: false,
       sub: sub,
       email: sub + "@example.com",
       name: sub,

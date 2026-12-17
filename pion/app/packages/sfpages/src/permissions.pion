@@ -111,63 +111,40 @@ fn permission_row_node(parent : view::View, icon : String, name : () -> String, 
 
 // ---------------------------------------------------------------------------
 // 归档, one page in every frame, laid out by its width
-// . How each station archives and what choosing each way saves, its review and what the hint 按模型判断
-// means for the stations' reviews, are the core's (present.ts archiving, the `settings` view).
+// . How each station archives and what choosing each way saves are the core's (present.ts archiving).
 
 ///|
 /// 归档 (ArchivingPage, ArchivingScreen) made once as nodes in node `v`, laid out by the `width` its frame gives it:
-/// whether a done chat suggests archiving it (its choice, what the one chosen means, the stations' reviews and the way to
-/// 自动决策 where some or none review, what it is for), then each station's own archiving, a row each (in their bones while they are read the first time, its core
-/// quiet for them), what that is for; all followed as the core says it. `here`: who and where, as that changes; `stint`:
-/// the page's time on top, what a station's picture is asked for on.
+/// whether a done chat suggests archiving it (its choice and what the one chosen means), then each station's own
+/// archiving, a row each (in their bones while they are read the first time, its core quiet for them), what that is
+/// for; all followed as the core says it. `here`: who and where, as that changes; `stint`: the page's time on top, what
+/// a station's picture is asked for on.
 pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   // (what it says of itself to a frame's bar that names it: page_node's)
   let told = said
-  let hints = ["off", "done", "reviewed"]
+  let hints = ["off", "done"]
+  // (`reviewed`, the archive review's, which a device from before kept: gone with it, as `done`)
   let hint_now = fn() {
     match settings::pref(core, "archiveHint") {
-      "off" | "reviewed" => settings::pref(core, "archiveHint")
+      "off" => "off"
       _ => "done"
     }
   }
   let read = fn() { settings::stations_of(core, here()).value }
-  let said = fn() { (core.topic)("settings", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
-  sf::page_node(v, fn() { sf::t("web-pages.archiving.titleWithDecisions") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "decisions", "auto"] }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "auto"] }, fn(b, key) {
     match key {
-      // (自动决策's one decision, whether a chat is done, here where what it decides is used: its page a press away)
-      "decisions" =>
-      sf::section_node(b, fn() { sf::t("web-pages.automaticDecisions.title") }, about=fn() { sf::t("web-pages.automaticDecisions.choosePoint") }, fn(sec) {
-        sf::group_node(sec, fn(g) {
-          sf::link_row_node(g, fn() { sf::t("web-pages.automaticDecisions.completion") }, fn() { (core.push)(.AutoCompletion) }, note=fn() { sf::t("web-pages.automaticDecisions.completionShort") }, wide_note=fn() { sf::t("web-pages.automaticDecisions.completionNote") }, value=fn() { settings::text(said(), "decisionsText") }, loc="src/sfpages/permissions.pion@stillfail")
-        }, loc="src/sfpages/permissions.pion@stillfail")
-      }, loc="src/sfpages/permissions.pion@stillfail")
       "hint" =>
       sf::section_node(b, fn() { sf::t("web-pages.appearance.archive.title") }, about=fn() { sf::t("web-pages.appearance.archive.description") }, fn(sec) {
-        // (按模型判断 cannot be picked while no station reviews, unless it is what is set: said so on it, and why as it
-        // is pressed, never a press that does nothing)
-        let hint_off = fn(h : String) { h == "reviewed" && settings::flag(said(), "hintNoReview") && hint_now() != "reviewed" }
         sf::page_choice_node(sec, fn() {
-          collections::arr_map(hints, fn(h) {
-            let label = sf::t("web-pages.appearance.archive." + h)
-            if hint_off(h) { sf::t("web-pages.archiving.unavailable", args=[("label", label)]) } else { label }
-          })
+          collections::arr_map(hints, fn(h) { sf::t("web-pages.appearance.archive." + h) })
         }, fn() { collections::arr_search(hints, hint_now()).unwrap_or(1) }, fn(i) {
           // (the one set chosen again: nothing said)
           let at = collections::arr_search(hints, signals::untracked(hint_now)).unwrap_or(1)
           if i != at && i >= 0 && i < hints.length() {
-            if signals::untracked(fn() { hint_off(hints[i]) }) {
-              (core.say)(sf::t("web-pages.archiving.hintNoReview"))
-            } else {
-              settings::set_pref(core, "archiveHint", if hints[i] == "done" { "" } else { hints[i] })
-            }
+            settings::set_pref(core, "archiveHint", if hints[i] == "done" { "" } else { hints[i] })
           }
         }, loc="src/sfpages/permissions.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.appearance.archive." + hint_now() + "Hint") }, loc="src/sfpages/permissions.pion@stillfail")
-        sec.show(fn() { settings::text(said(), "hintReviewText") != "" && (hint_now() == "reviewed" || settings::flag(said(), "hintNoReview")) }, fn(n) {
-          sf::note_link_node(n, fn() { settings::text(said(), "hintReviewText") }, fn() { sf::t("web-pages.archiving.reviewGo") }, fn() {
-            (core.push)(.AutoCompletion)
-          }, loc="src/sfpages/permissions.pion@stillfail")
-        }, loc="src/sfpages/permissions.pion@stillfail")
       }, loc="src/sfpages/permissions.pion@stillfail")
       _ =>
       sf::section_node(b, fn() { sf::t("web-pages.archiving.auto.title") }, about=fn() { sf::t("web-pages.archiving.auto.description") }, fn(sec) {
@@ -208,8 +185,8 @@ fn archiving_rows_node(v : view::View, core : settings::Core, stint : () -> Int,
 
 ///|
 /// A station's row (StationRow) as a node: online or not where the page is wide, its mark where it has one, before its
-/// name; how it archives on its own in a line (`archiving`, its overview's part: red where it is set to and cannot; or
-/// why that is not known); it opens the station's page once it can say.
+/// name; how it archives on its own in a line (`archiving`, its overview's part; or why that is not known); it opens the
+/// station's page once it can say.
 fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, s : () -> Option[codec::Json], archiving : () -> Option[codec::Json]) -> Unit {
   let view = fn() { if settings::flag(s(), "online") { archiving() } else { None } }
   let line = fn() {
@@ -217,7 +194,7 @@ fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, 
       v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(v, "lineText")
       _ =>
       if !settings::flag(s(), "online") {
-        sf::t("web-pages.automaticDecisions.offline")
+        sf::t("common.stationOffline")
       } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) || view() is Option::None {
         sf::t("common.connecting")
       } else {
@@ -225,21 +202,20 @@ fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, 
       }
     }
   }
-  let bad = fn() { settings::flag(view(), "stalled") }
   let opens = fn() { view() is Some(codec::Json::Object(_)) }
   v.pick(opens, fn(r, goes) {
     // (what is before its name: online or not where the page is wide, its mark where it has one)
     let lead = sf::station_lead(fn() { settings::flag(s(), "online") }, fn() { settings::text(s(), "emoji") }, fn() { settings::text(s(), "icon") }, stint)
-    sf::link_row_node(r, fn() { settings::text(s(), "name") }, fn() { (core.push)(.StationArchiving(settings::text(s(), "station"))) }, note=fn() { if bad() { "" } else { line() } }, trouble=fn() { if bad() { line() } else { "" } }, lead=lead, goes=goes, loc="src/sfpages/permissions.pion@stillfail")
+    sf::link_row_node(r, fn() { settings::text(s(), "name") }, fn() { (core.push)(.StationArchiving(settings::text(s(), "station"))) }, note=line, lead=lead, goes=goes, loc="src/sfpages/permissions.pion@stillfail")
   }, loc="src/sfpages/permissions.pion@stillfail")
 }
 
 ///|
-/// A station's own archiving (StationArchivingForm) as nodes, laid out by the `width` its frame gives it: its review (how it stands, the way to it), how
-/// it archives, after how long idle (where it archives), and Slack's, each a choice of the ways the core offers and a
+/// A station's own archiving (StationArchivingForm) as nodes, laid out by the `width` its frame gives it: how it
+/// archives, after how long idle (where it archives), and Slack's, each a choice of the ways the core offers and a
 /// note; only its managers change it (`canEdit`: else said so first, and no choice saves); one made while a save of it
-/// is on its way is shown at once and saved after it, the latest alone. A way the core does not allow (reviewed where nothing reviews) is not saved; nor the one chosen
-/// again. Offline, connecting, or a station too old to say: that, alone.
+/// is on its way is shown at once and saved after it, the latest alone; the one chosen again is not saved. Offline,
+/// connecting, or a station too old to say: that, alone.
 pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -> settings::Here, station : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let s = fn() { settings::station_of(core, here(), station) }
   let view = fn() { if settings::flag(s(), "online") { settings::field(settings::field(s(), "overview"), "archiving") } else { None } }
@@ -258,18 +234,18 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   let days_offered = fn() { collections::arr_map(settings::items(view(), "daysOffered"), fn(n) { (if n is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
   let slack_offered = fn() { collections::arr_map(settings::items(view(), "slackDaysOffered"), fn(n) { (if n is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
   let station_ver = fn() { settings::station_read(core, here(), station).version }
-  let in_flight : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
+  let in_flight : signals::Signal[Option[(String, Double, Double)]] = signals::signal(Option::None)
   // The last choice made while a save is on its way: shown at once, saved as that one is answered either way (the
   // latest wins, one save on its way at a time, so whichever core is under it takes them in the order made).
-  let queued : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
-  // Which of the queued choice's fields the person changed (its way, days, Slack's days, reviewed): only those go over
-  // what the save before it settles on, so a field that save failed on is never sent again by a sibling's choice.
-  let queued_changed : signals::Ref[(Bool, Bool, Bool, Bool)] = signals::ref_new((false, false, false, false))
+  let queued : signals::Signal[Option[(String, Double, Double)]] = signals::signal(Option::None)
+  // Which of the queued choice's fields the person changed (its way, days, Slack's days): only those go over what the
+  // save before it settles on, so a field that save failed on is never sent again by a sibling's choice.
+  let queued_changed : signals::Ref[(Bool, Bool, Bool)] = signals::ref_new((false, false, false))
   // Bridges the brief window between an acknowledged PUT and the station overview topic catching up.
-  let receipt : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
+  let receipt : signals::Signal[Option[((String, Double, Double), Int)]] = signals::signal(Option::None)
   let save_seq : signals::Ref[Int] = signals::ref_new(0)
   let server_state = fn() {
-    (mode(), settings::number(view(), "days"), settings::number(view(), "slackDays"), settings::flag(view(), "reviewed"))
+    (mode(), settings::number(view(), "days"), settings::number(view(), "slackDays"))
   }
   let effective_state = fn() {
     match (queued.get(), in_flight.get()) {
@@ -282,21 +258,20 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       }
     }
   }
-  let state_matches = fn(srv : (String, Double, Double, Bool), want : (String, Double, Double, Bool)) {
+  let state_matches = fn(srv : (String, Double, Double), want : (String, Double, Double)) {
     if want.0 == "off" {
-      srv.0 == "off" && srv.2 == want.2 && srv.3 == want.3
+      srv.0 == "off" && srv.2 == want.2
     } else {
       srv == want
     }
   }
-  let topic_includes_write = fn(srv : (String, Double, Double, Bool), before : (String, Double, Double, Bool), acked : (String, Double, Double, Bool)) {
+  let topic_includes_write = fn(srv : (String, Double, Double), before : (String, Double, Double), acked : (String, Double, Double)) {
     let ok_mode = acked.0 == before.0 || srv.0 == acked.0
     let ok_days = acked.0 == "off" || acked.1 == before.1 || srv.1 == acked.1
     let ok_slack = acked.2 == before.2 || srv.2 == acked.2
-    let ok_rev = acked.3 == before.3 || srv.3 == acked.3
-    ok_mode && ok_days && ok_slack && ok_rev
+    ok_mode && ok_days && ok_slack
   }
-  let parse_receipt = fn(v : codec::Json) -> Option[(String, Double, Double, Bool)] {
+  let parse_receipt = fn(v : codec::Json) -> Option[(String, Double, Double)] {
     let ar = match settings::field(Some(v), "archiving") {
       a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => a
       _ =>
@@ -307,12 +282,11 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
     }
     let d = settings::number(ar, "days")
     let sl = settings::number(ar, "slackDays")
-    let rev = settings::flag(ar, "reviewed")
     let m = match settings::text(ar, "mode") {
-      "" => if d <= 0.0 { "off" } else if rev { "reviewed" } else { "idle" }
+      "" => if d <= 0.0 { "off" } else { "idle" }
       x => x
     }
-    Some((m, d, sl, rev))
+    Some((m, d, sl))
   }
   v.reacts(at_start=false, fn() { (station_ver(), server_state()) }, fn(pair) {
     let (ver, _) = pair
@@ -323,14 +297,14 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   })
   // (as it is when a choice is made: what it reads not followed by what chose; a save on its way locks nothing)
   let locked = fn() { signals::untracked(fn() { !settings::flag(view(), "canEdit") }) }
-  let send = fn(target_mode : String, days : Double, slack : Double, reviewed : Bool) {
+  let send = fn(target_mode : String, days : Double, slack : Double) {
     save_seq.v += 1
     let seq = save_seq.v
     let before = signals::untracked(effective_state)
     let submit_ver = signals::untracked(station_ver)
-    let want = (target_mode, days, slack, reviewed)
+    let want = (target_mode, days, slack)
     in_flight.set(Some(want))
-    settings::act(core, sf::t("web-pages.archiving.saveWhat"), "archiving.save", settings::obj([("station", settings::str(station)), ("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack, Option::None)), ("reviewed", (if reviewed { codec::Json::True } else { codec::Json::False }))]), done=sf::t("web-pages.archiving.saved"), then=fn(ans) {
+    settings::act(core, sf::t("web-pages.archiving.saveWhat"), "archiving.save", settings::obj([("station", settings::str(station)), ("days", codec::Json::Number(days, Option::None)), ("slackDays", codec::Json::Number(slack, Option::None))]), done=sf::t("web-pages.archiving.saved"), then=fn(ans) {
       if save_seq.v == seq {
         let acked = parse_receipt(ans).unwrap_or(want)
         let cur_ver = signals::untracked(station_ver)
@@ -354,14 +328,14 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       }
     })
   }
-  let submit = fn(target_mode : String, days : Double, slack : Double, reviewed : Bool) {
+  let submit = fn(target_mode : String, days : Double, slack : Double) {
     if signals::untracked(fn() { in_flight.get() }) is Some(_) {
       let eff = signals::untracked(effective_state)
       let was = queued_changed.v
-      queued_changed.v = (was.0 || target_mode != eff.0, was.1 || days != eff.1, was.2 || slack != eff.2, was.3 || reviewed != eff.3)
-      queued.set(Some((target_mode, days, slack, reviewed)))
+      queued_changed.v = (was.0 || target_mode != eff.0, was.1 || days != eff.1, was.2 || slack != eff.2)
+      queued.set(Some((target_mode, days, slack)))
     } else {
-      send(target_mode, days, slack, reviewed)
+      send(target_mode, days, slack)
     }
   }
   // (the save on its way answered, either way: the fields changed meanwhile saved now over what it settled on; none
@@ -369,14 +343,14 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   v.reacts(at_start=false, fn() { in_flight.get() is Some(_) }, fn(going) {
     if !going {
       match signals::untracked(fn() { queued.get() }) {
-        Some((m, d, sl, rev)) => {
+        Some((m, d, sl)) => {
           let changed = queued_changed.v
-          queued_changed.v = (false, false, false, false)
+          queued_changed.v = (false, false, false)
           queued.set(Option::None)
           let base = signals::untracked(effective_state)
-          let next = (if changed.0 { m } else { base.0 }, if changed.1 { d } else { base.1 }, if changed.2 { sl } else { base.2 }, if changed.3 { rev } else { base.3 })
+          let next = (if changed.0 { m } else { base.0 }, if changed.1 { d } else { base.1 }, if changed.2 { sl } else { base.2 })
           if !state_matches(base, next) {
-            send(next.0, next.1, next.2, next.3)
+            send(next.0, next.1, next.2)
           }
         }
         Option::None => ()
@@ -392,7 +366,6 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
         if !settings::flag(v, "canEdit") {
           out.push("admin")
         }
-        out.push("review")
         out.push("mode/" + settings::items(v, "modes").length().to_string())
         if effective_state().0 != "off" {
           out.push("idle/" + settings::strings(v, "daysOfferedText").length().to_string())
@@ -406,14 +379,6 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   sf::page_node(v, title, on_back=on_back, frame=frame, said?=said, width?=width, blocks, fn(b, key) {
     match (key.split("/"))[0] {
       "admin" => sf::page_note_node(b, fn() { sf::t("web-pages.archiving.adminOnly") }, loc="src/sfpages/permissions.pion@stillfail")
-      // its review: how it stands, the way to it right after its words
-      // its review: how it stands, the way to it right after its words
-      "review" =>
-      sf::section_node(b, fn() { sf::t("web-pages.archiving.review") }, fn(sec) {
-        sf::note_link_node(sec, fn() { settings::text(view(), "reviewText") + " · " }, fn() { sf::t("web-pages.archiving.reviewGo") }, fn() {
-          (core.push)(.AutoCompletion)
-        }, inline=true, loc="src/sfpages/permissions.pion@stillfail")
-      }, loc="src/sfpages/permissions.pion@stillfail")
       "mode" =>
       sf::section_node(b, fn() { sf::t("web-pages.archiving.mode") }, fn(sec) {
         let modes = fn() { settings::items(view(), "modes") }
@@ -430,23 +395,16 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
           let eff = effective_state()
           collections::arr_search_by(modes(), fn(m) { settings::text(Some(m), "mode") == eff.0 }).unwrap_or(at())
         }
-        // (a way it may not be set to now, 按模型判断 with its review off: said so on it, and why as it is pressed)
-        sf::page_choice_node(sec, fn() {
-          collections::arr_map(modes(), fn(m) {
-            let label = settings::text(Some(m), "label")
-            if settings::flag(Some(m), "allowed") { label } else { sf::t("web-pages.archiving.unavailable", args=[("label", label)]) }
-          })
-        }, chosen, fn(i) {
+        sf::page_choice_node(sec, fn() { collections::arr_map(modes(), fn(m) { settings::text(Some(m), "label") }) }, chosen, fn(i) {
           let now = signals::untracked(chosen)
           if i != now && !locked() {
             match collections::arr_get(signals::untracked(modes), i) {
-              Some(m) if settings::flag(Some(m), "allowed") => {
+              Some(m) => {
                 let eff = signals::untracked(effective_state)
                 let next_mode = settings::text(Some(m), "mode")
                 let next_days = if next_mode == "off" { 0.0 } else if eff.1 > 0.0 { eff.1 } else { 1.0 }
-                submit(next_mode, next_days, eff.2, settings::flag(Some(m), "reviewed"))
+                submit(next_mode, next_days, eff.2)
               }
-              Some(_) => (core.say)(sf::t("web-pages.archiving.stationNeedsReview"))
               None => ()
             }
           }
@@ -465,7 +423,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
           let offered = signals::untracked(days_offered)
           let eff = signals::untracked(effective_state)
           if i != now && !locked() && eff.0 != "off" && i < offered.length() {
-            submit(eff.0, offered[i], eff.2, eff.3)
+            submit(eff.0, offered[i], eff.2)
           }
         }, loc="src/sfpages/permissions.pion@stillfail")
       }, loc="src/sfpages/permissions.pion@stillfail")
@@ -481,7 +439,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
           let offered = signals::untracked(slack_offered)
           if i != now && !locked() && i < offered.length() {
             let eff = signals::untracked(effective_state)
-            submit(eff.0, eff.1, offered[i], eff.3)
+            submit(eff.0, eff.1, offered[i])
           }
         }, loc="src/sfpages/permissions.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.archiving.slackHint") }, loc="src/sfpages/permissions.pion@stillfail")
@@ -489,7 +447,7 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       _ =>
       sf::page_note_node(b, fn() {
         if !settings::flag(s(), "online") {
-          sf::t("web-pages.automaticDecisions.offline")
+          sf::t("common.stationOffline")
         } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) {
           sf::t("common.connecting")
         } else {

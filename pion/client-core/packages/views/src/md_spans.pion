@@ -74,6 +74,15 @@ fn ms_block_at(ms : MdSpans, start : Int, end : Int) -> Unit {
   ms_block(ms, first, if last < first { first } else { last })
 }
 
+/// A heading read from `start` to `end` (the place its `Start` gives, its marks too): its lines, as `ms_block_at` finds
+/// a paragraph's. One over more lines of the text read is a setext heading, whose last line is the line under it: its
+/// words end where that line begins.
+fn ms_heading_at(ms : MdSpans, start : Int, end : Int) -> Unit {
+  let first_src = ms_src_index(ms, start)
+  let last_src = ms_src_index(ms, if end > start { end - 1 } else { start })
+  ms_block_at(ms, start, if last_src > first_src { ms.src_starts[last_src] } else { end })
+}
+
 /// The line of the text where what the text read has up to byte `end` (from `start` on) ends: its line's, and the line
 /// breaks of the marks before it on that line.
 fn ms_line_to(ms : MdSpans, start : Int, end : Int) -> Int {
@@ -129,14 +138,15 @@ fn ms_words(ms : MdSpans, node : base_codec::Json) -> String {
 }
 
 /// `source.indexOf(needle, from)`, in units.
-fn ms_index_of(hay : Array[Int], needle : Array[Int], from : Int) -> Int {
+fn ms_index_of(hay : Array[Int], needle : Array[Int], from : Int, to : Int) -> Int {
   let n = needle.length()
   let start = if from < 0 { 0 } else { from }
   if n == 0 {
     return if start <= hay.length() { start } else { hay.length() }
   }
   let mut k = start
-  while k + n <= hay.length() {
+  let limit = if to < hay.length() { to } else { hay.length() }
+  while k + n <= limit {
     if hay[k] == needle[0] {
       let mut i = 1
       while i < n && hay[k + i] == needle[i] {
@@ -151,12 +161,55 @@ fn ms_index_of(hay : Array[Int], needle : Array[Int], from : Int) -> Int {
   -1
 }
 
+fn ms_index_of_unit(hay : Array[Int], unit : Int, from : Int, to : Int) -> Int {
+  let limit = if to < hay.length() { to } else { hay.length() }
+  let mut k = if from < 0 { 0 } else { from }
+  while k < limit {
+    if hay[k] == unit { return k }
+    k += 1
+  }
+  -1
+}
+
+// Pion indexes UTF-8 bytes. Only ASCII bytes can be matched directly against UTF-16 units.
+fn ms_index_of_str(hay : Array[Int], needle : String, from : Int, to : Int) -> (Int, Int) {
+  let n = needle.length()
+  for i in 0..<n {
+    if needle.code_unit_at(i).to_int() >= 0x80 {
+      let u = words_units(needle)
+      return (ms_index_of(hay, u, from, to), u.length())
+    }
+  }
+  let limit = if to < hay.length() { to } else { hay.length() }
+  let mut k = if from < 0 { 0 } else { from }
+  if n == 0 { return (if k <= hay.length() { k } else { hay.length() }, n) }
+  let first = needle.code_unit_at(0).to_int()
+  if n == 1 { return (ms_index_of_unit(hay, first, k, limit), n) }
+  while k + n <= limit {
+    if hay[k] == first {
+      let mut i = 1
+      while i < n && hay[k + i] == needle.code_unit_at(i).to_int() { i += 1 }
+      if i == n { return (k, n) }
+    }
+    k += 1
+  }
+  (-1, n)
+}
+
+fn ms_string_found(ms : MdSpans, value : String) -> Option[Int] {
+  if value.length() == 0 { return None }
+  let (k, width) = ms_index_of_str(ms.units, value, ms.at, ms.to)
+  if k < 0 { return None }
+  ms.at = k + width
+  Some(k)
+}
+
 /// `found`: where `w` is next in the block, the cursor past it; none where it is not there before the block's end.
 fn ms_found(ms : MdSpans, w : Array[Int]) -> Option[Int] {
   if w.length() == 0 {
     return None
   }
-  let k = ms_index_of(ms.units, w, ms.at)
+  let k = ms_index_of(ms.units, w, ms.at, ms.to)
   if k < 0 || k + w.length() > ms.to {
     return None
   }
@@ -170,12 +223,13 @@ fn ms_text(ms : MdSpans, value : String) -> Option[Int] {
   if !ms.on {
     return None
   }
-  let u = words_units(value)
   let from = ms.at
-  let found = ms_found(ms, u)
+  let found = ms_string_found(ms, value)
   match found {
     Some(_) => found
     None => {
+      if !value.contains("\n") { return None }
+      let u = words_units(value)
       // (its pieces: its words and each line break apart)
       let pieces : Array[Array[Int]] = []
       let mut cur : Array[Int] = []
@@ -217,8 +271,8 @@ fn ms_run(ms : MdSpans, value : String, kind : Int, from : Int, to : Int) -> bas
   if kind == 2 && at_(from) == 0x5c {
     inside += 2
   } else if kind == 3 || (kind == 4 && (at_(from) == 0x60 || at_(from) == 0x7e)) {
-    let nl = ms_index_of(src, [0x0a], from)
-    inside = if nl + 1 == 0 { to } else { nl + 1 }
+    let nl = ms_index_of_unit(src, 0x0a, from, to)
+    inside = if nl < 0 { to } else { nl + 1 }
   } else if kind == 1 {
     while at_(inside) == 0x60 {
       inside += 1
@@ -228,9 +282,8 @@ fn ms_run(ms : MdSpans, value : String, kind : Int, from : Int, to : Int) -> bas
       inside += 1
     }
   }
-  let u = words_units(value)
-  let k = ms_index_of(src, u, inside)
-  if k >= 0 && k + u.length() <= to { ms_span(k, k + u.length()) } else { base_codec::json_str(value) }
+  let (k, width) = ms_index_of_str(src, value, inside, to)
+  if k >= 0 { ms_span(k, k + width) } else { base_codec::json_str(value) }
 }
 
 /// Where a code span opened by `markup` stands (`inlinesOf`'s `code_inline`), its words found within it, the cursor on
@@ -239,21 +292,20 @@ fn ms_code(ms : MdSpans, markup : String, content : String) -> Option[(Int, Int)
   if !ms.on {
     return None
   }
-  let mk = words_units(markup)
-  let k = ms_index_of(ms.units, mk, ms.at)
+  let (k, width) = ms_index_of_str(ms.units, markup, ms.at, ms.to)
   let start = if k >= 0 && k < ms.to { Some(k) } else { None }
   match start {
     Some(s) => ms.at = s
     None => ()
   }
-  match ms_found(ms, words_units(content)) {
-    Some(_) => ms.at += mk.length()
+  match ms_string_found(ms, content) {
+    Some(_) => ms.at += width
     None => match start {
       Some(s) => {
         // (its words are not the text's: on past the run of backticks closing it)
-        let close = ms_closing_ticks(ms.units, s + mk.length(), ms.to, mk.length())
+        let close = ms_closing_ticks(ms.units, s + width, ms.to, width)
         if close >= 0 {
-          ms.at = close + mk.length()
+          ms.at = close + width
           return Some((s, ms.at))
         }
       }
@@ -272,15 +324,14 @@ fn ms_math(ms : MdSpans, markup : String, content : String) -> Option[Int] {
   if !ms.on {
     return None
   }
-  let mk = words_units(markup)
-  let k = ms_index_of(ms.units, mk, ms.at)
+  let (k, width) = ms_index_of_str(ms.units, markup, ms.at, ms.to)
   let start = if k >= 0 && k < ms.to { Some(k) } else { None }
   match start {
-    Some(s) => ms.at = s + mk.length()
+    Some(s) => ms.at = s + width
     None => ()
   }
-  match ms_found(ms, words_units(content)) {
-    Some(_) => ms.at += mk.length()
+  match ms_string_found(ms, content) {
+    Some(_) => ms.at += width
     None => ()
   }
   start
@@ -696,13 +747,12 @@ fn ms_math_block(ms : MdSpans, m : MdMath) -> base_codec::Json {
   if m.first < 0 {
     return base_codec::json_str(m.content)
   }
-  let w = words_units(m.written)
   let markup = if m.fence {
     let mut k = 0
-    while k < w.length() && w[k] == 0x24 {
+    while k < m.written.length() && m.written.code_unit_at(k).to_int() == 0x24 {
       k += 1
     }
-    words_str(w, 0, k)
+    m.written.slice(0, k)
   } else if m.written.starts_with("\\[") {
     "\\["
   } else {
@@ -710,7 +760,7 @@ fn ms_math_block(ms : MdSpans, m : MdMath) -> base_codec::Json {
   }
   let from = ms_start(ms, m.first)
   let to = ms_start(ms, m.last + 1)
-  let k = ms_index_of(ms.units, words_units(markup), from)
+  let (k, _) = ms_index_of_str(ms.units, markup, from, to)
   let start = if k >= 0 && k < to { k } else { from }
   ms_run(ms, m.content, if m.fence { 3 } else { 2 }, start, ms_trim_end(ms, to))
 }

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { newSession, say } from "../src/sessions/lifecycle.ts";
+import { moveResults } from "../src/move/result.ts";
 import { Moves } from "../src/move/station.ts";
 import { MoveAsks } from "../src/tools/move.ts";
 import { plainStore } from "../src/vault/plain.ts";
@@ -279,6 +280,62 @@ test("a chat's station_move that is not answered soon says it is under way, and 
   assert.equal(told.length, 2);
 });
 
+for (const result of ["delivered", "lost"] as const) {
+  test(`a chat moves itself: the ${result} result and the original wait start one turn on the destination`, async () => {
+    const w = world();
+    const a = w.get(A);
+    const b = w.get(B);
+    const { key, thread } = await stillfailChat(a);
+    await w.t.adjust(1000);
+    say(a.rig.hub, thread, "p@x", "move this chat");
+    await a.rig.quiet();
+    const notify = moveResults(a.bus, a.rig.store, a.rig.hub, () => true);
+    moveResults(b.bus, b.rig.store, b.rig.hub, (peer, ws) => peer === A && ws === WS);
+    let sent: Json;
+    let duplicate: Promise<Json> | undefined;
+    w.tamper((to, req) => {
+      if (to === B && req.method === "move.result") {
+        sent = req;
+        if (result === "lost") throw new PeerGone("offline");
+        duplicate = b.bus.handle(WS, A, req);
+      }
+      return req;
+    });
+    const asks = new MoveAsks({
+      data: a.rig.dir, scheduler: a.moves.scheduler, here: () => A, wsOf: () => WS, roster: () => [{ id: A, name: "A" }, { id: B, name: "B" }],
+      cards: { post: async () => null }, refusal: (ws, s) => a.moves.refusal(ws, s), soon: async () => null,
+      notify,
+    });
+    const said = await asks.toolIn(WS, key, { action: "move", to: "B", module: "chats", item: key, history: "with", withNeeds: true });
+    assert.equal(said.underWay, true);
+    await a.rig.call(key, "chat_state", { kind: "waiting", seconds: 90, for: "move" });
+    a.rig.claude.sessions.find((s) => s.options.key === key)!.complete();
+    await asks.settle();
+    await w.quiet();
+    assert.equal(a.rig.store.handedTo(key)?.station, B);
+    await duplicate;
+    assert.equal(sent?.session, key);
+    await assert.rejects(b.bus.handle(WS, C, sent), Refused);
+    await assert.rejects(b.bus.handle("other", A, sent), Refused);
+    const prompts = () => b.rig.claude.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    if (result === "delivered") {
+      assert.equal(prompts()[0]?.match(/station_move .*? ended: Moved to B/g)?.length, 1);
+      await endTurn(b, key);
+    } else {
+      assert.equal(prompts().length, 0);
+    }
+    await w.t.adjust(91000);
+    await w.quiet();
+    assert.equal(prompts().length, 1);
+    assert.equal(b.rig.store.untoldMovedNote(key), null);
+    assert.equal(a.rig.hub.busy(key), false);
+    if (result === "lost") await endTurn(b, key);
+    await b.bus.handle(WS, A, sent);
+    await w.quiet();
+    assert.equal(prompts().length, 1, "a late result cannot start a second turn");
+  });
+}
+
 test("what moves nothing is asked first, and what moved for an item that then did not go comes back: a chat in a turn (wait false) is refused before its login moves; a chat refused there has its login, moved for it, brought back in the same turn, said so", async () => {
   const w = world();
   const a = w.get(A);
@@ -361,7 +418,7 @@ test("an account that cannot be borrowed moved first: its chats here stop, namin
   await a.moves.start();
   const plan = await a.moves.scheduler.plan(WS, B);
   assert.equal(plan.items.find((x) => x.id === one.key)!.state, "stopped");
-  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "solo", at: B }, "what it waits for, and the station that is on");
+  assert.deepEqual(plan.items.find((x) => x.id === one.key)!.waitsFor, { module: "accounts", id: `own:solo@${A}`, label: "Claude Code · solo", at: B }, "what it waits for, and the station that is on");
   assert.ok(plan.items.find((x) => x.id === one.key)!.needs.some((n) => n.id === `own:solo@${A}`), "named as it was known, not as this machine's own");
   // a message to one waits, and is delivered once, there
   say(a.rig.hub, one.thread, "p@x", "for one");
@@ -389,7 +446,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   await w.quiet();
   assert.equal(a.rig.hub.chatHeld(key), `stopped: waits for accounts own:solo@${A}, moved away`);
   // (the catalog's words, the stations' names whatever they are: move/chats.ts `holdChat`'s notice)
-  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
+  const shapeOf = (k: string) => tr(stationLang(), k, { here: "\u0000", item: "Claude Code · solo", there: "\u0000" }).replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\u0000", ".+");
   const shape = new RegExp(`^station:⚠️ (${shapeOf("station.move.stoppedChat")}|${shapeOf("station.move.stoppedChatHere")})$`);
   const said = () => entries(a, t.id).filter((e) => e.startsWith("station:"));
   assert.deepEqual(said(), [], "the stop itself says nothing");
@@ -398,7 +455,7 @@ test("a chat stopped as its account moved away says once what it waits for, as a
   assert.equal(said().length, 1, `said once as a person spoke: ${JSON.stringify(said())}`);
   assert.match(said()[0]!, shape, "what it waits for, in the station's words");
   const stopped = a.rig.store.entriesBefore(t.id, null, 5).find((e) => e.authorKind === "station")!;
-  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "solo", there: "B" }, failed: true });
+  assert.deepEqual(stopped.noticeCode, { key: "station.move.stoppedChat", args: { here: "A", item: "Claude Code · solo", there: "B" }, failed: true });
   assert.deepEqual(codeProblems(stopped.noticeCode, stopped.text!), []);
   say(a.rig.hub, t.id, "p@x", "still there?");
   await w.quiet();

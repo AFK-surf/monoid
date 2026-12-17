@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A flow's trace made and looked at (scripts/rerecord.sh runs it):
 //
-//   trace.mjs make LOG NAME     a scripted run's log (the app's CORETRACE and TEXTREC lines: MBUI_CORE_TRACE=1,
-//                               MBUI_TEXT_RECORD=1) made e2e/traces/NAME.trace, which a Tester gives again
+//   trace.mjs make LOG NAME     a scripted run's log (the app's CORETRACE and TEXTREC lines: INVAR_CORE_TRACE=1,
+//                               INVAR_TEXT_RECORD=1) made e2e/traces/NAME.trace, which a Tester gives again
 //                               (packages/core/src/replay.pion, packages/sfreplay). Never written unless the result
 //                               passes the privacy check below; the destination is replaced whole or not at all.
 //   trace.mjs diff OLD NEW      what a re-recording changed, at a glance: the app's asks (calls, subscriptions, their
@@ -22,7 +22,7 @@
 //   1. only the app's CORETRACE and TEXTREC lines, the TEXTREC ones after the rest; first, where it was recorded
 //      ({"recorded":{host, load, cores, window}}: RERECORD_RECORDED, the window the app's last settings), which no
 //      replay reads;
-//   2. a sign-in's tokens (SECRET_KEYS, any depth) and the start's MBUI_CORE_ACCOUNT tokens and MBUI_AUTH_COMPLETE as "-";
+//   2. a sign-in's tokens (SECRET_KEYS, any depth) and the start's STILLFAIL_CORE_ACCOUNT tokens and STILLFAIL_AUTH_COMPLETE as "-";
 //   3. bytes beside a message over MAX_BYTES (16384) kept as their length alone ("bn": a replay gives that many zeros);
 //   4. a step naming the run's own log as {LOG};
 //   5. this machine's paths (the checkout, E2E_WORK, E2E_STATION, HOME and every spelling of them through a symlink)
@@ -144,15 +144,15 @@ export function scrub(v) {
 function startKept(ev) {
   if (!isObj(ev) || !isObj(ev.env)) return ev;
   const env = { ...ev.env };
-  if (Object.hasOwn(env, "MBUI_CORE_ACCOUNT")) {
-    const a = env.MBUI_CORE_ACCOUNT;
+  if (Object.hasOwn(env, "STILLFAIL_CORE_ACCOUNT")) {
+    const a = env.STILLFAIL_CORE_ACCOUNT;
     let kept = "-";
     if (typeof a === "string") {
       try { kept = stringify(scrub(parse(a))); } catch { kept = "-"; }
     }
-    env.MBUI_CORE_ACCOUNT = kept;
+    env.STILLFAIL_CORE_ACCOUNT = kept;
   }
-  if (Object.hasOwn(env, "MBUI_AUTH_COMPLETE")) env.MBUI_AUTH_COMPLETE = "-";
+  if (Object.hasOwn(env, "STILLFAIL_AUTH_COMPLETE")) env.STILLFAIL_AUTH_COMPLETE = "-";
   return { ...ev, env };
 }
 
@@ -592,7 +592,7 @@ function main(argv) {
       // (RERECORD_RECORDED: what rerecord.sh says of where it records, JSON)
       const recorded = process.env.RERECORD_RECORDED ? JSON.parse(process.env.RERECORD_RECORDED) : null;
       const lines = makeLines(readFileSync(log, "utf8"), { mappings, logPath: resolve(log), maxBytes, recorded });
-      if (!lines.length) die(`no CORETRACE lines in ${log} (was the run's app given MBUI_CORE_TRACE=1?)`);
+      if (!lines.length) die(`no CORETRACE lines in ${log} (was the run's app given INVAR_CORE_TRACE=1?)`);
       const text = lines.join("\n") + "\n";
       if (holdsLocal(text, { mappings, hostname: hostName(), privateTerms: privateTerms() })) die(`${name}: the recording holds this machine's paths, name or station: not written`);
       const dest = join(app, "e2e/traces", `${name}.trace`);

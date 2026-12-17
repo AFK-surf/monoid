@@ -1,4 +1,4 @@
-// A shell's `sql.*` asks answered on real SQLite, in memory, as `client/shell/src/sql.rs` answers them: for tests that
+// A shell's `sql.*` asks answered on real SQLite, in memory, as `sql_native` answers them: for tests that
 // run the cores' real statements on a real engine (the schema, its triggers and indexes, constraints, a value's
 // storage class, what a broken row reads as) instead of a stand-in that only recognises the statements it was written
 // for. Test support only (`[dev-dependencies]`).
@@ -6,7 +6,7 @@
 // A named database lives as long as the test's `SqliteShell`: each one is a shared in-memory database a connection of
 // the shell's own keeps open, so a database closed and opened again by its name (an app started again on the same
 // account) finds what was written, until `sql.delete` or `dispose`. `:memory:` is one of its own, gone as it is closed.
-// What sql.rs does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
+// What sql_native does with a file (WAL, an exclusive lock, a busy wait) has no meaning in memory and is left out.
 
 import "base_codec"
 import "effect"
@@ -18,37 +18,58 @@ import "sqlite_ffi"
 struct Conn {
   db : sqlite_ffi::Db
   name : String
-  writes : Array[IdleWrite]
+  idle : Array[Idle]
   mut step : Int
   mut out : base_codec::Json
   mut began : Int64
 }
 
-// Eight idle statements per connection leave half of SQLite FFI's 4096 slots free even at 256 connections.
-struct IdleWrite {
+/// The most statements a connection keeps prepared, its reads' and ordinary writes' together: eight leave half of
+/// SQLite FFI's 4096 slots free even at 256 connections.
+let IDLE_MOST : Int = 8
+
+// A statement kept prepared, reset and its bindings cleared, as sql_native keeps a connection's (`kept.pion`): one
+// asked again is stepped as it was, never prepared again. Oldest first in `Conn.idle`, the least used let go of first.
+struct Idle {
   sql : String
   stmt : sqlite_ffi::Stmt
   print : sqlite_ffi::Print
 }
 
-fn Conn::write_index(self : Conn, sql : String) -> Int {
-  let mut i = self.writes.length()
+fn Conn::idle_index(self : Conn, sql : String) -> Int {
+  let mut i = self.idle.length()
   while i > 0 {
     i -= 1
-    if self.writes[i].sql == sql { return i }
+    if self.idle[i].sql == sql { return i }
   }
   -1
 }
 
-fn Conn::clear_writes(self : Conn) -> Unit {
-  for w in self.writes {
+fn Conn::clear_idle(self : Conn) -> Unit {
+  for w in self.idle {
     let _ = w.stmt.finalize()
   }
-  self.writes.clear()
+  self.idle.clear()
+}
+
+/// `st` kept for its SQL's next ask, the least used let go of where the connection keeps its most.
+fn Conn::keep_idle(self : Conn, sql : String, st : sqlite_ffi::Stmt, print : sqlite_ffi::Print) -> Unit {
+  if self.idle.length() >= IDLE_MOST {
+    let _ = self.idle.remove(0).stmt.finalize()
+  }
+  self.idle.push(Idle::{ sql, stmt: st, print })
+}
+
+/// How many statements connection `id` keeps prepared (none for one not open).
+pub fn SqliteShell::idle_of(self : SqliteShell, id : Int) -> Int {
+  match self.conns.get(id) {
+    Some(c) => c.idle.length()
+    None => 0
+  }
 }
 
 fn Conn::close(self : Conn) -> Unit {
-  self.clear_writes()
+  self.clear_idle()
   let _ = self.db.close()
 }
 
@@ -87,11 +108,13 @@ pub struct SqliteShell {
   /// The next this many `COMMIT`s fail as a full disk fails them, the transaction left open for its `ROLLBACK`
   /// (a test of a burst whose commit failed: the device's own writes written again, the cursors held).
   pub mut fail_commits : Int
+  /// The SQLite result code of the last statement run (`sql.exec`, `sql.run`, `sql.all`): 0 where it went through.
+  pub mut last_err_code : Int
   // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
   holder : Array[SqliteShell]
-  /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one (sql.rs `Waiting`).
+  /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one.
   waiting : Ptr
-  // (every statement run and the µs it took, only ever growing: `sql.total`, as sql.rs `TOTAL_CALLS`, `TOTAL_US`)
+  // (every statement run and the µs it took, only ever growing: `sql.total`)
   mut total_calls : Int64
   mut total_us : Int64
 }
@@ -109,6 +132,7 @@ pub fn SqliteShell::new(
   asks : Option[(String, base_codec::Json) -> shell::AskResult] = None,
   calls : Option[(Int64, String, base_codec::Json, Option[Bytes]) -> Unit] = None,
   draws : Option[(Int) -> Bytes] = None,
+  install_waiting : Bool = true,
 ) -> SqliteShell {
   SHELLS_MADE[0] += 1
   let holder : Array[SqliteShell] = []
@@ -134,8 +158,9 @@ pub fn SqliteShell::new(
     },
   )
   let waiting = sqlite_ffi::alloc_len_buf()
-  sqlite_ffi::set_waiting(waiting)
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, holder, waiting, total_calls: 0L, total_us: 0L }
+  // A temporary shell that builds a fixture must leave the active shell in charge of yielding.
+  if install_waiting { sqlite_ffi::set_waiting(waiting) }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -218,7 +243,7 @@ fn id_arg(args : base_codec::Json) -> Option[Int] {
   }
 }
 
-/// `sql.*` op `op` with `args`, as sql.rs `Inner::sql` answers it.
+/// `sql.*` op `op` with `args`.
 pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::Json) -> shell::AskResult {
   match self.refuse.get(op) {
     Some(m) => return shell_err(m)
@@ -245,7 +270,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       Ok(db) => {
         let id = self.next_id
         self.next_id += 1
-        self.conns.set(id, Conn::{ db, name, writes: [], step: 0, out: base_codec::json_null(), began: 0L })
+        self.conns.set(id, Conn::{ db, name, idle: [], step: 0, out: base_codec::json_null(), began: 0L })
         shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
       }
       Err(m) => shell_err(m)
@@ -321,7 +346,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     if conn.step != 0 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if !db.autocommit() { return shell_err(shell::ASK_REFUSED + "in_transaction") }
     let b = budget_arg(args)
-    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host (sql.rs `begin`):
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host:
     // spent is no steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
     let spent = if b.0 == 0L {
       sqlite_ffi::BY_STEPS
@@ -392,10 +417,10 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   if conn.step == 2 {
     return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(conn.out))
   }
-  // A budget of the call's own, or the test's ceiling where none is armed (sql.rs `statement`).
+  // A budget of the call's own, or the test's ceiling where none is armed.
   let own = match base_codec::json_get(args, "budget") { Some(_) => Some(budget_arg(args)); None => None }
-  let at = if op == "sql.run" { conn.write_index(sql) } else { -1 }
-  let print = if at >= 0 { conn.writes[at].print } else { sqlite_ffi::print_of(sql) }
+  let at = if op == "sql.run" || op == "sql.all" { conn.idle_index(sql) } else { -1 }
+  let print = if at >= 0 { conn.idle[at].print } else { sqlite_ffi::print_of(sql) }
   if own.is_some() {
     if conn.step == 1 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if print.multi { return shell_err(shell::ASK_REFUSED + "multiple_statements") }
@@ -412,7 +437,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   let entry = db.meter_entry(print)
   let t0 = clock_monotonic_us()
   let ran : Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] = if op == "sql.exec" {
-    conn.clear_writes()
+    conn.clear_idle()
     let r = match db.exec(sql) {
       Ok(_) => Ok(([], [], 0L))
       Err(e) => Err((e.message, e.code, 0L))
@@ -432,6 +457,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   let steps = if op == "sql.exec" && (armed || conn.step == 1) { db.budget_steps() } else { steps }
   self.ran_steps[ran_idx] = steps
+  self.last_err_code = match ran { Err((_, code, _)) => code; Ok(_) => 0 }
   let us = clock_monotonic_us() - t0
   self.total_calls += 1L
   self.total_us += us
@@ -483,7 +509,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   shell_err("no operation " + op)
 }
 
-/// A parameter as sql.rs `sql_params` binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
+/// A parameter as sql_native binds it: whole numbers as integers, others as reals, text, null, `true` as 1,
 /// bytes (an array of numbers) as a blob, an object as its JSON text.
 fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   match p {
@@ -515,7 +541,7 @@ fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
   }
 }
 
-/// A column as sql.rs reads it into JSON.
+/// A column as sql_native reads it into JSON.
 fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
   let t = st.column_type(i)
   if t == sqlite_ffi::COL_INTEGER {
@@ -537,7 +563,7 @@ fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
 }
 
 /// `sql` prepared, bound and stepped to its end: its columns' names and rows (`rows`: kept; else a statement giving
-/// a row is refused, as rusqlite's `execute` refuses one).
+/// a row is refused).
 /// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
 /// waiting on another's lock.
 fn stopped(code : Int, by : Int) -> Bool {
@@ -554,6 +580,20 @@ fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Jso
   ])
 }
 
+/// A statement's columns' names, as SQLite names them now.
+fn column_names(st : sqlite_ffi::Stmt) -> Array[String] {
+  let cols : Array[String] = []
+  for i in 0..<st.column_count() {
+    let nb = st.column_name_bytes(i)
+    let sb = StringBuilder::new()
+    for k in 0..<nb.length() {
+      sb.write_byte(nb[k])
+    }
+    cols.push(sb.to_string())
+  }
+  cols
+}
+
 fn run_rows(
   conn : Conn,
   sql : String,
@@ -568,7 +608,7 @@ fn run_rows(
   let db = conn.db
   // Take the statement out before binding. All error paths finalize it as they do a fresh statement.
   let st = if at >= 0 {
-    conn.writes.remove(at).stmt
+    conn.idle.remove(at).stmt
   } else {
     match db.prepare(sql) {
       Ok(s) => s
@@ -595,23 +635,27 @@ fn run_rows(
       return Err((db.errmsg(), rc, 0L))
     }
   }
-  let n = st.column_count()
   let write = !print.select && !st.readonly()
-  let keep = write && op == "sql.run" && want > 0 && n == 0 && !print.multi && (at >= 0 || ordinary_write(print.text))
-  // Other writes can change the schema. SQLite rechecks changes from other connections on step (prepare_v2).
-  if write && !keep { conn.clear_writes() }
-  let cols : Array[String] = []
-  for i in 0..<n {
-    let nb = st.column_name_bytes(i)
-    let sb = StringBuilder::new()
-    for k in 0..<nb.length() {
-      sb.write_byte(nb[k])
-    }
-    cols.push(sb.to_string())
+  // (a read kept as sql_native keeps it: by its first word, `stmt_readonly` being true of a PRAGMA or a BEGIN too)
+  let keep = if write {
+    op == "sql.run" && want > 0 && st.column_count() == 0 && !print.multi && (at >= 0 || ordinary_write(print.text))
+  } else {
+    op == "sql.all" && print.select && !print.multi && st.readonly()
   }
+  // Other writes can change the schema. SQLite rechecks changes from other connections on step (prepare_v2).
+  if write && !keep { conn.clear_idle() }
+  let mut cols = column_names(st)
+  let mut n = cols.length()
+  let mut first = at >= 0
   let out : Array[base_codec::Json] = []
   while true {
     let rc = st.step()
+    // (a statement kept is made again by its first step where the schema changed since: `SELECT *` may name more)
+    if first && (rc == sqlite_ffi::SQLITE_ROW || rc == sqlite_ffi::SQLITE_DONE) {
+      first = false
+      cols = column_names(st)
+      n = cols.length()
+    }
     if rc == sqlite_ffi::SQLITE_ROW {
       if op != "sql.all" {
         let _ = st.finalize()
@@ -633,8 +677,7 @@ fn run_rows(
   }
   let steps = note(sqlite_ffi::SQLITE_DONE)
   if keep && steps >= 0L && st.reset() == sqlite_ffi::SQLITE_OK && st.clear_bindings() == sqlite_ffi::SQLITE_OK {
-    if conn.writes.length() >= 8 { conn.clear_writes() }
-    conn.writes.push(IdleWrite::{ sql, stmt: st, print })
+    conn.keep_idle(sql, st, print)
   } else {
     let _ = st.finalize()
   }
@@ -664,7 +707,7 @@ fn reads_alone(db : sqlite_ffi::Db, sql : String) -> Bool {
 }
 
 /// The 3 fingerprints of the most steps among the statements that ended in the last `ms`, every connection's merged
-/// (a core's turn reads several), each with its calls, steps and µs summed (sql.rs `sql.turn`).
+/// (a core's turn reads several), each with its calls, steps and µs summed.
 fn SqliteShell::turn(self : SqliteShell, ms : Int64) -> base_codec::Json {
   // (fp, text, calls, steps, µs)
   let list : Array[(String, String, Int64, Int64, Int64)] = []

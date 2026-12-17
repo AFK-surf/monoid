@@ -6,7 +6,7 @@ import "station_store"
 
 test "overview batch: two devices share one view but keep their own event history" {
   let inbox = host_mesh::PlaneInbox::new()
-  let owner = host_mesh::Viewer::{
+  let owner = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",
     device: "a", home: true, lock_base: None, lock_proof: None,
   }
@@ -39,7 +39,7 @@ test "overview batch: two devices share one view but keep their own event histor
   debug_assert(events.told_overviews.length() == 5 && events.overviews.seqs.length() == 5, "a baseline and sequence per device")
   for _ in viewers { let _ = inbox.input.try_recv() }
   let old = events.clients[2L]
-  let _ = events.told_overviews.remove(overview_key(old.ask.viewer, old.lang))
+  events.remove_told_overview(overview_key(old.ask.viewer, old.lang))
   n = 2
   events.tell_member_overviews(build)
   debug_assert(made.length() == 8, "payload sharing ends with the publish")
@@ -155,7 +155,7 @@ test "overview batch: model makers see a replaced catalog without exposing other
 
 test "overview batch: a disconnected member never starts or resumes an event stream" {
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",
     device: "a", home: true, lock_base: None, lock_proof: None,
   }

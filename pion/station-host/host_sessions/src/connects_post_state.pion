@@ -210,6 +210,8 @@ struct ConnectPostCommitted {
   decl_seq : Int64
   progress_seq : Int64
   state_recorded : Bool
+  // (the thread the post was written to, told to members' streams once committed; 0: none)
+  tid : Int64
 }
 
 fn is_missing_turn_seq_col_err(e : sql_db::SqlError) -> Bool {
@@ -245,7 +247,11 @@ fn notify_connect_post_committed(
   out : ConnectPostCommitted,
   done_rep~ : Option[(host_http::Pending, host_http::Reply)] = None,
 ) -> Unit {
+  // (what was posted, and the session's state, told to members' streams by the actor as the store's changes are)
   if job.turn_id == "" {
+    let rows = [comma_session_row(job.session)]
+    if out.tid > 0L { rows.push(comma_thread_row(sql_db::int64_to_json(out.tid))) }
+    rows_to_actor(Some(job.box), rows)
     match done_rep {
       Some((done, rep)) => { let _ = done.send(rep) }
       None => ()
@@ -259,6 +265,7 @@ fn notify_connect_post_committed(
     Num(n, _) if n > 0.0 => clamp_wait_seconds(n)
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
+  if out.tid > 0L { rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(out.tid))]) }
   if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, done_rep)) {
     wake()
     return
@@ -285,7 +292,7 @@ fn connect_post_record_turn_state_in_tx(
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   let out = connect_post_record_state_in_tx(t, job, parsed_args, default_tid, default_n, default_ts, target_label, created_new, require_pending_card=require_pending_card)?
   // (conversations.ts: what its `title` named, after what was posted and recorded)
-  Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, Some(job.box), default_tid, parsed_args) })
+  Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, None, default_tid, parsed_args) })
 }
 
 fn connect_post_record_state_in_tx(
@@ -309,7 +316,7 @@ fn connect_post_record_state_in_tx(
       Ok(true) => ()
       Ok(false) => {
         let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-        return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: unknown chat", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+        return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: unknown chat", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
       }
       Err(e) => return Err(reject(e))
     }
@@ -328,16 +335,16 @@ fn connect_post_record_state_in_tx(
             Ok((ath, an, ats)) => { about_th = ath; about_n = an; about_ts = ats }
             Err(why_not) => {
               let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-              return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + why_not, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+              return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + why_not, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
             }
           }
           Err(readops_core::ReadError::Refused(_, msg)) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
           Err(e) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
@@ -350,7 +357,7 @@ fn connect_post_record_state_in_tx(
           }
           None => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: about must be the ts of a message in your conversation", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: about must be the ts of a message in your conversation", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
@@ -362,7 +369,7 @@ fn connect_post_record_state_in_tx(
           Ok(Arr(xs)) if xs.length() == 3 => { about_th = xs[0]; about_n = xs[1]; about_ts = xs[2] }
           Ok(_) => if job.card_raw.is_some() || require_pending_card {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: that question is no longer pending", decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: that question is no longer pending", decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           } else {
             about_th = base_codec::json_null()
             about_n = base_codec::json_null()
@@ -370,15 +377,20 @@ fn connect_post_record_state_in_tx(
           }
           Err(readops_core::ReadError::Refused(_, msg)) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + msg, decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
           Err(e) => {
             let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
-            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false })
+            return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but state was not recorded: " + readops_core::read_error_message(e), decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
           }
         }
       }
-      None => ()
+      None => {
+        // all_done and waiting with no about say none, as Node's chat_post does (conversations.ts).
+        about_th = base_codec::json_null()
+        about_n = base_codec::json_null()
+        about_ts = base_codec::json_null()
+      }
     }
     match t.first(
       "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",
@@ -399,7 +411,7 @@ fn connect_post_record_state_in_tx(
         progress_seq = match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         state_recorded = true
       }
-      None => return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false })
+      None => return Ok(ConnectPostCommitted::{ text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid: default_tid })
     }
   } else if job.turn_id != "" {
     // Plain progress posts bump `progress_seq` ONLY (never `state_seq`), preserving active waiting timers.
@@ -410,7 +422,7 @@ fn connect_post_record_state_in_tx(
   } else {
     "Posted to " + target_label + (if job.kind == "" { "." } else { ", and recorded state " + job.kind + "." })
   }
-  Ok(ConnectPostCommitted::{ text: text, decl_seq: decl_seq, progress_seq: progress_seq, state_recorded: state_recorded })
+  Ok(ConnectPostCommitted::{ text: text, decl_seq: decl_seq, progress_seq: progress_seq, state_recorded: state_recorded, tid: default_tid })
 }
 
 fn connect_post_commit_in_tx(

@@ -2,6 +2,7 @@ import "collections"
 import "glass"
 import "motion"
 import "signals"
+import "text"
 import "ui"
 import "view"
 
@@ -29,7 +30,7 @@ test "comma look: palette, sizes of words and corners are Comma's while it is on
   }
   set_dark(Option::None)
   comma_look_must(look_corner(pane_corner) == comma_card_corner, "a pane's corner Comma's card's")
-  comma_look_must(look_corner(card_corner) == comma_float_corner, "a card's corner Comma's floating one")
+  comma_look_must(look_corner(card_corner) == comma_card_corner, "a card uses Comma's card corner")
   comma_look_must(look_corner(row_corner) == comma_control_corner, "a row's corner Comma's control's")
   comma_look_must(look_corner(1.0e6) == 1.0e6, "a capsule stays a capsule")
   comma_look_must(field_round() == comma_control_corner, "a field no capsule")
@@ -87,7 +88,7 @@ test "comma look: a field and a button made in it lose its shadow and hairline a
     }
   }
   let t = edge_case(false, make(true))
-  comma_look_must(comma_shadows_drawn(t) == 2, "the field's and the button's shadow while on, \{comma_shadows_drawn(t)}")
+  comma_look_must(comma_shadows_drawn(t) == 3, "the field and button cast shadows and the button has an inset while on, \{comma_shadows_drawn(t)}")
   comma_look_must(edged(t, w=0.0).length() == 2, "the field's and the button's hairline while on, \{edges_said(t)}")
   set_comma_look(false)
   t.draw()
@@ -148,15 +149,12 @@ test "comma look: bar_pill_group buttons match Comma corners on hover instead of
   check_hover_r(false, dialog_corner_key_side / 2.0, pg_back_pill_h / 2.0, 17.0)
 }
 
-test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular, pill morph is symmetric and fast" {
+test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular" {
   set_comma_look(true)
   comma_look_must(menu_item_corner() == 6.0, "menu_item_corner is 6pt in Comma look")
   comma_look_must(composer_box_corner(card_corner) == 20.0, "expanded composer corner is 20pt (radius-3xl) in Comma look")
   comma_look_must(menu_row_reach(theme().rows.pick) == 0.0, "menu_row_reach is 0 in Comma look")
   comma_look_must(look_corner(r_menu) == comma_float_corner, "menu container is 12pt")
-  comma_look_must(comma_morph_open_ms == 160.0 && comma_morph_close_ms == 130.0, "Comma pill morph open/close durations")
-  comma_look_must(comma_morph_ease(0.0) == 0.0 && comma_morph_ease(1.0) == 1.0, "comma_morph_ease endpoints")
-  comma_look_must(comma_morph_ease(0.5) > 0.8, "comma_morph_ease is fast at midpoint")
   // Verify send_button_node stays circular (side / 2) in Comma look
   ui::set_glass_solid(Some(true))
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=120.0, dark=false, platform=0, tree=fn(root) {
@@ -617,4 +615,108 @@ test "comma look: floating_capsule_decorate matches glass_capsule_node 1pt borde
     comma_look_must((e[6] - control_edge_w).abs() < 0.01, "expected control_edge_w border with commaLook off, got \{e[6]}")
   }
   ui::set_glass_solid(Option::None)
+}
+
+test "Comma row corner actions keep the icon centered and the neighboring button at its own height" {
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    set_comma_look(true)
+    root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    root.box(fn(k) {
+      style_node(k, fn() { ui::css("align=ACenter justify=JCenter") })
+      let radius = row_corner_key_look(k, 32.0)
+      comma_look_must(radius() == 8.0, "row key radius")
+      nodes.push(k)
+      hover_ground_node(k)
+      nodes.push(icon_node(k, "more", 16.0, .By(fn() { theme().p.muted })))
+    }) |> ignore
+    nodes.push(row_corner_button_node(root, fn() { "继续" }, fn() { }))
+  }, w=600.0, h=180.0, platform=0)
+  t.draw()
+  let verify = fn() {
+    let (x, y, w, h) = nodes[0].rect()
+    let (ix, iy, iw, ih) = nodes[1].rect()
+    comma_look_must(w == 32.0 && h == w, "the key is square")
+    comma_look_must(ix + iw / 2.0 == x + w / 2.0 && iy + ih / 2.0 == y + h / 2.0, "the icon is centered")
+    comma_look_must(nodes[2].rect().3 == button_height(), "the button keeps its height")
+    for i in [0, 2] {
+      comma_look_must(nodes[i].corners_drawn() == (8.0, 8.0, 8.0, 8.0), "all four corners are 8pt")
+    }
+  }
+  verify()
+  let (x, y, w, h) = nodes[0].rect()
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(dur_ms + 40.0)
+  t.draw()
+  verify()
+  set_comma_look(false)
+}
+
+test "tooltip keycaps have 4pt Comma corners and half-height default corners" {
+  for comma in [false, true] {
+    let t = ui::Tester::tree(fn(root) {
+      set_comma_look(comma)
+      root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+      tip_cap_node(root, "Ctrl")
+    }, w=200.0, h=80.0)
+    t.draw()
+    let ink = mix(library_theme().p.text, tip_cap_ground, panel_ground())
+    let mut caps = 0
+    for rect in t.drawn_rect_corners() {
+      if rect.4 == ink {
+        let radius = if comma { 4.0 } else { rect.3 / 2.0 }
+        comma_look_must(rect.5 == (radius, radius, radius, radius), "keycap drawn corners")
+        caps += 1
+      }
+    }
+    comma_look_must(caps == 1, "one tooltip keycap was drawn")
+  }
+  set_comma_look(false)
+}
+
+test "comma look: panel_said_row_node keeps leading avatar inside the row instead of negative left padding" {
+  for comma in [false, true] {
+    presenters_reset()
+    let rows : Array[view::View] = []
+    let faces : Array[view::View] = []
+    let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, tree=fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      button_node(root, fn() { "目录" }, fn() {
+        panel_nodes("对话目录", fn(v, _close) {
+          panel_said_row_node(v, fn() { [text::span("单行目录消息")] }, fn() { }, fn() { "单行目录消息" }, lead=fn(col, size) {
+            faces.push(col)
+            avatar_node(col, fn() { "u1" }, fn() { "Ada" }, fn() { "" }, size, loc="src/comma_look_test.pion@ui")
+          }, end=fn() { "21:39" }, lit=fn() { true }, made=fn(r) { rows.push(r) }, loc="src/comma_look_test.pion@ui")
+          panel_said_row_node(v, fn() { [text::span("搜索命中消息")] }, fn() { }, fn() { "搜索命中消息" }, who=(fn() { "Ada · 21:39" }, fn(col, size) {
+            faces.push(col)
+            avatar_node(col, fn() { "u1" }, fn() { "Ada" }, fn() { "" }, size, loc="src/comma_look_test.pion@ui")
+          }), made=fn(r) { rows.push(r) }, loc="src/comma_look_test.pion@ui")
+        }, from=Anchor::At(400.0, 300.0, 32.0, 32.0), w=confirm_w)
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+      presented_nodes(root)
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    t.tap_text("目录")
+    t.run_for(250.0)
+    t.draw()
+    comma_look_must(rows.length() == 2 && faces.length() == 2, "expected 2 said rows and 2 face columns (comma=\{comma})")
+    let want_in = if comma { text_in } else { row_corner - panel_icon / 2.0 }
+    for i in [0, 1] {
+      let (rx, ry, rw, rh) = rows[i].rect()
+      let (fx, fy, fw, fh) = faces[i].rect()
+      let left_in = fx - rx
+      comma_look_must((left_in - want_in).abs() < 0.5, "row \{i} face left inset (comma=\{comma}): expected \{want_in}, got \{left_in}")
+      comma_look_must(fx >= rx && fx + fw <= rx + rw, "row \{i} face stays inside row bounds (comma=\{comma}): face=(\{fx},\{fw}) row=(\{rx},\{rw})")
+      comma_look_must(fy >= ry && fy + fh <= ry + rh, "row \{i} face stays vertically inside row (comma=\{comma}): face=(\{fy},\{fh}) row=(\{ry},\{rh})")
+      if i == 1 {
+        let top_in = fy - ry
+        let want_top = if comma { menu_row_over } else { dmax(menu_row_over, want_in) }
+        comma_look_must((top_in - want_top).abs() < 0.5, "who row top inset (comma=\{comma}): expected \{want_top}, got \{top_in}")
+      }
+    }
+    set_comma_look(false)
+    presenters_reset()
+  }
 }

@@ -15,13 +15,24 @@ import "view"
 // package's, once.
 
 ///|
-/// A dialog a fixture's mode puts up over its page (MBUI_FIXTURE=settings-policy-text, settings-security-join, …:
+/// Wires `settings_fixture` into the desktop frame for tests and fixture tools (kept out of production paths so
+/// `settings_fixture` and its `settings/src/fixture.pion` callees are dead-code-eliminated from shipped builds).
+pub fn register_settings_fixture() -> Unit {
+  wide.on_settings_fixture = settings_fixture
+}
+
+///|
+/// Runs the registered settings fixture hook (a no-op in production builds where no fixture is registered).
+pub fn run_settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
+  (wide.on_settings_fixture)(src, core)
+}
+
+///|
+/// A dialog a fixture's mode puts up over its page (STILLFAIL_FIXTURE=settings-security-join, settings-local-fonts, …:
 /// @settings.fixture_desk), once the page is drawn with what it needs; before it is made where a frame makes it once
 /// (pane_made, tape_made, the narrow frame's).
 pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
   match settings::fixture_desk() {
-    "policy-text" => sfpages::fx_policy_up.v = "text"
-    "policy-option" => sfpages::fx_policy_up.v = "option"
     "lock-join" => settings::join_dialog(core, "ws1", "st2", "Maple")
     "lock-off" => sfpages::turn_off_dialog(core, "ws1", "星火工作室")
     "local-fonts" => sfpages::fx_local_up.v = true
@@ -41,8 +52,10 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
       _ => ()
     }
     "new-connect" => sfpages::new_connect_dialog(src, core, settings::here_of(core, "ws1", "星火工作室"), "ws1/st1")
+    d if d.starts_with("hub-new:") => sfpages::hub_new_fixture(src, core, settings::here_of(core, "ws1", "星火工作室"), d)
     "vault-add" => sfpages::fx_vault_add_up.v = true
     "l4es" => sfpages::ws_l4es_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
+    "provision-keys" => sfpages::ws_provision_keys_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-new" => sfpages::open_new_serverless(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-remove-only" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
@@ -96,6 +109,7 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
 ///|
 /// What the settings pages here keep put back as the app begins anew.
 fn settings_reset() -> Unit {
+  wide.settings_origin = None
   ()
 }
 
@@ -144,6 +158,7 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     guard signals::untracked(workspace) is Some(w) else { return }
     let core = sfbase::settings_core(src, w)
     let here = fn() { settings::here_of(core, w.id, w.name) }
+    let comma = signals::untracked(sf::comma_look_now)
     side_top_node(q, fn() { at().brand })
     // The way back belongs to the sidebar's band, not to the list that scrolls beneath it.
     // 0: back band (!native), 1: native update band (native && update_shown), 2: none (native && !update_shown)
@@ -171,19 +186,26 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
             sf::side_list().then(settings_back_band())
           }
         }, loc="src/sfdesk/settings_frame.pion@stillfail")
-        if tape {
+        if comma {
+          b.row(.Is(true), loc="src/sfdesk/settings_frame.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+          b.box(fn(back) {
+            back.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+            settings_back_node(src, back, tape, list_at)
+          }, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+          sfpages::settings_search_button_node(b)
+        } else if tape {
           // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
           b.box(fn(full) {
             sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/settings_frame.pion@stillfail")
             full.box(fn(kept) {
               kept.margin(.Is((0.0, 0.0, update_key_side, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-              settings_back_node(kept, true, list_at)
+              settings_back_node(src, kept, true, list_at)
             }, loc="src/sfdesk/settings_frame.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/settings_frame.pion@stillfail")
           |> ignore
         } else {
-          settings_back_node(b, false, list_at)
+          settings_back_node(src, b, false, list_at)
         }
       }
     }, loc="src/sfdesk/settings_frame.pion@stillfail")
@@ -196,11 +218,15 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     // (what the list under it finds, for the field's ↑ ↓ and Enter: told once the list is made, read as a key is pressed)
     let found : signals::Ref[() -> Array[sfpages::SettingsRow]] = signals::ref_new(fn() { [] })
     // Without the back row, keep the field below the sidebar's upper corners.
-    q.box(fn(k) {
+    let field = fn(k : view::View) {
       sf::style_node(k, fn() { sf::side_list().then(if sf::native_on() { settings_search_native_band() } else { settings_search_band() }) }, loc="src/sfdesk/settings_frame.pion@stillfail")
-      sfpages::settings_search_node(k, at=list_at, page=false, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
-    }, loc="src/sfdesk/settings_frame.pion@stillfail")
-    |> ignore
+      sfpages::settings_search_node(k, at=list_at, page=false, focus_on_open=comma, results=fn() { (found.v)() }, choose=fn(r) { sfpages::settings_search_chose(r, open) }, steps=true)
+    }
+    if comma {
+      q.show(fn() { sf::native_on() || sfpages::settings_search_shown() }, field, loc="src/sfdesk/settings_frame.pion@stillfail")
+    } else {
+      q.box(field, loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
+    }
     // the list under the band (side_scroll's): the rows keep their inset; the scroll track belongs to the whole sidebar.
     // What scrolls, and takes the hand, starts at the rail's edge: the sidebar's first 8 reach over the rail's empty
     // side, which its places' keys take; its rows where they were, in from the sidebar's edge
@@ -209,7 +235,9 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       from.box(fn(l) {
         sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/settings_frame.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/settings_frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
-        l.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
+        let scroll = view::Scroll::list()
+        l.reacts(sfpages::settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+        l.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(col) {
           col.box(fn(back) {
             back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
             back.box(fn(rows) {
@@ -231,16 +259,55 @@ fn settings_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
 }
 
 ///|
-/// The way back to the chats in `parent` (where the list stands: `at`), a band's action when the update is beside it
-/// (`band`); otherwise the settings list's own row.
-fn settings_back_node(parent : view::View, band : Bool, at : sf::ListAt) -> Unit {
-  let label = fn() { sf::t("web-pages.settings.nav.backToChats") }
-  let back = fn() {
-    sfpages::settings_search_reset()
-    sfbase::history_push()
+/// Only entering settings replaces the saved stack. Switching categories keeps the same destination.
+pub fn settings_remember() -> Unit {
+  if lit_place() != "settings" {
+    wide.settings_origin = Some((sfbase::shell_workspace_now(), sfbase::app.nav.pages().copy()))
+  }
+}
+
+pub fn settings_left() -> Unit {
+  if wide.settings_origin is Some(_) && lit_place() != "settings" {
+    wide.settings_origin = None
+  }
+}
+
+fn settings_return_pages() -> Array[sfbase::Page] {
+  match wide.settings_origin {
+    Some((ws, pages)) if ws == sfbase::shell_workspace_now() && !pages.is_empty() => return pages
+    _ => ()
+  }
+  match collections::arr_get(sfbase::app.nav.pages(), 0) {
+    Some(.Settings) | Some(.Setting(_)) | Some(.Home) | None => []
+    Some(root) => [root]
+  }
+}
+
+fn settings_return() -> Unit {
+  sfpages::settings_search_reset()
+  sfbase::history_push()
+  let pages = settings_return_pages()
+  wide.settings_origin = None
+  if pages.is_empty() {
     sfbase::nav_over_home([])
     wide.landed.set("")
+  } else {
+    sfbase::history_apply_pages(pages)
   }
+}
+
+///|
+/// The way back to the previous place in `parent` (where the list stands: `at`), a band's action when the update is beside it
+/// (`band`); otherwise the settings list's own row.
+fn settings_back_node(src : sfbase::Source, parent : view::View, band : Bool, at : sf::ListAt) -> Unit {
+  let label = fn() {
+    if sfbase::inbox_on(src) && settings_return_pages().contains(.Place("attention")) {
+      sf::t("web-pages.settings.nav.backToInbox")
+    } else {
+      sf::t("web-pages.settings.nav.backToChats")
+    }
+  }
+  let back = settings_return
   let body = fn(r : view::View) {
     sf::icon_node(r, "arrow-left", settings_nav_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/settings_frame.pion@stillfail") |> ignore
     sf::nav_words_node(r, label, loc="src/sfdesk/settings_frame.pion@stillfail")

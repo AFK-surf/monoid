@@ -1,4 +1,4 @@
-// An account's database for `parity_cli`'s `sql.*` asks (`Pion#answer`, parity-b6d2-budgets-support.mjs) in SQLite's WASM
+// An account's database for `core_gate`'s `sql.*` asks (`Pion#answer`, scale-rpc-support.mjs) in SQLite's WASM
 // build with the statement kernel's meter (web/src/core/wasm-sql.ts, the web's host): what each statement
 // cost, by its fingerprint, as the TypeScript core's rig counts it (topic-work-measure.ts), the same build both. Shaped
 // as `nodeSql` is (`raw.isTransaction`, `raw.serialize`, `exec`, `run`, `all`, `close`).
@@ -8,17 +8,14 @@ import { pathToFileURL } from "node:url";
 import { SqlMeter } from "../../../web/src/core/sql-meter.ts";
 import { WasmSql, wasmCapiOf } from "../../../web/src/core/wasm-sql.ts";
 
-// (the build the root package declares, else the one `client/core-ts` installs: some CI jobs install that package's
-// dependencies alone)
+// (the build the root package declares)
 function sqliteWasm() {
-  for (const pkg of ["../../../package.json", "../../../client/core-ts/package.json"]) {
-    try {
-      return createRequire(new URL(pkg, import.meta.url)).resolve("@sqlite.org/sqlite-wasm");
-    } catch (e) {
-      if (e?.code !== "MODULE_NOT_FOUND") throw e;
-    }
+  try {
+    return createRequire(new URL("../../../package.json", import.meta.url)).resolve("@sqlite.org/sqlite-wasm");
+  } catch (e) {
+    if (e?.code !== "MODULE_NOT_FOUND") throw e;
+    throw new Error("@sqlite.org/sqlite-wasm is not installed at the root: run pnpm install there");
   }
-  throw new Error("@sqlite.org/sqlite-wasm is installed neither at the root nor in client/core-ts: run pnpm install");
 }
 const sqlite3 = await (await import(pathToFileURL(sqliteWasm()).href)).default();
 const capi = wasmCapiOf(sqlite3);

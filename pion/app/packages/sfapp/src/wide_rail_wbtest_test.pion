@@ -642,7 +642,7 @@ test "wide: shown a while, the page moves aside as far as what it shows is from 
 /// Where a chat's bar has its title (x, y): the first words of it built, the page's (built before the sidebar's list).
 fn bar_title_at(t : ui::Tester) -> (Double, Double) {
   let (x, y, _, _) = collections::opt_unwrap(t.rect_of("整理发布清单"))
-  if !(y < sf::wide_bar_h) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
+  if !(y < sf::wide_bar_h()) { panic("assertion failed at wide_rail_wbtest.mbt:692: not the bar's: \{dmath::format_double_shortest(y)}") }
   (x, y)
 }
 
@@ -684,11 +684,203 @@ test "wide: the sidebar shown a while pinned open by its place pressed again, an
   let edge = sfdesk::closed_bar_in + sfdesk::rail_closed_w + sfdesk::wide.side_w.get()
   let least = edge + sfdesk::bar_in + 8.0
   if !((shown_x - sf::dmax(shown_words, least)).abs() <= 1.0 && (again_x - sf::dmax(again_words, least)).abs() <= 1.0) { panic("assertion failed at wide_rail_wbtest.mbt:736: shown: the title from \{dmath::format_double_shortest(shown_x)} (words \{dmath::format_double_shortest(shown_words)}) and again \{dmath::format_double_shortest(again_x)} (words \{dmath::format_double_shortest(again_words)}), its least start \{dmath::format_double_shortest(least)}") }
+  if !((again_words - shown_words).abs() <= 1.0 && (again_x - shown_x).abs() <= 1.0) { panic("repeated open<->floating toggle drifted: shown=(\{dmath::format_double_shortest(shown_x)}, \{dmath::format_double_shortest(shown_words)}), again=(\{dmath::format_double_shortest(again_x)}, \{dmath::format_double_shortest(again_words)})") }
   if !(back_x >= sf::dmin(open_x, again_x) && back_x <= sf::dmax(open_x, again_x)) { panic("assertion failed at wide_rail_wbtest.mbt:740: open \{dmath::format_double_shortest(open_x)}, halfway \{dmath::format_double_shortest(back_x)}, shown \{dmath::format_double_shortest(again_x)}") }
 }
 
 ///|
-test "wide, the window's buttons in the app's top row: the sidebar shown a while is under their row, a chat's title stays beside them as folded; pinned open, it goes with the page past the sidebar, and back where the chat's words start" {
+test "wide: repeated rail-tab float toggles, hover peeks, and mid-flight reversals keep the exact same peek shift" {
+  // Reference shift: folded at rest, then hover the rail once.
+  let t_ref = wide_tester([], mode="chat")
+  t_ref.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+  t_ref.move_to(1000.0, 400.0)
+  t_ref.run_for(ui::move_most_ms)
+  let folded_words = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  let (rx, ry, rw, rh) = collections::opt_unwrap(t_ref.query(.Button, label="文件")).rect
+  t_ref.move_to(rx + rw / 2.0, ry + rh / 2.0)
+  t_ref.run_for(sfdesk::peek_enter_ms)
+  t_ref.run_for(ui::move_most_ms)
+  let want_words = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  let edge = sfdesk::closed_bar_in + sfdesk::rail_closed_w + sfdesk::wide.side_w.get()
+  let least = edge + sfdesk::peek_gap
+  if !(want_words > folded_words + 1.0 && want_words >= least - 1.0) { panic("expected reference peek shift to clear sidebar edge: folded=\{dmath::format_double_shortest(folded_words)}, peek=\{dmath::format_double_shortest(want_words)}, least=\{dmath::format_double_shortest(least)}") }
+  // Repeated hover -> leave -> hover must land at the exact same position every time.
+  for cycle in 0..<3 {
+    t_ref.move_to(1000.0, 400.0)
+    t_ref.run_for(sfdesk::peek_leave_ms)
+    t_ref.run_for(ui::move_most_ms)
+    t_ref.move_to(rx + rw / 2.0, ry + rh / 2.0)
+    t_ref.run_for(sfdesk::peek_enter_ms)
+    t_ref.run_for(ui::move_most_ms)
+    let got = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+    if !((got - want_words).abs() <= 1.0) { panic("hover peek cycle \{cycle} drifted: got \{dmath::format_double_shortest(got)}, want \{dmath::format_double_shortest(want_words)}") }
+  }
+  // Mid-flight reversal: Peek -> Folded interrupted at 50 ms -> Peek.
+  sfdesk::wide.peeking.set(false)
+  t_ref.run_for(50.0)
+  sfdesk::wide.peeking.set(true)
+  t_ref.run_for(ui::move_most_ms)
+  let mid_fold = collections::opt_unwrap(t_ref.rect_of("高度先按 90 估")).0
+  if !((mid_fold - want_words).abs() <= 1.0) { panic("mid-flight peek->folded->peek drifted: got \{dmath::format_double_shortest(mid_fold)}, want \{dmath::format_double_shortest(want_words)}") }
+
+  // Repeated Open <-> Float by clicking the active rail tab must match the reference shift on every cycle.
+  let t = wide_tester([], mode="chat")
+  let press_lit = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  for cycle in 0..<4 {
+    press_lit()
+    t.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("cycle \{cycle}: expected folded+peeking") }
+    let got = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+    if !((got - want_words).abs() <= 1.0) { panic("rail-tab float cycle \{cycle} drifted: got \{dmath::format_double_shortest(got)}, want \{dmath::format_double_shortest(want_words)}") }
+    press_lit()
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.folded.get() { panic("cycle \{cycle}: expected open") }
+  }
+  // Mid-flight reversal: Peek -> Open interrupted at 50 ms -> Peek.
+  press_lit()
+  t.run_for(ui::move_most_ms)
+  press_lit()
+  t.run_for(50.0)
+  press_lit()
+  t.run_for(ui::move_most_ms)
+  let mid_open = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((mid_open - want_words).abs() <= 1.0) { panic("mid-flight peek->open->peek drifted: got \{dmath::format_double_shortest(mid_open)}, want \{dmath::format_double_shortest(want_words)}") }
+  // Rapid multi-tap genuinely inside a single 7 FPS frame (4 x 10 ms < 142.8 ms): Peek -> Open -> Peek -> Open -> Peek.
+  let orig_period = t.frame_period()
+  t.set_frame_period(1000.0 / 7.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.run_for(10.0)
+  press_lit()
+  t.set_frame_period(orig_period)
+  t.run_for(ui::move_most_ms)
+  let rapid_mid = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((rapid_mid - want_words).abs() <= 1.0) { panic("rapid multi-tap reversal drifted: got \{dmath::format_double_shortest(rapid_mid)}, want \{dmath::format_double_shortest(want_words)}") }
+
+  // Switching through 看板 (bare place, r.peek == false) and back to 对话 while `wide.peeking` remains true must
+  // re-measure peek shift instead of dropping shift to 0 and covering the chat body.
+  let (t_board, _) = board_at("board", 1280.0, 800.0)
+  board_rail_press(t_board, "对话")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t_board.run_for(ui::move_most_ms)
+  let (bdx, bdy, bdw, bdh) = match board_rail_rect(t_board, "对话") {
+    Some(r) => r
+    Option::None => panic("board detour: missing 对话 button")
+  }
+  t_board.move_to(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.tap(bdx + bdw / 2.0, bdy + bdh / 2.0)
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking on chat") }
+  let want_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text before board switch")
+  }
+  if !(want_board_chat >= least - 1.0) { panic("board detour: expected initial peek shift to clear sidebar edge: got \{dmath::format_double_shortest(want_board_chat)}, least \{dmath::format_double_shortest(least)}") }
+  board_rail_press(t_board, "看板")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected wide.peeking to stay true on 看板") }
+  board_rail_press(t_board, "对话")
+  t_board.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("board detour: expected folded+peeking after returning to 对话") }
+  let got_board_chat = match t_board.rect_of("高度先按 90 估") {
+    Some(r) => r.0
+    Option::None => panic("board detour: missing chat text after returning from 看板")
+  }
+  if !((got_board_chat - want_board_chat).abs() <= 1.0) { panic("peek->board->chat lost peek shift: got \{dmath::format_double_shortest(got_board_chat)}, want \{dmath::format_double_shortest(want_board_chat)}") }
+
+  // Mid-flight reversal while the chat's right side panel is actively sliding (`side_active == true`) must stay
+  // bounded between the no-panel and settled-panel peek positions, and settled-panel toggles must not drift.
+  let t_panel = wide_tester([], mode="chat")
+  let p_lit = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t_panel.query(.Button, label="对话")).rect
+    t_panel.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  if t_panel.query(.Button, label="打开侧栏") is Some(btn) {
+    let (px, py, pw, ph) = btn.rect
+    // Start right side-panel slide and mid-flight sidebar fold reversal concurrently.
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.tap(px + pw / 2.0, py + ph / 2.0)
+    t_panel.run_for(50.0)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("side-panel mid-flight: expected folded+peeking") }
+    let got_sliding = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    // With right side panel settled open, repeated toggles must land at the exact same position every cycle.
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    let want_panel = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    p_lit()
+    t_panel.run_for(ui::move_most_ms)
+    let again_panel = collections::opt_unwrap(t_panel.rect_of("高度先按 90 估")).0
+    if !((again_panel - want_panel).abs() <= 1.0) { panic("settled side-panel repeated toggle drifted: got \{dmath::format_double_shortest(again_panel)}, want \{dmath::format_double_shortest(want_panel)}") }
+    if !(got_sliding >= want_panel - 1.0 && got_sliding <= want_words + 1.0) { panic("sliding side-panel mid-flight reversal out of bounds: got \{dmath::format_double_shortest(got_sliding)}, bounds [\{dmath::format_double_shortest(want_panel)}, \{dmath::format_double_shortest(want_words)}]") }
+    // Hovering the folded rail while the right side panel is sliding at 7 FPS (fold itself at rest) must measure
+    // the exact at-time layout rather than stale pre-frame placement (t=0 would yield shift=want_words-folded_words).
+    let t_slide = wide_tester([], mode="chat")
+    t_slide.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+    t_slide.move_to(1000.0, 400.0)
+    t_slide.run_for(ui::move_most_ms)
+    let (srx, sry, srw, srh) = collections::opt_unwrap(t_slide.query(.Button, label="文件")).rect
+    let (spx, spy, spw, sph) = collections::opt_unwrap(t_slide.query(.Button, label="打开侧栏")).rect
+    // Start right side panel sliding open, then place pointer on rail and let hover-peek fire mid-slide at 7 FPS.
+    let orig_slide_period = t_slide.frame_period()
+    t_slide.set_frame_period(1000.0 / 7.0)
+    t_slide.tap(spx + spw / 2.0, spy + sph / 2.0)
+    t_slide.move_to(srx + srw / 2.0, sry + srh / 2.0)
+    t_slide.run_for(sfdesk::peek_enter_ms + 50.0)
+    t_slide.set_frame_period(orig_slide_period)
+    t_slide.run_for(ui::move_most_ms)
+    if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("7 FPS sliding side-panel hover-peek: expected folded+peeking") }
+    if !(t_slide.query(.Button, label="收起侧栏") is Some(_)) { panic("7 FPS sliding side-panel hover-peek: expected right side panel open") }
+    let got_hover_sliding = match t_slide.rect_of("高度先按 90 估") {
+      Some(r) => r.0
+      Option::None => panic("7 FPS sliding side-panel hover-peek: missing chat text")
+    }
+    // Folded hover-peek with the right panel open clears the sidebar edge (`want_words`); a stale t=0 measurement would under-shift to ~164.
+    if !((got_hover_sliding - want_words).abs() <= 1.0) { panic("7 FPS sliding side-panel hover-peek drifted: got \{dmath::format_double_shortest(got_hover_sliding)}, want \{dmath::format_double_shortest(want_words)}") }
+  }
+
+  // Mid-flight reversal on NewChat (`pane_entry_locks` == false) keeps the composer steady across toggles.
+  let t_new = wide_tester([], mode="home")
+  let (nx, ny, nw, nh) = collections::opt_unwrap(t_new.query(.Button, label="新建对话")).rect
+  t_new.tap(nx + nw / 2.0, ny + nh / 2.0)
+  t_new.run_for(ui::move_most_ms)
+  let p_new = fn() {
+    let (bx, by, bw, bh) = collections::opt_unwrap(t_new.query(.Button, label="对话")).rect
+    t_new.tap(bx + bw / 2.0, by + bh / 2.0)
+  }
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_1 = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  p_new()
+  t_new.run_for(50.0)
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_mid = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  if !((new_peek_mid - new_peek_1).abs() <= 1.0) { panic("NewChat mid-flight reversal drifted: first \{dmath::format_double_shortest(new_peek_1)}, mid \{dmath::format_double_shortest(new_peek_mid)}") }
+  // Also check a second full cycle on NewChat lands identically.
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  p_new()
+  t_new.run_for(ui::move_most_ms)
+  let new_peek_2 = collections::opt_unwrap(t_new.rect_of("做任何事")).0
+  if !((new_peek_2 - new_peek_1).abs() <= 1.0) { panic("NewChat repeated toggle drifted: first \{dmath::format_double_shortest(new_peek_1)}, second \{dmath::format_double_shortest(new_peek_2)}") }
+}
+
+///|
+test "wide, the window's buttons in the app's top row: the sidebar shown a while is under their row, a chat's title moves with the page as it peeks and pins open, and lands at the same place either way" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat", window_inset=true)
   let press_lit = fn() {
@@ -703,15 +895,18 @@ test "wide, the window's buttons in the app's top row: the sidebar shown a while
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.folded.get() && !sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:760: expected true") }
   let (folded_x, _) = bar_title_at(t)
-  // the pointer on the rail: shown a while, the title where it was halfway and after
+  // the pointer on the rail: shown a while, the title moves with the chat column from folded to peek
   let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   t.move_to(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(sfdesk::peek_enter_ms)
   t.run_for(ui::move_most_ms / 2.0)
-  if !((bar_title_at(t).0 - folded_x).abs() < 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:767: halfway at \{dmath::format_double_shortest(bar_title_at(t).0)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  let (peek_mid_x, _) = bar_title_at(t)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:769: expected true") }
-  if !((bar_title_at(t).0 - folded_x).abs() < 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:770: shown at \{dmath::format_double_shortest(bar_title_at(t).0)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  let (shown_x, _) = bar_title_at(t)
+  let shown_words = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
+  if !((shown_x - shown_words).abs() <= 1.0 && shown_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:770: shown at \{dmath::format_double_shortest(shown_x)}, words \{dmath::format_double_shortest(shown_words)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  if !(peek_mid_x >= folded_x - 0.01 && peek_mid_x <= shown_x + 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:767: halfway at \{dmath::format_double_shortest(peek_mid_x)}, folded \{dmath::format_double_shortest(folded_x)}, shown \{dmath::format_double_shortest(shown_x)}") }
   // its place pressed: open, the title on its way past the sidebar with the page
   press_lit()
   t.run_for(ui::move_most_ms / 2.0)
@@ -721,14 +916,13 @@ test "wide, the window's buttons in the app's top row: the sidebar shown a while
   let (open_x, _) = bar_title_at(t)
   if !(open_x > sfdesk::rail_w + sfdesk::wide.side_w.get()) { panic("assertion failed at wide_rail_wbtest.mbt:778: open at \{dmath::format_double_shortest(open_x)}") }
   if !(mid_x > folded_x && mid_x < open_x) { panic("assertion failed at wide_rail_wbtest.mbt:779: folded \{dmath::format_double_shortest(folded_x)}, halfway \{dmath::format_double_shortest(mid_x)}, open \{dmath::format_double_shortest(open_x)}") }
-  // pressed again: shown a while, where the chat's words start (the page moved aside as it is from there), never before
-  // where it was beside the window's buttons
+  // pressed again: shown a while, at the exact same place as hover-peek and aligned with the chat's words
   press_lit()
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:784: expected true") }
   let (back_x, _) = bar_title_at(t)
   let back_words = collections::opt_unwrap(t.rect_of("高度先按 90 估")).0
-  if !((back_x - back_words).abs() <= 1.0 && back_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:787: back at \{dmath::format_double_shortest(back_x)}, the words from \{dmath::format_double_shortest(back_words)}, folded \{dmath::format_double_shortest(folded_x)}") }
+  if !((back_x - back_words).abs() <= 1.0 && (back_x - shown_x).abs() <= 1.0 && back_x >= folded_x - 0.01) { panic("assertion failed at wide_rail_wbtest.mbt:787: back at \{dmath::format_double_shortest(back_x)}, the words from \{dmath::format_double_shortest(back_words)}, shown \{dmath::format_double_shortest(shown_x)}, folded \{dmath::format_double_shortest(folded_x)}") }
 }
 
 ///|

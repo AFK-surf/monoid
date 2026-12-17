@@ -3,6 +3,7 @@ name = "host_sessions"
 version = "0.1.0"
 
 [dependencies]
+ws_records = { path = "../../rules/packages/ws_records" }
 builders_usage = { path = "../../station/packages/builders_usage" }
 builders_core = { path = "../../station/packages/builders_core" }
 builders_index = { path = "../../station/packages/builders_index" }
@@ -49,7 +50,7 @@ station_replica = { path = "../../station-main/packages/station_replica" }
 readops_core = { path = "../../station/packages/readops_core" }
 reader_sessions = { path = "../../station/packages/reader_sessions" }
 sessions_core = { path = "../../station/packages/sessions_core" }
-effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }
+effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
 host_shim = { path = "../../station/packages/host_shim" }
 http = { workspace = true }
 station_tools = { path = "../../station-main/packages/station_tools" }

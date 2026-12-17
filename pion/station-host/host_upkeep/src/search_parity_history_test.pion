@@ -27,7 +27,7 @@ fn sph_open_mem() -> sql_db::Db {
 }
 
 fn sph_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-sph-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-sph-" + tag + "-" + station_sys::proc_ppid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }

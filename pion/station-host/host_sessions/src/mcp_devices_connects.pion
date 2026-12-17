@@ -62,6 +62,26 @@ fn handed_back_words(released : String) -> String {
   "Handed back: " + gone.join(", ") + ". What this chat ran there is stopped."
 }
 
+fn org_station_use(roster : base_codec::Json, target : String, device : Option[String], done : Bool) -> Option[base_codec::Json] {
+  let id = match resolve_station_use_from_roster(roster, target) { Ok(Some((id, _, _, _))) => id; _ => return None }
+  for r in values(prop(roster, "rigs")) {
+    if field(r, "id") != id || field(r, "managed") != "org" { continue }
+    if done { return Some(text_result("Organization access needs no personal release.", false)) }
+    let caps = station_common::json_str_list(r, "caps")
+    if device.is_some() {
+      if caps.contains("devices") {
+        return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
+      }
+      return Some(text_result("Ask an organization admin to grant devices access on this station.", true))
+    }
+    if caps.contains("tasks") {
+      return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
+    }
+    return Some(text_result("Your organization has not granted tasks on this station. Ask an organization admin to grant tasks.", true))
+  }
+  None
+}
+
 fn resolve_station_use_from_roster(
   roster : base_codec::Json,
   target : String,
@@ -205,7 +225,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box))))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -263,6 +283,7 @@ fn call_devices_or_connects_tool(
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
         let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+          // non-ui: tool text an agent reads (the app's setting name)
           ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
         } else {
           ""
@@ -277,7 +298,7 @@ fn call_devices_or_connects_tool(
         let for_chat = field(args, "chat").trim()
         // (tool.ts: a station named, unless one is handed back)
         if !is_done && target == "" { return Some(Some(text_result("station is required (its name from station_list)", true))) }
-        let delegated_child : Option[(String, String, String, String, Array[(String, String, String)])] = if for_chat != "" {
+        let delegated_child : Option[(String, String, String, String, ImmArray[(String, String, String)])] = if for_chat != "" {
           if !is_done && is_session_led_by_opener(db, session) {
             return Some(Some(text_result("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to request this station instead", true)))
           }
@@ -285,7 +306,7 @@ fn call_devices_or_connects_tool(
             Err(e) => return Some(Some(text_result(e, true)))
             Ok(ch) => {
               let open_rows = if is_done && ch.child_station != "" { query_open_delegated_rig_rows(db, ch.child, ch.child_station) } else { [] }
-              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows))
+              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows.to_imm()))
             }
           }
         } else {
@@ -308,8 +329,9 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match move delegated_child {
-                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows)
+                let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
+                if org_reply is Some(out) { out } else { match move delegated_child {
+                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows.to_array())
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
                       Ok(None)
@@ -342,7 +364,7 @@ fn call_devices_or_connects_tool(
                       }
                     }
                   }
-                }
+                } }
               }
               let rpc = RpcResult::{
                 jsonrpc: "2.0",
@@ -405,44 +427,16 @@ fn call_devices_or_connects_tool(
         }
         let home_ws = home_workspace(w, data).unwrap_or("")
         let want_ws = workspace.unwrap_or(home_ws)
-        let explicit_id = field(args, "connect").trim()
-        let bot_arg = field(args, "bot").trim()
         let save_files = match base_codec::json_get(args, "save_files") { Some(Bool(true)) => true; _ => false }
         let is_slack = name == "slack_api"
-        let to_arg = if is_slack { field(args, "to").trim() } else { "" }
-        let to_connect = if is_slack && to_arg != "" {
-          match db.first("SELECT m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface LIKE 'slack:%' LIMIT 1", [base_codec::json_str(session), base_codec::json_str(to_arg)]) {
-            Ok(Some(r)) => text_column(r, "connect")
-            _ => ""
-          }
-        } else { "" }
-        // P2-3: explicit `to` with no matching Slack conversation fails explicitly instead of silently using default bot.
-        if is_slack && to_arg != "" && to_connect == "" {
-          return Some(Some(text_result("unknown Slack conversation: " + to_arg, true)))
+        if !is_slack {
+          match feishu_api_refusal(field(args, "method")) { Some(e) => return Some(Some(text_result(e, true))); None => () }
         }
-        let selected = if to_connect != "" { to_connect } else if explicit_id != "" { explicit_id } else { session_connect }
-        let hub = match remote_connect_of(data,selected) {
-          Some((station,desc)) if station == "hub" && (explicit_id != "" || to_connect != "" || bot_arg == "") => {
-            if field(desc,"workspace") != want_ws || field(desc,"kind") != (if is_slack { "slack" } else { "feishu" }) {
-              return Some(Some(text_result("The Hub connector does not match this workspace or provider",true)))
-            }
-            match plane { Some(p) => Some(p); None => return Some(Some(text_result("The workspace Hub is unavailable",true))) }
-          }
-          _ => None
+        let target = match resolve_api_connect(db, plane, data, session, args, is_slack, session_connect, session_runtime, want_ws, home_ws) {
+          Ok(t) => t
+          Err(e) => return Some(Some(text_result(e, true)))
         }
-        let resolved_id = if hub.is_some() { selected } else if is_slack {
-          let eff_explicit = if to_connect != "" { to_connect } else { explicit_id }
-          match host_connects::find_slack_connect_cfg(data, eff_explicit, bot_arg, session_connect, session_runtime, want_ws, home_ws) {
-            Ok(c) => c.id
-            Err(e) => return Some(Some(text_result(e, true)))
-          }
-        } else {
-          let wanted_id = if explicit_id != "" { explicit_id } else if session_connect != "" && session_connect != "chat" { session_connect } else { "" }
-          match host_connects::find_connect_cfg(w, data, "feishu", wanted_id, want_ws, home_ws) {
-            Ok(c) => c.id
-            Err(e) => return Some(Some(text_result(e, true)))
-          }
-        }
+        let resolved_id = target.id
         let method_arg = field(args, "method").trim()
         let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
         let (slack_ch, slack_tts) = if is_slack {
@@ -455,7 +449,8 @@ fn call_devices_or_connects_tool(
         }
         let job = ConnectApiJob::{
           stop: stop,
-          hub: hub,
+          plane: target.plane,
+          remote_station: target.station,
           data: data,
           session: session,
           workspace_dir: session_workspace_dir(db, session),
@@ -513,14 +508,16 @@ fn write_unique_upload_excl(dir : String, name : String, bytes : Bytes) -> Resul
   Err("too many files with the same name")
 }
 
-fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> Int {
+fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Int {
   let mut closed = 0
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let moved : Array[base_codec::Json] = []
+  let committed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let rows = t.all(
       "SELECT thread, n FROM entries WHERE kind='message' AND author_kind='agent' AND author=?1 AND card LIKE '%\"adb\":%' AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=entries.thread AND c.n=entries.n)",
       [base_codec::json_str(session)],
     )?
     for r in rows {
+      moved.push(comma_thread_row(sql_db::row_val(r, "thread")))
       let _ = t.run(
         "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
         [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), base_codec::json_str(session), sql_db::int64_to_json(now)],
@@ -529,6 +526,7 @@ fn close_session_adb_cards(db : sql_db::Db, session : String, now : Int64) -> In
     }
     Ok(())
   })
+  if committed.is_ok() && moved.length() > 0 { if let Some(tell) = on_rows { tell(moved) } }
   closed
 }
 
@@ -594,7 +592,7 @@ fn phone_ask_after_latest_prep(
 
 // P1-5 R3: Reuse host_devices' single `adb.request` card format (never post a second card on fresh ask)
 // and NEVER swallow `release_phone_grants` failures on `done`.
-fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> base_codec::Json {
+fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesService, session : String, ws : String, args : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> base_codec::Json {
   let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
   let reask = match base_codec::json_get(args, "reask") { Some(Bool(true)) => true; _ => false }
   let now = clock_now_ms(w)
@@ -638,7 +636,7 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
       Ok(n) => n
       Err(e) => return text_result("failed to release phone grants: " + e, true)
     }
-    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now) } else { 0 }
+    let closed = if owner_filter.is_none() { close_session_adb_cards(db, session, now, on_rows~) } else { 0 }
     if released == 0 && closed == 0 {
       return text_result("This chat holds no phone grant or request: nothing to hand back.", false)
     }
@@ -674,6 +672,19 @@ fn handle_phone_use_mcp(w : World, db : sql_db::Db, svc : host_devices::DevicesS
 }
 
 fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String {
+  save_slack_api_files_with(job.data, job.session, job.workspace_dir, resp, fn(f : base_codec::Json, name : String, url : String) -> Result[String, String] {
+    connect_api_download(w, job, f, name, url)
+  })
+}
+
+/// slack/tool.ts `save_files`: the files a Slack answer names kept in the chat's uploads, each fetched by `download`.
+fn save_slack_api_files_with(
+  data : String,
+  session : String,
+  workspace_dir : String,
+  resp : String,
+  download : (base_codec::Json, String, String) -> Result[String, String],
+) -> String {
   let parsed = match base_codec::json_parse(resp) { Ok(Obj(fs)) => fs; _ => return resp }
   let files_raw : Array[base_codec::Json] = []
   let root = base_codec::json_obj(parsed)
@@ -689,8 +700,8 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
   }
   let saved : Array[base_codec::Json] = []
   let not_saved : Array[String] = []
-  let ws_base = if job.workspace_dir != "" { job.workspace_dir } else { job.data + "/sessions/" + job.session + "/workspace" }
-  let dir = match uploads_of_session(job.data, job.session, ws_base) {
+  let ws_base = if workspace_dir != "" { workspace_dir } else { data + "/sessions/" + session + "/workspace" }
+  let dir = match uploads_of_session(data, session, ws_base) {
     Some(u) => u
     None => {
       if files_raw.length() == 0 { return resp }
@@ -714,16 +725,7 @@ fn save_slack_api_files(w : World, job : ConnectApiJob, resp : String) -> String
       not_saved.push(name + ": " + why)
       continue
     }
-    let bytes = match job.hub {
-      Some(p) => {
-        let params = base_codec::json_arr([base_codec::json_obj([("url",base_codec::json_str(url)),("name",base_codec::json_str(name)),("id",prop(f,"id"))])])
-        match p.connector_stream(job.stop,job.want_ws,remote_hub_wire_id(job.data,job.connect_id),"download",params,None) {
-          Ok(r) => Ok(r.raw.unwrap_or(""))
-          Err(e) => Err(e)
-        }
-      }
-      None => host_connects::slack_download_private(w, job.data, job.connect_id, job.want_ws, job.home_ws, url)
-    }
+    let bytes = download(f, name, url)
     match bytes {
       Ok(data_str) => {
         let bytes = data_str.to_bytes()

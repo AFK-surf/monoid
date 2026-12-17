@@ -17,18 +17,17 @@ pub fn segments_node(parent : view::View, size : Double, stroke : Double, color 
   let pi = 3.141592653589793
   let deg = pi / 180.0
   let cap = stroke / 2.0 / r / deg
-  // (their points worked out once: only their colours change as it lives)
-  let arcs = collections::int_until((0), 8).map(fn(i) {
-    let from = (i.to_double() * 45.0 - 90.0 - 15.5 + cap) * deg
-    paint::arc(mid, mid, r, from=from, sweep=(31.0 - 2.0 * cap) * deg)
-  }).collect()
+  let sweep = (31.0 - 2.0 * cap) * deg
   parent.box(made_for=loc, fn(v) {
     v
     .width(.Is(Some(size)), loc="src/controls/segments_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/segments_node.pion@ui")
     .lines(.By(fn() {
       let (ink, under) = (color(), ground())
-      collections::arr_mapi(arcs, fn(i, a) { paint::line(a, width=stroke, color=mix(ink, spoke_alpha[(8 - i) % 8], under)) })
+      collections::int_until(0, 8).map(fn(i) {
+        let from = (i.to_double() * 45.0 - 90.0 - 15.5 + cap) * deg
+        paint::arc_line(mid, mid, r, from=from, sweep=sweep, width=stroke, color=mix(ink, spoke_alpha[(8 - i) % 8], under))
+      }).collect()
     }), loc="src/controls/segments_node.pion@ui")
     |> ignore
     spokes_look(v)

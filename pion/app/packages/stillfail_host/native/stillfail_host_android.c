@@ -2,14 +2,14 @@
  *
  * - Resolves `dev.mbui.CoreHost` on the UI/GL thread (`stillfail_host_android_init`, called from
  *   `pion_stillfail_host_attach` before `mb_core_start` spawns the core worker thread). Finding `CoreHost`
- *   there also runs its static initializer (`MBUI_DEVICE_MODEL`, `MBUI_LOCALE`, `MBUI_DEVICE_NAME`) and lets us:
+ *   there also runs its static initializer (`STILLFAIL_DEVICE_MODEL`, `STILLFAIL_LOCALE`, `STILLFAIL_DEVICE_NAME`) and lets us:
  *     1. Hand `CoreHost` to `core_secure_android.c` via `pion_core_secure_android_use(env, cls)` so the core's
  *        worker thread (whose system class loader cannot find app classes) can reach Keystore / BiometricPrompt.
  *     2. Initialize `libstillfail_shell.so`'s Android DNS resolver once via `sf_shell_init_android(vm, app_ctx)`
- *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `apps/mbui/src/host/android_core.c`).
+ *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `host/android_core.c`).
  *        Resolved dynamically via `dlsym` so `check-native-host.sh`'s stub link does not need to export it.
  * - Supplies the core's writable data directory (`stillfail_host_android_data_dir`, called by
- *   `stillfail_host_data_dir`), honoring `MBUI_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
+ *   `stillfail_host_data_dir`), honoring `STILLFAIL_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`
  *   (`<files>/core`, compatible with existing installs and `core_secure_android.c`). Fails closed (returns NULL)
  *   if unavailable rather than falling back to unwritable `/tmp/stillfail-core`.
  *
@@ -365,7 +365,7 @@ const char *stillfail_host_android_data_dir(void) {
   }
   pthread_mutex_unlock(&g_host_lock);
 
-  const char *env_dir = getenv("MBUI_CORE_DATA");
+  const char *env_dir = getenv("STILLFAIL_CORE_DATA");
   if (env_dir && *env_dir) {
     char *copy = strdup(env_dir);
     if (!copy) return NULL;
@@ -415,6 +415,9 @@ extern void pion_enter_mt(void);
  * names it after the package and, in a workspace's build, a hash of where it is (`pion_pkg_0L25_core_uruntime_u_u<8
  * hex>_init_consts`): the link names it this (`link-stillfail.sh android`'s `--defsym`, found in the library). */
 extern void stillfail_core_runtime_init_consts(void);
+/* `sql_native`'s (`pion/client-core/packages/sql_native`): the core's SQLite answered in the process, set before any
+ * core thread starts, its own package constants set as it is first called. */
+extern void pion_sql_native_install(void);
 /* `core_runtime_bridge.c`: binds `core_pion.c`'s driver to the Pion core. */
 extern void mb_core_attach_pion_runtime(void);
 /* pionc's entry of this program (`--entry-symbol stillfail_pion_main`). */
@@ -431,13 +434,16 @@ extern void mb_core_stop(void);
 static pthread_mutex_t g_host_pion_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_pion_ready = 0;
 
-/* The core's package constants set and its driver bound, once, whichever thread comes first. */
+/* The core's package constants set, its SQLite installed and its driver bound, once, whichever thread comes first. */
 static void host_android_pion_core_ready(void) {
   pthread_mutex_lock(&g_host_pion_lock);
   if (!g_host_pion_ready) {
     /* (before any object is made: a core thread and the app's share them) */
     pion_enter_mt();
     stillfail_core_runtime_init_consts();
+    /* (a push's process starts its core with no `main`: its databases go to the same SQLite as the app's, and `main`'s
+     * own `sql_native::install()` after it changes nothing a running core reads) */
+    pion_sql_native_install();
     mb_core_attach_pion_runtime();
     g_host_pion_ready = 1;
   }

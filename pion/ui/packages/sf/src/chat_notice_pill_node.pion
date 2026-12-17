@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "text"
 import "ui"
@@ -10,7 +11,7 @@ import "view"
 // (round on the neutral ground, a failure's red, open or closed as it is pressed, how many alike it folds, ×n, and what
 // it ends in: a word that acts on it, after a dot); a time or a few words pressed to say them the other way; marking's
 // colours (a swatch, and the palette of them to pick one: a radio group) and the news and the update's cards over a
-// chats' list. What each is to the hand, the keyboard and a screen reader is mbui's headless part's (a button, a
+// chats' list. What each is to the hand, the keyboard and a screen reader is Invar's headless part's (a button, a
 // disclosure, a radio group); here only their look.
 
 ///|
@@ -191,12 +192,7 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
     if comma_look_set.untracked() {
       p.edge(.By(fn() {
-        if comma_look() && open() {
-          let t = theme().p
-          (1.0, if failed() { alpha(t.red, 0.28) } else { t.line })
-        } else {
-          (0.0, 0L)
-        }
+        comma_ui::outlined_notice_edge(fn() { comma_look() && open() }, failed, edge_color=fn() { theme().p.line }, failed_edge=fn() { alpha(theme().p.red, 0.28) })
       }), loc="src/controls/chat_notice_pill_node.pion@ui")
       |> ignore
     }
@@ -491,7 +487,7 @@ pub fn news_card_node(parent : view::View, icon : String, title : () -> String, 
           place.over(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
           place.box(made_for=loc, fn(x) {
             style_node(x, fn() { news_card_close() }, loc="src/controls/chat_notice_pill_node.pion@ui")
-            rippled_node(loc=loc, x, gone, news_card_close_side / 2.0, said)
+            rippled_node(loc=loc, x, gone, icon_key_corner(news_card_close_side / 2.0), said)
             icon_node(x, "close", 16.0, .By(fn() { theme().p.muted }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
             // (over it)
             tip_node(tips, x, said, side=view::Side::Top) |> ignore

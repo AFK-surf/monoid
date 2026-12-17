@@ -263,7 +263,7 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
   let company_station = SL_WC + "/" + SL_STC
   let company_rows : Map[String, base_codec::Json] = Map::new()
   h.extra_sql.push(fn(stmt, args) {
-    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" {
+    if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == views::MARKS_ONE {
       if param_text(args, 0) == company_station {
         let out : Array[base_codec::Json] = []
         for k in company_rows.keys() {
@@ -272,6 +272,23 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
         return Some(out)
       }
       return Some([])
+    }
+    if stmt.starts_with("SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value") || stmt == views::MARKS_MANY {
+      // (`views` `marks_preload.pion`: the stations' marked rows at once, each led by its station)
+      let out : Array[base_codec::Json] = []
+      if param_text(args, 0).contains(base_codec::json_stringify(base_codec::json_str(company_station))) {
+        for k in company_rows.keys() {
+          match company_rows.get(k) {
+            Some(base_codec::Json::Arr(cols)) => {
+              let row : Array[base_codec::Json] = [base_codec::json_str(company_station)]
+              for c in cols { row.push(c) }
+              out.push(base_codec::json_arr(row))
+            }
+            _ => ()
+          }
+        }
+      }
+      return Some(out)
     }
     if stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
       if param_text(args, 1) == company_station {
@@ -386,4 +403,40 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
     if line.starts_with("{\"id\":254,") { after_out = line }
   }
   sl_must(after_out.length() > 0 && after_out.contains(SL_WC) && (after_out.contains("\"del\"") || !after_out.contains("\"" + SL_WC + "\":{")), "company workspace removed from summary sub: " + after_out)
+}
+
+test "multi-account B8b: the company's system item handled, and taken out through the primary, says every account's 待处理 again at once" {
+  let h = Harness::new()
+  let (sess, cs, _, _) = ag_signed_in(h)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"experimental\":{\"inbox\":true}}}")
+  send(h, sess, "{\"id\":302,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  let key = "lock_pair:" + SL_WC + ":dev-c"
+  cs.core.lock_pairing_prompts.push(views::LockPairingPromptInput::{
+    device: "dev-c", name: "", email: "", kind: "app", label: "", code: "654321", device_text: "Company Mac", device_code: None,
+    build: None, will_sign: None, own_request: None, handover_vaults: [], role_text: None,
+    workspaces: [base_codec::json_str(SL_WC)], created_at: 1700000000L, until: 9999999999999L, until_text: "",
+  })
+  cs.core.refresh_topic_out("workspaceMarks")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let waiting = sl_value(302)
+  sl_must(waiting.contains("\"dismissKey\":\"" + key + "\"") && waiting.contains("\"kind\":\"wait\""), "the company's pairing waits in every account's: " + waiting)
+  // (approved on the company's slot: kept handled there, said by the primary at once)
+  cs.core.lock_pairing_prompts.clear()
+  cs.core.refresh_topic_out("workspaceMarks")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let handled = sl_value(302)
+  sl_must(handled.contains("\"dismissKey\":\"" + key + "\"") && handled.contains("\"read\":true"), "handled: listed read in every account's: " + handled)
+  // (× through the primary: routed to the company's slot, said again at once)
+  send(h, sess, "{\"id\":303,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + SL_WC + "\",\"key\":\"" + key + "\",\"remove\":true}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(!sl_value(302).contains(key), "taken out: gone from every account's: " + sl_value(302))
+  // (a chat kept through the primary is the company's)
+  let chat_key = "chat:" + SL_WC + "/" + SL_STC + "/s-1"
+  send(h, sess, "{\"id\":304,\"call\":\"inbox.keep\",\"params\":{\"workspace\":\"" + SL_WC + "\",\"key\":\"" + chat_key + "\"}}")
+  let _ = h.rt.run_ready()
+  sl_must(cs.core.inbox_state_shown(SL_WC).kept.contains(chat_key), "kept by the company's slot")
 }

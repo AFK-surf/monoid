@@ -952,6 +952,9 @@ struct Asked {
   parts : Option[String]
 }
 
+pub let REMOTE_RUNS_OF_RAW_SQL : String = "SELECT at, session FROM remote_run_lookup WHERE ws = ?1 AND at >= ?2 AND at < ?3"
+pub let REMOTE_RUNS_ALL_RAW_SQL : String = "SELECT at, session FROM remote_run_by_time WHERE at >= ?1 AND at < ?2"
+
 pub fn remote_runs_since(
   db : sql_db::Db,
   from : Int64,
@@ -963,6 +966,82 @@ pub fn remote_runs_since(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  let lo = readops_local::i64_json(from)
+  let hi = readops_local::i64_json(to)
+  let (sql, args) = match viewer {
+    None => (REMOTE_RUNS_ALL_RAW_SQL, [lo, hi])
+    Some(v) => (REMOTE_RUNS_OF_RAW_SQL, [base_codec::json_str(v.workspace), lo, hi])
+  }
+  // Keep arithmetic exact even if a caller supplies an arbitrary Int64 offset.
+  if offset < -10000000000L || offset > 10000000000L {
+    return remote_runs_calendar(db, from, to, offset, viewer)
+  }
+  let shift = offset * 60000L
+  let days : Map[Int64, Map[String, (Int64, Int64)]] = Map::new()
+  let calendar = [false]
+  match db.each_row(sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+    if calendar[0] { return }
+    // INTEGER affinity also accepts fractional milliseconds. Let SQLite handle
+    // its subsecond rounding and dates outside the Julian calendar range.
+    let ms = cur.double(0)
+    if ms < -9007199254740991.0 || ms > 9007199254740991.0 || ms != ms.to_int64().to_double() {
+      calendar[0] = true
+      return
+    }
+    let at = ms.to_int64()
+    let local = at + shift
+    if local < -210866760000000L || local >= 253402300800000L {
+      calendar[0] = true
+      return
+    }
+    let day = readops_local::floor_div(local, 86400000L)
+    let runs = match days.get(day) {
+      Some(m) => m
+      None => {
+        let m : Map[String, (Int64, Int64)] = Map::new()
+        days.set(day, m)
+        m
+      }
+    }
+    let session = cur.str(1)
+    let (last, n) = runs.get(session).unwrap_or((at, 0L))
+    runs.set(session, (if at > last { at } else { last }, n + 1L))
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  if calendar[0] { return remote_runs_calendar(db, from, to, offset, viewer) }
+  let groups : Array[(Int64, String, Int64)] = []
+  for day in days.keys() {
+    let runs = days[day]
+    for session in runs.keys() {
+      let (last, n) = runs[session]
+      groups.push((last, session, n))
+    }
+  }
+  let sorted = readops_core::stable_sort(groups, fn(a : (Int64, String, Int64), b : (Int64, String, Int64)) -> Int {
+    if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { readops_local::utf8_order(a.1, b.1) }
+  })
+  let out : Array[base_codec::Json] = []
+  for run in sorted {
+    out.push(remote_run_json(run.0.to_double(), run.1, run.2.to_double()))
+  }
+  Ok(base_codec::json_arr(out))
+}
+
+fn remote_run_json(at : Double, session : String, n : Double) -> base_codec::Json {
+  let run = [("at", base_codec::json_num(at)), ("session", base_codec::json_str(session))]
+  if n > 1.0 { run.push(("count", base_codec::json_num(n))) }
+  base_codec::json_obj(run)
+}
+
+fn remote_runs_calendar(
+  db : sql_db::Db,
+  from : Int64,
+  to : Int64,
+  offset : Int64,
+  viewer : Option[readops_local::Viewer],
+) -> Result[base_codec::Json, readops_core::ReadError] {
   let rows = match viewer {
     None => {
       match db.all(
@@ -995,15 +1074,11 @@ pub fn remote_runs_since(
   let out : Array[base_codec::Json] = []
   for i in 0..<rows.length() {
     let r = rows[i]
-    let n = usage_number(readops_core::field(r, "n"))
-    let run : Array[(String, base_codec::Json)] = [
-      ("at", base_codec::json_num(usage_number(readops_core::field(r, "at")))),
-      ("session", base_codec::json_str(readops_core::js_text(readops_core::field(r, "session")))),
-    ]
-    if n > 1.0 {
-      run.push(("count", base_codec::json_num(n)))
-    }
-    out.push(base_codec::json_obj(run))
+    out.push(remote_run_json(
+      usage_number(readops_core::field(r, "at")),
+      readops_core::js_text(readops_core::field(r, "session")),
+      usage_number(readops_core::field(r, "n")),
+    ))
   }
   Ok(base_codec::json_arr(out))
 }
@@ -2017,14 +2092,9 @@ pub fn usage_page_json_str(
 /// the day 31 days ago until now, up to 32 days.
 let SPAN_MAX_MS : Double = 32.0 * 24.0 * 60.0 * 60000.0
 
-/// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
-pub fn outflow_usage(
-  db : sql_db::Db,
-  state : readops_core::ReaderState,
-  data : String,
-  ask : base_codec::Json,
-) -> Result[base_codec::Json, readops_core::ReadError] {
-  let args = readops_core::json_val_or_null(ask, "args")
+/// What an `outflowUsage` reads of its args (`from`, `to`, `tz`): `to` at most `SPAN_MAX_MS` after `from`, `tz` within a
+/// day either way; each a whole number, else 0.
+pub fn outflow_usage_span(args : base_codec::Json) -> (Double, Double, Double) {
   let from = whole(readops_core::json_val(args, "from"))
   let asked_to = whole(readops_core::json_val(args, "to"))
   let to = if asked_to < from + SPAN_MAX_MS { asked_to } else { from + SPAN_MAX_MS }
@@ -2036,6 +2106,18 @@ pub fn outflow_usage(
   } else {
     asked_tz
   }
+  (from, to, tz)
+}
+
+/// outflow.ts `outflowUsage` (`outflow.read` v1 `usage`).
+pub fn outflow_usage(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  ask : base_codec::Json,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  let args = readops_core::json_val_or_null(ask, "args")
+  let (from, to, tz) = outflow_usage_span(args)
   let of = outflow_of(readops_core::json_val(args, "ws"))
   let from_i64 = builders_core::double_to_i64_saturating(from)
   let to_i64 = builders_core::double_to_i64_saturating(to)
@@ -2115,9 +2197,7 @@ pub fn outflow_usage(
   )
 }
 
-/// Streaming pre-serialized `outflowUsage` (`outflow.read` v1 `usage`): streams SQLite rows directly into
-/// `StringBuilder` via `db.each_row`, eliminating intermediate `Array[Array[Json]]`, `Array[Group]`, and
-/// per-row `Json::Obj` allocations. Output is byte-for-byte identical to `sql_db::stringify_json(outflow_usage(...))`.
+/// Serialize the sorted groups directly, without per-row JSON objects.
 pub fn outflow_usage_json(
   db : sql_db::Db,
   state : readops_core::ReaderState,
@@ -2125,17 +2205,7 @@ pub fn outflow_usage_json(
   ask : base_codec::Json,
 ) -> Result[String, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
-  let from = whole(readops_core::json_val(args, "from"))
-  let asked_to = whole(readops_core::json_val(args, "to"))
-  let to = if asked_to < from + SPAN_MAX_MS { asked_to } else { from + SPAN_MAX_MS }
-  let asked_tz = whole(readops_core::json_val(args, "tz"))
-  let tz = if asked_tz < -1440.0 {
-    -1440.0
-  } else if asked_tz > 1440.0 {
-    1440.0
-  } else {
-    asked_tz
-  }
+  let (from, to, tz) = outflow_usage_span(args)
   let of = outflow_of(readops_core::json_val(args, "ws"))
   let from_i64 = builders_core::double_to_i64_saturating(from)
   let to_i64 = builders_core::double_to_i64_saturating(to)
@@ -2148,7 +2218,10 @@ pub fn outflow_usage_json(
       ]),
     ),
   )
-  let query_opt = readops_local::usage_15m_query(from_i64, to_i64, tz_i64, viewer)
+  let visible = match readops_local::usage_groups(db, from_i64, to_i64, tz_i64, viewer) {
+    Ok(gs) => gs
+    Err(e) => return Err(e)
+  }
   let since = match usage_since(db) {
     Ok(s) => s
     Err(e) => return Err(e)
@@ -2166,83 +2239,45 @@ pub fn outflow_usage_json(
   let price_cache : Map[String, Option[readops_local::Price]] = Map::new()
   let people_keys : Array[String] = []
   let people_seen : Map[String, Bool] = Map::new()
-  match query_opt {
-    Some((sql, q_args)) => {
-      let mut first_row = true
-      match db.each_row(sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
-        if !first_row {
-          sb.write_byte(44 as Byte)
+  for i in 0..<visible.length() {
+    let g = visible[i]
+    if i > 0 { sb.write_byte(44 as Byte) }
+    sb.write_string("{\"day\":")
+    sql_db::write_json_str(sb, g.day)
+    sb.write_string(",\"thread\":")
+    sql_db::write_json_val(sb, g.thread)
+    sb.write_string(",\"session\":")
+    sql_db::write_json_val(sb, g.session)
+    sb.write_string(",\"person\":")
+    sql_db::write_json_val(sb, g.person)
+    sb.write_string(",\"account\":")
+    sql_db::write_json_val(sb, g.profile)
+    sb.write_string(",\"runtime\":")
+    sql_db::write_json_val(sb, g.runtime)
+    sb.write_string(",\"model\":")
+    sql_db::write_json_val(sb, g.model)
+    match g.person {
+      base_codec::Json::Str(p) => {
+        if !people_seen.contains(p) {
+          people_seen.set(p, true)
+          people_keys.push(p)
         }
-        first_row = false
-        sb.write_string("{\"day\":")
-        match cur.opt_str(0) {
-          Some(d) => sql_db::write_json_str(sb, d)
-          None => sb.write_string("\"\"")
-        }
-        sb.write_string(",\"thread\":")
-        cur.write_json(sb, 2)
-        sb.write_string(",\"session\":")
-        cur.write_json(sb, 1)
-        sb.write_string(",\"person\":")
-        match cur.opt_str(3) {
-          Some(p) => {
-            sql_db::write_json_str(sb, p)
-            if !people_seen.contains(p) {
-              people_seen.set(p, true)
-              people_keys.push(p)
-            }
-          }
-          None => cur.write_json(sb, 3)
-        }
-        sb.write_string(",\"account\":")
-        cur.write_json(sb, 4)
-        sb.write_string(",\"runtime\":")
-        cur.write_json(sb, 5)
-        sb.write_string(",\"model\":")
-        let model_opt = cur.opt_str(6)
-        match model_opt {
-          Some(m) => sql_db::write_json_str(sb, m)
-          None => cur.write_json(sb, 6)
-        }
-        let fast = cur.is_truthy(7)
-        sb.write_string(if fast { ",\"fast\":true,\"calls\":" } else { ",\"fast\":false,\"calls\":" })
-        let calls = cur.double(8)
-        let input = cur.double(9)
-        let cache_read = cur.double(10)
-        let cache_write = cur.double(11)
-        let cache_write_long = cur.double(12)
-        let output = cur.double(13)
-        sql_db::write_json_num(sb, calls)
-        sb.write_string(",\"input\":")
-        sql_db::write_json_num(sb, input)
-        sb.write_string(",\"cacheRead\":")
-        sql_db::write_json_num(sb, cache_read)
-        sb.write_string(",\"cacheWrite\":")
-        sql_db::write_json_num(sb, cache_write + cache_write_long)
-        sb.write_string(",\"output\":")
-        sql_db::write_json_num(sb, output)
-        sb.write_string(",\"cost\":")
-        match readops_local::cost_cached_raw(
-          state,
-          price_cache,
-          model_opt,
-          fast,
-          input,
-          cache_read,
-          cache_write,
-          cache_write_long,
-          output,
-        ) {
-          Some(c) => sql_db::write_json_num(sb, c)
-          None => sb.write_string("null")
-        }
-        sb.write_byte(125 as Byte)
-      }) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::ReadError::Sql(e))
       }
+      _ => ()
     }
-    None => ()
+    sb.write_string(if g.fast { ",\"fast\":true,\"calls\":" } else { ",\"fast\":false,\"calls\":" })
+    sql_db::write_json_num(sb, g.calls)
+    sb.write_string(",\"input\":")
+    sql_db::write_json_num(sb, g.input)
+    sb.write_string(",\"cacheRead\":")
+    sql_db::write_json_num(sb, g.cache_read)
+    sb.write_string(",\"cacheWrite\":")
+    sql_db::write_json_num(sb, g.cache_write + g.cache_write_long)
+    sb.write_string(",\"output\":")
+    sql_db::write_json_num(sb, g.output)
+    sb.write_string(",\"cost\":")
+    sql_db::write_json_val(sb, readops_local::cost_cached(state, price_cache, g))
+    sb.write_byte(125 as Byte)
   }
   sb.write_string("],\"people\":{")
   let cache = TeamsCache::new()

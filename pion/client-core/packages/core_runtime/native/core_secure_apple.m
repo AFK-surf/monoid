@@ -1,12 +1,12 @@
-// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as apps/mbui/src/host/apple_core.mm
+// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as host/apple_core.mm
 // answers them for the Hermes core, kept where that one keeps them so either app reads what the other kept:
 // What the core keeps out of the files it syncs (the lock's signing seed, a vault's key): in the Keychain, as a
 // generic password of service `fail.still.mbui.core` per data directory and key (account "<dir, from the home
 // on>\n<key>[\nuser]"), readable once the device is unlocked after a restart and never with a Keychain dialog (none
-// can be answered on a station's locked screen: it fails instead). MBUI_KEYS_IN_FILES=1 keeps them as files of
+// can be answered on a station's locked screen: it fails instead). STILLFAIL_KEYS_IN_FILES=1 keeps them as files of
 // `<data>/secure` instead (0600, the key's UTF-8 in hex, `.user` after a `user` one's), for unsigned development
 // builds: the Keychain refuses an unsigned build the keys another build kept (it fails, it never asks), so such a build runs
-// with MBUI_KEYS_IN_FILES=1 and a data directory of its own (MBUI_CORE_DATA).
+// with STILLFAIL_KEYS_IN_FILES=1 and a data directory of its own (STILLFAIL_CORE_DATA).
 // `user` (a vault's box key): given only once the person said yes to LocalAuthentication's device owner policy (Touch
 // ID, Face ID or the device's password, the core's `reason` in it), one prompt at a time off the core's thread
 // (person_queue). A `user` value is kept under an account (a file) of its own, so it is read only as it was kept.
@@ -64,7 +64,7 @@ static NSString *secure_path(NSString *sdir, NSString *key, BOOL user, NSString 
 }
 
 static BOOL keys_in_files(void) {
-  const char *v = getenv("MBUI_KEYS_IN_FILES");
+  const char *v = getenv("STILLFAIL_KEYS_IN_FILES");
   return v && *v && strcmp(v, "0") != 0;
 }
 

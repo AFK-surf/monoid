@@ -186,7 +186,7 @@ test "mb2-reader-sessions: all 10 sessions (came/blank/gone/arriving), processes
   debug_assert(list_x == "[]" && list_arch.contains("\"archivedBy\":\"manual\""), "ws x empty & archived list")
   debug_assert(list_w.contains("\"from\":\"stB\"") && list_w.contains("\"key\":\"blank\"") && !list_w.contains("\"key\":\"gone\"") && !list_w.contains("\"key\":\"arriving\""), "came/blank included, gone/arriving excluded")
   let combined = all_out + list_w + list_arch
-  for sign in ["\"process\":\"running\"", "\"boundTo\":[\"team\",\"other\"]", "\"transcriptLength\":42", "\"usage\":{", "\"watch\":", "\"name\":\"Pat\"", "\"name\":\"Una\"", "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\"]", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"", "\"pending\":1", "\"turns\":2", "\"archivedBy\":\"manual\"", "\"from\":\"stB\""] {
+  for sign in ["\"process\":\"running\"", "\"boundTo\":[\"team\",\"other\"]", "\"transcriptLength\":42", "\"usage\":{", "\"watch\":", "\"name\":\"Pat\"", "\"name\":\"Una\"", "\"profiles\":[\"cc\",\"cx\"]", "\"profiles\":[\"cc\"]", "\"contextActions\":[\"clear\",\"afresh\"]", "\"fast\":true", "\"afresh\":false", "\"context\":200000", "\"cwd\":\"/w/sub\"", "\"pending\":1", "\"turns\":2", "\"archivedBy\":\"manual\"", "\"from\":\"stB\""] {
     debug_assert(combined.contains(sign), "missing sign: " + sign)
   }
   // Malformed usage does not crash

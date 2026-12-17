@@ -243,6 +243,33 @@ fn floor_station_reads(payload : base_codec::Json, floor : Map[Int, Int], whole 
   }
 }
 
+/// Whether `floor_station_reads` of a whole answer takes any of its reads higher (so it is not what was kept of it).
+fn floor_raises_reads(payload : base_codec::Json, floor : Map[Int, Int]) -> Bool {
+  if floor.length() == 0 { return false }
+  let said : Map[Int, Int64] = Map::new()
+  match shared_field(payload, "reads") {
+    base_codec::Json::Obj(fields) => {
+      for item in fields {
+        match (base_codec::parse_int64_str(item.0), item.1) {
+          (Some(th), base_codec::Json::Num(n, repr)) => said.set(th.to_int(), base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  for th in floor.keys() {
+    match (floor.get(th), said.get(th)) {
+      (Some(f), Some(n)) => {
+        if f.to_int64() > n { return true }
+      }
+      (Some(_), None) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 /// The viewer's mark `kind` of `key` as a shared row is made with it: a read asked here the station has not taken yet
 /// shows its rows read over what the station says meanwhile (`cc_read_asked.pion`), never written as its mark.
 fn StationEvents::shown_read_mark(self : StationEvents, kind : String, key : String, said : Option[String]) -> Option[String] {

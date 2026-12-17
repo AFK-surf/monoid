@@ -72,6 +72,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
     url: Some("https://claude.ai/oauth/authorize?client_id=c&state=good_state"),
     user_code: None,
     error: None,
+    callback_error: None,
     started_at: now,
     expires_at: now + 60000L,
     created: None,
@@ -95,9 +96,9 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   logins.pending.set(p.id, p)
 
   // 1. `overview_json` exposes login to ws-1 owner, hides from read-only viewer and cross-workspace ws-2.
-  let v_w1 = host_mesh::Viewer::{ sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let v_ro = host_mesh::Viewer::{ sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
-  let v_w2 = host_mesh::Viewer::{ sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
+  let v_w1 = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let v_ro = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
+  let v_w2 = host_mesh::Viewer::{ managed_by_org: false, sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
   debug_assert(logins.overview_json(viewer=Some(v_w1)).length() == 1, "ws-1 owner sees active login")
   debug_assert(logins.overview_json(viewer=Some(v_ro)).length() == 0, "read-only viewer does not see active login")
   debug_assert(logins.overview_json(viewer=Some(v_w2)).length() == 0, "ws-2 owner does not see ws-1 login")
@@ -145,7 +146,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
 }
 
 test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fail, drop on done, active guard, and fail-closed non-ENOENT" {
-  let root = "/tmp/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let home = root + "/homes/k1"
   let kdata = kiro_data_dir(home)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kiro data dir")
@@ -198,7 +199,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
 }
 
 test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in agy 1.5.30" {
-  let root = "/tmp/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   for scenario in [("agy", false), ("agy", true), ("codex", false)] {
     let (runtime, enterprise) = scenario
@@ -221,7 +222,7 @@ test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in 
 }
 
 test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" {
-  let root = "/tmp/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -250,7 +251,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   ks.aside_set = true
   let kp = ProfileLogin::{
     id: "kiro-1", runtime: "kiro", service: "", home: khome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 10L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -380,7 +381,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
 }
 
 test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its page, a Pi too old, its check and quota" {
-  let root = "/tmp/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -406,7 +407,7 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&state=s1"
   let pp = ProfileLogin::{
     id: "pi-1", runtime: "pi", service: "", home: phome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 30L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -526,7 +527,7 @@ fn fake_ultra_harness() -> station_drivers::UltraHarness {
 }
 
 test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follow the harness's entry" {
-  let root = "/tmp/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let h = fake_ultra_harness()
   let env : Array[String] = []
@@ -553,7 +554,7 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
 }
 
 test "overview base profiles reuse only the same workspace, role and home scope" {
-  let a = host_mesh::Viewer::{ sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
+  let a = host_mesh::Viewer::{ managed_by_org: false, sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
   let key = profile_projection_key(Some(a))
   debug_assert(key == profile_projection_key(Some(host_mesh::Viewer::{..a, device: "other"})), "same profiles across devices")
   debug_assert(key != profile_projection_key(None), "station view")

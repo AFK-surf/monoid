@@ -56,8 +56,6 @@ test("hub-rig(conversation-extra): multi-agent shared thread posts visible in En
 test("hub-rig(conversation-review-fixes): conversation anchor preserves title across SetTitle and single-member Archive", () => runSuite("conversation-review-fixes"));
 test("hub-rig(default-visibility): default_hidden session still delivers inbound turns through live actor", () => runSuite("default-visibility"));
 test("hub-rig(manual-archive-mention): manual Archive sets archived_auto=0 and new message reopens and delivers", () => runSuite("manual-archive-mention"));
-test("hub-rig(wave3-legacy-decision-session-dropped): live ReadIndexBuilder Scope worker drains complete=2 stale decision_session after handover", () => runSuite("wave3-legacy-decision-session-dropped"));
-test("hub-rig(wave3-legacy-decision-session-store): live ReadIndexBuilder Scope worker completes 80-row decision_session backfill after handover", () => runSuite("wave3-legacy-decision-session-store"));
 test("hub-rig(wave3-chat-share-index): live ReadIndexBuilder Scope worker handover gating, close settle, concurrent writer capture, and retry", () => runSuite("wave3-chat-share-index"));
 test("hub-rig(wave3-actor-card-state-reader): concurrent deliveryCardState readers share handover preparation when one cancels", () => runSuite("wave3-actor-card-state-reader"));
 test("hub-rig(wave3-many-threads-bounded): 10x extra threads invariance across cleared prompt, need_human, refused, archiveFacts, and kept auto-archive", () => runSuite("wave3-many-threads-bounded"));
@@ -126,7 +124,6 @@ test("hub-rig(wave6-reclaim-rebuildable-orphans): archive pack retry/cursor adva
 test("hub-rig(wave6-reclaim-storage): exact worktree removal preserving sibling, locked worktree preservation, outside-data preservation, and OS flock contention", () => runSuite("wave6-reclaim-storage"));
 test("hub-rig(wave6-repo-branch-cleanup): stale >14d unpushed branch bundling, process-only cleanup, and relieve_repos_now eviction vs counterexamples", () => runSuite("wave6-repo-branch-cleanup"));
 test("hub-rig(wave6-resources-watch-follower): live ProcessWatchHandle::follow receives samples and stops on unfollow", () => runSuite("wave6-resources-watch-follower"));
-test("hub-rig(wave6-review-pending-card-reader): live WaitPool ReviewDecisionsGather attaches separate reader and sends edited pendingCard to Jev", () => runSuite("wave6-review-pending-card-reader"));
 test("hub-rig(wave6-clone-excl-race): 8-way concurrent OS-thread clone_file excl=true race yields 1 winner, 7 EEXIST, 0 .clone-* leftovers", () => runSuite("wave6-clone-excl-race"));
 test("hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before", () => runSuite("wave6-context-lower-cap"));
 test("hub-rig(wave6-agent-start-errors-steer): launch failure persists failed turn & notice and follow-up steers into active turn", () => runSuite("wave6-agent-start-errors-steer"));

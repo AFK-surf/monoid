@@ -1,3 +1,5 @@
+import "base_codec"
+
 // `md_spans.pion`: where `parse_md_ast` finds each run of words in the text as written, as `markdown.ts` `run` and
 // `mdRead.ts` `inlinesOf` find them (what `markdown.ts` `parse` answered for the same, written here once; Sub-suite 22
 // of `test/parity-l3.test.mjs` asks the live TypeScript core): a task's words after its `[ ]`, a tight list's and a
@@ -14,4 +16,69 @@ test "parse_md_ast: each run of words where the text has it, else the words" {
   md_must("```\nfenced\n\n```\n\nafter", "[[\"pre\",{\"code\":[4,11]}],[\"p\",[[17,22]]]]")
   md_must("- a\n\n  b\n- c", "[[\"list\",[[\"li\",[[\"p\",[[2,3]]],[\"p\",[[7,8]]]]],[\"li\",[[\"p\",[[11,12]]]]]]]]")
   md_must("# Title *x*\n\nSetext\n---", "[[\"h\",[[2,8],[\"i\",[[9,10]]]],{\"depth\":1}],[\"h\",[[13,19]],{\"depth\":2}]]")
+}
+
+test "parse_md_ast: a heading's words where the text has them, its marks and a setext heading's line under it never taken for them" {
+  // (a setext heading over lines indented, in a quote, in Chinese with marks, as the parser joins its lines; an ATX
+  // heading's closing marks, in a quote, in a list; markdown-v0.6.0 places a heading with its marks: `ms_heading_at`)
+  md_must("a\n   b\n   *c*\n===", "[[\"h\",[\"a\\nb\\n\",[\"i\",[[11,12]]]],{\"depth\":1}]]")
+  md_must("> a\n>    b\n>    *c*\n> ===", "[[\"quote\",[[\"h\",[\"a\\nb\\n\",[\"i\",[[17,18]]]],{\"depth\":1}]]]]")
+  md_must("标题一\n  **加粗** 中文\n  *斜体*😀\n---", "[[\"h\",[[0,4],[\"b\",[[8,10]]],[12,16],[\"i\",[[19,21]]],[22,24]],{\"depth\":2}]]")
+  md_must("## 中文 *强调* **b** 😀 ##", "[[\"h\",[[3,6],[\"i\",[[7,9]]],[10,11],[\"b\",[[13,14]]],[16,19]],{\"depth\":2}]]")
+  md_must("Setext\n===\n\nafter", "[[\"h\",[[0,6]],{\"depth\":1}],[\"p\",[[12,17]]]]")
+  md_must("  # spaced *e*\n", "[[\"h\",[[4,11],[\"i\",[[12,13]]]],{\"depth\":1}]]")
+  md_must("> # in quote\n", "[[\"quote\",[[\"h\",[[4,12]],{\"depth\":1}]]]]")
+  md_must("- # in item *i*\n", "[[\"list\",[[\"li\",[[\"h\",[[4,12],[\"i\",[[13,14]]]],{\"depth\":1}]]]]]]")
+  md_must("Two\nlines *x*\n---\n", "[[\"h\",[[0,10],[\"i\",[[11,12]]]],{\"depth\":2}]]")
+  md_must("# trailing `x`\n", "[[\"h\",[[2,11],[\"code\",{\"content\":[12,13]}]],{\"depth\":1}]]")
+}
+
+test "md spans bound every match in UTF-16 units and preserve the pieces cursor" {
+  let text = "A中😀bc\n> same\nlater"
+  let ms = ms_new(text, md_math_prepare(text))
+  ms_block(ms, 0, 0)
+  for pair in [("bc", 4), ("中😀bc", 1), ("😀bc", 2)] {
+    if ms_index_of_str(ms.units, pair.0, 0, 6).0 != pair.1 || ms_index_of_str(ms.units, pair.0, 0, 5).0 != -1 { panic(pair.0) }
+    if ms_index_of(ms.units, words_units(pair.0), 0, 5) != -1 { panic("past end") }
+  }
+  if ms_text(ms, "same").is_some() || ms.at != 0 { panic("next block") }
+  if ms_text(ms, "中😀bc") != Some(1) || ms.at != 6 { panic("UTF-16 cursor") }
+  ms_block(ms, 0, 1)
+  if ms_text(ms, "bc\nsame").is_some() || ms.at != 13 { panic("quote pieces") }
+  if ms_index_of_unit(ms.units, 10, 0, 6) != -1 || ms_index_of_unit(ms.units, 10, 0, 7) != 6 { panic("newline") }
+  for p in [("$$$x", 3), ("~~~x", 4)] {
+    let block = ms_new(p.0, md_math_prepare(p.0))
+    if base_codec::json_stringify(ms_run(block, "x", p.1, 0, 4)) != "\"x\"" { panic("no newline") }
+  }
+}
+
+test "md spans never borrow decoded text from a later block" {
+  let part = "> a\\*b &amp; 中😀\n> next\n\n"
+  let sb = StringBuilder::new()
+  for i in 0..<100 { sb.write_string(part) }
+  sb.write_string("a*b & 中😀")
+  let text = sb.to_string()
+  let ms = ms_new(text, md_math_prepare(text))
+  for i in 0..<100 {
+    ms_block(ms, i * 3, i * 3 + 1)
+    let start = ms.at
+    if ms_text(ms, "a*b & 中😀").is_some() || ms.at != start { panic("escaped miss") }
+  }
+  if !base_codec::json_stringify(parse_md_ast(text)).contains("a*b &") { panic("decoded text") }
+}
+
+test "md spans use the matched unit count for text and code at the right boundary" {
+  for pair in [("abc", 3), ("中文", 2), ("😀", 2), ("A中😀", 4)] {
+    let text = "!" + pair.0 + "?"
+    let ms = ms_new(text, md_math_prepare(text))
+    ms_block(ms, 0, 0)
+    let end = 1 + pair.1
+    ms.to = end - 1
+    if ms_text(ms, pair.0).is_some() || ms.at != 0 { panic("partial text") }
+    if ms_is_span(ms_run(ms, pair.0, 1, 0, ms.to)) { panic("partial run") }
+    ms.to = end
+    if ms_text(ms, pair.0) != Some(1) || ms.at != end { panic("text width") }
+    let (a, z) = ms_span_of(ms_run(ms, pair.0, 1, 0, ms.to))
+    if a != 1 || z != end { panic("run width") }
+  }
 }

@@ -55,6 +55,7 @@ fn FakeMsProc::as_server_process(self : FakeMsProc) -> ServerProcess {
     },
     detach: fn() -> Unit { self.detached = true },
     errors: fn() -> String { self.said },
+    sup: None,
   }
 }
 

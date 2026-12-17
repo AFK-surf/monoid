@@ -1,0 +1,258 @@
+import "codec"
+import "collections"
+import "core_bus"
+
+// The chats' list as the core hands it typed (`core_bus::TypedChatsView`, a native app's own core: `core::typed_views`):
+// its rows read on the core's thread already, made here into what Home draws (`ChatsView`, `ChatItem`) field for field
+// as the JSON is read (model.pion's `chats_view_by`, `chat_item`), never read of JSON. The topic's value is then what
+// the list says beside its rows alone (its stations, glyph, trouble, counts, `more`), read as ever; its rows are found
+// by that very value (chats_typed_of).
+
+///|
+/// The typed view the `chats` value `v` came with (the host's, `chats_typed_lookup`; or a list said before, kept with
+/// its value: last_said), None for a value said as JSON.
+pub fn chats_typed_of(v : codec::Json) -> Option[core_bus::TypedChatsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Chats(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) {
+      match l.typed {
+        Some(core_bus::TypedView::Chats(snap)) => return Some(snap)
+        _ => ()
+      }
+    }
+    i -= 1
+  }
+  Option::None
+}
+
+///|
+/// Whether `chats` value `v` holds its rows (`days` or `groups`): one handed typed holds none.
+fn chats_holds_rows(v : codec::Json) -> Bool {
+  match v {
+    codec::Json::Object(m) => collections::ordered_map_contains_mapkey(m, "days") || collections::ordered_map_contains_mapkey(m, "groups")
+    _ => false
+  }
+}
+
+///|
+/// A row as the list draws it, of the row the core read (`chat_item`'s fields).
+pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
+  let agents : Array[RowAgent] = Array::with_capacity(t.agents.length())
+  for a in t.agents {
+    agents.push(RowAgent::{ key: a.key, maker: a.maker, runtime: a.runtime, text: a.text })
+  }
+  let people : Array[Person] = Array::with_capacity(t.people.length())
+  for p in t.people {
+    people.push(Person::{ id: p.id, email: p.email, name: p.name, display: p.display, picture: p.picture, mine: p.mine })
+  }
+  let tags : Array[String] = Array::with_capacity(t.tags.length())
+  for g in t.tags {
+    tags.push(g)
+  }
+  ChatItem::{
+    id: t.id,
+    session: t.session,
+    thread: t.thread,
+    title: t.title,
+    unread: t.unread,
+    station: t.station,
+    station_name: t.station_name,
+    station_emoji: t.station_emoji,
+    station_icon: t.station_icon,
+    state: t.state,
+    tone: t.tone,
+    state_text: t.state_text,
+    state_lead: t.state_lead,
+    state_lead_text: t.state_lead_text,
+    state_rest: t.state_rest,
+    state_about: t.state_about,
+    unsent: t.unsent,
+    decision_text: t.decision_text,
+    last: t.last,
+    last_seq: t.last_seq,
+    decision_seq: t.decision_seq,
+    wrote: t.wrote,
+    offline: t.offline,
+    updating: t.updating,
+    reconnecting: t.reconnecting,
+    connect: t.connect,
+    origin_text: t.origin_text,
+    origin_kind: t.origin_kind,
+    origin_thread: t.origin_thread,
+    people_text: t.people_text,
+    pending: t.pending,
+    untitled: t.untitled,
+    settled: t.settled,
+    swipe_archive: t.swipe_archive,
+    watch_ask: t.watch_ask,
+    swipe_ask: t.swipe_ask,
+    ago: t.ago,
+    full: t.full,
+    agents,
+    people,
+    creator: t.creator,
+    pinned: t.pinned,
+    kept: t.kept,
+    hidden: t.hidden,
+    muted: t.muted,
+    client_key: t.client_key,
+    opener: match t.opener {
+      Some(o) => Some(Opener::{
+        chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" },
+        text: o.text,
+        archived: o.archived,
+        note: o.note,
+        led: o.led,
+      })
+      Option::None => Option::None
+    },
+    may_share: t.may_share,
+    may_publish: t.may_publish,
+    may_move: t.may_move,
+    deletable: t.deletable,
+    has_opened: t.has_opened,
+    moving: match t.moving {
+      Some(m) => Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false,
+        to: m.to,
+        text: m.text,
+        held: m.held,
+        detail: m.detail,
+        progress: match m.progress {
+          Some(p) => Some(MoveProgress::{ done: p.done, total: p.total, unit: p.unit, text: p.text })
+          Option::None => Option::None
+        },
+      })
+      Option::None => Option::None
+    },
+    move_failed: match t.move_failed {
+      Some(f) => Some((f.to, f.to_name, f.error, f.at))
+      Option::None => Option::None
+    },
+    slack_url: t.slack_url,
+    slack_app: t.slack_app,
+    feishu_url: t.feishu_url,
+    comma_url: t.comma_url,
+    comma_app: t.comma_app,
+    stage: t.stage,
+    subchats: t.subchats,
+    opener_led: t.opener_led,
+    archive_read: t.archive_read,
+    project: t.project,
+    project_locked: t.project_locked,
+    tags,
+  }
+}
+
+///|
+/// Each row of `items` as the list draws it, taken from `was` where it is the row read last (the core's same row,
+/// `physical_equal`): looked for from where the last was found (a row come at the top shifts the rest by one), a few on.
+fn typed_rows_again(
+  items : ImmArray[core_bus::TypedChatItem],
+  was : Array[(core_bus::TypedChatItem, ChatItem)],
+  at : Array[Int],
+  out : Array[(core_bus::TypedChatItem, ChatItem)],
+) -> Unit {
+  let n = was.length()
+  for t in items {
+    let mut found = -1
+    let mut q = at[0]
+    while q < n && q < at[0] + 8 {
+      if physical_equal(was[q].0, t) {
+        found = q
+        break
+      }
+      q += 1
+    }
+    if found >= 0 {
+      at[0] = found + 1
+      out.push(was[found])
+    } else {
+      out.push((t, chat_item_from_typed(t)))
+    }
+  }
+}
+
+///|
+/// A row as its station's state makes it (station_on), of the stations the typed list says something of.
+fn station_on_typed(item : ChatItem, said : ImmArray[core_bus::TypedStationSaid]) -> ChatItem {
+  let mut i = said.length() - 1
+  while i >= 0 {
+    let s = said[i]
+    if s.station == item.station {
+      return station_on_said(item, s.offline, s.reconnecting, s.updating)
+    }
+    i -= 1
+  }
+  item
+}
+
+///|
+/// The chats' list as the core handed it typed (`snap`), each row made again only where it is not the row made last
+/// (`prev`): the list, and each row with what was made of it (for the next).
+pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core_bus::TypedChatItem, ChatItem)]) -> (ChatsView, Array[(core_bus::TypedChatItem, ChatItem)]) {
+  let read : Array[(core_bus::TypedChatItem, ChatItem)] = Array::with_capacity(snap.rows)
+  let at = [0]
+  let days : Array[ChatDay] = Array::with_capacity(snap.days.length())
+  for d in snap.days {
+    let from = read.length()
+    typed_rows_again(d.items, prev, at, read)
+    let items : Array[ChatItem] = Array::with_capacity(d.items.length())
+    for k in from..<read.length() {
+      let item = read[k].1
+      items.push(if snap.stations_said.length() == 0 { item } else { station_on_typed(item, snap.stations_said) })
+    }
+    let breaks : Array[(Int, String)] = []
+    for b in d.day_breaks {
+      breaks.push((b.at, b.label))
+    }
+    days.push(ChatDay::{
+      key: d.key,
+      label: d.label,
+      group_kind: d.group_kind,
+      group_project: d.group_project,
+      group_icon: d.group_icon,
+      chat_count: d.chat_count,
+      running_count: d.running_count,
+      alert_count: d.alert_count,
+      asking_count: d.asking_count,
+      unread_count: d.unread_count,
+      collapsed: d.collapsed,
+      day_breaks: breaks,
+      items,
+    })
+  }
+  let interrupted : Array[InterruptedStation] = []
+  for x in snap.interrupted {
+    let chats : Array[InterruptedChat] = []
+    for c in x.chats {
+      chats.push(InterruptedChat::{ key: c.key, thread: c.thread, title: c.title, at: c.at, last: c.last, led: c.led })
+    }
+    interrupted.push(InterruptedStation::{ station: x.station, station_name: x.station_name, count: x.count, chats })
+  }
+  let view = ChatsView::{
+    stations: snap.stations,
+    days,
+    leading: snap.leading,
+    note: match snap.note {
+      Some(n) => {
+        let failing : Array[String] = []
+        for f in n.failing {
+          failing.push(f)
+        }
+        Some(ListNote::{ reading: n.reading, text: n.text, failing, empty: n.empty })
+      }
+      Option::None => Option::None
+    },
+    syncing: snap.syncing,
+    interrupted,
+    projects: snap.projects,
+    projects_writable: snap.projects_writable,
+    grouped: snap.grouped,
+  }
+  (view, read)
+}

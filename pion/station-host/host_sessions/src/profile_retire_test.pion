@@ -7,7 +7,7 @@ import "sql_db"
 import "station_sys"
 
 test "pinned profile stays pinned when available and fails over clearing pin when deleted, disabled, or withheld" {
-  let dir = "/tmp/stillfail-profile-retire-pin-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-profile-retire-pin-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let st = jno_open_mem()
   let db = st.db
@@ -69,7 +69,7 @@ test "pinned profile stays pinned when available and fails over clearing pin whe
 }
 
 test "retire_withdrawn_profiles cancels active and warm sessions, stops Codex host only when unavailable everywhere, and leaves cold sessions alone" {
-  let dir = "/tmp/stillfail-profile-retire-live-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-profile-retire-live-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
   let st = jno_open_mem()
   let db = st.db

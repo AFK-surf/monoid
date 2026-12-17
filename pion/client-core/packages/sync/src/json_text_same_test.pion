@@ -1,0 +1,60 @@
+// `json_text_same` tells numbers apart as `base_codec::json_stringify` writes them, with no text made of a number
+// that has none of its own: every pair of a corpus of edges answers as the texts compared.
+
+import "base_codec"
+
+fn jts_nums() -> Array[base_codec::Json] {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let out : Array[base_codec::Json] = []
+  for d in [
+    0.0, -0.0, 1.0, -1.0, 2.0, 1.5, 0.1, 0.2, 0.30000000000000004, 0.3, 1.0e21, 1.0e-7, 123456789.0, -42.0,
+    1765432100000.0, 9007199254740991.0, -9007199254740991.0, 9007199254740992.0, 9007199254740994.0, 1.7976931348623157e308,
+    5.0e-324, nan, inf, -inf,
+  ] {
+    out.push(base_codec::Json::Num(d, ""))
+  }
+  for p in [
+    (2.0, "2"), (2.0, "2.0"), (1.5, "1.50"), (1.5, "1.5"), (0.0, "0"), (-0.0, "-0"), (0.0, "-0"), (12345678901234567890.0, "12345678901234567890"),
+    (12345678901234567890.0, "12345678901234567891"), (inf, "1e309"),
+  ] {
+    out.push(base_codec::Json::Num(p.0, p.1))
+  }
+  out
+}
+
+test "json_text_same: numbers the same exactly where their written texts are" {
+  let nums = jts_nums()
+  for a in nums {
+    for b in nums {
+      let want = base_codec::json_stringify(a) == base_codec::json_stringify(b)
+      if json_text_same(a, b) != want {
+        panic("json_text_same(" + base_codec::json_stringify(a) + ", " + base_codec::json_stringify(b) + ") should be " + want.to_string())
+      }
+    }
+  }
+  // (the edges named: an integer's own text, both zeros, the values JSON has no word for, a number's text kept)
+  if !json_text_same(base_codec::Json::Num(1765432100000.0, ""), base_codec::Json::Num(1765432100000.0, "")) { panic("a timestamp") }
+  if json_text_same(base_codec::Json::Num(-42.0, ""), base_codec::Json::Num(42.0, "")) { panic("a sign") }
+  if !json_text_same(base_codec::Json::Num(0.0, ""), base_codec::Json::Num(-0.0, "")) { panic("both zeros written 0") }
+  if !json_text_same(base_codec::Json::Num(0.0 / 0.0, ""), base_codec::Json::Num(1.0 / 0.0, "")) { panic("NaN and infinity both null") }
+  if json_text_same(base_codec::Json::Num(0.0 / 0.0, ""), base_codec::Json::Null) { panic("a number is not null") }
+  if !json_text_same(base_codec::Json::Num(2.0, ""), base_codec::Json::Num(2.0, "2")) { panic("2 written alike") }
+  if json_text_same(base_codec::Json::Num(1.5, "1.50"), base_codec::Json::Num(1.5, "1.5")) { panic("1.50 is not 1.5") }
+}
+
+test "json_text_same: an object of many integers, the same and one moved" {
+  let fields : Array[(String, base_codec::Json)] = []
+  let moved : Array[(String, base_codec::Json)] = []
+  for i in 0..<400 {
+    fields.push(("k" + i.to_string(), base_codec::json_int64(1765432100000L + i.to_int64())))
+    moved.push(("k" + i.to_string(), base_codec::json_int64(1765432100000L + (if i == 399 { 400L } else { i.to_int64() }))))
+  }
+  let a = base_codec::json_obj(fields)
+  let b = match base_codec::json_parse(base_codec::json_stringify(a)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  if !json_text_same(a, b) { panic("the same integers, parsed again") }
+  if json_text_same(a, base_codec::json_obj(moved)) { panic("the last integer moved") }
+}

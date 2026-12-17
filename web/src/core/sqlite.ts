@@ -1,4 +1,5 @@
 import { type WasmDb, type WasmJournal, type WasmSqlite, wasmCapiOf } from "./wasm-sql.ts";
+import { retryBoot } from "../app/boot-fetch.ts";
 
 export const CORE_LOCK = "stillfail-core";
 
@@ -13,17 +14,19 @@ export function setSqliteJournal(mode: WasmJournal | "auto"): void {
  * pool holds every file it has, so no other worker could.
  */
 export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pause(): void; readonly hasPool: boolean }> {
-  const { default: init } = await import("@sqlite.org/sqlite-wasm");
-  const sqlite3 = await init();
-  // Pre-allocate headroom so sql.open can open existing and new databases synchronously without JSPI.
-  // (a build or context without the VFS at all fails as one whose install rejects)
+  const { default: init } = await retryBoot(() => import("@sqlite.org/sqlite-wasm"));
+  const sqlite3 = await retryBoot(() => init());
+  // Pre-allocate headroom so sql.open can open existing and new databases synchronously without JSPI, and probe
+  // the OPFS flush cost in parallel so first-visit journal detection does not add a serial round-trip.
+  // Only await journalP when the pool actually succeeded so a pool failure degrades immediately to memory mode.
+  const journalP = journalFor("stillfail-core").catch((): WasmJournal => "truncate");
   const pool = await Promise.resolve().then(() =>
     sqlite3.installOpfsSAHPoolVfs({ name: "stillfail", directory: "/stillfail-core", initialCapacity: 12 })).catch((error: unknown) => {
     if (requirePool) throw error;
     console.error("still.fail core: no OPFS pool:", error);
     return null;
   });
-  const journal = pool ? await journalFor("stillfail-core") : "truncate";
+  const journal = pool ? await journalP : "truncate";
   // Each database needs a slot for its journal even before the first write creates it, and in WAL its log too (one
   // SQLite cannot make as it opens or as it first writes fails SQLITE_CANTOPEN).
   const sides = journal === "wal" ? ["-journal", "-wal"] : ["-journal"];
@@ -106,12 +109,12 @@ const DISK_FLUSH_MS = 0.25;
 /// flush costs what a disk's does, TRUNCATE elsewhere and wherever that cannot be known. EXCLUSIVE locking keeps WAL's
 /// index in the heap (opfs-sahpool has no shared memory): one worker holds the pool (worker.ts), so nothing is lost.
 async function journalFor(directory: string): Promise<WasmJournal> {
-  const asked = (globalThis as { __STILLFAIL_SQLITE_JOURNAL__?: string }).__STILLFAIL_SQLITE_JOURNAL__;
-  if (asked === "wal" || asked === "truncate") return asked;
-  type Brands = { userAgentData?: { brands?: readonly { brand: string }[] } };
-  const nav = (globalThis as { navigator?: Navigator & Brands }).navigator;
-  if (!nav?.userAgentData?.brands?.some(b => b.brand === "Chromium") || typeof nav.storage?.getDirectory !== "function") return "truncate";
   try {
+    const asked = (globalThis as { __STILLFAIL_SQLITE_JOURNAL__?: string }).__STILLFAIL_SQLITE_JOURNAL__;
+    if (asked === "wal" || asked === "truncate") return asked;
+    type Brands = { userAgentData?: { brands?: readonly { brand: string }[] } };
+    const nav = (globalThis as { navigator?: Navigator & Brands }).navigator;
+    if (!nav?.userAgentData?.brands?.some(b => b.brand === "Chromium") || typeof nav.storage?.getDirectory !== "function") return "truncate";
     return await flushCosts(await (await nav.storage.getDirectory()).getDirectoryHandle(directory, { create: true }));
   } catch {
     return "truncate";

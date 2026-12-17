@@ -922,7 +922,7 @@ fn ov_pools_card_node(parent : view::View, core : settings::Core, open_profile :
     card
     .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, sf::corner_inset)), loc="src/sfpages/profiles_overview.pion@stillfail")
     .gap(.Is(4.0), loc="src/sfpages/profiles_overview.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(.Xl3) }), loc="src/sfpages/profiles_overview.pion@stillfail")
+    .radius(.By(fn() { sf::float_corner_for(fn() { ui::tree_theme().corner(.Xl3) }) }), loc="src/sfpages/profiles_overview.pion@stillfail")
     .ground(.By(fn() { ui::tree_theme().color(.Card) }), loc="src/sfpages/profiles_overview.pion@stillfail")
     |> ignore
 

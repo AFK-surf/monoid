@@ -24,7 +24,12 @@ pub fn whole_of_state(item : ChatItem, s : TopicState) -> Option[ChatItem] {
   match (s.value, s.error) {
     (Some(v), _) if (match v { .Object(_) => true, _ => false }) => {
       let w = chat_item(v)
-      Some(ChatItem::{ ..w, offline: item.offline, updating: item.updating, reconnecting: item.reconnecting, moving: if item.moving is Some(_) { item.moving } else { w.moving }, swipe_archive: item.swipe_archive, swipe_ask: if item.swipe_archive { w.swipe_ask } else { Option::None } })
+      // A borrowed agent can resolve to its home chat. Do not offer deletion on another thread.
+      let deletable = w.deletable && item.station == w.station && item.session == w.session && item.thread == w.thread
+      // (a swipe takes it only where both the list's row and its whole row say so: the list never gives back what the
+      // whole row took away, nor a swipe without the question the whole row would ask)
+      let swipe_archive = item.swipe_archive && w.swipe_archive
+      Some(ChatItem::{ ..w, deletable, offline: item.offline, updating: item.updating, reconnecting: item.reconnecting, moving: if item.moving is Some(_) { item.moving } else { w.moving }, swipe_archive, swipe_ask: if swipe_archive { w.swipe_ask } else { Option::None } })
     }
     (Some(_), _) | (_, Some(_)) => Some(item)
     _ => Option::None

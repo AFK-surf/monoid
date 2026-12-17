@@ -11,7 +11,7 @@ import "station_common"
 import "station_sys"
 
 fn mac_viewer() -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub: "usr_a",
     email: "lin@example.com",
     name: "Lin",

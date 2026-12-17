@@ -11,6 +11,7 @@ import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
 import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
+import { withEvent } from "./marks.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -521,6 +522,7 @@ export const routes = (tools: Tools): Route[] => {
                 title: typeof i.title === "string" ? chars(i.title, 120) : null,
                 createdBy: r.viewer.email,
                 createdBySub: r.viewer.sub || null,
+                autoProject: i.autoProject !== false,
                 ...("project" in i
                   ? {
                       project:
@@ -723,7 +725,9 @@ export const routes = (tools: Tools): Route[] => {
             const key = segment(k!);
             session(s, key, r);
             await archive(a.hub, key, method === "POST");
-            return read(r, "summary", { key, lang: r.lang });
+            if (method === "POST") a.hub.chatSeen?.({ session: key }, r.viewer.email);
+            const [answer, at] = await Promise.all([read(r, "summary", { key, lang: r.lang }), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),
@@ -797,8 +801,9 @@ export const routes = (tools: Tools): Route[] => {
             case "evict":
               await a.hub.evict(key);
               return ok({ ok: true });
-            // Its context compacted (begun: its end is said in its chat), or cleared (`readBack`: to go on afresh, its
-            // cache over); refused while it runs.
+            // Its context compacted (begun: its end is said in its chat), or cleared; refused while it runs. `readBack`:
+            // to go on afresh, never refused for a turn under way, whose work goes on in the new conversation
+            // (sessions_actors `actor_run_afresh.pion`).
             case "compact":
             case "clear": {
               session(s, key, r);
@@ -851,7 +856,7 @@ export const routes = (tools: Tools): Route[] => {
               }
               // The most context it runs with: null gives it the model's whole window.
               if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
-              await as(400, () => configure(a.hub, key, change, r.lang, true));
+              await as(400, () => configure(a.hub, key, change, r.lang, true, r.viewer.email));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });
             }
@@ -988,7 +993,9 @@ export const routes = (tools: Tools): Route[] => {
           write(async (s, a) => {
             const t = thread(s, segment(rawId!));
             await as(400, () => archiveChat(a.hub, t.id, method === "POST"));
-            return threadView(r, t.id);
+            if (method === "POST") a.hub.chatSeen?.({ thread: t.id }, r.viewer.email);
+            const [answer, at] = await Promise.all([threadView(r, t.id), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),

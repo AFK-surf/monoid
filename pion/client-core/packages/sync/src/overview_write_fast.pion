@@ -8,46 +8,58 @@
 // write whole says: `client/core-ts/src/station/sync.ts` writes it each time, the database left the same.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "store"
-
-/// A top-level field of the overview as last written here: its key, its key's JSON text, its value (by reference) and
-/// its value's JSON text.
-pub struct OverviewFieldText {
-  key : String
-  key_text : String
-  value : base_codec::Json
-  text : String
-}
+import "views"
 
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
-/// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written.
+/// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
+/// and its `profiles`, where it is a list, profile by profile.
 pub struct OverviewJsonKept {
   db_id : Int
   gen : Int64
-  fields : Array[OverviewFieldText]
+  fields : Array[store::OverviewFieldText]
   index : Map[String, Int]
+  profiles : Option[Array[store::OverviewProfileText]]
 }
 
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
 /// object's keys in their order. `protocol::json_equal` reads numbers as doubles alone.
 fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  json_exact_eq(a, b, text_only=true)
+}
+
+/// Profiles feed both number readers and text writers. Keep the original number bits and token, including negative zero.
+fn json_exact_eq(a : base_codec::Json, b : base_codec::Json, text_only : Bool = false) -> Bool {
   if physical_equal(a, b) {
     return true
   }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (base_codec::Json::Num(_, rx), base_codec::Json::Num(_, ry)) =>
-    if rx.length() > 0 && ry.length() > 0 { rx == ry } else { base_codec::json_stringify(a) == base_codec::json_stringify(b) }
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
+    if !text_only {
+      x.to_bits() == y.to_bits() && rx == ry
+    } else if rx == ry && x == y {
+      true
+    } else if rx.length() > 0 && ry.length() > 0 {
+      rx == ry
+    } else if rx.length() == 0 && ry.length() == 0 {
+      // (written of its value alone, `json_num_repr`: each finite value its own text, `0` both zeros, `null` every
+      // value JSON has no word for; told apart so with no text made)
+      x == y || (json_num_unwritten(x) && json_num_unwritten(y))
+    } else {
+      base_codec::json_num_repr(x, rx) == base_codec::json_num_repr(y, ry)
+    }
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() {
         return false
       }
       for i in 0..<xs.length() {
-        if !json_text_same(xs[i], ys[i]) { return false }
+        if !json_exact_eq(xs[i], ys[i], text_only~) { return false }
       }
       true
     }
@@ -56,7 +68,7 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
         return false
       }
       for i in 0..<xf.length() {
-        if xf[i].0 != yf[i].0 || !json_text_same(xf[i].1, yf[i].1) { return false }
+        if xf[i].0 != yf[i].0 || !json_exact_eq(xf[i].1, yf[i].1, text_only~) { return false }
       }
       true
     }
@@ -64,7 +76,12 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
 }
 
-fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[OverviewFieldText] {
+/// Whether JSON has no word for `n` (NaN or an infinity), written `null` (`base_codec::json_num_repr`).
+fn json_num_unwritten(n : Double) -> Bool {
+  n != n || n - n != 0.0
+}
+
+fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[store::OverviewFieldText] {
   if i < self.fields.length() && self.fields[i].key == key {
     return Some(self.fields[i])
   }
@@ -74,16 +91,87 @@ fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Op
   }
 }
 
+/// `base_codec::json_stringify(Json::Arr(ps))`, byte for byte, of each profile's text as `prev` wrote it where it is
+/// written the same (the same value, or one written as it was: at its place, else by its `id`), else made again; and
+/// the profiles as written. A `profiles-patch` moves one of a station's profiles: the others are kept by reference
+/// (`overview_replay.pion`), so their texts are taken as they were, none made again.
+fn serialize_overview_profiles(ps : Array[base_codec::Json], prev : Option[Array[store::OverviewProfileText]]) -> (String, Array[store::OverviewProfileText]) {
+  let olds = prev.unwrap_or([])
+  let by_id : Array[Map[String, store::OverviewProfileText]] = []
+  let out : Array[store::OverviewProfileText] = []
+  let mut size = 2
+  for i in 0..<ps.length() {
+    let p = ps[i]
+    let id = match base_codec::json_get(p, "id") {
+      Some(base_codec::Json::Str(x)) => Some(x)
+      _ => None
+    }
+    let mut text : Option[String] = None
+    if i < olds.length() && (physical_equal(olds[i].value, p) || json_text_same(olds[i].value, p)) {
+      text = Some(olds[i].text)
+    } else {
+      match id {
+        Some(x) if olds.length() > 0 => {
+          if by_id.length() == 0 {
+            let m : Map[String, store::OverviewProfileText] = Map::new()
+            for o in olds {
+              match o.id {
+                Some(oid) => if !m.contains(oid) { m.set(oid, o) }
+                None => ()
+              }
+            }
+            by_id.push(m)
+          }
+          match by_id[0].get(x) {
+            // (the one at its place, read already, not read again)
+            Some(o) => if !(i < olds.length() && physical_equal(o.value, olds[i].value)) && (physical_equal(o.value, p) || json_text_same(o.value, p)) {
+              text = Some(o.text)
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    let t = match text {
+      Some(x) => x
+      None => base_codec::json_stringify(p)
+    }
+    size += t.length() + 1
+    out.push(store::OverviewProfileText::{ id, value: p, text: t })
+  }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(91 as Byte) // '['
+  for i in 0..<out.length() {
+    if i > 0 {
+      sb.write_byte(44 as Byte) // ','
+    }
+    sb.write_string(out[i].text)
+  }
+  sb.write_byte(93 as Byte) // ']'
+  (sb.to_string(), out)
+}
+
 /// `base_codec::json_stringify(Json::Obj(fs))`, byte for byte, of each field's text as `prev` wrote it where its value
-/// is written the same (the same value, or one not in `edited` written as it was), else made again; and the fields
+/// is written the same (the same value, or one not in `edited` written as it was), else made again (`profiles`, a
+/// list, of its profiles' texts as `prev` wrote them, `serialize_overview_profiles`); and the fields and the profiles
 /// as written, to be kept once the row is.
 fn serialize_overview_fields(
   fs : Array[(String, base_codec::Json)],
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
-) -> (String, Array[OverviewFieldText], Map[String, Int]) {
-  let out : Array[OverviewFieldText] = []
+  raw : Option[String] = None,
+) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
+  match (prev, raw) {
+    (None, Some(t)) => match ots_slice_canonical(t, fs) {
+      Some(result) => return result
+      None => ()
+    }
+    _ => ()
+  }
+  let out : Array[store::OverviewFieldText] = []
   let index : Map[String, Int] = Map::new()
+  let mut profiles : Option[Array[store::OverviewProfileText]] = None
   let mut size = 2
   for i in 0..<fs.length() {
     let (k, v) = fs[i]
@@ -92,15 +180,49 @@ fn serialize_overview_fields(
       None => None
     }
     let field = match was {
-      Some(w) if physical_equal(w.value, v) || (!(match edited { Some(ed) => ed.contains(k); None => false }) && json_text_same(w.value, v)) =>
-      OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
-      Some(w) => OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: base_codec::json_stringify(v) }
-      None => OverviewFieldText::{ key: k, key_text: base_codec::json_stringify(base_codec::Json::Str(k)), value: v, text: base_codec::json_stringify(v) }
+      Some(w) if physical_equal(w.value, v) || (!(match edited { Some(ed) => ed.contains(k); None => false }) && json_text_same(w.value, v)) => {
+        if k == "profiles" {
+          // (the profiles kept are those of `prev`'s last `profiles`, the one its index names: taken only where that is
+          // the field taken, so they are this field's)
+          profiles = match prev {
+            Some(p) => {
+              let at = if i < p.fields.length() && p.fields[i].key == k { i } else { p.index.get(k).unwrap_or(-1) }
+              if p.index.get(k) == Some(at) { p.profiles } else { None }
+            }
+            None => None
+          }
+        }
+        store::OverviewFieldText::{ key: k, key_text: w.key_text, value: v, text: w.text }
+      }
+      _ => {
+        let key_text = match was {
+          Some(w) => w.key_text
+          None => base_codec::json_stringify(base_codec::Json::Str(k))
+        }
+        let text = match v {
+          base_codec::Json::Arr(ps) if k == "profiles" => {
+            let (t, items) = serialize_overview_profiles(ps, match (was, prev) { (Some(_), Some(p)) => p.profiles; _ => None })
+            profiles = Some(items)
+            t
+          }
+          _ => {
+            if k == "profiles" {
+              profiles = None
+            }
+            base_codec::json_stringify(v)
+          }
+        }
+        store::OverviewFieldText::{ key: k, key_text, value: v, text }
+      }
     }
     size += field.key_text.length() + field.text.length() + 2
     index.set(k, out.length())
     out.push(field)
   }
+  (join_overview_fields(out, size), out, index, profiles)
+}
+
+fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int) -> String {
   let sb = StringBuilder::with_capacity(size)
   sb.write_byte(123 as Byte) // '{'
   for i in 0..<out.length() {
@@ -112,17 +234,30 @@ fn serialize_overview_fields(
     sb.write_string(out[i].text)
   }
   sb.write_byte(125 as Byte) // '}'
-  (sb.to_string(), out, index)
+  sb.to_string()
 }
 
-/// What `next` says unlike `prev` (each key written otherwise, `None` for one taken off), and whether its keys stand
-/// in `prev`'s order.
-fn overview_text_diff(prev : Array[(String, base_codec::Json)], next : Array[(String, base_codec::Json)]) -> (Map[String, Option[base_codec::Json]], Bool) {
+/// What `next` says unlike `prev` (each key written otherwise, `None` for one taken off), whether its keys stand in
+/// `prev`'s order, whether either names a key twice (then nothing more is answered: what it says by key is not known),
+/// and `next`'s fields with each one written as `prev`'s was taken as that very value (`intern_overview_field`): read
+/// once, so what is made of the overview kept by reference (its text, its accounts' rows, its borrowing) is found
+/// unmoved where it is, as an `overview-patch` keeps it.
+fn overview_text_diff(
+  prev : Array[(String, base_codec::Json)],
+  next : Array[(String, base_codec::Json)],
+) -> (Map[String, Option[base_codec::Json]], Bool, Bool, Array[(String, base_codec::Json)]) {
   let diff : Map[String, Option[base_codec::Json]] = Map::new()
+  let interned : Array[(String, base_codec::Json)] = Array::with_capacity(next.length())
   let mut order_same = prev.length() == next.length()
+  let prev_seen : Map[String, Bool] = Map::new()
+  for p in prev {
+    if prev_seen.contains(p.0) { return (Map::new(), false, true, next) }
+    prev_seen.set(p.0, true)
+  }
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<next.length() {
     let (k, v) = next[i]
+    if seen.contains(k) { return (Map::new(), false, true, next) }
     seen.set(k, true)
     let was = if i < prev.length() && prev[i].0 == k {
       Some(prev[i].1)
@@ -131,14 +266,60 @@ fn overview_text_diff(prev : Array[(String, base_codec::Json)], next : Array[(St
       base_codec::json_obj_get(prev, k)
     }
     match was {
-      Some(w) => if !json_text_same(w, v) { diff.set(k, Some(v)) }
-      None => diff.set(k, Some(v))
+      Some(w) => {
+        let (same, taken) = intern_overview_field(k, w, v)
+        if !same { diff.set(k, Some(taken)) }
+        interned.push((k, taken))
+      }
+      None => {
+        diff.set(k, Some(v))
+        interned.push((k, v))
+      }
     }
   }
   for p in prev {
     if !seen.contains(p.0) { diff.set(p.0, None) }
   }
-  (diff, order_same)
+  (diff, order_same, false, interned)
+}
+
+/// Take an unchanged item at its old position first. Only a mismatch needs the other positions of its id.
+fn reuse_unchanged_profiles(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  if physical_equal(prev, next) { return prev }
+  match (prev, next) {
+    (base_codec::Json::Arr(old), base_codec::Json::Arr(ps)) => {
+      let index : Array[Map[String, Array[Int]]] = []
+      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      let mut same = old.length() == ps.length()
+      for i in 0..<ps.length() {
+        let p = ps[i]
+        if i < old.length() && json_exact_eq(old[i], p) {
+          out.push(old[i])
+          continue
+        }
+        same = false
+        let mut taken = p
+        for j in views::profile_positions(old, p, index) {
+          if j != i && json_exact_eq(old[j], p) {
+            taken = old[j]
+            break
+          }
+        }
+        out.push(taken)
+      }
+      if same { prev } else { base_codec::json_arr(out) }
+    }
+    _ => next
+  }
+}
+
+fn intern_overview_field(k : String, w : base_codec::Json, v : base_codec::Json) -> (Bool, base_codec::Json) {
+  if physical_equal(w, v) { return (true, w) }
+  if k == "profiles" && w is base_codec::Json::Arr(_) && v is base_codec::Json::Arr(_) {
+    let taken = reuse_unchanged_profiles(w, v)
+    return (physical_equal(w, taken), taken)
+  }
+  if json_text_same(w, v) { (true, w) } else { (false, v) }
 }
 
 fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
@@ -161,7 +342,9 @@ fn StationEvents::overview_json_kept(self : StationEvents, db : sql::Sql) -> Opt
 
 /// A whole overview (`overview` told, or read whole) over the one kept as last written or read here (`rd.kept`):
 /// `Some` answer where nothing is to be written, else what it says unlike what is kept (for its text and the
-/// projections' columns, written as the whole says them), where that is known.
+/// projections' columns, written as the whole says them), where that is known, and whether its keys stand in their
+/// order; and the overview to write, each field and profile written as kept taken as the one kept
+/// (`overview_text_diff`).
 /// - Written as it is kept, keys in their order, its row's text as written here: its readings held let go of (as a
 ///   write whole lets them go), its tag written where it was read, else let go of, and nothing more (0 statements
 ///   where no tag is kept: `overview_tag_let_go`).
@@ -172,18 +355,28 @@ fn StationEvents::overview_whole_shortcut(
   b : sql::Burst,
   value : base_codec::Json,
   overview_tag : Option[(String, String)],
-) -> (Option[sql::SqlResult[Int]], Option[Map[String, Option[base_codec::Json]]]) {
+  raw : Option[String],
+) -> (Option[sql::SqlResult[Int]], Option[Map[String, Option[base_codec::Json]]], Bool, base_codec::Json) {
   let next_fs = match value {
     base_codec::Json::Obj(fs) => fs
-    _ => return (None, None)
+    _ => return (None, None, false, value)
   }
   let prev_fs = match self.rd.kept {
     Some((id, at, fs)) if id == b.db.id && store::row_cache_trusted(b.db) && at == store::station_overview_row_gen_sync(b.db, self.station) => fs
-    _ => return (None, None)
+    _ => return (None, None, false, value)
   }
-  let (diff, order_same) = overview_text_diff(prev_fs, next_fs)
+  // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)
+  match (raw, self.overview_json_kept(b.db)) {
+    (Some(t), Some(kj)) if !ots_shared(prev_fs, next_fs) => ots_share_told(t, prev_fs, next_fs, kj)
+    _ => ()
+  }
+  let (diff, order_same, twice, interned) = overview_text_diff(prev_fs, next_fs)
+  if twice {
+    return (None, None, false, value)
+  }
+  let taken = base_codec::Json::Obj(interned)
   if !order_same {
-    return (None, Some(diff))
+    return (None, Some(diff), false, taken)
   }
   let held = self.rd.held.of(b.db.id, self.station)
   if diff.length() == 0 {
@@ -208,29 +401,60 @@ fn StationEvents::overview_whole_shortcut(
         None => self.overview_tag_let_go(b)
       }
       return match tagged {
-        sql::SqlResult::Err(e) => (Some(sql::SqlResult::Err(e)), None)
-        sql::SqlResult::Ok(_) => (Some(sql::SqlResult::Ok(0)), None)
+        sql::SqlResult::Err(e) => (Some(sql::SqlResult::Err(e)), None, true, value)
+        sql::SqlResult::Ok(_) => (Some(sql::SqlResult::Ok(0)), None, true, value)
       }
     }
-    return (None, Some(diff))
+    return (None, Some(diff), true, taken)
   }
   if overview_tag.is_some() {
-    return (None, Some(diff))
+    return (None, Some(diff), true, taken)
   }
   match overview_readings_of(prev_fs, diff) {
     Some(moved) => {
       match self.overview_tag_let_go(b) {
-        sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None)
+        sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, true, value)
         sql::SqlResult::Ok(_) => ()
       }
       if !readings_text_same(held, moved) {
         self.rd.held.put(b.db.id, self.station, moved)
         self.rd.told = true
       }
-      (Some(sql::SqlResult::Ok(0)), None)
+      (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
-    None => (None, Some(diff))
+    None => (None, Some(diff), true, taken)
   }
+}
+
+/// What an overview write moved of what is kept, as `edited` (a patch's) says, else as an `overview` told whole moved
+/// it over the row kept (`whole_diff`, keys `ordered` or not): for its text and the projections' columns; for its
+/// account fields and fit (keys in their order: read so as a patch is); and for the pages' baselines, where those stand
+/// for the row kept (whether they do), else none (each made again).
+fn StationEvents::whole_edits(
+  self : StationEvents,
+  b : sql::Burst,
+  edited : Option[Map[String, Option[base_codec::Json]]],
+  whole_diff : Option[Map[String, Option[base_codec::Json]]],
+  ordered : Bool,
+) -> (Option[Map[String, Option[base_codec::Json]]], Option[Map[String, Option[base_codec::Json]]], Option[Map[String, Option[base_codec::Json]]], Bool) {
+  // (cleared, any of them is none: each is made again)
+  let held = store::row_cache_trusted(b.db) &&
+  self.rd.baselines_of == Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station))) &&
+  self.last_page_fields.is_some() &&
+  self.last_model_overview.is_some() &&
+  self.last_agent_overview.is_some()
+  match edited {
+    Some(_) => (edited, edited, edited, held)
+    None => {
+      let moved = if ordered { whole_diff } else { None }
+      (whole_diff, moved, if held { moved } else { None }, held)
+    }
+  }
+}
+
+/// The pages' baselines as just made (`made`: each of the row as it now stands), else not known.
+fn baselines_after(db : sql::Sql, station : String, made : Bool) -> Option[(Int, Int64)] {
+  if made && store::row_cache_trusted(db) { Some((db.id, store::station_overview_row_gen_sync(db, station))) } else { None }
 }
 
 /// This station's overview tag let go of (a write of it told, not read): no statement where it is known gone since
@@ -265,9 +489,14 @@ fn StationEvents::profile_key_before(self : StationEvents, b : sql::Burst, spp_g
     _ => ()
   }
   self.last_profile_key = None
-  match b.all("SELECT key FROM profile_row WHERE address=?", params=[base_codec::json_str(self.station)]) {
-    sql::SqlResult::Ok(rs) => {
-      let key = if rs.length() == 1 { sql::col_text(rs[0], 0) } else { "" }
+  // (its rows read where they stand: one is its key, none or more than one none)
+  let keys : Array[String] = []
+  match b.query_each("SELECT key FROM profile_row WHERE address=?", [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+    keys.push(r.col_text(0))
+    keys.length() < 2
+  }) {
+    sql::SqlResult::Ok(_) => {
+      let key = if keys.length() == 1 { keys[0] } else { "" }
       if trusted { self.last_profile_key = Some((b.db.id, ov_gen, pr_gen, spp_gen, key)) }
       key
     }
@@ -295,10 +524,172 @@ fn StationEvents::overview_fit_db_prior(self : StationEvents, db : sql::Sql) -> 
 }
 
 /// The overview's text as just written (or found already so) for this station's row as it now stands.
-fn StationEvents::keep_overview_json(self : StationEvents, db : sql::Sql, value : base_codec::Json, fields : Array[OverviewFieldText], index : Map[String, Int]) -> Unit {
+fn StationEvents::keep_overview_json(
+  self : StationEvents,
+  db : sql::Sql,
+  value : base_codec::Json,
+  fields : Array[store::OverviewFieldText],
+  index : Map[String, Int],
+  profiles : Option[Array[store::OverviewProfileText]],
+) -> Unit {
   self.rd.kept_json = match value {
     base_codec::Json::Obj(_) if store::row_cache_trusted(db) =>
-    Some(OverviewJsonKept::{ db_id: db.id, gen: store::station_overview_row_gen_sync(db, self.station), fields, index })
+    Some(OverviewJsonKept::{ db_id: db.id, gen: store::station_overview_row_gen_sync(db, self.station), fields, index, profiles })
     _ => None
   }
+}
+
+/// Each profile's projection for borrowing (`project_borrow_profile`) as last made here, by the very profile it was
+/// made of: a profile is never changed after it is made, so one kept by reference (as an `overview-patch` keeps every
+/// profile it does not move) projects as it did.
+/// What it was made of is kept too (`inputs`, as told, and each one's sort key), with the order they were sorted in
+/// (`order`: at each place the input there; `place`: each input's place), so profiles moved without moving their keys
+/// are put in their places, nothing sorted again (`borrow_memo_in_place`). `inputs` is a copy of the list told: a profile
+/// is never changed, but the list holding it may be.
+pub struct BorrowMemo {
+  raws : Array[base_codec::Json]
+  projected : Array[base_codec::Json]
+  inputs : Array[base_codec::Json]
+  keys : Array[present::RawProfileKey]
+  order : Array[Int]
+  place : Array[Int]
+}
+
+/// Whole looks over what a memo holds a call before it is indexed by `id`: a look is a pointer's compare a profile
+/// held, an index's entry the `id` read of each and hashed, so below this it costs more than it saves (`borrow_memo`).
+let BORROW_MEMO_SCANS : Int = 64
+
+/// `project_borrow_overview(raw)`, each profile projected again only where `memo` holds none of it (looked for at its
+/// place first); and what it holds of these profiles now.
+fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo]) -> (base_codec::Json, Option[BorrowMemo]) {
+  match present::cj_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      match memo {
+        Some(m) => match borrow_memo_in_place(ps, m) {
+          Some(next) => return (borrow_projected(raw, next.projected), Some(next))
+          None => ()
+        }
+        None => ()
+      }
+      // (each key taken where its profile is the very one at its place, else made)
+      let keys : Array[present::RawProfileKey] = Array::with_capacity(ps.length())
+      for i in 0..<ps.length() {
+        keys.push(match memo {
+          Some(m) if m.inputs.length() == ps.length() && physical_equal(m.inputs[i], ps[i]) => m.keys[i]
+          _ => present::raw_profile_key(ps[i])
+        })
+      }
+      let order = present::raw_profile_order(keys)
+      let place : Array[Int] = Array::make(ps.length(), 0)
+      let sorted : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      for at in 0..<order.length() {
+        place[order[at]] = at
+        sorted.push(ps[order[at]])
+      }
+      let olds = match memo {
+        Some(m) => m
+        None => BorrowMemo::{ raws: [], projected: [], inputs: [], keys: [], order: [], place: [] }
+      }
+      let out : Array[base_codec::Json] = []
+      // (where one is not at its place: a few places either side of where the last found was moved to (one added or
+      // gone moves all after it alike), else among all; past `BORROW_MEMO_SCANS` such, among those held of its `id`
+      // alone, indexed once a call, as the very same profile carries the same `id`: O(n) however many moved)
+      let n = olds.raws.length()
+      let by_id : Map[String, Array[Int]] = Map::new()
+      let mut moved = 0
+      let mut scans = 0
+      for i in 0..<sorted.length() {
+        let p = sorted[i]
+        let mut found : Option[base_codec::Json] = None
+        if i < n && physical_equal(olds.raws[i], p) {
+          found = Some(olds.projected[i])
+        } else if n > 0 {
+          let g = i + moved
+          let mut j = if g >= 2 { g - 2 } else { 0 }
+          while found.is_none() && j < g + 3 && j < n {
+            if physical_equal(olds.raws[j], p) {
+              found = Some(olds.projected[j])
+              moved = j - i
+            }
+            j += 1
+          }
+          if found.is_none() && by_id.length() == 0 && scans < BORROW_MEMO_SCANS {
+            scans += 1
+            for k in 0..<n {
+              if physical_equal(olds.raws[k], p) {
+                found = Some(olds.projected[k])
+                moved = k - i
+                break
+              }
+            }
+          } else if found.is_none() {
+            if by_id.length() == 0 {
+              for k in 0..<n {
+                let key = present::cj_string(olds.raws[k], "id").unwrap_or("")
+                match by_id.get(key) {
+                  Some(at) => at.push(k)
+                  None => by_id.set(key, [k])
+                }
+              }
+            }
+            match by_id.get(present::cj_string(p, "id").unwrap_or("")) {
+              Some(at) => {
+                for k in at {
+                  if physical_equal(olds.raws[k], p) {
+                    found = Some(olds.projected[k])
+                    moved = k - i
+                    break
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        out.push(match found {
+          Some(x) => x
+          None => project_borrow_profile(p)
+        })
+      }
+      (borrow_projected(raw, out), Some(BorrowMemo::{ raws: sorted, projected: out, inputs: ps.copy(), keys, order, place }))
+    }
+    _ => (base_codec::Json::Null, None)
+  }
+}
+
+fn borrow_projected(raw : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
+    ("profiles", base_codec::json_arr(profiles)),
+  ])
+}
+
+/// `memo` brought to `ps` without sorting: where as many are told as it was made of and each one not the very one at
+/// its place keeps its sort key, the order stands (a stable sort orders by the keys alone), and each such one is put
+/// at its input's place and projected again; else none.
+fn borrow_memo_in_place(ps : Array[base_codec::Json], memo : BorrowMemo) -> Option[BorrowMemo] {
+  let n = ps.length()
+  if n == 0 || memo.inputs.length() != n || memo.keys.length() != n || memo.place.length() != n || memo.raws.length() != n || memo.projected.length() != n {
+    return None
+  }
+  let moved : Array[(Int, present::RawProfileKey)] = []
+  for i in 0..<n {
+    if physical_equal(memo.inputs[i], ps[i]) { continue }
+    let k = present::raw_profile_key(ps[i])
+    if !present::raw_profile_keys_same(k, memo.keys[i]) { return None }
+    moved.push((i, k))
+  }
+  if moved.length() == 0 {
+    return Some(memo)
+  }
+  let raws = memo.raws.copy()
+  let projected = memo.projected.copy()
+  let keys = memo.keys.copy()
+  for m in moved {
+    let at = memo.place[m.0]
+    raws[at] = ps[m.0]
+    projected[at] = project_borrow_profile(ps[m.0])
+    keys[m.0] = m.1
+  }
+  Some(BorrowMemo::{ raws, projected, inputs: ps.copy(), keys, order: memo.order, place: memo.place })
 }

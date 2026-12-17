@@ -62,6 +62,8 @@ export type RuntimeEvent =
   | { type: "toolsLost"; why: string }
   /// It compacted its context (on its own as it filled, or asked for by hand): what it had read is now a summary.
   | { type: "compacted" }
+  /// A steered message was read by the runtime's running turn (e.g. Codex `item/completed` `userMessage`).
+  | { type: "steerRead" }
   | { type: "live"; event: LiveEvent };
 
 export type Profile = {

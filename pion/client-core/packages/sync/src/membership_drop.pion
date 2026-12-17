@@ -43,21 +43,13 @@ pub fn drop_workspace_optional_tables() -> Array[String] {
     "sync_tag",
     "letter",
     "profile_pace",
+    "chat_linked_meta",
   ]
 }
 
-/// Build the exact SQLite `DELETE` statement plan for `drop_workspace(ws, stations)`,
-/// strictly aligned with `pion/client-core/packages/store/src/schema.pion`,
-/// `client/core-ts/src/db/schema.ts`, and `client/core-ts/src/db/account.ts:895-935`:
-/// - `workspace` (`WHERE id = ?`)
-/// - `workspace_pref` (`WHERE workspace = ?`)
-/// - `account_doc` (`WHERE name = 'usage:' || ?` and `'vaults:' || ?`)
-/// - `draft` workspace-level new-chat draft (`WHERE station = ? AND chat = 'new'`)
-/// - `station` (`WHERE address = ?`, NEVER `station`!)
-/// - All 15 per-station base tables (`WHERE station = ?` and exact `substr(station, ...)` prefix)
-/// - All present optional tables (`md_kept`, `log_use`, `shared_sidecar`, `thread_digest`, `shared_meta`,
-///   `shared_mark`, `letter`, and `moved` strictly scoped to source `station` owned by `ws` —
-///   NEVER deleting `moved` rows whose source `station` belongs to another workspace!)
+/// Delete workspace records and each station in the BINARY range [ws + "/", ws + "0").
+/// The byte after '/' is '0', so the range covers exactly the workspace prefix.
+/// Only legacy IDs without a slash need separate deletes. For moved chats, only the source owns the row.
 pub fn drop_workspace_sql_plan(
   ws : String,
   stations : Array[String],
@@ -80,22 +72,17 @@ pub fn drop_workspace_sql_plan(
       has_profile_pace = true
     } else if ot == "file_kept" || ot == "md_kept" || ot == "log_use" ||
     ot == "slack_said" || ot == "slack_who" || ot == "shared_sidecar" || ot == "thread_digest" ||
-    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" {
+    ot == "shared_meta" || ot == "shared_mark" || ot == "sync_tag" || ot == "letter" || ot == "chat_linked_meta" {
       push_unique_str(opt_station_tables, opt_seen, ot)
     }
   }
   let prefix = ws + "/"
-  let dedup_stations : Array[String] = []
-  let dedup_seen : Map[String, Bool] = Map::new()
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    if s.contains("/") {
-      if s.starts_with(prefix) {
-        push_unique_str(dedup_stations, dedup_seen, s)
-      }
-    } else {
-      push_unique_str(dedup_stations, dedup_seen, s)
-    }
+  let upper = ws + "0"
+  let bounds = [base_codec::json_str(prefix), base_codec::json_str(upper)]
+  let legacy : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for s in stations {
+    if !s.contains("/") { push_unique_str(legacy, seen, s) }
   }
   plan.push(("DELETE FROM workspace WHERE id = ?", [base_codec::json_str(ws)]))
   plan.push(("DELETE FROM workspace_pref WHERE workspace = ?", [base_codec::json_str(ws)]))
@@ -104,45 +91,27 @@ pub fn drop_workspace_sql_plan(
   plan.push(("DELETE FROM account_doc WHERE name = ?", [base_codec::json_str("cred:" + ws)]))
   plan.push(("DELETE FROM draft WHERE station = ? AND chat = 'new'", [base_codec::json_str(ws)]))
 
-  plan.push((
-    "DELETE FROM station WHERE substr(address, 1, length(?)) = ?",
-    [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-  ))
-  for ti in 0..<tables.length() {
-    let tbl = tables[ti]
-    plan.push((
-      "DELETE FROM " + tbl + " WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+  plan.push(("DELETE FROM station WHERE address >= ? AND address < ?", bounds))
+  for tbl in tables {
+    plan.push(("DELETE FROM " + tbl + " WHERE station >= ? AND station < ?", bounds))
   }
-  for ti in 0..<opt_station_tables.length() {
-    let tbl = opt_station_tables[ti]
-    plan.push((
-      "DELETE FROM " + tbl + " WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+  for tbl in opt_station_tables {
+    plan.push(("DELETE FROM " + tbl + " WHERE station >= ? AND station < ?", bounds))
   }
   if has_moved {
-    // Only delete `moved` rows whose source `station` belongs to `ws`; preserve rows owned by other workspaces.
-    plan.push((
-      "DELETE FROM moved WHERE substr(station, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+    plan.push(("DELETE FROM moved WHERE station >= ? AND station < ?", bounds))
   }
   if has_profile_pace {
-    plan.push((
-      "DELETE FROM profile_pace WHERE substr(address, 1, length(?)) = ?",
-      [base_codec::json_str(prefix), base_codec::json_str(prefix)],
-    ))
+    plan.push(("DELETE FROM profile_pace WHERE address >= ? AND address < ?", bounds))
   }
 
-  for si in 0..<dedup_stations.length() {
-    append_station_drop(plan, dedup_stations[si], tables, opt_station_tables)
+  for station in legacy {
+    append_station_drop(plan, station, tables, opt_station_tables)
     if has_moved {
-      plan.push(("DELETE FROM moved WHERE station = ?", [base_codec::json_str(dedup_stations[si])]))
+      plan.push(("DELETE FROM moved WHERE station = ?", [base_codec::json_str(station)]))
     }
     if has_profile_pace {
-      plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(dedup_stations[si])]))
+      plan.push(("DELETE FROM profile_pace WHERE address = ?", [base_codec::json_str(station)]))
     }
   }
   plan

@@ -65,6 +65,7 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let record = if lapses { mine_lapsed(record) } else { record }
     if !browser_resume {
       self.store_held_grant(entries, key, record, next, uses + 1)
+      if record.once { self.grants_changed(caller.workspace) }
     } else if lapses {
       self.store_held_grant(entries, key, record, until, uses)
     }
@@ -162,34 +163,33 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
 pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[String] {
   if session == "" { return [] }
   let forgotten : Array[String] = []
-  let by = self.handover.by_session.lock()
-  let mem_keys : Array[String] = match by.get(session) {
-    Some(xs) => {
-      let copy : Array[String] = []
-      for k in xs { copy.push(k) }
-      let _ = by.remove(session)
-      copy
-    }
-    None => []
-  }
-  self.handover.by_session.unlock()
-  if mem_keys.length() > 0 {
-    let entries = self.held.lock()
-    for k in mem_keys {
-      match entries.get(k) {
-        Some(Granted(g, _, _)) if g.session == session => {
-          let _ = entries.remove(k)
-          forgotten.push(k)
-        }
-        _ => ()
+  let mem_keys : Array[String] = []
+  self.handover.by_session.with_lock(fn(by) {
+    match by.get(session) {
+      Some(xs) => {
+        for k in xs { mem_keys.push(k) }
+        let _ = by.remove(session)
       }
+      None => ()
     }
-    self.held.unlock()
-    let order = self.handover.held_order.lock()
-    for k in mem_keys {
-      let _ = order.remove(k)
-    }
-    self.handover.held_order.unlock()
+  })
+  if mem_keys.length() > 0 {
+    self.held.with_lock(fn(entries) {
+      for k in mem_keys {
+        match entries.get(k) {
+          Some(Granted(g, _, _)) if g.session == session => {
+            let _ = entries.remove(k)
+            forgotten.push(k)
+          }
+          _ => ()
+        }
+      }
+    })
+    self.handover.held_order.with_lock(fn(order) {
+      for k in mem_keys {
+        let _ = order.remove(k)
+      }
+    })
   }
   match sql_db::Db::attach(self.path) {
     Ok(db) => {
@@ -216,6 +216,16 @@ fn end_session_in_db(db : sql_db::Db, session : String, forgotten : Array[String
 
 pub fn VaultDoor::end_session(self : VaultDoor, session : String) -> Unit {
   let _ = self.actor.end_session(session)
+}
+
+// As `end_session`: the workspaces whose grants here it ended (each told `vault-grants-changed`).
+pub fn VaultDoor::end_session_workspaces(self : VaultDoor, session : String) -> Array[String] {
+  let out : Array[String] = []
+  for key in self.actor.end_session(session) {
+    let (ws, _) = split_held_key(key)
+    if ws != "" && !out.contains(ws) { out.push(ws) }
+  }
+  out
 }
 
 // Member denial applies to pending use, save, describe, remove, browse, or cross requests

@@ -104,6 +104,11 @@ const said = (events: RuntimeEvent[]) => deltas(events).join("");
 const outcome = (events: RuntimeEvent[], k = 0) => (ends(events)[k] as Extract<RuntimeEvent, { type: "turnEnded" }>).outcome;
 const starts = (dump: string) => readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 const stdin = (dump: string) => readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+/// How many times `method` was asked of the app-servers that dump to `dump` (read as text: a fake may be writing a line
+/// of it).
+const asked = (dump: string, method: string) => (existsSync(`${dump}.stdin`) ? readFileSync(`${dump}.stdin`, "utf8").split(`"method":"${method}"`).length - 1 : 0);
+/// The threads that are someone's on the app-server `session` is on (src/agents/codex.ts Host `owners`).
+const owned = (session: unknown) => [...(session as { host: { owners: Map<string, object> } }).host.owners.keys()];
 
 test("Codex closes unfinished reasoning on steer, replacement and tool start", () => {
   let live = new LiveFromCodex();
@@ -482,7 +487,29 @@ describe("the Codex driver", { concurrency: true }, () => {
     const p = profile();
     const session = await d.open(options(p, { model: "gpt-x", context: 300_000 }), listen().push);
     const start = stdin(p.dump).find((m) => m.method === "thread/start");
-    assert.equal(start.params.config.model_auto_compact_token_limit, 300_000);
+    // Codex holds the compact limit to 90% of the window, so the window goes with it.
+    assert.equal(start.params.config.model_context_window, 300_000);
+    assert.equal(start.params.config.model_auto_compact_token_limit, 270_000);
+    await session.dispose();
+  });
+
+  test("a session kept to a window past Codex's default widens it and compacts at 90% of it", async () => {
+    const d = driver();
+    const p = profile();
+    const session = await d.open(options(p, { model: "gpt-x", context: 500_000 }), listen().push);
+    const start = stdin(p.dump).find((m) => m.method === "thread/start");
+    assert.equal(start.params.config.model_context_window, 500_000);
+    assert.equal(start.params.config.model_auto_compact_token_limit, 450_000);
+    await session.dispose();
+  });
+
+  test("a session with no cap leaves Codex's own window and compact limit", async () => {
+    const d = driver();
+    const p = profile();
+    const session = await d.open(options(p, { model: "gpt-x" }), listen().push);
+    const start = stdin(p.dump).find((m) => m.method === "thread/start");
+    assert.ok(!("model_context_window" in start.params.config));
+    assert.ok(!("model_auto_compact_token_limit" in start.params.config));
     await session.dispose();
   });
 
@@ -598,6 +625,198 @@ describe("the Codex driver", { concurrency: true }, () => {
     assert.deepEqual(outcome(events), { kind: "aborted" });
   });
 
+  test("a thread its app-server unloaded under a turn still counted: a stop ends the turn, a steer fails it as exited, and the session is opened again, resuming", async () => {
+    const d = driver();
+    const p = profile();
+    const a = listen();
+    const one = await d.open(options(p), a.push);
+    await one.prompt("unload");
+    // (unloaded by now, with no end said of its turn: the fake does nothing between its delta and that)
+    await a.until((e) => deltas(e).length >= 1);
+    assert.equal(one.busy(), true);
+    await one.abort();
+    assert.equal(one.busy(), false);
+    assert.deepEqual(a.events.filter((e) => e.type !== "live"), [
+      { type: "turnEnded", outcome: { kind: "aborted" } },
+      { type: "closed", why: "codex unloaded its thread" },
+    ]);
+    await assert.rejects(one.prompt("say:x"), /closed/);
+    await one.dispose();
+    // Opened again, resuming, as the session does once its runtime session is closed: loaded there again.
+    const b = listen();
+    const two = await d.open(options(p, { resume: one.id() }), b.push);
+    await two.prompt("unload");
+    await b.until((e) => deltas(e).length >= 1);
+    assert.equal(await two.steer("more"), false);
+    assert.equal(two.busy(), false);
+    assert.deepEqual(b.events.filter((e) => e.type !== "live"), [
+      { type: "turnEnded", outcome: { kind: "failed", reason: "exited", message: "codex unloaded its thread under the turn" } },
+      { type: "closed", why: "codex unloaded its thread" },
+    ]);
+    const c = listen();
+    const three = await d.open(options(p, { resume: one.id() }), c.push);
+    await three.prompt("say:back");
+    await c.until(ended(1));
+    assert.deepEqual(outcome(c.events), { kind: "completed" });
+    assert.equal(starts(p.dump).length, 1, "the same app-server");
+  });
+
+  test("an opening given up that ends after the session was opened again leaves its thread to that session", { skip: process.platform === "win32" ? "fifos" : false }, async () => {
+    const d = driver();
+    const p = profile();
+    // Both held where an opening looks at its thread's station tools, its thread/resume answered: the first, given up
+    // meanwhile (its startup timed out), and the one that replaced it.
+    const mcp = gates(p.dump, "mcp");
+    const looked = () => asked(p.dump, "mcpServerStatus/list");
+    const given = new AbortController();
+    const first = d.open(options(p, { resume: "th-again", signal: given.signal }), () => {});
+    await eventually(() => looked() === 1);
+    given.abort();
+    const a = listen();
+    const second = d.open(options(p, { resume: "th-again" }), a.push);
+    await eventually(() => looked() === 2);
+    await mcp.open("a");
+    rmSync(`${p.dump}.mcp.a`);
+    // What comes of the first is let go of, as an opening given up is (sessions/actor.ts `unlessAborted`).
+    await (await first).dispose();
+    const session = await second;
+    assert.ok(!stdin(p.dump).some((m) => m.method === "thread/unsubscribe"), "its thread stays subscribed for the session that has it");
+    await session.prompt("say:heard");
+    await a.until(ended(1));
+    assert.deepEqual(outcome(a.events), { kind: "completed" });
+    assert.equal(said(a.events), "heard");
+  });
+
+  test("an opening given up as it looks at its thread's station tools, which then failed, takes nothing from the session opened since", { skip: process.platform === "win32" ? "fifos" : false }, async () => {
+    const d = driver();
+    const p = profile();
+    // The first opening's look at its thread's station tools stalls (held), to be answered as failed: given up
+    // meanwhile (its startup timed out).
+    const stall = gates(p.dump, "mcp-stall");
+    const given = new AbortController();
+    // (what comes of it is let go of as it ends, as an opening given up is: sessions/actor.ts `unlessAborted`)
+    const first = d.open(options(p, { resume: "th-stalled", signal: given.signal }), () => {}).then((s) => s.dispose(), () => {});
+    await eventually(() => asked(p.dump, "mcpServerStatus/list") === 1);
+    given.abort();
+    // Opened again, its own look answered: its turn runs, held before its end.
+    const a = listen();
+    const session = await d.open(options(p, { resume: "th-stalled" }), a.push);
+    const turn = gates(p.dump, "stalled");
+    await session.prompt("gate:2:1:stalled");
+    await a.until((e) => deltas(e).length >= 1);
+    // The first one's look ends now, failed.
+    await stall.open("a");
+    await first;
+    assert.ok(!stdin(p.dump).some((m) => m.method === "thread/unsubscribe"), "its thread stays subscribed for the session that has it");
+    assert.equal(asked(p.dump, "thread/resume"), 2, "and is not loaded again under it");
+    await turn.open("a");
+    await eventually(turn.said);
+    await turn.open("b");
+    await a.until(ended(1));
+    assert.deepEqual(outcome(a.events), { kind: "completed" });
+    assert.equal(said(a.events), "d0 d1 ");
+  });
+
+  test("a text-only opening given up, refused once the session was opened again, leaves its thread to that session", { skip: process.platform === "win32" ? "fifos" : false }, async () => {
+    const d = driver();
+    const p = profile();
+    // (its thread's MCP servers cannot be turned off: a text-only opening is refused once it has loaded the thread)
+    p.env = { ...(p.env as Record<string, string>), FAKE_MCP_UNAVOIDABLE: "1" };
+    // Both held where an opening looks at its thread's station tools: the text-only one, given up meanwhile, and the
+    // one that replaced it.
+    const mcp = gates(p.dump, "mcp");
+    const looked = () => asked(p.dump, "mcpServerStatus/list");
+    const given = new AbortController();
+    // (how it ends kept as it ends: that may be before the gate's opening is known here)
+    const first = d.open(options(p, { resume: "th-text", textOnly: true, signal: given.signal }), () => {}).then(() => "opened", (e: Error) => e.message);
+    // (its second look: the first is at its app-server's own servers)
+    await eventually(() => looked() === 2);
+    given.abort();
+    const a = listen();
+    const second = d.open(options(p, { resume: "th-text" }), a.push);
+    await eventually(() => looked() === 3);
+    await mcp.open("a");
+    rmSync(`${p.dump}.mcp.a`);
+    assert.match(await first, /cannot open a text-only Codex session/);
+    const session = await second;
+    assert.ok(!stdin(p.dump).some((m) => m.method === "thread/unsubscribe"), "its thread stays subscribed for the session that has it");
+    await session.prompt("say:heard");
+    await a.until(ended(1));
+    assert.deepEqual(outcome(a.events), { kind: "completed" });
+    assert.equal(said(a.events), "heard");
+  });
+
+  test("an opening given up before it begins starts no app-server", async () => {
+    const d = driver();
+    const p = profile();
+    const given = new AbortController();
+    given.abort();
+    await assert.rejects(d.open(options(p, { resume: "th-late", signal: given.signal }), () => {}), /given up/);
+    assert.equal(existsSync(p.dump), false, "none is started for an opening no one waits for");
+  });
+
+  test("an opening given up as it waits to begin on its app-server takes no thread from the session that has it", async () => {
+    // (held where its installation is looked at, before its app-server is asked for)
+    let held: Promise<null> | null = null;
+    const d = driver({ missingHost: () => held ?? Promise.resolve(null) });
+    const p = profile();
+    const a = listen();
+    const session = await d.open(options(p), a.push);
+    const checking = Promise.withResolvers<null>();
+    held = checking.promise;
+    const given = new AbortController();
+    const late = d.open(options(p, { resume: session.id(), signal: given.signal }), () => {});
+    given.abort();
+    checking.resolve(null);
+    await assert.rejects(late, /given up/);
+    assert.equal(asked(p.dump, "thread/resume"), 0, "it opens no thread");
+    assert.deepEqual(owned(session), [session.id()], "and the thread is its session's still");
+    await session.prompt("say:heard");
+    await a.until(ended(1));
+    assert.deepEqual(outcome(a.events), { kind: "completed" });
+  });
+
+  test("an opening given up as its thread is let go of by the app-server being replaced does not load it on the new one", { skip: process.platform === "win32" ? "fifos" : false }, async () => {
+    const d = driver();
+    const p = profile();
+    const a = listen();
+    const b = listen();
+    const long = await d.open(options(p), a.push);
+    const idle = await d.open(options(p), b.push);
+    // Their app-server outgrown with a turn running on it: being replaced, it lets go of the idle thread (its
+    // unsubscribes held).
+    const unsub = gates(p.dump, "unsub");
+    await long.prompt("hold:1");
+    await a.until((e) => deltas(e).length >= 1);
+    (d as unknown as { options: CodexDriverOptions }).options.outputLimit = 1;
+    await idle.prompt("say:x");
+    await b.until((e) => e.some((x) => x.type === "closed"));
+    assert.deepEqual(owned(long), [long.id()], "the thread let go of is no one's there");
+    // Opened again, on a new app-server, the thread is let go of by the old one first (held): given up meanwhile.
+    const given = new AbortController();
+    // (how it ends kept as it ends: that may be before the gate's opening is known here)
+    const late = d.open(options(p, { resume: idle.id(), signal: given.signal }), () => {}).then(() => "opened", (e: Error) => e.message);
+    await eventually(() => asked(p.dump, "thread/unsubscribe") === 2);
+    given.abort();
+    await unsub.open("a");
+    assert.match(await late, /given up/);
+    assert.equal(asked(p.dump, "thread/resume"), 0, "not loaded for an opening no one waits for");
+    assert.equal(await long.steer("finish"), true);
+    await a.until(ended(1));
+  });
+
+  test("an opening that failed leaves its thread no one's on its app-server", async () => {
+    const d = driver();
+    const p = profile();
+    // (its MCP servers cannot be turned off: a text-only opening of a thread is refused once it has loaded it)
+    p.env = { ...(p.env as Record<string, string>), FAKE_MCP_UNAVOIDABLE: "1" };
+    const kept = await d.open(options(p), () => {});
+    await assert.rejects(d.open(options(p, { resume: "th-refused", textOnly: true }), () => {}), /cannot open a text-only Codex session/);
+    assert.ok(stdin(p.dump).some((m) => m.method === "thread/unsubscribe" && m.params.threadId === "th-refused"), "let go of by the opening that loaded it");
+    assert.deepEqual(owned(kept), [kept.id()], "and no one's");
+    await kept.dispose();
+  });
+
   test("a turn that starts without a prompt of ours is told as turnStarted; codex's own questions are refused", async () => {
     const d = driver();
     const p = profile();
@@ -701,6 +920,7 @@ describe("the Codex driver", { concurrency: true }, () => {
       { type: "closed", why: "codex app-server exited (4)" },
     ]);
     assert.deepEqual(b.events, [{ type: "closed", why: "codex app-server exited (4)" }]);
+    assert.deepEqual(owned(one), [], "no thread is anyone's on an app-server that exited");
     await assert.rejects(two.prompt("x"), /closed/);
     // The next session starts it again.
     const c = listen();
@@ -1187,6 +1407,7 @@ describe("the Codex driver", { concurrency: true }, () => {
     await one.prompt("hold:1");
     await a.until((e) => said(e).includes("d0 "));
     first.detach();
+    assert.deepEqual(owned(one), [], "no thread is anyone's on an app-server let go of");
     await allLeft();
 
     const resume = options(p, { resume: one.id() });

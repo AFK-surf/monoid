@@ -16,7 +16,7 @@ fn rc_json(s : String) -> base_codec::Json {
 }
 
 fn rc_modern_headers() -> String {
-  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
 }
 
 fn rc_sample_overview() -> String {
@@ -65,7 +65,7 @@ test "parity(runtime-compat): legacy view projects overview and account routes w
   debug_assert(modern_ov.body == raw, "modern reader gets original answer")
   // Real PendingOverviews::answer_or_park / drain path (`answer_overview_compat`) projects Direct & WithField overviews.
   let ov_inbox = host_mesh::PlaneInbox::new()
-  let ov_viewer = host_mesh::Viewer::{ sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w", device: "d", home: true, lock_base: None, lock_proof: None }
+  let ov_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w", device: "d", home: true, lock_base: None, lock_proof: None }
   answer_overview_compat(host_mesh::MemberAsk::new(ov_viewer, "GET", "/overview", "{}", "", 10L, ov_inbox), Direct, rc_json(raw))
   let (_, _, ov_direct_legacy) = rc_take_told(ov_inbox)
   debug_assert(!ov_direct_legacy.contains("\"hermes\""), "answer_overview_compat Direct filters hermes for legacy client")
@@ -195,7 +195,7 @@ fn rc_take_told(inbox : host_mesh::PlaneInbox) -> (Int64, Int, String) {
 test "parity(runtime-compat): OnceBook caches canonical response and projects per caller vocabulary (legacy-first, modern-first, and concurrent waiter)" {
   let book = host_mesh::OnceBook::new()
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -209,7 +209,7 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
   let mut writes = 0
   let ov_json = rc_json(rc_sample_overview())
   let modern_hdr_with_key = fn(key : String) -> String {
-    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   }
   let legacy_hdr_with_key = fn(key : String) -> String {
     "{\"idempotency-key\":\"" + key + "\"}"
@@ -273,7 +273,7 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
 
 test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast for legacy clients when event is unchanged" {
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -316,7 +316,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
     db.exec("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('cc', 'ember', 'cc', 'claude', 'p1', '/w/cc', 't1', 100, 200, 'w1'), ('hm', 'ember', 'hm', 'hermes', 'p2', '/w/hm', 't2', 100, 150, 'w1')").is_ok(),
     "insert claude + hermes sessions",
   )
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -327,7 +327,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
     lock_base: None,
     lock_proof: None,
   }
-  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   let legacy_hdr = "{}"
 
   // First fetch with modern headers and empty held to get exact canonical session rows & compute digests.
@@ -408,7 +408,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
 
 test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends filtered baseline overview then filtered overview-patch" {
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",
@@ -502,7 +502,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
 
   // Real /events?noping=1&overviewPatch=1&profilePatch=1 stream delivers profilesPatch and suppresses checkedAt-only.
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

@@ -336,15 +336,11 @@ test "domain2(comma-relay): posted_file slot serving, target restart persistence
   // RELAYED_POSTING + read_range_path serves posted attachment bytes accurately for task.posted_file.
   let slot = "cm@st_relay\npost-k1"
   let f = host_connects::CommaOutFile::{ index: 0, name: "shot.png", path: shot, size: 5L }
-  let m = RELAYED_POSTING.lock()
-  m.set(slot, ("cnv_1", [f]))
-  RELAYED_POSTING.unlock()
+  RELAYED_POSTING.with_lock(fn(m) { m.set(slot, ("cnv_1", [f])) })
   match host_connects::read_range_path(shot, 0L, COMMA_PART_BYTES) {
     Ok((chunk, total, _)) => debug_assert(total == 5L && base_codec::base64_encode(chunk) == base_codec::base64_encode("png!!".to_bytes()), "posted_file range read matches")
     Err(e) => panic("read_range_path failed: " + e.to_string())
   }
-  let m2 = RELAYED_POSTING.lock()
-  let _ = m2.remove(slot)
-  RELAYED_POSTING.unlock()
+  RELAYED_POSTING.with_lock(fn(m2) { let _ = m2.remove(slot) })
   lrm_rm_dir(root)
 }

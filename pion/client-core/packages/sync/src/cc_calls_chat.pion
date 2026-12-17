@@ -34,7 +34,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
     Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th, fetch=false) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
-  self.composers.flush_draft_saves()
+  // (in the account's deferred batch: shown, nothing here commits; hidden, `core_runtime`'s one commit takes them too)
+  self.composers.flush_draft_saves_soon(self.rt)
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 
@@ -136,7 +137,10 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     restore=self.local_outbox.restore_target(target_st, Some(th), proto_str(params, "session")),
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), proto_str(params, "session")) },
   ) {
-    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(target_st, th, only_if_marked=true)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -303,8 +307,10 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     }
     let close_params = base_codec::json_obj(close_fields)
     match ops_request("decision.close", close_params) {
-      OpResult::Ok(close_req) =>
-      return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+      OpResult::Ok(close_req) => {
+        self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()))
+        return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+      }
       OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
       OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
     }
@@ -345,22 +351,25 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     extra=as_file,
     restore=self.local_outbox.restore_target(target_st, Some(th), None),
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), None) },
+    answers=seq,
   ) {
-    sql::SqlResult::Ok(_) =>
-    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("station", base_codec::json_str(target_st)),
-      ("queued", base_codec::json_bool(true)),
-      ("thread", base_codec::json_int(th)),
-      ("seq", base_codec::json_int(seq)),
-      ("option", base_codec::json_str(option)),
-      ("action", base_codec::json_str("reply")),
-    ]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()))
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(target_st)),
+        ("queued", base_codec::json_bool(true)),
+        ("thread", base_codec::json_int(th)),
+        ("seq", base_codec::json_int(seq)),
+        ("option", base_codec::json_str(option)),
+        ("action", base_codec::json_str("reply")),
+      ]), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 
 /// `chat.read`.
-fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit]) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -424,6 +433,10 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   }
+  let keep = match base_codec::json_get(params, "keep") {
+    Some(base_codec::Json::Bool(false)) => false
+    _ => true
+  }
   let epoch = self.account_epoch
   let replied : Array[Option[protocol::CoreEvent]] = [None]
   let async_mode : Array[Bool] = [false]
@@ -432,6 +445,8 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     th,
     read_seq,
     unread_count=unread,
+    keep=keep,
+    read_unchanged=read_unchanged,
     on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))

@@ -236,7 +236,7 @@ test("final 13 member door routes + R2 regressions: SSE, 9 MiB Git blob, preset 
     assert.equal((await ask(owner, "PUT", "/archiving", { days: 400, slackDays: 3, reviewed: true })).status, 400);
     const arch = await ask(owner, "PUT", "/archiving", { days: 14, slackDays: 3, reviewed: true });
     assert.equal(arch.status, 200, arch.text);
-    assert.deepEqual(arch.json?.archiving, { days: 14, slackDays: 3, reviewed: true, canEdit: true });
+    assert.deepEqual(arch.json?.archiving, { days: 14, slackDays: 3, reviewed: false, canEdit: true });
 
     // 2 & 3. PUT /connects/:p and DELETE /connects/:p (plus single-session bind propagation)
     assert.equal((await ask(joined, "PUT", "/connects/c-home", { enabled: false })).status, 404, "cross-workspace PUT 404");

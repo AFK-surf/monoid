@@ -77,10 +77,12 @@ const WALL: Timers = { later: (ms, f) => wall.after(ms, f) };
 
 export type ComputerParts = {
   hub: ScreenHub;
-  /// This station's place in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`), none without pages.
-  base: () => string | null;
+  /// This station's place in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`) for `session`, none without pages.
+  base: (session: string) => string | null;
   /// What a session's view is named among the screen's people: "agent: <its chat's title>".
   name: (session: string) => string;
+  /// Whether `session` may see and operate `source` (defaults to every non-userTab screen).
+  visible?: (session: string, source: ScreenSource) => boolean;
   timers?: Timers;
 };
 
@@ -364,8 +366,8 @@ export class Computer {
   }
 
   /// The link a person opens the screen with, and what to do with it.
-  #handOver(id: string): string {
-    const base = this.#p.base();
+  #handOver(session: string, id: string): string {
+    const base = this.#p.base(session);
     if (base === null) return "A person can open this screen from the still.fail app (this station's control plane has no pages to link to); ask in the chat with chat_post kind=need_human.";
     return `A person can do it on this screen from their still.fail app: ${base}/screen/${encodeURIComponent(id)} — post that link on a line of its own (it shows as the screen's card) with chat_post kind=need_human, saying what to do there, and end your turn.`;
   }
@@ -376,8 +378,8 @@ export class Computer {
   }
 
   /// What to tell the person holding `id` for the agent to go on: where a view is let go of.
-  #letGo(id: string): string {
-    const base = this.#p.base();
+  #letGo(session: string, id: string): string {
+    const base = this.#p.base(session);
     const page = base === null ? "the station's page in the still.fail app" : `the station's page (${base})`;
     return `Ask them in the chat to leave it to you, naming that device: they close ${id} there, or from any device disconnect that view or make it watch-only, under Screens on ${page}. If a person has asked you to take over, the \`screen\` tool's action take_control makes it so.`;
   }
@@ -403,7 +405,7 @@ export class Computer {
       if (error instanceof ScreenRefused) {
         if (error.status === 415 || error.status === 400) throw new Refused(`The screen ${source.id} does not send pictures an agent can take on this station (it sends no JPEG): update the station.`);
         const access = accessShown(error.access, "en");
-        throw new Refused(`${access?.message || tr("en", error.key, error.args)}\n${this.#handOver(source.id)}`);
+        throw new Refused(`${access?.message || tr("en", error.key, error.args)}\n${this.#handOver(session, source.id)}`);
       }
       throw new Refused(`The screen ${source.id} could not be opened: ${(error as Error).message}`);
     }
@@ -429,10 +431,11 @@ export class Computer {
     if (!(COMPUTER.inputSchema.properties.action.enum as string[]).includes(action)) throw new Refused(`unknown action ${action}: ${COMPUTER.inputSchema.properties.action.enum.join(", ")}`);
     const id = typeof args.screen === "string" ? args.screen.trim() : "";
     const hub = this.#p.hub;
-    const there = () => hub.list().filter((s) => !s.userTab).map((s) => s.id).join(", ") || "none";
+    const canSee = (s: ScreenSource) => !s.userTab && (this.#p.visible === undefined || this.#p.visible(session, s));
+    const there = () => hub.list().filter(canSee).map((s) => s.id).join(", ") || "none";
     if (id === "") throw new Refused(`screen is required: the id of one of this station's screens (${there()}); the \`screen\` tool lists them.`);
     const source = hub.get(id);
-    if (source === undefined || source.userTab) throw new Refused(`no screen ${id} on this station (it has: ${there()})`);
+    if (source === undefined || !canSee(source)) throw new Refused(`no screen ${id} on this station (it has: ${there()})`);
     if (action === "tree" || action === "set" || str(args.ref) !== "" || (action === "key" && str(args.app) !== "")) return this.#byTree(session, source, action, args);
     const acting = action !== "screenshot" && action !== "wait";
 
@@ -441,13 +444,13 @@ export class Computer {
     if (acting) {
       const persons = this.#persons(id);
       if (persons.length > 0)
-        throw new Refused(`${persons.join(", ")} ${persons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(id)}`);
+        throw new Refused(`${persons.join(", ")} ${persons.length > 1 ? "are" : "is"} controlling ${id} right now, so your input was not sent: do not fight them. Wait and take a screenshot later (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
     }
     if (source.access) {
       await hub.refresh();
       const access = source.access();
       if (acting && access.capture && !access.control) {
-        throw new Refused(`${accessShown(access, "en")?.message ?? ""}\nYour input was not sent.\n${this.#handOver(id)}`);
+        throw new Refused(`${accessShown(access, "en")?.message ?? ""}\nYour input was not sent.\n${this.#handOver(session, id)}`);
       }
     }
 
@@ -484,13 +487,13 @@ export class Computer {
       if (action === "tree" || !this.#p.hub.hasTakenView(id)) return;
       const persons = this.#persons(id);
       const who = persons.length > 0 ? `${persons.join(", ")} ${persons.length > 1 ? "have" : "has"}` : "A person has";
-      throw new Refused(`${who} taken control of ${id} right now, so your input was not sent: do not fight them. Wait until they leave it (\`screen\` shows who is on it). ${this.#letGo(id)}`);
+      throw new Refused(`${who} taken control of ${id} right now, so your input was not sent: do not fight them. Wait until they leave it (\`screen\` shows who is on it). ${this.#letGo(session, id)}`);
     };
     assertNotTaken();
     if (source.access) {
       await this.#p.hub.refresh();
       const access = source.access();
-      if (!access.control) throw new Refused(`${accessShown(access, "en")?.message ?? `The screen ${id} cannot be driven now.`}\n${this.#handOver(id)}`);
+      if (!access.control) throw new Refused(`${accessShown(access, "en")?.message ?? `The screen ${id} cannot be driven now.`}\n${this.#handOver(session, id)}`);
     }
     assertNotTaken();
     const ui = (cmd: string[]) => source.ui!(cmd).catch((error) => {

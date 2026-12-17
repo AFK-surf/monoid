@@ -1,0 +1,321 @@
+// The accounts' place opened cold (`profilesOverview`, `modelCache`) on real SQLite (`sqlite_shell`), each station's
+// pace kept as `profile_pace` writes it (`compact=1`): what is kept of every station's pace read in one statement
+// (`pace_preload`, one more where some is kept only as the legacy row, none again where none is kept), never decoded
+// for the pages made of every station's (`pace_for_read`), which say byte for byte what they say of it decoded; a
+// station's pace read as its read takes a place alone (`read_profile_pace`); and the stations' reads put after the
+// page's answer (`topic_shown`), none where the page is let go of first.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ppc_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("profiles place cold: " + what)
+  }
+}
+
+/// Station `i`'s pace as a station says it, of `per` profiles, every shape the compact codec carries: windows with a
+/// label, a kind and a group or none, `null` moments and minutes, a scope; spending of two scopes; speeds and caches
+/// of hours and quarters, a penalty or none.
+fn ppc_pace(i : Int, per : Int) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for k in 0..<per {
+    let quotas : Array[base_codec::Json] = []
+    let spend : Array[base_codec::Json] = []
+    for h in 0..<30 {
+      let hour = h - 30
+      let windows = [
+        base_codec::json_obj([
+          ("label", base_codec::json_str("每周")), ("scope", base_codec::Json::Null), ("usedPercent", base_codec::json_num(10.5 + (h / 4).to_double())),
+          ("resetsAt", base_codec::json_int64(POW_RESET)), ("minutes", base_codec::json_int(10080)), ("kind", base_codec::json_str("weekly")),
+        ]),
+        base_codec::json_obj([
+          ("scope", base_codec::json_str("Fable")), ("usedPercent", base_codec::json_int((h * 7 + k + i) % 100)),
+          ("resetsAt", if h % 2 == 0 { base_codec::Json::Null } else { base_codec::json_int64(3L * 3600000L) }),
+          ("minutes", if h % 3 == 0 { base_codec::Json::Null } else { base_codec::json_int(300) }),
+        ]),
+      ]
+      if h % 5 == 0 {
+        windows.push(base_codec::json_obj([
+          ("label", base_codec::json_str("Opus")), ("kind", base_codec::json_str("weekly")), ("group", base_codec::json_str("models")),
+          ("scope", base_codec::json_str("Opus")), ("usedPercent", base_codec::json_int(h)), ("resetsAt", base_codec::json_int64(POW_RESET)),
+          ("minutes", base_codec::json_int(10080)),
+        ]))
+      }
+      quotas.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(hour)), ("at", base_codec::json_int64(hour.to_int64() * 3600000L + 1800000L + (k * 1000).to_int64())),
+        ("windows", base_codec::json_arr(windows)),
+      ]))
+      spend.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(hour)), ("scope", base_codec::json_str("")), ("weight", base_codec::json_num(0.333333333 + ((h + k) % 5).to_double())),
+      ]))
+      if h % 4 == 1 {
+        spend.push(base_codec::json_obj([
+          ("hour", base_codec::json_int(hour)), ("scope", base_codec::json_str("Fable")), ("weight", base_codec::json_num(1.5)),
+        ]))
+      }
+    }
+    fs.push(("p" + i.to_string() + "-" + k.to_string(), base_codec::json_obj([("quotas", base_codec::json_arr(quotas)), ("spend", base_codec::json_arr(spend))])))
+  }
+  let speed_h : Array[base_codec::Json] = []
+  let cache_h : Array[base_codec::Json] = []
+  let speed_q : Array[base_codec::Json] = []
+  let cache_q : Array[base_codec::Json] = []
+  for h in 0..<48 {
+    for m in PPB_MODELS {
+      speed_h.push(ppb_speed(h - 48, m, h + i))
+      speed_q.push(ppb_speed(h - 48, m, h + 2 * i))
+      let c = ppb_cache(h - 48, m, h + i)
+      // (a bucket that names no penalty: priced no more)
+      cache_h.push(if h == 7 && i % 2 == 0 { present::cj_without(c, "penaltyUsd") } else { c })
+      cache_q.push(ppb_cache(h - 48, m, h * 3 + i))
+    }
+  }
+  base_codec::json_obj([
+    ("rev", base_codec::json_str("r1")), ("nowAt", base_codec::json_int(0)), ("fromHour", base_codec::json_int(-30)),
+    ("profiles", base_codec::json_obj(fs)), ("speedHours", base_codec::json_arr(speed_h)), ("speedQuarters", base_codec::json_arr(speed_q)),
+    ("cacheHours", base_codec::json_arr(cache_h)), ("cacheQuarters", base_codec::json_arr(cache_q)),
+  ])
+}
+
+/// Station `i`'s pace kept as `profile_pace` keeps it (`compact=1`).
+fn ppc_keep(core : ClientCore, i : Int, per : Int) -> Unit {
+  let compact = encode_pace_compact(ppc_pace(i, per))
+  let (fh, mh, mq) = pace_bounds(compact)
+  match store::put_profile_pace(core.db, pow_address(i), "\"e\"", "r1", fh, mh, mq, base_codec::json_stringify(compact), 1000L) {
+    sql::SqlResult::Err(e) => panic("profiles place cold: put pace: " + e.message)
+    _ => ()
+  }
+}
+
+fn ppc_topic(name : String, span : String = "") -> protocol::Topic {
+  let params = [("scope", base_codec::json_str(OPS_WS))]
+  if span.length() > 0 { params.push(("span", base_codec::json_str(span))) }
+  protocol::Topic::{ name, params }
+}
+
+fn ppc_value(core : ClientCore, topic : protocol::Topic) -> String {
+  match core.evaluate_view_topic(0L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic("profiles place cold: no value of " + topic.name)
+  }
+}
+
+/// The overview and every span of the caches, as said now.
+fn ppc_said(core : ClientCore) -> Array[String] {
+  [
+    ppc_value(core, ppc_topic("profilesOverview")), ppc_value(core, ppc_topic("modelCache", span="h6")),
+    ppc_value(core, ppc_topic("modelCache", span="h24")), ppc_value(core, ppc_topic("modelCache", span="d7")),
+  ]
+}
+
+fn ppc_forget(core : ClientCore) -> Unit {
+  core.profile_pace.clear()
+  core.profiles_overview.clear()
+  core.clear_profile_rows_memos()
+}
+
+test "the pages made of every station's say of the kept compact pace byte for byte what they say of it decoded" {
+  let n = 6
+  let per = 4
+  let rt = effect::Runtime::new()
+  let (core, _) = pow_open(rt, n, per)
+  for i in 1..<(n + 1) {
+    ppc_keep(core, i, per)
+  }
+  ppc_forget(core)
+  // (read as it is kept: compact, never decoded)
+  let compact = ppc_said(core)
+  for i in 1..<(n + 1) {
+    match core.profile_pace.get(pow_address(i)) {
+      Some(held) => ppc_must(held.lazy, "station " + i.to_string() + "'s pace decoded for the pages made of every station's")
+      None => ppc_must(false, "station " + i.to_string() + "'s pace not held")
+    }
+  }
+  ppc_must(compact[0].contains("\"pools\":[{"), "pools said: " + compact[0])
+  ppc_must(compact[2].contains("claude-opus-4"), "caches said: " + compact[2])
+  // (the same kept, decoded: as a station's answer holds it)
+  ppc_forget(core)
+  for i in 1..<(n + 1) {
+    let a = pow_address(i)
+    core.profile_pace.set(a, pace_held_of(ppc_pace_decoded(i, per), core.station_gen(a)))
+  }
+  let decoded = ppc_said(core)
+  for k in 0..<compact.length() {
+    ppc_must(compact[k] == decoded[k], "said " + k.to_string() + " differs:\n" + compact[k] + "\n" + decoded[k])
+  }
+  // (asked again of the compact kept: nothing parsed again, the same said)
+  ppc_forget(core)
+  let _ = ppc_said(core)
+  let (_, _, _, hours0) = pow_work(core)
+  let again = ppc_said(core)
+  let (_, _, _, hours1) = pow_work(core)
+  ppc_must(hours1 == hours0, "asked again: parsed " + (hours1 - hours0).to_string() + " profiles' hours")
+  ppc_must(again[0] == compact[0], "asked again: the same said")
+  // (one station's profile said anew: its own hours parsed alone)
+  let a3 = pow_address(3)
+  match core.profile_pace.get(a3) {
+    Some(held) => {
+      let whole = pace_whole(held)
+      ppc_must(!held.lazy && base_codec::json_stringify(whole) == base_codec::json_stringify(ppc_pace_decoded(3, per)), "decoded as asked whole")
+    }
+    None => ppc_must(false, "station 3 held")
+  }
+  let _ = ppc_said(core)
+  let (_, _, _, hours2) = pow_work(core)
+  ppc_must(hours2 - hours1 <= 2 * per, "station 3 decoded: parsed " + (hours2 - hours1).to_string() + " profiles' hours, its own " + (2 * per).to_string() + " at most")
+  core.stop()
+}
+
+/// Station `i`'s pace as `decode_pace_compact` makes it of what is kept.
+fn ppc_pace_decoded(i : Int, per : Int) -> base_codec::Json {
+  match decode_pace_compact(encode_pace_compact(ppc_pace(i, per))) {
+    Some(d) => d
+    None => panic("profiles place cold: undecodable")
+  }
+}
+
+test "pace_compact_ok takes what decode_pace_compact takes, and nothing else" {
+  let good = encode_pace_compact(ppc_pace(1, 2))
+  ppc_must(pace_compact_ok(good) && decode_pace_compact(good).is_some(), "a kept pace")
+  let s = base_codec::json_stringify(good)
+  // (each kind of slip: a field of the wrong type, a tuple too short or too long, a list not a list)
+  let cases = [
+    s, s.replace("\"compact\":1", "\"compact\":2"), s.replace("\"compact\":1", "\"compact\":\"1\""),
+    s.replace("\"speedHours\":[", "\"speedHours\":{\"x\":["), s.replace("\"cacheQuarters\":[[", "\"cacheQuarters\":[[\"x\","),
+    s.replace("[\"Fable\",", "[7,"), s.replace("\"claude-opus-4\"", "1"), s.replace("[0.333333,", "[\"0.3\","),
+    s.replace(",null,", ",true,"), s.replace("\"weekly\"]", "\"weekly\",\"g\",\"h\",\"i\"]"), "{\"compact\":1}",
+    "{\"compact\":1,\"profiles\":{}}", "{\"compact\":1,\"profiles\":{\"a\":[[],[]]},\"speedHours\":null}",
+    "{\"compact\":1,\"profiles\":{\"a\":[[[1,2,[[1,null,null,null]]]],[[1,\"\",0.5]]]}}",
+    "{\"compact\":1,\"profiles\":{\"a\":[[[1.5,2,[]]],[]]}}", "{\"compact\":1,\"profiles\":{\"a\":[[[1,2,[[1,null,null]]]],[]]}}",
+    "{\"compact\":1,\"profiles\":{\"a\":[[],[]]},\"cacheHours\":[[1,\"m\",\"r\",1,2,3,4,5,6,7,8,9,10]]}",
+    "{\"compact\":1,\"profiles\":{\"a\":[[],[]]},\"cacheHours\":[[1,\"m\",\"r\",1,2,3,4,5,6,7,8,9,\"x\"]]}",
+    "{\"compact\":1,\"profiles\":{\"a\":[[],[]]},\"cacheHours\":[[1,\"m\",\"r\",1,2,3,4,5,6,7,8]]}",
+  ]
+  for c in cases {
+    match base_codec::json_parse(c) {
+      base_codec::JsonParseResult::Ok(j) => ppc_must(pace_compact_ok(j) == decode_pace_compact(j).is_some(), "disagree on " + c)
+      _ => ()
+    }
+  }
+}
+
+test "a cold place reads every station's kept pace in one statement, the legacy rows in one more, none again" {
+  let n = 12
+  let per = 2
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, n, per)
+  // (stations 1–8 kept in `profile_pace`; 9–10 only as the legacy row; 11–12 never read)
+  for i in 1..<9 {
+    ppc_keep(core, i, per)
+  }
+  for i in 9..<11 {
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'memory\nprofilePace', ?, 1)", params=[base_codec::json_str(pow_address(i)), base_codec::json_str(base_codec::json_stringify(ppc_pace(i, per)))]) {
+      sql::SqlResult::Err(e) => panic("profiles place cold: legacy: " + e.message)
+      _ => ()
+    }
+  }
+  ppc_forget(core)
+  let _ = ppc_value(core, ppc_topic("profiles"))
+  let from = s.ran.length()
+  let first = ppc_value(core, ppc_topic("profilesOverview"))
+  let mut pace_reads = 0
+  for k in from..<s.ran.length() {
+    if s.ran[k].contains("profile_pace") || s.ran[k].contains("profilePace") { pace_reads += 1 }
+  }
+  ppc_must(pace_reads == 2, "the pace kept read in " + pace_reads.to_string() + " statements")
+  // (what each station holds is what `pace_held` reads of it alone)
+  for i in 1..<(n + 1) {
+    let a = pow_address(i)
+    let held = match core.profile_pace.get(a) { Some(h) => h; None => panic("profiles place cold: station " + i.to_string() + " not held") }
+    let alone = pace_held_kept(core.read_kept_profile_pace(a), core.station_gen(a))
+    ppc_must(held.lazy == alone.lazy && held.has_legacy == alone.has_legacy && held.etag == alone.etag && held.from_hour == alone.from_hour && held.max_hour == alone.max_hour && held.max_quarter == alone.max_quarter, "station " + i.to_string() + " held as read alone")
+    ppc_must(base_codec::json_stringify(pace_whole(held)) == base_codec::json_stringify(pace_whole(alone)), "station " + i.to_string() + "'s pace as read alone")
+  }
+  match core.profile_pace.get(pow_address(9)) {
+    Some(h) => ppc_must(h.has_legacy, "a legacy row held as legacy")
+    None => ppc_must(false, "a legacy row held")
+  }
+  // (asked again, the caches too: none read again, stations never kept among them)
+  let from2 = s.ran.length()
+  let again = ppc_value(core, ppc_topic("profilesOverview"))
+  let _ = ppc_value(core, ppc_topic("modelCache", span="h24"))
+  for k in from2..<s.ran.length() {
+    ppc_must(!s.ran[k].contains("profile_pace") && !s.ran[k].contains("profilePace"), "read again: " + s.ran[k])
+  }
+  ppc_must(again == first, "asked again, the same said")
+  // (as a core that read each station alone says)
+  ppc_forget(core)
+  for i in 1..<(n + 1) {
+    let _ = core.pace_held(pow_address(i))
+  }
+  ppc_must(ppc_value(core, ppc_topic("profilesOverview")) == first, "as read a station at a time")
+  core.stop()
+}
+
+test "a station's pace read as shown reads what is kept of it only as its read takes a place" {
+  let n = 8
+  let per = 2
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, n, per)
+  for i in 1..<(n + 1) {
+    ppc_keep(core, i, per)
+  }
+  ppc_forget(core)
+  let from = s.ran.length()
+  for i in 1..<(n + 1) {
+    core.read_profile_pace(pow_address(i), force=true)
+  }
+  let mut pace_reads = 0
+  for k in from..<s.ran.length() {
+    if s.ran[k].contains("profile_pace") { pace_reads += 1 }
+  }
+  ppc_must(core.pace_slots.out_count() <= MAX_CONCURRENT_PACE, "reads out: " + core.pace_slots.out_count().to_string())
+  ppc_must(core.profile_pace.length() == core.pace_slots.out_count(), "held " + core.profile_pace.length().to_string() + " stations' pace for " + core.pace_slots.out_count().to_string() + " reads")
+  ppc_must(pace_reads == core.pace_slots.out_count(), "read what is kept " + pace_reads.to_string() + " times")
+  core.stop()
+}
+
+test "the stations' pace of a page made of every station's is read after its answer, none where it is let go of first" {
+  let n = 4
+  let per = 2
+  let rt = effect::Runtime::new()
+  let (core, st) = pow_open(rt, n, per)
+  let paced = fn() -> Int {
+    let mut c = 0
+    for p in st.seen { if p.contains("/profiles/pace") { c += 1 } }
+    c
+  }
+  match core.handle_request(protocol::CoreRequest::Subscribe(7L, ppc_topic("profilesOverview"), false, None, None, protocol::SubGen::none())) {
+    Some(protocol::CoreEvent::Value(_, _, _)) => ()
+    _ => ppc_must(false, "the overview answered")
+  }
+  ppc_must(paced() == 0 && core.profile_pace_reads.length() == 0, "read before its answer: " + st.seen.join(" | "))
+  let _ = rt.run_ready()
+  ppc_must(paced() > 0, "read after its answer: " + st.seen.join(" | "))
+  // (let go of before its turn: nothing read)
+  let (core2, st2) = pow_open(rt, n, per)
+  let _ = core2.handle_request(protocol::CoreRequest::Subscribe(8L, ppc_topic("modelCache", span="h24"), false, None, None, protocol::SubGen::none()))
+  let _ = core2.handle_request(protocol::CoreRequest::Unsubscribe(8L, true, false))
+  let _ = rt.run_ready()
+  for p in st2.seen {
+    ppc_must(!p.contains("/profiles/pace"), "read for a page let go of: " + p)
+  }
+  // (the core stopped before its turn: nothing read)
+  let (core3, st3) = pow_open(rt, n, per)
+  let _ = core3.handle_request(protocol::CoreRequest::Subscribe(9L, ppc_topic("profilesOverview"), false, None, None, protocol::SubGen::none()))
+  core3.stop()
+  let _ = rt.run_ready()
+  for p in st3.seen {
+    ppc_must(!p.contains("/profiles/pace"), "read for a core stopped: " + p)
+  }
+  core.stop()
+  core2.stop()
+}

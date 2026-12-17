@@ -46,6 +46,8 @@ pub struct ChatPagesState {
   things_probes : Map[String, Int]
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
+  // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
+  media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
   pub mut things_sql_reads : Int
@@ -56,6 +58,9 @@ pub struct ChatPagesState {
   mut deps : PageDependencies
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
+  /// How often what the pages read was let go of (`clear`: a stop, the account gone), never a start: a midnight's
+  /// pages are made only of the reads it was armed under.
+  mut clear_gen : Int
 }
 
 pub fn ChatPagesState::new() -> ChatPagesState {
@@ -64,6 +69,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     things_cards: Map::new(),
     things_probes: Map::new(),
     things_kept: Map::new(),
+    media_kept: Map::new(),
     things_tick: 0,
     things_sql_reads: 0,
     entry_runs: Map::new(),
@@ -73,6 +79,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     deps: PageDependencies::new(),
     outline_midnight_at: 0L,
     outline_midnight_turn: 0,
+    clear_gen: 0,
   }
 }
 
@@ -82,9 +89,11 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.things_cards.clear()
   self.things_probes.clear()
   self.things_kept.clear()
+  self.media_kept.clear()
   self.entry_runs.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
+  self.clear_gen += 1
 }
 
 fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
@@ -186,8 +195,17 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
       }
     }
   }
+  for k in self.media_kept.keys() {
+    for st in stations {
+      if k.starts_with(st + "\u{1}") {
+        gone_things.push(k)
+        break
+      }
+    }
+  }
   for k in gone_things {
     self.things_kept.remove(k)
+    self.media_kept.remove(k)
   }
   for id in self.things_cards.keys() {
     match self.things_cards.get(id) {
@@ -243,16 +261,10 @@ fn ClientCore::refresh_removed_chat_pages(self : ClientCore, station : String, t
 }
 
 /// A thread's summary as held (`summary`), none where it is not.
-fn ClientCore::page_summary(self : ClientCore, st : String, th : Int) -> Option[(base_codec::Json, Option[Int])] {
-  match store::get_thread(self.db, st, th) {
-    sql::SqlResult::Ok(Some(rec)) => {
-      let j = match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(v) => v
-        _ => base_codec::json_null()
-      }
-      Some((j, rec.last))
-    }
-    _ => None
+fn ClientCore::page_summary(self : ClientCore, st : String, th : Int, held : Option[ChatOpenHeld] = None) -> Option[(base_codec::Json, Option[Int])] {
+  match self.page_thread(st, th, held~) {
+    Some((rec, parsed)) => Some((parsed.unwrap_or(base_codec::json_null()), rec.last))
+    None => None
   }
 }
 
@@ -401,8 +413,8 @@ fn ClientCore::letters_put(self : ClientCore, st : String, th : Int, data : base
   if items.length() == 0 {
     return
   }
-  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
-    store::log_put(self.db, "letter", st, th, items)
+  match self.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::log_put_in_burst(b, "letter", st, th, items)
   }) {
     sql::SqlResult::Ok(_) => self.page_thread_changed(st, th)
     sql::SqlResult::Err(_) => ()
@@ -428,9 +440,11 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
     }
     if self.station_events(st) is Some(ev) {
       let last = j_int(held, "lettersLast")
+      let seen_n : Map[Int, Bool] = Map::new()
       for row in letters {
         let n = j_int(row, "n")
-        if n > 0 && n <= last { ev.revisions.moved(id) }
+        if n > 0 && (n <= last || seen_n.contains(n)) { ev.revisions.moved(id) }
+        if n > 0 { seen_n.set(n, true) }
       }
     }
     match thread_after_letters(held, letters) {
@@ -518,7 +532,11 @@ fn ClientCore::page_people(self : ClientCore, st : String, agents : Array[base_c
       _ => ()
     }
   }
-  let bots = chat_connect_bots(agents, overview)
+  let shown : Array[views::ShownChatAgent] = []
+  for a in agents {
+    shown.push(views::shown_chat_agent(a))
+  }
+  let bots = chat_connect_bots(shown, overview)
   for b in self.slack_names_of(st) {
     bots.push(b)
   }
@@ -677,14 +695,25 @@ fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64)
   self.chat_page_reads.outline_midnight_turn += 1
   let turn = self.chat_page_reads.outline_midnight_turn
   let ep = self.account_epoch
+  // (what the pages read let go of, never the run: a start moves the run but keeps the reads and this wake, so a
+  // midnight armed before it still comes)
+  let cg = self.chat_page_reads.clear_gen
   let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
   self.rt.after_with(delay, fn() -> Unit {
-    if self.account_epoch != ep || self.chat_page_reads.outline_midnight_turn != turn {
+    if self.account_epoch != ep || self.chat_page_reads.clear_gen != cg || self.chat_page_reads.outline_midnight_turn != turn {
       return
     }
     self.chat_page_reads.outline_midnight_at = 0L
+    // (what read the day marked now, so a page that arms the next midnight before the task below runs is still made
+    // again of the new day; the pages made again in a task of their own, never the timer's: the app's messages go
+    // before it, and it is noted by its name, `pages-midnight`)
     self.chat_page_reads.deps.changed("midnight", whole=true)
-    self.push_dirty_pages(false, source=Some("midnight"))
+    let _ = self.rt.fork_quiet_named("pages-midnight", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == ep && self.chat_page_reads.clear_gen == cg {
+        self.push_dirty_pages(false, source=Some("midnight"))
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }, true, "chatOutline:midnight")
 }
 
@@ -694,7 +723,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     Ok(c) => c
     Err(ev) => return Some(ev)
   }
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, false) {
     Some(v) => v
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -731,7 +760,7 @@ fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : Stri
 /// all of it is here; none until its chat and its entries are. Of its entries alone (`page_things_merged`), never its
 /// letters.
 fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int, images : Bool) -> Option[(base_codec::Json, ThingsDrawn, Bool, base_codec::Json)] {
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, images) {
     Some(v) => v
     None => return None
   }
@@ -739,7 +768,7 @@ fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int,
     Some(h) => h
     None => return None
   }
-  let kept = match self.page_things_read(st, th, summary, held_last) {
+  let kept = match self.page_things_read(st, th, summary, held_last, images=images) {
     Some(ms) => ms
     None => return None
   }

@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 fn ch_test_viewer(ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "p@x", name: "P", role: "owner", workspace: ws, device: "d1", home: home, lock_base: None, lock_proof: None }
 }
 
 fn ch_test_move_handle() -> MoveHandle {
@@ -305,9 +305,7 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
 
   // 4. heard_told delivers payload to waiting channel and answers {ok: true}.
   let ch : Channel[String] = Channel::new(4)
-  let wm = h.waiting.lock()
-  wm.set(step_at("st-peer", "step-1"), ch)
-  h.waiting.unlock()
+  h.waiting.with_lock(fn(wm) { wm.set(step_at("st-peer", "step-1"), ch) })
   let req_told = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.told\",\"told\":\"step-1\",\"ended\":true,\"result\":{\"ok\":true}}", plane)
   h.heard_told(req_told)
   match take_reply() {

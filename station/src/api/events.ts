@@ -850,6 +850,8 @@ export const RESUMED = "stillfail-resumed";
 /// With RESUMED: where the log was as the stream joined (`<run>.<n>`). What it tells up to it is told again, what came
 /// while the client was not here; after it, as it happens (the client's app moves only what happens as it is watched).
 export const HEAD = "stillfail-head";
+/// On a successful row write, the log cursor covering its viewer mark or completed shared diff.
+export const EVENT_HEADER = "stillfail-event";
 /// With RESUMED: the stream emits a zero-cursor `event: replay-end` once synchronous replay finishes.
 export const REPLAY_END = "stillfail-replay-end";
 /// A stream's answer when it was asked `running=1` and is told what every session at work its viewer sees does, as it
@@ -967,7 +969,7 @@ export const isFor = (to: To, { viewer, lang }: { viewer: Viewer; lang: Lang }, 
   (to.sees === undefined || ("ws" in to.sees ? sees(viewer, to.sees.ws) : (whose.seen?.(viewer, to.sees) ?? true)));
 
 // Keep this in sync with member_events_shared.pion. Bump it when a new reader changes existing rows.
-const SHARED_ROW_VERSION = 2;
+const SHARED_ROW_VERSION = 3;
 
 /// What goes over to the next process (`eventsHandoverFile`), by whom (`pid`) and when it was written: what the log
 /// keeps, what each device's streams were told last of their overview, by `overviewKey`, who followed last, and the shared
@@ -1113,6 +1115,9 @@ export class Events {
   /// The chat list as it was told last to every stream (row id → JSON). Kept while a stream may return, and handed over
   /// with the event log so changes during a handover are told too.
   private sharedTold: Map<string, string> | null = null;
+  private sharedDirtyGen = 0;
+  private sharedFlushedGen = 0;
+  private sharedWaiters: { targetGen: number; resolve: (at: string | null) => void }[] = [];
   private sharedReading: Promise<void> | null = null;
   private openingShared = 0;
   /// Handed-over comparable overview texts from the previous process, promoted into `overviewMemo` on first compare.
@@ -1312,6 +1317,7 @@ export class Events {
     const turn = this.taking === null;
     const at = this.time.now();
     this.handed = true;
+    this.resolveSharedWaiters(null);
     this.stopTimers();
     await this.time.close();
     if (!turn) return;
@@ -1544,6 +1550,38 @@ export class Events {
     if (recipients.length > 0) this.deliver(recipients, `event: live\ndata: ${JSON.stringify({ ...(message as object), key })}\n\n`);
   }
 
+  /// The cursor after a synchronous write, while this process owns a resumable log.
+  eventHead(): string | null {
+    return this.taking === null && this.listening() ? this.log.at() : null;
+  }
+
+  // A write arriving during a read belongs to the next diff, even if that read happened to see it.
+  async whenSharedFlushed(): Promise<string | null> {
+    if (this.eventHead() === null) return null;
+    if (this.sharedTold === null) {
+      if (this.sharedReading === null) return null;
+      if (this.sharedDirtyGen <= this.sharedFlushedGen) {
+        try { await this.sharedReading; } catch { return null; }
+        if (this.sharedTold === null || this.eventHead() === null) return null;
+      }
+    }
+    const targetGen = this.sharedDirtyGen;
+    if (this.sharedTold !== null && targetGen <= this.sharedFlushedGen && this.flushing === null) return this.eventHead();
+    return new Promise((resolve) => {
+      this.sharedWaiters.push({ targetGen, resolve });
+      this.wake();
+    });
+  }
+
+  private resolveSharedWaiters(at: string | null) {
+    if (this.sharedWaiters.length === 0) return;
+    this.sharedWaiters = this.sharedWaiters.filter(({ targetGen, resolve }) => {
+      if (at !== null && targetGen > this.sharedFlushedGen) return true;
+      resolve(at);
+      return false;
+    });
+  }
+
   /// Whether what is told is made and kept: someone follows, or may come back to what they missed.
   private listening(): boolean {
     return !this.handed && (this.clients.size > 0 || this.lingering !== null || this.openingShared > 0);
@@ -1571,6 +1609,7 @@ export class Events {
       this.lingering = null;
       this.log.clear();
       this.sharedTold = null;
+      this.resolveSharedWaiters(null);
       this.overviewTold.clear();
       this.overviewMemo.clear();
       this.overviewToldSeq.clear();
@@ -1586,6 +1625,7 @@ export class Events {
   rowsChanged(viewer: string | null, made = false) {
     if (!made) this.emit("chat-changed", {}, viewer === null ? {} : { email: viewer });
     if (viewer !== null) return;
+    this.sharedDirtyGen++;
     this.dirty.whole = true;
     this.wake();
   }
@@ -1593,6 +1633,7 @@ export class Events {
   /// The rows of the shared chat list a change of these sessions and threads can touch (read/views.ts `scopeOf`): only
   /// those are read again.
   private itemsChanged(of: { sessions?: string[]; threads?: number[] }) {
+    this.sharedDirtyGen++;
     for (const key of of.sessions ?? []) this.dirty.items.sessions.add(key);
     for (const id of of.threads ?? []) this.dirty.items.threads.add(id);
     this.wake();
@@ -2184,8 +2225,9 @@ export class Events {
           }
         }
         // What was said is told (`thread`): a device puts it in its rows. Its sessions changing is not (nor what else
-        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows.
-        if (change.entries.length === 0) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
+        // changes which rows there are and what they say): told so (`chat-changed`), it reads its rows. A chat let go
+        // to the cloud archive (`quiet`) says what it said: told so, devices read it and brought it straight back.
+        if (change.entries.length === 0 && !change.quiet) this.emit("chat-changed", { thread: change.id }, { sees: { thread: change.id } });
         this.itemsChanged({ threads: [change.id] });
         break;
       }
@@ -2255,7 +2297,6 @@ export class Events {
         break;
       }
       case "processes":
-      case "decisionChecks":
         this.overviewSoon(change.type);
         break;
     }
@@ -2316,10 +2357,13 @@ export class Events {
   /// Changes gathered into one round: after what happens now, once.
   private wake() {
     if (this.flushing) return;
-    this.flushing = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.flush()).finally(() => {
+    this.flushing = new Promise<void>((resolve) => setImmediate(resolve)).then(() => this.flush()).catch((error) => {
+      this.resolveSharedWaiters(null);
+      throw error;
+    }).finally(() => {
       this.flushing = null;
       const d = this.dirty;
-      if (d.sessions.size > 0 || d.whole || d.overview || d.overviewOf.size > 0 || d.items.sessions.size > 0 || d.items.threads.size > 0) this.wake();
+      if (this.sharedWaiters.length > 0 || d.sessions.size > 0 || d.whole || d.overview || d.overviewOf.size > 0 || d.items.sessions.size > 0 || d.items.threads.size > 0) this.wake();
     });
   }
 
@@ -2349,6 +2393,7 @@ export class Events {
   /// changed.
   private async flush() {
     const dirty = this.dirty;
+    const targetGen = this.sharedDirtyGen;
     this.dirty = Events.clean();
     let overview = dirty.overview;
     for (const key of dirty.sessions) {
@@ -2363,7 +2408,7 @@ export class Events {
         } else this.overviewSoon("sessionState");
       }
     }
-    if (!this.listening()) return;
+    if (!this.listening()) return this.resolveSharedWaiters(null);
     for (const key of dirty.sessions) {
       if (!this.deps.sessionExists(key)) continue;
       try {
@@ -2504,6 +2549,9 @@ export class Events {
       }
     }
     await this.tellShared(dirty);
+    const at = this.sharedTold === null ? null : this.eventHead();
+    if (at !== null) this.sharedFlushedGen = Math.max(this.sharedFlushedGen, targetGen);
+    this.resolveSharedWaiters(at);
   }
 
   /// The chat list's rows a round's changes touch, made once for everyone (read/views.ts `sharedChats`), each told to
@@ -2523,6 +2571,7 @@ export class Events {
     } catch (error) {
       log.warn("events", "the chat list not read; its streams will read again", { error: (error as Error).message });
       this.sharedTold = null;
+      this.resolveSharedWaiters(null);
       this.log.clear();
       for (const c of [...this.clients]) c.end();
       return;

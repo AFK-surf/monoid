@@ -323,7 +323,7 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
               restart_own_dialog(fn() { act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said)) }, fn() {
                 act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))
               })
-            }, tone=.Ghost, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
+            }, tone=.Ghost, busy=fn() { is_doing(core, ["adb.personalRestart"], []) }, disabled=doing, loc="src/sfapp/settings/adb_node.pion@stillfail")
             |> ignore
             sf::words_node(s, restart_note, fn() { personal_note_centred }, loc="src/sfapp/settings/adb_node.pion@stillfail")
             .words_centered(.Is(true), loc="src/sfapp/settings/adb_node.pion@stillfail")

@@ -250,7 +250,7 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
       Ok(reply) =>
       if reply.status == 200 {
         // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) {
+        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
           self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
         }
         protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
@@ -388,6 +388,14 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
   let infos = match self.station_infos(ws) {
     Some(s) => s
     None => return Some(protocol::CoreEvent::Waiting(id))
+  }
+  // (every readable station's part kept read in one statement, as a station's rows are: each read after asks none)
+  if store::row_cache_trusted(self.db) {
+    let readable : Array[String] = []
+    for s in infos {
+      if self.can_read_station(s.address) && self.can_read_station_key(s.address, "chats:" + s.address) { readable.push(s.address) }
+    }
+    if readable.length() >= 2 { let _ = store::station_part_batch(self.db, readable, "connects") }
   }
   let stations : Array[present::ConnectsStation] = []
   for s in infos {

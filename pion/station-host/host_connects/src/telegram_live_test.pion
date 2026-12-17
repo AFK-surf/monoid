@@ -285,6 +285,16 @@ test "telegram download: a stop given asks Telegram nothing and is said as stopp
   }
 }
 
+test "telegram send: a stop given asks Telegram nothing and is said as stopped, a stop not given lets the call go" {
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(tg_stop_gate(stop) is Ok(_), "no stop, no gate")
+  host_runtime::cancel(stop)
+  match tg_stop_gate(stop) {
+    Err(e) => debug_assert(e == tg_stopped_error(), "stopped, not a network error: " + e)
+    Ok(_) => panic("a stop given must hold the call back")
+  }
+}
+
 test "telegram status comes back to open once the state file can be written again" {
   let data = make_temp_dir("tg_status")
   let key = "ws|1|bot"
@@ -425,4 +435,139 @@ test "after a rate limit, a batch that still fails says the station cannot keep 
   let quiet = telegram_told_after_error(TgTold::{ unwritable: true, not_kept: true }, false)
   debug_assert(quiet.not_kept && !quiet.unwritable, "a quiet failure changes nothing of what a batch said, the state file's words go")
   debug_assert(!telegram_not_kept(3, quiet.not_kept), "and it is not said twice")
+}
+
+test "telegram deliver: only the actor's own false is a refusal: a stop, a closed queue or channel decide nothing" {
+  let ev = ConnectInboundEvent::{
+    kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "1",
+    author: "u", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+  debug_assert(TG_TAKEN_MS > INBOUND_TAKEN_MS, "Telegram waits longer than Slack's envelope")
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
+  let yes : Channel[Bool] = Channel::new(4)
+  let _ = yes.send(true)
+  debug_assert(inbound_wait_on(inbound, ev, yes, host_runtime::CancelToken::new(), 1000L) is Taken, "true: taken")
+  let no : Channel[Bool] = Channel::new(4)
+  let _ = no.send(false)
+  debug_assert(inbound_wait_on(inbound, ev, no, host_runtime::CancelToken::new(), 1000L) is Refused, "false: refused")
+  let gone : Channel[Bool] = Channel::new(4)
+  gone.close()
+  debug_assert(inbound_wait_on(inbound, ev, gone, host_runtime::CancelToken::new(), 1000L) is Unsettled, "channel closed: unsettled")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  debug_assert(inbound_wait(inbound, ev, stop, wait_ms=TG_TAKEN_MS) is Unsettled, "stopped before any word: unsettled, at once")
+  inbound.close()
+  debug_assert(inbound_wait(inbound, ev, host_runtime::CancelToken::new(), wait_ms=TG_TAKEN_MS) is Unsettled, "queue closed: unsettled")
+  // an unsettled or refused update is an Err for its batch: the offset stays
+  let inbound2 : Channel[ConnectInboundEvent] = Channel::new(8)
+  let data = make_temp_dir("tg_not_taken")
+  let key = "ws|1|bot"
+  let stop2 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop2)
+  let got = telegram_process_updates(data, key, tg_test_updates("[{\"update_id\":5}]"), TgOffsetMem::new(), fn(_u : base_codec::Json) -> Result[Unit, String] {
+    if inbound_taken(inbound2, ev, stop2, wait_ms=TG_TAKEN_MS) { Ok(()) } else { Err("telegram inbound delivery not durably accepted") }
+  })
+  debug_assert(got is Err(_) && telegram_state_offset(data, key).is_none(), "not taken: the offset is not moved")
+}
+
+fn tgp_event() -> ConnectInboundEvent {
+  ConnectInboundEvent::{
+    kind: "telegram-pair", connect_id: "c1", workspace: "w1", surface: "telegram:1", channel: "1", thread_ts: "1", message_ts: "pair:7",
+    author: "7", text: "code", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+}
+
+// What the first read of a pairing update leaves behind when the actor's word is late: the event sent once, its `ack`
+// kept under the update.
+fn tgp_first_unsettled(run : TgRun, inbound : Channel[ConnectInboundEvent]) -> Channel[Bool] {
+  let got = tg_pair_begin(run, inbound, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 150L)
+  debug_assert(got is Unsettled, "no word in time: unsettled")
+  match run.pending {
+    Some(p) => {
+      debug_assert(p.update_id == 42L && p.user == "7", "the pairing is kept under its update")
+      p.ack
+    }
+    None => {
+      debug_assert(false, "an unsettled pairing is kept")
+      Channel::new(INBOUND_ACK_ROOM)
+    }
+  }
+}
+
+test "telegram pairing late word, read again after the user is bound: the first ack decides, nothing is sent again" {
+  let run = TgRun::{ misses: [], pending: None }
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
+  let ack = tgp_first_unsettled(run, inbound)
+  debug_assert(inbound.recv_timeout(1L) is Ok(Some(_)), "the first read sent the event once")
+  // the actor took it after the wait gave up
+  let _ = ack.send(true)
+  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
+    Some((p, got)) => debug_assert(got is Taken && p.user == "7", "the late true settles it as taken")
+    None => debug_assert(false, "the same update is answered from the kept ack")
+  }
+  debug_assert(run.pending.is_none(), "settled: no longer pending")
+  debug_assert(!(inbound.recv_timeout(1L) is Ok(Some(_))), "the read again sent nothing")
+  debug_assert(run.misses.length() == 0, "no miss")
+}
+
+test "telegram pairing read again before the actor answered: reused ack, the code is not sent twice, no wrong-code miss" {
+  let run = TgRun::{ misses: [], pending: None }
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
+  let ack = tgp_first_unsettled(run, inbound)
+  let _ = inbound.recv_timeout(1L)
+  // read again while the actor still has not answered
+  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 150L) {
+    Some((_, got)) => debug_assert(got is Unsettled, "still no word")
+    None => debug_assert(false, "answered from the kept ack")
+  }
+  debug_assert(run.pending.is_some(), "unsettled: kept for the next read")
+  debug_assert(!(inbound.recv_timeout(1L) is Ok(Some(_))), "no second telegram-pair was queued")
+  // the actor spends the code for the first send
+  let _ = ack.send(true)
+  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
+    Some((_, got)) => debug_assert(got is Taken, "the first word decides: taken, never refused")
+    None => debug_assert(false, "answered from the kept ack")
+  }
+  debug_assert(run.pending.is_none() && run.misses.length() == 0, "cleared, no miss")
+}
+
+test "telegram pairing: the actor's false on the kept ack is a refusal, another update drops the pending one" {
+  let run = TgRun::{ misses: [], pending: None }
+  let inbound : Channel[ConnectInboundEvent] = Channel::new(8)
+  let ack = tgp_first_unsettled(run, inbound)
+  let _ = ack.send(false)
+  match run.settle_pending(Some(42L), host_runtime::CancelToken::new(), 1000L) {
+    Some((p, got)) => {
+      debug_assert(got is Refused, "false: refused")
+      run.misses.push(p.user)
+    }
+    None => debug_assert(false, "answered from the kept ack")
+  }
+  debug_assert(run.pending.is_none() && run.miss_count("7") == 1, "cleared, one miss counted")
+  let _ = tgp_first_unsettled(run, inbound)
+  debug_assert(run.settle_pending(Some(43L), host_runtime::CancelToken::new(), 10L) is None && run.pending.is_none(), "an update that is not the pending one leaves it behind")
+  let closed : Channel[ConnectInboundEvent] = Channel::new(8)
+  closed.close()
+  let run2 = TgRun::{ misses: [], pending: None }
+  debug_assert(tg_pair_begin(run2, closed, tgp_event(), Some(42L), "7", "1", host_runtime::CancelToken::new(), 100L) is Unsettled && run2.pending.is_none(), "a closed queue keeps nothing: the next read sends it")
+}
+
+test "telegram: a button press passed is taken once by its reader, and the marks are bounded" {
+  telegram_mark_passed("pc", "cb-1")
+  telegram_mark_passed("other", "cb-1")
+  debug_assert(telegram_take_passed("pc", "cb-1"), "marked")
+  debug_assert(!telegram_take_passed("pc", "cb-1"), "taken once")
+  debug_assert(telegram_take_passed("other", "cb-1"), "by connect")
+  debug_assert(!telegram_take_passed("pc", "cb-2"), "never marked")
+  for i in 0..<TG_PASSED_PRESSES_MOST + 20 { telegram_mark_passed("many", "cb-" + i.to_string()) }
+  debug_assert(!telegram_take_passed("many", "cb-0"), "the oldest let go")
+  debug_assert(telegram_take_passed("many", "cb-" + (TG_PASSED_PRESSES_MOST + 19).to_string()), "the newest kept")
+}
+
+test "telegram: a press refused at delivery drops a mark a late actor wrote, so its replay is not skipped" {
+  telegram_mark_passed("late", "cb-7")
+  debug_assert(tg_callback_refused("late", "cb-7") == "telegram inbound delivery not durably accepted", "the same refusal")
+  debug_assert(!telegram_take_passed("late", "cb-7"), "the stale mark is gone")
 }

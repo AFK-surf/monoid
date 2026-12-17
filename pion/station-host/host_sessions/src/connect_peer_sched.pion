@@ -27,8 +27,8 @@ import "station_rules_bridge"
 
 // What each station last said of its scheduling that does not change by the minute (its labels, taints, egress group
 // and caps), by `<workspace>\n<station>`: what an offline station is still known by. Kept for the process's life,
-// one entry a station of a workspace.
-let CONNECT_LAST_SAID : Mutex[Map[String, base_codec::Json]] = Mutex::new(Map::new())
+// one entry a station of a workspace, kept as JSON text (a `Json` is never kept under a lock other threads take).
+let CONNECT_LAST_SAID : Mutex[Map[String, String]] = Mutex::new(Map::new())
 let CONNECT_LAST_SAID_MOST : Int = 4096
 
 fn connect_said_keep(ws : String, station : String, described : base_codec::Json) -> Unit {
@@ -38,17 +38,21 @@ fn connect_said_keep(ws : String, station : String, described : base_codec::Json
     _ => ()
   }
   let key = ws + "\n" + station
-  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, base_codec::Json]) -> Unit {
-    if kept.length() == 0 { let _ = m.remove(key) } else if m.contains(key) || m.length() < CONNECT_LAST_SAID_MOST { m.set(key, base_codec::json_obj(kept)) }
+  let text = base_codec::json_stringify(base_codec::json_obj(kept))
+  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, String]) -> Unit {
+    if kept.length() == 0 { let _ = m.remove(key) } else if m.contains(key) || m.length() < CONNECT_LAST_SAID_MOST { m.set(key, text) }
   })
 }
 
 // A station that did not answer, as the policy's world takes it: offline, with what it last said of its scheduling.
 fn connect_offline(ws : String, station : String) -> base_codec::Json {
   let row : Array[(String, base_codec::Json)] = [("offline", base_codec::json_bool(true))]
-  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, base_codec::Json]) -> Unit {
-    match m.get(ws + "\n" + station) { Some(said) => row.push(("scheduling", said)); None => () }
-  })
+  let mut said : Option[String] = None
+  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, String]) -> Unit { said = m.get(ws + "\n" + station) })
+  match said {
+    Some(text) => match base_codec::json_parse(text) { Ok(j) => row.push(("scheduling", j)); Err(_) => () }
+    None => ()
+  }
   base_codec::json_obj(row)
 }
 
@@ -256,7 +260,7 @@ fn PeerConnectRouteJob::place_among(
       left = connect_left_without(left, self.ws, self.here, self.here_refused, true)
       continue
     }
-    self.choose(chosen, RouteNext::Policy(left, raw_pool))
+    self.choose(chosen, RouteNext::Policy(policy_left_wire(left), raw_pool.to_imm()))
     return
   }
   // (none the policy admits took it: said as the connect's stations being away, never run where the policy refused)
@@ -265,7 +269,7 @@ fn PeerConnectRouteJob::place_among(
   let names : Array[String] = []
   for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
   let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
-  post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+  post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
   self.told(w, false, false)
   self.settle(None, self.drop_of(), None)
 }

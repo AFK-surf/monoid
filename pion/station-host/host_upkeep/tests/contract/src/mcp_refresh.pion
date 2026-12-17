@@ -88,17 +88,11 @@ fn refresh_contract(w : World) -> Unit {
     while plane.input.try_send(host_mesh::PlaneMessage::Roster(None, host_mesh::Reply::{ queue: host_mesh::ReplyQueue::new(1), token: 0L, wake: 0L })) { n += 1 }
     debug_assert(n > 0, "filled the plane inbox")
     let limit = 2 * host_mesh::PEER_QUEUED_MOST
-    let attempts = m.peer_last_attempt.lock()
-    attempts.set("w\u{0}overflow", 1L)
-    m.peer_last_attempt.unlock()
+    m.peer_last_attempt.with_lock(fn(attempts) { attempts.set("w\u{0}overflow", 1L) })
     for i in 0..<limit { refresh_send(q, answers, "w", i.to_string(), "{\"toolbox\":\"a\"}") }
     refresh_send(q, answers, "w", "overflow", "{\"toolbox\":\"b\"}")
-    let after = m.peer_last_attempt.lock()
-    debug_assert(!after.contains("w\u{0}overflow"), "full admission released the attempt")
-    m.peer_last_attempt.unlock()
-    let synced = m.peer_synced.lock()
-    debug_assert(!synced.contains("w\u{0}overflow"), "not yet synchronized")
-    m.peer_synced.unlock()
+    m.peer_last_attempt.with_lock(fn(after) { debug_assert(!after.contains("w\u{0}overflow"), "full admission released the attempt") })
+    m.peer_synced.with_lock(fn(synced) { debug_assert(!synced.contains("w\u{0}overflow"), "not yet synchronized") })
     for method in ["mcp.list", "mcp.digest"] {
       let req = host_mesh::PeerRequest::local("w", "p", "{\"method\":\"" + method + "\"}", answers)
       debug_assert(q.try_put(req) == Some(true), "accepted peer query")
@@ -149,9 +143,7 @@ fn refresh_slow_disk(w : World, root : String) -> Unit {
 // recheck that a roster notification requests, without sleeps or polling.
 fn refresh_hints(w : World, m : host_upkeep::ManagedMcp, count : Int = 16) -> Unit {
   for _ in 0..<count {
-    let attempts = m.peer_last_attempt.lock()
-    let _ = attempts.remove("home\u{0}p")
-    m.peer_last_attempt.unlock()
+    m.peer_last_attempt.with_lock(fn(attempts) { let _ = attempts.remove("home\u{0}p") })
     let _ = m.exposed_for(w, "home")
   }
 }

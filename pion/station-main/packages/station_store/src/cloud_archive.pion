@@ -36,6 +36,7 @@ pub let CLOUD_ARCHIVE_DDL : String = EVICTED_ATTACHMENTS_DDL + "CREATE TABLE IF 
 ");" +
 "CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
 "CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;" +
+"CREATE TABLE IF NOT EXISTS cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID;" +
 "CREATE TABLE IF NOT EXISTS cloud_archive_objects (" +
 "  target_id TEXT NOT NULL, key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0," +
 "  uploaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, key)" +
@@ -155,6 +156,28 @@ pub fn cloud_evicted_sessions(db : sql_db::Db, keys : Array[String]) -> Result[A
   Ok(out)
 }
 
+/// `cloud_last_evict_at`'s read and `set_cloud_last_evict_at`'s write of the one row (`cloud_evict_cooldown`).
+pub let CLOUD_LAST_EVICT_AT_SQL : String = "SELECT at FROM cloud_evict_cooldown WHERE id = 1"
+pub let CLOUD_SET_LAST_EVICT_AT_SQL : String = "INSERT INTO cloud_evict_cooldown (id, at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET at = excluded.at"
+
+/// When a round of upkeep last let conversations go (None: none yet, or no table), so a station started again keeps the
+/// time between such rounds (host_upkeep `CLOUD_EVICT_EVERY_MS`): one row, written by the round alone (never
+/// `evict_now`, never undone by a conversation brought back) (store/cloud-archive.ts `cloudLastEvictAt`).
+pub fn cloud_last_evict_at(db : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+  if !db.has_schema("table", "cloud_evict_cooldown")? { return Ok(None) }
+  match db.first(CLOUD_LAST_EVICT_AT_SQL, [])? {
+    Some(r) => Ok(caw_opt_i64(r, "at"))
+    None => Ok(None)
+  }
+}
+
+/// Inside a write transaction: a round of upkeep let conversations go at `at` (`cloud_evict` `cooldown_at`,
+/// store/cloud-archive.ts `setCloudLastEvictAt`).
+pub fn set_cloud_last_evict_at(db : sql_db::Db, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(CLOUD_SET_LAST_EVICT_AT_SQL, [sql_db::int64_to_json(at)])?
+  Ok(())
+}
+
 /// The conversation thread `thread` is of (its first session's), if any.
 pub fn cloud_thread_anchor(db : sql_db::Db, thread : Int64) -> Result[Option[String], sql_db::SqlError] {
   match db.first("SELECT session FROM thread_sessions WHERE thread = ?1 LIMIT 1", [sql_db::int64_to_json(thread)])? {
@@ -164,7 +187,15 @@ pub fn cloud_thread_anchor(db : sql_db::Db, thread : Int64) -> Result[Option[Str
 }
 
 /// The tables a cloud archive writes back: what eviction let go (store/cloud-archive.ts `RESTORED_TABLES`).
-pub let CLOUD_RESTORED_TABLES : Array[String] = ["entries", "letters", "turns"]
+pub struct RestoredTables {
+  names : ImmArray[String]
+}
+
+pub fn RestoredTables::contains(self : RestoredTables, table : String) -> Bool {
+  base_codec::string_in(self.names, table)
+}
+
+pub let CLOUD_RESTORED_TABLES : RestoredTables = RestoredTables::{ names: ["entries", "letters", "turns"] }
 
 /// Rows of a cloud archive put back where they were (`INSERT OR IGNORE`), in one transaction, the cards waiting in
 /// `threads` left as they were (store/cloud-archive.ts `cloudRestoreInTx`).

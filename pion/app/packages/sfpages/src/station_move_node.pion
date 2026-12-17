@@ -201,9 +201,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
         } }
       })
       "now" =>
-      station_move_now_node(b, fn() { settings::field(view(), "moving") }, fn() {
-        call("move.stop", [])
-      }, fn() { settings::is_doing(core, ["move.stop"], [("station", address)]) })
+      station_move_now_node(b, fn() { settings::field(view(), "moving") }, fn() { settings::flag(view(), "canMove") }, fn(op) { call(op, []) }, fn(op) { settings::is_doing(core, [op], [("station", address)]) })
       _ if key.starts_with("m/") => {
         let id = utf16::substr(key, start=2, end=utf16::len(key))
         let first = signals::untracked(fn() { settings::text(collections::arr_get(modules(), 0), "id") }) == id
@@ -316,7 +314,7 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
               } else {
                 sf::button_node(a, fn() { sf::t("web-pages.stations.move.all") }, fn() {
                   station_move_all_confirm(core, address, signals::untracked(v), false)
-                }, tone=.Primary, loc="src/sfpages/station_move_node.pion@stillfail")
+                }, tone=.Primary, busy=fn() { settings::is_doing(core, ["move.start", "move.back"], [("station", address)]) }, loc="src/sfpages/station_move_node.pion@stillfail")
                 |> ignore
               }
             }, loc="src/sfpages/station_move_node.pion@stillfail")
@@ -328,16 +326,46 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
 }
 
 ///|
-/// What moves now (in `b`): its module, its item and how far, in a line with a spinner before it (its bar is its item's,
-/// in its module's list: one line here, 停止 across its middle in its card's corner as a row's own); 停止 at its end
-/// (`stop`), 正在停止… and not to be pressed once asked (the core's `stopping`) or while the call goes (`asking`).
-fn station_move_now_node(b : view::View, moving : () -> Option[codec::Json], stop : () -> Unit, asking : () -> Bool) -> Unit {
-  let stopping = fn() { settings::flag(moving(), "stopping") || asking() }
+/// Keep the icon on the first line. Give the transfer details the full width above the controls.
+fn station_move_now_node(b : view::View, moving : () -> Option[codec::Json], can_move : () -> Bool, call : (String) -> Unit, asking : (String) -> Bool) -> Unit {
+  let stopping = fn() { settings::flag(moving(), "stopping") }
+  let held = fn() { settings::flag(moving(), "held") }
+  let paused = fn() { settings::flag(moving(), "paused") && !stopping() }
+  let files = fn() { settings::text(moving(), "module") == "chats" }
+  let note = fn() {
+    if paused() { sf::t("web-pages.stations.move.paused") }
+    else if files() && held() && !stopping() { sf::t("web-pages.stations.move.switching") }
+    else { "" }
+  }
   sf::group_node(b, fn(g) {
-    sf::link_row_node(g, fn() { settings::text(moving(), "line") }, fn() { }, goes=false, lead=.LeadLine(fn(l) { sf::spinner_node(l, size=st_row_glyph, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore }), control=fn(c) {
-      sf::row_end_button_node(c, fn() { sf::t(if settings::flag(moving(), "stopping") { "web-pages.stations.move.stopping" } else { "web-pages.stations.move.stop" }) }, stop, disabled=stopping, loc="src/sfpages/station_move_node.pion@stillfail")
+    g.box(fn(content) {
+      content.row(.Is(true), loc="src/sfpages/station_move_node.pion@stillfail")
+      .lines_up(.Is(Some(.Start)), loc="src/sfpages/station_move_node.pion@stillfail")
+      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/station_move_node.pion@stillfail")
+      .padding(.Is((sf::text_in, ui::Space::S3.px(), sf::text_in, ui::Space::S3.px())), loc="src/sfpages/station_move_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/station_move_node.pion@stillfail")
+      content.box(fn(lead) {
+        lead.height(.By(fn() { Some(ui::sp_at(lead.words_scale(), sf::theme().t.meta_line)) }), loc="src/sfpages/station_move_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_move_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        lead.show(paused, at_once=true, fn(icon) {
+          sf::icon_node(icon, "pause", st_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+        lead.show(fn() { !paused() }, at_once=true, fn(spin) {
+          sf::spinner_node(spin, size=st_row_glyph, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+      content.box(fn(words) {
+        words.grow(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_move_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        sf::words_node(words, fn() { settings::text(moving(), "line") }, fn() { moving_route_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        words.show(fn() { note() != "" }, at_once=true, fn(n) {
+          sf::words_node(n, note, fn() { moving_detail_words }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+        words.show(can_move, at_once=true, fn(actions) {
+          actions.padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+          move_controls(actions, files, held, paused, stopping, call, asking)
+        }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_move_node.pion@stillfail")
 }
 
@@ -386,7 +414,7 @@ fn station_move_module_node(card : view::View, id : String, m : () -> Option[cod
 fn station_move_chevron(e : view::View, mark : () -> String) -> Unit {
   e.box(fn(c) {
     c.row(.Is(true), loc="src/sfpages/station_move_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
-    sf::icon_node(c, mark(), sf::pg_chevron, .By(fn() { sf::theme().p.subtle }), name_now=mark, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+    sf::icon_node(c, "chevron-down", sf::pg_chevron, .By(fn() { sf::theme().p.subtle }), name_now=mark, loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_move_node.pion@stillfail")
   |> ignore
 }

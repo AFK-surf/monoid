@@ -1,4 +1,4 @@
-{"env":{"MBUI_CLOUD":"http://127.0.0.1:28840","MBUI_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794107785}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/07-drive_zip/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794107785}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/07-drive_zip/downloads"}}
 {"host":{"localStation":null}}
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794107547273.729}
@@ -12,7 +12,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794107547559.44}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794107547602.973}
 {"step":"timeout 90000","w":1794107547603.003}
-{"step":"#env MBUI_PLATFORM=android","w":1794107547603.01}
+{"step":"#env INVAR_PLATFORM=android","w":1794107547603.01}
 {"step":"answered client.device","w":1794107547603.015}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WJ7953W3PWNBZCS1C3XG7F","name":"Dev","role":"owner","created_at":1794107483,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794107483000,"ago":"1 分钟前","full":"11/8 11:11:23","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794107547608.38}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794107547608.428}
@@ -38,7 +38,7 @@
 {"out":{"id":18,"call":"client.focus","params":{"visible":true,"focused":true,"workspace":"01M6WJ7953W3PWNBZCS1C3XG7F"}},"w":1794107547644.061}
 {"out":{"id":19,"subscribe":{"topic":"notify"},"keyed":true},"w":1794107547644.088}
 {"out":{"id":20,"subscribe":{"topic":"notify","workspace":"01M6WJ7953W3PWNBZCS1C3XG7F"},"keyed":true},"w":1794107547644.122}
-{"step":"#env MBUI_OPEN_PAGE=files","w":1794107547658.558}
+{"step":"#env STILLFAIL_OPEN_PAGE=files","w":1794107547658.558}
 {"step":"answered notify.permission","w":1794107547658.567}
 {"out":{"id":5,"unsubscribe":true},"w":1794107547658.599}
 {"in":{"id":14,"value":{"groups":[],"lit":false,"ids":[]}},"w":1794107547660.43}

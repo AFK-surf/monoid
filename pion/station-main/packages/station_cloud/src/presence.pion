@@ -273,7 +273,17 @@ pub fn sync_lock(
       match head_gen {
         Some(hg) => {
           if hg != my_gen {
-            out.push(lock_get_frame(mine, ws, genesis=Some(my_gen)))
+            // A moved chain pinned here and the plane's another: a linear chain an owner said follows it, maybe
+            // (`accept_moved_return`), asked whole with what the plane says of its return, once a pair of heads.
+            let moved = match store.chain(ws=ws) {
+              Some(kl) => match kl.state { Some(st) => st.moved.is_some(); None => false }
+              None => false
+            }
+            if moved {
+              ask_whole_lock(store, ws, out)
+            } else {
+              out.push(lock_get_frame(mine, ws, genesis=Some(my_gen)))
+            }
             return
           }
         }
@@ -417,6 +427,7 @@ fn take_from_plane_form(
   ws : Option[String],
   now_secs : Double,
   out : Array[base_codec::Json],
+  moved_return : Option[form::Json] = None,
 ) -> Unit {
   let entries : Array[form::Json] = []
   let mut i = 0
@@ -498,6 +509,15 @@ fn take_from_plane_form(
     Some(kl) => {
       if entries.length() == 0 { return }
       let genesis = match kl.state { Some(st) => st.genesis; None => return }
+      // A whole chain from another genesis where the one pinned moved: taken only as one an owner said follows it.
+      let moved = match kl.state { Some(st) => st.moved.is_some(); None => false }
+      if moved && entry_seq(entries[0]) == 0L && entry_kind(entries[0]) == "genesis" && hash_of_entry(entries[0]) != genesis {
+        // (a write that failed is said there and kept to try again)
+        match store.accept_moved_return(entries, now_secs, ws=ws, moved_return=moved_return) {
+          Ok(_) | Err(_) => ()
+        }
+        return
+      }
       // As in take_lock, only a refusal with nothing taken merits recovery. Keep I/O errors separate.
       match store.keep_lock(entries, Some(now_secs), ws=ws) {
         Err(e) => {
@@ -544,6 +564,7 @@ fn take_from_plane(
   ws : Option[String],
   now_secs : Double,
   out : Array[base_codec::Json],
+  moved_return : Option[base_codec::Json] = None,
 ) -> Unit {
   let entries : Array[form::Json] = []
   let mut i = 0
@@ -551,7 +572,11 @@ fn take_from_plane(
     entries.push(station_rules_bridge::base_to_form(raw_entries[i]))
     i = i + 1
   }
-  take_from_plane_form(store, entries, ws, now_secs, out)
+  let mr = match moved_return {
+    Some(j) => Some(station_rules_bridge::base_to_form(j))
+    None => None
+  }
+  take_from_plane_form(store, entries, ws, now_secs, out, moved_return=mr)
 }
 
 fn listed_rig_of(raw : Option[base_codec::Json]) -> Option[String] {
@@ -801,6 +826,11 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     let mut wrong_home = false
     match store.state {
       Some(st) => {
+        let mut pinned = locked
+        for j in st.joined {
+          if store.chain(ws=Some(j.workspace)).is_some() { pinned = true; break }
+        }
+        st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
         // Save existing local RigSelf per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
         if st.workspace != "" {
@@ -946,6 +976,10 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           _ => ()
         }
         // Preserve local RigSelf on home & joined; enforce two-signal rig gate on joined workspaces
+        if !wrong_home {
+          st.access = json_str_or(base_codec::json_get(body, "access"), "full")
+          st.caps = json_str_array(base_codec::json_get(body, "caps"))
+        }
         st.rig = was_rig.get(st.workspace)
         let prev_joined = st.joined
         let next_joined : Array[Joined] = []
@@ -961,7 +995,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             match j_rig {
               Some(r) => {
                 next_joined.push(Joined::{
-                  workspace: j.workspace,
+                  access: j.access, caps: j.caps, workspace: j.workspace,
                   workspace_name: j.workspace_name,
                   workspace_emoji: j.workspace_emoji,
                   workspace_icon: j.workspace_icon,
@@ -983,7 +1017,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                     }
                     if pending_match {
                       next_joined.push(Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1001,7 +1035,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   }
                   None => {
                     next_joined.push(Joined::{
-                      workspace: j.workspace,
+                      access: j.access, caps: j.caps, workspace: j.workspace,
                       workspace_name: j.workspace_name,
                       workspace_emoji: j.workspace_emoji,
                       workspace_icon: j.workspace_icon,
@@ -1102,7 +1136,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   None => {
                     if st.full_pending.contains(j.workspace) {
                       st.joined[cji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1148,7 +1182,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             Some(_) => None
           }
           st.joined[rji] = Joined::{
-            workspace: j.workspace,
+            access: j.access, caps: j.caps, workspace: j.workspace,
             workspace_name: j.workspace_name,
             workspace_emoji: j.workspace_emoji,
             workspace_icon: j.workspace_icon,
@@ -1254,7 +1288,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       }
                       next.push(rev)
                       st.joined[ji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1293,7 +1327,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           }
           _ => None
         }
-        take_from_plane(store, entries, ws, now_secs.to_double(), out)
+        take_from_plane(store, entries, ws, now_secs.to_double(), out, moved_return=base_codec::json_get(body, "movedReturn"))
       }
       _ => ()
     }

@@ -1,0 +1,380 @@
+// A chat kept read in a workspace's inbox (`inboxState.kept`) as 待处理 lists it, 1:1 with `client/core-ts/src/views/
+// marks.ts` `keptReadItem`: found by its key alone (its row's id, else its session, or its thread; where the stations
+// said it went, there), by `chat`'s key and `chat_session`/`chat_thread`, never a station's chats read whole.
+
+import "base_codec"
+import "session_state"
+import "sql"
+import "store"
+
+/// The message covered by an inbox action on a failure or card, from the same row that made the mark.
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+  match self.stations.get(station) {
+    Some(st) => match st.rows.get(id) {
+      Some(row) => row.last_seq
+      None => None
+    }
+    None => None
+  }
+}
+
+/// The stations of workspace `ws` as its marks were last made (address, name), for a chat kept read to be named by.
+pub fn MarksMemo::kept_station_name(self : MarksMemo, ws : String, address : String) -> Option[String] {
+  match self.station_names.get(ws) {
+    Some(m) => m.get(address)
+    None => None
+  }
+}
+
+/// The stations of workspace `ws` by address as its marks were last made (the map itself: a new one each making), for
+/// what is held of the chats kept read to be checked against.
+pub fn MarksMemo::kept_station_names_ref(self : MarksMemo, ws : String) -> Option[Map[String, String]] {
+  self.station_names.get(ws)
+}
+
+/// Where station `address` is in workspace `ws`'s list as its marks were last made (`marks.ts` `stationsNamed`'s order:
+/// how 待处理 lists its rows of one time), one not in it after every one.
+pub fn MarksMemo::kept_station_rank(self : MarksMemo, ws : String, address : String) -> Int {
+  match self.station_rank.get(ws) {
+    Some(m) => m.get(address).unwrap_or(2147483647)
+    None => 2147483647
+  }
+}
+
+/// The fields of a chat's record `marks_kept_build_item` reads, its state line's (`marks_state_what`: `row_state_line`'s
+/// `thread`, `card`, `decision`, `need`, `agents` and `unread`) among them: never its `opened` and the like, which can be
+/// tens of KB a chat.
+let MARKS_KEPT_KEYS : Array[String] = ["session", "thread", "origin", "title", "autoTitle", "archived", "opener", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last"]
+
+/// Chat record `json` as `marks_kept_build_item` reads it: an object of `MARKS_KEPT_KEYS` alone, the rest of it only
+/// checked; any other text parsed whole as ever (none where it is no JSON).
+fn marks_kept_record(json : String) -> base_codec::Json {
+  match base_codec::json_parse_fields(json, MARKS_KEPT_KEYS) {
+    Some(j) => j
+    None => parse_json_or_null(json)
+  }
+}
+
+fn marks_kept_thread_of(named : String) -> Option[Int] {
+  if !named.starts_with("thread:") || named.length() <= 7 { return None }
+  let digits = named.slice(7, named.length())
+  for i in 0..<digits.length() {
+    let u = digits.code_unit_at(i)
+    if u < 48 || u > 57 { return None }
+  }
+  match base_codec::parse_int64_str(digits) {
+    Some(n) if n <= 2147483647L => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn marks_kept_row(db : sql::Sql, station : String, id : String, thread : Option[Int]) -> sql::SqlResult[Option[store::ChatRecord]] {
+  match thread {
+    Some(th) => store::get_chat_by_thread(db, station, th)
+    None => match store::get_chat_by_key(db, station, 0, id) {
+      sql::SqlResult::Ok(None) => store::get_chat_by_session(db, station, id)
+      other => other
+    }
+  }
+}
+
+/// The chat `key` names as 待处理 lists it (`inbox-state.ts` `#chatOf`): `chat:<station>/<id>` of its row by thread, id
+/// or session, where its stations said it went if not here; else `key`.
+pub fn marks_kept_chat_of(db : sql::Sql, key : String) -> String {
+  guard key.starts_with("chat:") else { return key }
+  let rest = key.slice(5, key.length())
+  let s1 = rest.index_of("/")
+  guard s1 > 0 else { return key }
+  let after = rest.slice(s1 + 1, rest.length())
+  let s2 = after.index_of("/")
+  guard s2 > 0 && s2 < after.length() - 1 else { return key }
+  let mut address = rest.slice(0, s1 + 1 + s2)
+  let named = after.slice(s2 + 1, after.length())
+  let thread_of = marks_kept_thread_of(named)
+  let mut rec = match marks_kept_row(db, address, named, thread_of) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return key
+  }
+  if rec is None {
+    let moved = match thread_of {
+      Some(th) => store::resolve_chat_now_by_thread(db, address, th)
+      None => store::resolve_chat_now(db, address, named)
+    }
+    match moved {
+      sql::SqlResult::Ok(Some(now)) => {
+        address = now.station
+        rec = match marks_kept_row(db, address, now.session, now.thread) {
+          sql::SqlResult::Ok(r) => r
+          sql::SqlResult::Err(_) => None
+        }
+        if rec is None { return "chat:" + address + "/" + now.session }
+      }
+      _ => return key
+    }
+  }
+  match rec {
+    Some(r) if r.id.length() > 0 => "chat:" + address + "/" + r.id
+    _ => key
+  }
+}
+
+/// What chat `key` kept read in workspace `ws` (`entry_at`, `entry_seq`: its kept entry) is listed as, read (`read:
+/// true`, its `dismissKey` the chat it is now), or `None` where it is no chat of `ws`'s stations listed now, or it is archived (or being archived from here),
+/// silenced or led by an agent. Fields in `MarkItem`'s order.
+pub fn marks_kept_read_item(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  key : String,
+  entry_at : Int64,
+  entry_seq : Option[Int64],
+  lang : String,
+) -> sql::SqlResult[Option[base_codec::Json]] {
+  let head = "chat:" + ws + "/"
+  if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
+  let rest = key.slice(head.length(), key.length())
+  let slash = rest.index_of("/")
+  if slash <= 0 || slash == rest.length() - 1 { return sql::SqlResult::Ok(None) }
+  let address = ws + "/" + rest.slice(0, slash)
+  let named = rest.slice(slash + 1, rest.length())
+  let thread_of = marks_kept_thread_of(named)
+  match marks_kept_row(db, address, named, thread_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(r)) => marks_kept_build_item(db, memo, ws, address, r, entry_at, entry_seq, lang)
+    sql::SqlResult::Ok(None) => match marks_kept_moved(db, address, named, thread_of) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some((now, r))) => marks_kept_build_item(db, memo, ws, now, r, entry_at, entry_seq, lang)
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    }
+  }
+}
+
+/// The row of a chat found nowhere on `address` by `named`, where its stations said it went (`resolve_chat_now`,
+/// by thread or session) and its station there; none where it went nowhere or is not there.
+fn marks_kept_moved(db : sql::Sql, address : String, named : String, thread_of : Option[Int]) -> sql::SqlResult[Option[(String, store::ChatRecord)]] {
+  let moved = match thread_of {
+    Some(th) => store::resolve_chat_now_by_thread(db, address, th)
+    None => store::resolve_chat_now(db, address, named)
+  }
+  match moved {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(now)) => match marks_kept_row(db, now.station, now.session, now.thread) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(r)) => sql::SqlResult::Ok(Some((now.station, r)))
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    }
+  }
+}
+
+/// Chat `r` kept read on station `address` of workspace `ws` as 待处理 lists it (`marks_kept_read_item` and
+/// `marks_kept_read_items` alike, once its row is found), or `None` where it is not listed.
+fn marks_kept_build_item(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  address : String,
+  r : store::ChatRecord,
+  entry_at : Int64,
+  entry_seq : Option[Int64],
+  lang : String,
+) -> sql::SqlResult[Option[base_codec::Json]] {
+  let station_name = match memo.kept_station_name(ws, address) {
+    Some(n) => n
+    None => return sql::SqlResult::Ok(None)
+  }
+  let raw = marks_kept_record(r.json)
+  if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
+  let thread = j_opt_int(raw, "thread")
+  let changing = match memo.changing_map(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  match changing.get(address) {
+    Some(c) => if c.being_archived(r.id, j_opt_str(raw, "session").unwrap_or(r.id), marks_change_thread(raw, thread)) {
+      return sql::SqlResult::Ok(None)
+    }
+    None => ()
+  }
+  let unread = match r.unread {
+    Some(v) => v != 0
+    None => j_bool(raw, "unread")
+  }
+  let held = match base_codec::json_get(raw, "unread") {
+    Some(base_codec::Json::Bool(b)) if b == unread => raw
+    _ => nv_set(raw, "unread", base_codec::json_bool(unread))
+  }
+  let what = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
+  let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
+  let seq : Option[Int64] = match j_opt_int64(last, "seq") {
+    Some(s) if s >= 0L => Some(s)
+    _ => entry_seq
+  }
+  // (when it was last noticed or handled, as kept: never the chat's later quiet activity (a run watched, a wait told
+  // again), which would put a chat read over what is still unread; an entry of before that says none, its row's)
+  let at = if entry_at > 0L {
+    entry_at
+  } else {
+    match j_opt_int64(raw, "lastActiveAt") {
+      Some(a) if a > 0L => a
+      _ => entry_at
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str("done")),
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(address)),
+    ("stationName", base_codec::json_str(station_name)),
+    ("session", base_codec::json_str(r.id)),
+  ]
+  match thread {
+    Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
+    _ => ()
+  }
+  fields.push(("title", base_codec::json_str(given_title_of(raw).unwrap_or(""))))
+  fields.push(("what", base_codec::json_str(what)))
+  match seq {
+    Some(s) => fields.push(("seq", base_codec::json_int64(s)))
+    None => ()
+  }
+  // (the chat it is now, whatever key kept it: where it went, its key there)
+  fields.push(("dismissKey", base_codec::json_str("chat:" + address + "/" + r.id)))
+  fields.push(("at", base_codec::json_int64(at)))
+  // (after `at`, as MarkItem says its fields: its last)
+  fields.push(("read", base_codec::json_bool(true)))
+  sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
+}
+
+struct MarksKeptAsk {
+  key : String
+  address : String
+  named : String
+  thread_of : Option[Int]
+  at : Int64
+  seq : Option[Int64]
+}
+
+/// `marks_kept_read_item` of each of `entries` (`(key, entry_at, entry_seq)`) at once, the same items in their order
+/// (those listed alone, each with its key): the chats found by id, by thread and by session in a statement each over
+/// all of them (`store::get_chats_by_keys`, `get_chats_by_threads`, `get_chats_by_sessions`, the third for those the
+/// first missed), and where some are found by none, whether any chat moved at all (`store::moved_has_any`) before a batch
+/// lookup of the routes and their destination rows: none where nothing moved. Fails where any read fails.
+pub fn marks_kept_read_items(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  entries : Array[(String, Int64, Option[Int64])],
+  lang : String,
+) -> sql::SqlResult[Array[(String, base_codec::Json)]] {
+  let head = "chat:" + ws + "/"
+  let asks : Array[MarksKeptAsk] = []
+  for e in entries {
+    let key = e.0
+    if !key.starts_with(head) { continue }
+    let rest = key.slice(head.length(), key.length())
+    let slash = rest.index_of("/")
+    if slash <= 0 || slash == rest.length() - 1 { continue }
+    let named = rest.slice(slash + 1, rest.length())
+    asks.push(MarksKeptAsk::{ key, address: ws + "/" + rest.slice(0, slash), named, thread_of: marks_kept_thread_of(named), at: e.1, seq: e.2 })
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  if asks.length() == 0 { return sql::SqlResult::Ok(out) }
+  let found = match marks_kept_rows(db, asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let missing : Array[store::ChatLocation] = []
+  let indices : Array[Int] = []
+  for i, a in asks {
+    if found[i] is None {
+      missing.push(store::ChatLocation::{ station: a.address, session: a.named, thread: a.thread_of })
+      indices.push(i)
+    }
+  }
+  if missing.length() > 0 {
+    let any_moved = match store::moved_has_any(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(b) => b
+    }
+    if any_moved {
+      let destinations = match store::resolve_chats_now(db, missing) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(d) => d
+      }
+      let targets : Array[MarksKeptAsk] = []
+      let positions : Array[Int] = []
+      for j, dest in destinations {
+        guard dest is Some(now) else { continue }
+        let i = indices[j]
+        targets.push(MarksKeptAsk::{ ..asks[i], address: now.station, named: now.session, thread_of: now.thread })
+        positions.push(i)
+      }
+      if targets.length() > 0 {
+        match marks_kept_rows(db, targets) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => {
+            for j, row in rows { found[positions[j]] = row }
+          }
+        }
+      }
+    }
+  }
+  for i in 0..<asks.length() {
+    match found[i] {
+      Some((address, r)) => {
+        let a = asks[i]
+        match marks_kept_build_item(db, memo, ws, address, r, a.at, a.seq, lang) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(item)) => out.push((a.key, item))
+          sql::SqlResult::Ok(None) => ()
+        }
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Use the same precedence for a source and a destination. A destination thread
+/// is authoritative. With no thread, try the id before the session.
+fn marks_kept_rows(db : sql::Sql, asks : Array[MarksKeptAsk]) -> sql::SqlResult[Array[Option[(String, store::ChatRecord)]]] {
+  let key_asks : Array[(String, Int, String)] = []
+  let thread_asks : Array[(String, Int)] = []
+  for a in asks {
+    match a.thread_of {
+      Some(th) => thread_asks.push((a.address, th))
+      None => key_asks.push((a.address, 0, a.named))
+    }
+  }
+  let by_key = match store::get_chats_by_keys(db, key_asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let by_thread = match store::get_chats_by_threads(db, thread_asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let session_asks : Array[(String, String)] = []
+  for a in asks {
+    if a.thread_of is None && !by_key.contains(a.address + "\u{1}0\u{1}" + a.named) { session_asks.push((a.address, a.named)) }
+  }
+  let by_session = match store::get_chats_by_sessions(db, session_asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let found : Array[Option[(String, store::ChatRecord)]] = []
+  for a in asks {
+    let hit = match a.thread_of {
+      Some(th) => by_thread.get(a.address + "\u{1}" + th.to_string())
+      None => match by_key.get(a.address + "\u{1}0\u{1}" + a.named) {
+        Some(r) => Some(r)
+        None => by_session.get(a.address + "\u{1}" + a.named)
+      }
+    }
+    match hit {
+      Some(r) => found.push(Some((a.address, r)))
+      None => found.push(None)
+    }
+  }
+  sql::SqlResult::Ok(found)
+}

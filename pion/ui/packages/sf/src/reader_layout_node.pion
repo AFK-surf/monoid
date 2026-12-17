@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "dmath"
 import "glass"
@@ -64,6 +65,7 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     dock_first: false,
     focus: true,
     ruled: false,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -96,6 +98,10 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
       most: Option::None,
       flush: false,
       head_end: Option::None,
+      title_one_line: false,
+      solid_ground: Option::None,
+      compact_head: false,
+      close_on_words: false,
     },
   }
   let shut = fn() {
@@ -384,6 +390,10 @@ fn slider_node(parent : view::View, label : () -> String, now : () -> Double, mi
   let disabled = match disabled { Some(v2) => v2, None => fn() { false } }
   let lens_enabled = match lens_enabled { Some(v2) => v2, None => true }
 
+  if comma_look_set.untracked() {
+    comma_ui::slider_control_node(parent, now, moved, label, least=min, most=max, step=step, height=slider_outer_h, disabled=disabled, track_color=fn() { alpha(p().ink, slider_rest) }, fill_color=fn() { p().accent }, handle_bg=fn() { if theme().dark { p().accent } else { comma_ui::colors().slider_handle_bg } }, handle_border=fn() { if theme().dark { comma_ui::colors().slider_handle_border } else { p().accent } }, on_commit=let_go, loc=loc) |> ignore
+    return
+  }
   let dd = glass::DampedDrag::new(signals::untracked(now), lo=min, hi=max, held_scale=glass::slider_thumb_held_scale)
   let sync_dd = fn() {
     let actual = signals::untracked(now)

@@ -79,6 +79,39 @@ function repo(sources: Record<string, string>, edit: (lang: string, parts: Parts
 
 const VIEW = "pion/client-core/packages/views/src/view.pion";
 
+function packedKeys(text: string) {
+  return [...text.matchAll(/^ +#\|\x1e([^\x1f]+)\x1f/gm)].map((m) => m[1]!);
+}
+
+test("packed rows distinguish empty and absent one, and keep backslashes verbatim", () => {
+  const root = repo({}, (lang, p) => {
+    part(p, "station")["station.ok"] = lang === "zh" ? { one: "", other: "a" } : { other: "\\n" };
+  });
+  assert.ok(generateClientCore(root).includes("\x1estation.ok\x1f\x1da\x1f" + "\x1c\\n\x1f".repeat(4)));
+});
+
+test("time formatting and multiline entries stay single-line literals, other keys occur only in the table", () => {
+  const root = repo({
+    [VIEW]: '"core-views.in_table"',
+    "pion/client-core/packages/views/src/credits_text_view.pion": '"core-views.count"',
+  }, (_, p) => { part(p, "station")["station.ok"] = "a\nb"; });
+  const out = generateClientCore(root);
+  assert.deepEqual(packedKeys(out), ["core-views.in_table"]);
+  assert.ok(out.includes('"core-views.count" => return Some(LangEntries'));
+  assert.ok(out.includes('"station.ok" => return Some(LangEntries::{ zh: CatalogEntry::Plain("a\\nb")'));
+});
+
+test("packed rows refuse reserved bytes in keys and words", () => {
+  for (const sep of ["\x1c", "\x1d", "\x1e", "\x1f", "\r"]) {
+    for (const key of [true, false]) {
+      const root = repo({}, (_, p) => {
+        part(p, "station")[key ? "station.bad" + sep : "station.bad"] = { one: key ? "a" : sep, other: "" };
+      });
+      assert.throws(() => generateClientCore(root), /reserved catalog separator/);
+    }
+  }
+});
+
 const SAYS = `// "core-views.unused" in a comment says nothing
 /// nor "core-views.unused" in a doc comment
 fn word(kind : String) -> String {
@@ -98,11 +131,11 @@ test("the keys said are the literals under a part's name in production sources, 
     "pion/client-core/packages/views/src/view_test.pion": `test "t" { i18n::tr("zh", "core-views.offline") + "core-views.new_chat" }\n`,
   });
   const out = generateClientCore(root);
-  const keys = [...out.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]);
+  const keys = packedKeys(out);
   // (a station's notice code may be of any station key: `client/i18n/notice-code.ts`)
   assert.deepEqual(keys.sort(), ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.ok"]);
   assert.doesNotMatch(out, /CATALOG_COUNT/);
-  assert.match(out, /"core-views.offline" => Some\(LangEntries::\{ zh: CatalogEntry::Plain\("\{name\} 离线"\), zh_tw: /);
+  assert.ok(out.includes("\x1ecore-views.offline\x1f{name} 离线\x1f"));
   assert.match(out, /pub fn stillfail_product\(\) -> Product \{/);
 });
 
@@ -143,7 +176,7 @@ test("a key whose words name still.fail is said only with tr_branded in producti
     [VIEW]: `fn f() -> String {\n  i18n::tr_branded(lang, "core-views.reset", origin) + i18n::tr_branded(lang, "core-views.site", origin)\n}\n`,
     "pion/client-core/packages/views/src/view_test.pion": `test "t" {\n  same(tr_branded("zh", "core-views.reset", ""), tr("zh", "core-views.reset"))\n}\n`,
   });
-  assert.equal([...generateClientCore(branded).matchAll(/^ {4}"[^"]+" => Some\(LangEntries/gm)].length, 3);
+  assert.equal(packedKeys(generateClientCore(branded)).length, 3);
 });
 
 test("the client core says every station key, and the pills' words and classes of notice-codes.json", () => {
@@ -154,7 +187,7 @@ test("the client core says every station key, and the pills' words and classes o
   });
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, pill: "core-views.notice.pill" } }));
   const core = generateClientCore(root);
-  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some\(LangEntries/gm)].map((m) => m[1]).sort();
+  const keys = packedKeys(core).sort();
   assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.pill", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
   assert.match(
     core,
@@ -175,8 +208,8 @@ test("a station.refused.json key reaches the station catalog and the client core
   });
   const station = run({ targets: ["station"], check: false, root });
   assert.deepEqual(station, []);
-  assert.match(readFileSync(join(root, STATION_OUT), "utf8"), /"station\.refused\.thing" => Some/);
-  assert.match(generateClientCore(root), /"station\.refused\.thing" => Some\(LangEntries/);
+  assert.ok(packedKeys(readFileSync(join(root, STATION_OUT), "utf8")).includes("station.refused.thing"));
+  assert.ok(packedKeys(generateClientCore(root)).includes("station.refused.thing"));
   // notice-codes.json is untouched, so what the notice classes say does not change
   const codes = (r: string) => {
     run({ targets: ["client-core"], check: false, root: r });
@@ -192,10 +225,10 @@ test("the client core's sources are its own files, not the catalog's or the noti
   assert.deepEqual(clientCoreSources(root).map((s: { path: string }) => s.path), [VIEW]);
 });
 
-test("the parity harness names no keys", () => {
+test("the gate driver names no keys", () => {
   const root = repo({
     [VIEW]: SAYS,
-    "pion/client-core/packages/parity_cli/src/main.pion": `fn f() -> String { "core-views.new_chat" }\n`,
+    "pion/client-core/packages/core_gate/src/main.pion": `fn f() -> String { "core-views.new_chat" }\n`,
   });
   assert.doesNotMatch(generateClientCore(root), /core-views\.new_chat/);
 });
@@ -256,7 +289,7 @@ test("--check finds a missing or changed target and passes once written", () => 
   ]);
   assert.deepEqual(run({ targets, check: false, root }), []);
   assert.deepEqual(run({ targets, check: true, root }), []);
-  assert.match(readFileSync(join(root, STATION_OUT), "utf8"), /"station\.ok" => Some/);
+  assert.ok(packedKeys(readFileSync(join(root, STATION_OUT), "utf8")).includes("station.ok"));
   writeFileSync(join(root, VIEW), SAYS + `fn g() -> String { "core-views.new_chat" }\n`);
   assert.deepEqual(run({ targets: ["client-core"], check: true, root }), [
     `${clientCorePartOut(clientCoreFileOf("core-views.new_chat"))} is out of date; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
@@ -306,7 +339,7 @@ test("a key's file is chosen by the key alone: adding one adds its line to its f
       continue;
     }
     assert.equal(now.length, was.length + 1);
-    const at = now.findIndex((l) => l.startsWith('    "core-views.k00007a" => Some'));
+    const at = now.findIndex((l) => l.includes("\x1ecore-views.k00007a\x1f"));
     assert.ok(at > 0);
     assert.deepEqual([...now.slice(0, at), ...now.slice(at + 1)], was);
   }
@@ -314,7 +347,7 @@ test("a key's file is chosen by the key alone: adding one adds its line to its f
 
 test("a split is a key's range: a file holds the keys from its split, in order, and none of the next file's", () => {
   assert.deepEqual(["core-views.k00009", "core-views.k00010", "core-views.k00010a", "core-views.k00020"].map((k) => clientCoreFileOf(k, SPLITS)), [1, 2, 2, 3]);
-  const keysOf = (f: { text: string }) => [...f.text.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]!);
+  const keysOf = (f: { text: string }) => packedKeys(f.text);
   const files = many(30).slice(0, SPLITS.length + 1);
   assert.deepEqual(keysOf(files[1]!), Array.from({ length: 10 }, (_, i) => `core-views.k${String(10 + i).padStart(5, "0")}`));
   for (const f of files) assert.deepEqual(keysOf(f), [...keysOf(f)].sort());

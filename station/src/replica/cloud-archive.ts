@@ -3,11 +3,12 @@
 import { ArchiveWriter } from "./archive-write.ts";
 import { Catalog } from "./catalog.ts";
 import { archiveManifest } from "./catalog-bundles.ts";
-import { assertDeleteTarget, assertReceiptTarget, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope } from "./catalog-access.ts";
+import { assertDeleteTarget, assertReceiptTarget, catalogAccess, catalogRead, cloudCatalogScopes, deleteTargetScope, exportWatermark, receiptTargetScope, withCatalogWriteLock } from "./catalog-access.ts";
 import { deleteChain, markArchives } from "./archive-gc.ts";
 import { ArchiveRead, archiveBase, checkLegacyPaths } from "./archive-read.ts";
 import { type FileMeta, STATION } from "./format.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -24,7 +25,7 @@ import { marFiles } from "../read/mar-files.ts";
 import { transcriptPathsSoon } from "../read/transcript-soon.ts";
 import { packed } from "../sessions/archive.ts";
 import { sessionUploadsDir } from "../sessions/uploads-dir.ts";
-import type { CloudConversation, CloudDeleteItem, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
+import type { CloudConversation, CloudDeleteItem, CloudEvictPlan, CloudReceipt, CloudRow } from "../store/cloud-archive.ts";
 import { catalogUpkeep, saveCatalogUpkeep, CLOUD_ROWS_PAGE, cmftBlocksEviction, receiptFresh, RESTORED_TABLES } from "../store/cloud-archive.ts";
 import type { Store } from "../store/store.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "./backup-config.ts";
@@ -43,9 +44,20 @@ export const BACK_KEEP_MS = DAY_MS;
 /// A transcript's piece in the archive (as the live copies' chunks).
 export const CHUNK_BYTES = 4 * 1024 * 1024;
 /// Conversations looked at, sealed and let go in one round of archive upkeep (lifecycle.ts `runArchiveUpkeepIfDue`).
+/// Conversations whose archive is done (sealed and not due, or let go wholly) are passed over without counting.
 export const CHECK_MOST = 64;
 export const SEAL_MOST = 64;
-export const EVICT_MOST = 8;
+export const EVICT_MOST = 64;
+/// How long after a round that let conversations go the next round may let any go (`evictNow` aside): each one let go
+/// makes the copies fold their whole generation again, so they go together, a round's worth at a time.
+export const EVICT_EVERY_MS = 2 * 60 * 60_000;
+/// Where a sealing batch is committed (a soft bound: the conversation that reaches it is in the batch, one larger alone is
+/// a batch of its own), so what is staged in memory and on the fence stays bounded: a workspace's conversations of a
+/// round go in as many batches as they need.
+export const SEAL_BATCH_BYTES = 8 << 20;
+/// Rounds one kick runs at most while each moves something (`kick`), so a conversation sealed again every round
+/// (its transcript changing under it) never keeps the archive's thread for ever; the next beat goes on.
+export const DRAIN_ROUNDS_MOST = 1024;
 /// The most bytes one manifest may hold (a conversation's file list): past it the archive is refused as read.
 export const MANIFEST_MOST = 32 * 1024 * 1024;
 /// The most manifests a station restored from a copy reads to find its receipts again (`#recover`).
@@ -105,7 +117,7 @@ export type CloudArchiveDeps = {
   client?: (target: NormalizedS3Target) => ArchiveClient;
   s3?: S3ClientOptions;
   /// A test can set smaller limits for one round.
-  most?: { recover?: number; check?: number; seal?: number; evict?: number };
+  most?: { recover?: number; check?: number; seal?: number; evict?: number; evictEveryMs?: number };
   /// Optional provider of live replica `head.files` SHA-256 hashes for a workspace, used to protect live blobs in `RootSet`.
   liveHeadFiles?: (ws: string) => Promise<Iterable<string>> | Iterable<string>;
 };
@@ -136,6 +148,21 @@ function previewAttachment({ bytes, kind, version }: Preview, check: () => void)
 /// One file of a session that goes with its conversation: where it is (logical: as runtimes name it; `real`: the file
 /// there now, the logical one or its packed `.zst`).
 type Exclusive = { session: string; real: string };
+/// A file going with a conversation as it was hashed (`lstat`'s device, file, size and time in nanoseconds): one changed
+/// or replaced since stays.
+export type KeptFile = { path: string; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
+/// A conversation checked to go (`#prepareEvict`), not yet let go: what `#commitEvict` checks again and writes.
+type PreparedEvict = {
+  anchor: string;
+  plan: CloudEvictPlan;
+  going: KeptFile[];
+  uploads: KeptFile[];
+  realData: string;
+  target: Target;
+  scope: string;
+  encryptionKey: string;
+  read: ArchiveRead;
+};
 
 export class CloudArchive {
   readonly #d: CloudArchiveDeps;
@@ -149,6 +176,10 @@ export class CloudArchive {
   #cursor: { archivedAt: number; key: string } | null = null;
   /// Where the last round of `#derivedOnly` stopped.
   #derivedCursor: { archivedAt: number; key: string } | null = null;
+  /// When a round of upkeep last let a conversation go (`EVICT_EVERY_MS`), kept in the store and read from it in the
+  /// first round that holds rounds apart (`#lastEvictLoaded`), so a station started again keeps the time between them.
+  #lastEvictAt: number | null = null;
+  #lastEvictLoaded = false;
 
   constructor(d: CloudArchiveDeps) {
     this.#d = d;
@@ -197,6 +228,21 @@ export class CloudArchive {
     return `${target.t.id}:${sha256(`${target.t.endpoint}\n${target.t.bucket}\n${target.t.prefix}`).slice(0, 16)}`;
   }
 
+  /// Holds conversation `anchor` (all other work on it waits, `#locked`, `cancelConversation`) until the returned
+  /// release: taken synchronously, as a round lets it go, so nothing comes between that and its files going.
+  #holdUntilGone(anchor: string): () => void {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      // (once: a second release is nothing)
+      release = () => {
+        resolve();
+        if (this.#locks.get(anchor) === hold) this.#locks.delete(anchor);
+      };
+    });
+    this.#locks.set(anchor, hold);
+    return release;
+  }
+
   /// Work on conversation `anchor`, after whatever else is under way on it.
   #locked<T>(anchor: string, work: () => Promise<T>): Promise<T> {
     const before = this.#locks.get(anchor) ?? Promise.resolve();
@@ -213,14 +259,34 @@ export class CloudArchive {
 
   #running: Promise<void> | null = null;
   #stopping = false;
+  /// Aborted as the station stops: a writer waiting for a catalog another holds (catalog-access.ts
+  /// `withCatalogWriteLock`) gives up at once rather than hold up the stop.
+  readonly #stop = new AbortController();
 
-  /// Starts a round of `upkeep` unless one runs (archive upkeep's beat, lifecycle.ts `runArchiveUpkeepIfDue`): never
-  /// waited on there, so a first upload of gigabytes at the backup's pace holds up no other upkeep.
+  /// Starts rounds of `upkeep` unless they run (archive upkeep's beat, lifecycle.ts `runArchiveUpkeepIfDue`): never
+  /// waited on there, so a first upload of gigabytes at the backup's pace holds up no other upkeep. Round after round
+  /// while each seals or lets go something, so a backlog drains at the backup's pace (`backup.uploadMbps`) rather than a
+  /// round a beat; the first that moves nothing (none left, or a target refusing) ends them until the next beat. Between
+  /// rounds the event loop is let go, so reads bringing chats back and a stop go first.
   kick(now: number): void {
     if (this.#running !== null || this.#stopping) return;
-    this.#running = this.upkeep(now)
+    const running = (async () => {
+      let at = now;
+      for (let round = 0; round < DRAIN_ROUNDS_MOST && !this.#stopping; round++) {
+        const done = await this.upkeep(at);
+        if (done.sealed === 0 && done.evicted === 0) return;
+        await yieldLoop();
+        at = Math.max(at, this.#d.now());
+      }
+    })()
       .then(() => undefined, (error) => log.warn("copies", "keeping archived conversations' cloud archive failed", { error: (error as Error).message }))
       .finally(() => { this.#running = null; this.#d.wakeCleanup?.(); });
+    this.#running = running;
+  }
+
+  /// Once the rounds a kick started are over (tests).
+  async whenIdle(): Promise<void> {
+    await this.#running;
   }
 
   /// Marks `anchor` as being deleted so any in-flight `#seal`/`#evict` aborts, and waits for its lock to drain.
@@ -239,6 +305,7 @@ export class CloudArchive {
   /// No round starts from now; the one under way stops at its next conversation, waited for.
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#stop.abort();
     await this.#running;
   }
 
@@ -254,7 +321,8 @@ export class CloudArchive {
     });
     await this.compact(now, false).catch((error) => log.warn("copies", "archive compaction deferred", { error: (error as Error).message }));
     // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
-    if (this.#targets(true).length === 0) {
+    const targets = this.#targets(true);
+    if (targets.length === 0) {
       await this.#derivedOnly(now);
       return done;
     }
@@ -265,8 +333,19 @@ export class CloudArchive {
     const evictMost = this.#d.most?.evict ?? EVICT_MOST;
     const seen = new Set<string>();
     const anchors: string[] = [];
+    /// Where the cursor stood before each conversation looked at: one not let go for the round's bound is gone on from.
+    const before = new Map<string, { archivedAt: number; key: string } | null>();
     const through = now - SEAL_AFTER_MS;
+    const evictEvery = this.#d.most?.evictEveryMs ?? EVICT_EVERY_MS;
+    // (read once it is read: a read failing ends the round, and the next reads again)
+    if (evictEvery > 0 && !this.#lastEvictLoaded) {
+      if (this.#lastEvictAt === null) this.#lastEvictAt = this.#d.store.cloudLastEvictAt();
+      this.#lastEvictLoaded = true;
+    }
+    // (none let go this round: a round let some go within EVICT_EVERY_MS; a clock set back holds back nothing)
+    const evictHeld = evictEvery > 0 && this.#lastEvictAt !== null && now >= this.#lastEvictAt && now - this.#lastEvictAt < evictEvery;
     let toSeal = 0;
+    let passed = 0;
     scan: while (!this.#stopping && anchors.length < checkMost) {
       const page = this.#d.store.archivedSessions(this.#cursor, through);
       if (!page.length) { this.#cursor = null; break; }
@@ -274,9 +353,19 @@ export class CloudArchive {
         if (this.#stopping || anchors.length >= checkMost) break scan;
         const anchor = this.#d.store.conversationOf(s.key);
         if (seen.has(anchor)) { this.#cursor = s; continue; }
-        const needs = this.#needsSeal(anchor);
+        const status = this.#scanStatus(anchor, targets, now, days);
+        const needs = status === "seal";
         if (needs && toSeal >= sealMost) break scan;
         seen.add(anchor);
+        // Done with for now (its archive fresh and not due to go, let go wholly, or held; due to go while no round may
+        // let any go): passed over uncounted, so a station started again (its cursor gone) reaches what is left to do in
+        // its first round, and sealing goes on while evictions wait.
+        if (status === "settled" || (status === "check" && evictHeld)) {
+          this.#cursor = s;
+          if (++passed % CHECK_MOST === 0) await yieldLoop();
+          continue;
+        }
+        before.set(anchor, this.#cursor);
         this.#cursor = s;
         try {
           await this.#locked(anchor, async () => {
@@ -293,15 +382,86 @@ export class CloudArchive {
     }
     if (this.#stopping) return done;
     if (toSeal) done.sealed = await this.#sealGroups(anchors);
+    if (evictHeld) return done;
+    // Letting go is in two steps. First what is slow, read only (each archive opened and verified, each local file
+    // hashed: a second or so a conversation), the store untouched. Then every conversation still as it was checked is let
+    // go in one synchronous run, no `await` between two: the copies, told of each eviction, fold their generation once
+    // for the round rather than once as the first goes and again for all that went while that fold ran.
+    const prepared: { prep: PreparedEvict; mine: Promise<unknown> | undefined }[] = [];
     for (const anchor of anchors) {
-      if (days <= 0 || done.evicted >= evictMost || this.#stopping) break;
+      if (days <= 0 || this.#stopping) break;
+      // (the rest go next round, from the first not looked at for it: never passed over until the cursor comes round)
+      if (prepared.length >= evictMost) { this.#cursor = before.get(anchor) ?? null; break; }
       try {
-        if (await this.#locked(anchor, () => this.#evictIfDue(anchor, now, days))) done.evicted++;
+        const pending = this.#locked(anchor, () => this.#prepareIfDue(anchor, now, days));
+        // (this round's own work on it, which is no other work under way on it as it is let go)
+        const mine = this.#locks.get(anchor);
+        const prep = await pending;
+        if (prep !== null) prepared.push({ prep, mine });
       } catch (error) {
         log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
       }
     }
+    // (a stop while archives were checked: none let go, no round's time kept)
+    if (this.#stopping) return done;
+    // Each is held from as it is let go until its files are gone (`#holdUntilGone`): a bringing back, a deletion or an
+    // `evictNow` waits for its files to go first, never finds them there and then loses them to the round.
+    const committed: { prep: PreparedEvict; release: () => void }[] = [];
+    for (const { prep, mine } of prepared) {
+      const { anchor } = prep;
+      // (other work on it since, a bringing back, a seal or a deletion, goes first: it is checked again next round)
+      const held = this.#locks.get(anchor);
+      if ((held !== undefined && held !== mine) || this.#deleting.has(anchor)) continue;
+      const release = this.#holdUntilGone(anchor);
+      try {
+        if (this.#stillDue(prep, now, days) && this.#commitEvict(prep, now)) {
+          committed.push({ prep, release });
+          continue;
+        }
+      } catch (error) {
+        log.warn("copies", "archive eviction deferred", { error: (error as Error).message });
+      }
+      release();
+    }
+    // (each let go counts and keeps the round's time, its files removed or not; every hold let go, whatever throws)
+    done.evicted = committed.length;
+    if (committed.length > 0) this.#lastEvictAt = now;
+    try {
+      for (const { prep, release } of committed) {
+        try {
+          await this.#letGo(prep);
+        } catch (error) {
+          log.warn("copies", "the files of a conversation let go to its cloud archive were not all removed", { conversation: prep.anchor, error: (error as Error).message });
+        } finally {
+          release();
+        }
+      }
+    } finally {
+      for (const { release } of committed) release();
+    }
+    // (a round letting none go keeps the next free to)
+    // (the store kept it with each eviction: `#commitEvict`)
     return done;
+  }
+
+  /// What a round does with a conversation, read once (its row and receipts, the round's `targets`): `seal` it into some
+  /// target (or, let go and gone on with since, bring it back whole to be), `check` whether it is due to go, or pass it
+  /// over, `settled`: its archive done and not due to go (eviction off, archived under `days`, or brought back to be
+  /// read within `BACK_KEEP_MS`), let go wholly already, or held (`blocked`), as `#prepareIfDue` would find it.
+  #scanStatus(anchor: string, targets: readonly Target[], now: number, days: number): "seal" | "check" | "settled" {
+    const conv = this.#d.store.cloudConversation(anchor);
+    if (conv.blocked !== null) return "settled";
+    const receipts = this.#d.store.cloudReceipts(anchor);
+    // (one let go whose receipts are nowhere, their search done for the round: nothing to seal it from, `#wholeIfStale`)
+    const needs = conv.evicted
+      ? receipts.length > 0 && !receipts.some((r) => r.evictedAt !== null && receiptFresh(r, conv))
+      : targets.some((t) => !receipts.some((r) => this.#matches(r, t) && receiptFresh(r, conv)));
+    if (needs) return "seal";
+    if (conv.wholly || days <= 0 || now - conv.maxArchivedAt < days * DAY_MS) return "settled";
+    // (as `#usableReceipt`: the first fresh receipt on a target that keeps transcripts)
+    const usable = receipts.find((r) => targets.some((t) => this.#matches(r, t)) && receiptFresh(r, conv));
+    const touched = usable?.touchedAt ?? null;
+    return touched !== null && now - touched < BACK_KEEP_MS ? "settled" : "check";
   }
 
   /// A round of `dropDerivedCaches` alone, over conversations archived a
@@ -359,13 +519,9 @@ export class CloudArchive {
     return true;
   }
 
-  /// Whether conversation `anchor` would be sealed into some target now (or brought back whole to be).
-  #needsSeal(anchor: string): boolean {
-    const conv = this.#d.store.cloudConversation(anchor);
-    if (conv.blocked !== null) return false;
-    const receipts = this.#d.store.cloudReceipts(anchor);
-    if (conv.evicted) return !receipts.some((r) => r.evictedAt !== null && receiptFresh(r, conv));
-    return this.#targets(true).some((t) => !receipts.some((r) => this.#matches(r, t) && receiptFresh(r, conv)));
+  /// `fn` alone writes the fence of (`target`, `ws`, `origin`) in this process while it runs (live-publish.ts too).
+  #writing<T>(target: Target, ws: string, origin: string, fn: () => Promise<T>): Promise<T> {
+    return withCatalogWriteLock(target.t, ws, origin, fn, this.#stop.signal);
   }
 
   async #catalog(target: Target, ws: string, origin: string, write = false) {
@@ -377,27 +533,36 @@ export class CloudArchive {
   async seal(anchor: string, targetId: string): Promise<CloudReceipt> {
     const target = this.#targets(true).find((t) => t.t.id === targetId);
     if (!target) throw new Error("No archive target");
-    const ws = this.#wsOf(this.#d.store.cloudConversation(anchor));
+    const conv = this.#d.store.cloudConversation(anchor);
+    // (one held, a retired workspace's among them, is never sealed: no fence takes that workspace)
+    if (conv.blocked || conv.evicted) throw new Error("The conversation changed during seal");
+    const ws = this.#wsOf(conv);
     if (!ws) throw new Error("No workspace");
     const receipts = await this.#batch(target, ws, [anchor]);
     if (!receipts.length) throw new Error("The conversation changed during seal");
     return receipts[0];
   }
 
-  async #batch(target: Target, ws: string, anchors: string[]) {
+  /// `took.n`: how many of `anchors` the batch went through (all, or up to the one that filled it).
+  async #batch(target: Target, ws: string, anchors: string[], took?: { n: number }) {
     let cancelled = false;
     const cancel = () => { cancelled = true; };
     for (const a of anchors) {
       if (!this.#active.has(a)) this.#active.set(a, new Set());
       this.#active.get(a)!.add(cancel);
     }
-    let cat: Catalog | undefined;
     try {
-      cat = await this.#catalog(target, ws, this.#d.origin(), true);
-      cat.trackUnpublished();
-      return await this.#stageBatch(cat, target, ws, anchors, () => cancelled);
+      return await this.#writing(target, ws, this.#d.origin(), async () => {
+        let cat: Catalog | undefined;
+        try {
+          cat = await this.#catalog(target, ws, this.#d.origin(), true);
+          cat.trackUnpublished();
+          return await this.#stageBatch(cat, target, ws, anchors, () => cancelled, took);
+        } finally {
+          await cat?.discardUnpublished().catch(() => {});
+        }
+      });
     } finally {
-      await cat?.discardUnpublished().catch(() => {});
       for (const a of anchors) {
         const jobs = this.#active.get(a)!;
         jobs.delete(cancel);
@@ -406,7 +571,7 @@ export class CloudArchive {
     }
   }
 
-  async #stageBatch(cat: Catalog, target: Target, ws: string, anchors: string[], cancelled: () => boolean) {
+  async #stageBatch(cat: Catalog, target: Target, ws: string, anchors: string[], cancelled: () => boolean, took?: { n: number }) {
     const store = this.#d.store;
     const staged: [CloudConversation, CloudReceipt][] = [];
     const check = () => {
@@ -414,7 +579,8 @@ export class CloudArchive {
       if (cancelled() || anchors.some((a) => this.#deleting.has(a))) throw new Error("Archive cancelled");
     };
     const writer = new ArchiveWriter(cat, store, check);
-    for (const anchor of anchors) {
+    if (took) took.n = anchors.length;
+    for (const [i, anchor] of anchors.entries()) {
       check();
       const conv = store.cloudConversation(anchor);
       if (conv.blocked || conv.evicted || this.#wsOf(conv) !== ws) continue;
@@ -428,7 +594,10 @@ export class CloudArchive {
         }
       }
       staged.push([conv, await writer.stage(conv, transcripts, attachments, this.#d.now())]);
-      if (writer.bytes >= 8 << 20) break;
+      if (writer.bytes >= SEAL_BATCH_BYTES) {
+        if (took) took.n = i + 1;
+        break;
+      }
     }
     if (!staged.length) return [];
     check();
@@ -458,10 +627,18 @@ export class CloudArchive {
         groups.get(ws)!.push(anchor);
       }
       for (const [ws, group] of groups) {
-        try {
-          for (const r of await this.#batch(target, ws, group)) sealed.add(r.conversationKey);
-        } catch (error) {
-          log.warn("copies", "archive batch deferred", { target: target.t.id, error: (error as Error).message });
+        // Batch after batch until the group is sealed (each committed once it reaches SEAL_BATCH_BYTES): one that fails leaves the rest
+        // of the group for the next round, as the whole group was.
+        for (let rest = group; rest.length > 0 && !this.#stopping;) {
+          const took = { n: rest.length };
+          try {
+            for (const r of await this.#batch(target, ws, rest, took)) sealed.add(r.conversationKey);
+          } catch (error) {
+            log.warn("copies", "archive batch deferred", { target: target.t.id, error: (error as Error).message });
+            break;
+          }
+          rest = rest.slice(took.n);
+          if (rest.length > 0) await yieldLoop();
         }
       }
     }
@@ -470,11 +647,14 @@ export class CloudArchive {
 
   /// The transcripts and files that go with conversation `conv` alone: under the data directory, of its sessions, and
   /// gone on with by no session of another conversation (store `transcriptReferencedOutside`). Unreadable: throws.
-  async #exclusive(conv: CloudConversation): Promise<{ realData: string; files: Exclusive[] }> {
+  /// `sources`: the runtime transcripts (`runtime`, `id`) it found going with it alone, each once (what letting it go
+  /// checks again in its transaction), read in the same walk as its files.
+  async #exclusive(conv: CloudConversation): Promise<{ realData: string; files: Exclusive[]; sources: { runtime: string; id: string }[] }> {
     const { dataDir, profiles } = this.#d.config();
     const realData = await realpath(dataDir);
     const keys = new Set(conv.members.map((m) => m.key));
     const out = new Map<string, Exclusive>();
+    const sources = new Map<string, { runtime: string; id: string }>();
     const add = async (session: string, path: string) => {
       const st = await lstat(path).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
       if (st === null || !st.isFile()) return;
@@ -489,6 +669,7 @@ export class CloudArchive {
       if (copy !== undefined) await add(m.key, copy);
       for (const source of this.#d.store.runtimeSessionSources(m.key, row)) {
         if (this.#d.store.transcriptReferencedOutside(source.runtime, source.id, keys)) continue;
+        sources.set(`${source.runtime}\n${source.id}`, { runtime: source.runtime, id: source.id });
         const runtime = runtimeNamed(source.runtime);
         if (!runtime) continue;
         const homes = homesFirst(profiles, source.profile);
@@ -507,13 +688,14 @@ export class CloudArchive {
           }
         }
         if (runtime === "agy" && AGY_ID.test(source.id)) {
-          for (const home of homes) {
+          // (every home of the station that keeps it: a profile removed since leaves its home under `<data>/homes`)
+          for (const home of await agyHomes(dataDir, homes)) {
             for (const f of await agyFiles(home, source.id, realData)) await add(m.key, f);
           }
         }
       }
     }
-    return { realData, files: [...out.values()] };
+    return { realData, files: [...out.values()], sources: [...sources.values()] };
   }
 
   /// What Antigravity makes again itself of an archived conversation's runs (agents/agy-kept.ts `AGY_REMADE`), let go
@@ -562,16 +744,34 @@ export class CloudArchive {
     return null;
   }
 
-  async #evictIfDue(anchor: string, now: number, days: number): Promise<boolean> {
-    const conv = this.#d.store.cloudConversation(anchor);
-    if (conv.blocked !== null || conv.wholly) return false;
-    if (now - conv.maxArchivedAt < days * DAY_MS) return false;
-    if (conv.members.some((m) => this.#d.restoring?.(m.key) === true)) return false;
+  /// Whether conversation `anchor` is due to go (as a round reads it: `days` after it was archived, not brought back to be
+  /// read within `BACK_KEEP_MS`, none of its sessions being restored), its receipt usable now.
+  #dueReceipt(anchor: string, conv: CloudConversation, now: number, days: number): { receipt: CloudReceipt; target: Target } | null {
+    if (conv.blocked !== null || conv.wholly) return null;
+    if (now - conv.maxArchivedAt < days * DAY_MS) return null;
+    if (conv.members.some((m) => this.#d.restoring?.(m.key) === true)) return null;
     const usable = this.#usableReceipt(anchor, conv);
-    if (usable === null) return false;
+    if (usable === null) return null;
     // Brought back to be read lately: it stays a while.
-    if (usable.receipt.touchedAt !== null && now - usable.receipt.touchedAt < BACK_KEEP_MS) return false;
-    return await this.#evict(anchor, conv, usable);
+    if (usable.receipt.touchedAt !== null && now - usable.receipt.touchedAt < BACK_KEEP_MS) return null;
+    return usable;
+  }
+
+  async #prepareIfDue(anchor: string, now: number, days: number): Promise<PreparedEvict | null> {
+    const conv = this.#d.store.cloudConversation(anchor);
+    const usable = this.#dueReceipt(anchor, conv, now, days);
+    return usable === null ? null : await this.#prepareEvict(anchor, conv, usable);
+  }
+
+  /// A round's conversation checked to go (`#prepareIfDue`) still due as it is let go: read again from the store, the
+  /// same receipt usable on the same target (a bringing back or a read since keeps it).
+  #stillDue(prep: PreparedEvict, now: number, days: number): boolean {
+    const conv = this.#d.store.cloudConversation(prep.anchor);
+    const usable = this.#dueReceipt(prep.anchor, conv, now, days);
+    // (the receipt it verified: another sealed on the same target since holds an archive not verified)
+    const r = usable?.receipt;
+    return r !== undefined && r.targetId === prep.plan.receipt!.targetId && r.archiveId === prep.plan.receipt!.archiveId &&
+      r.manifestSha256 === prep.plan.receipt!.manifestSha256 && usable!.target.t.id === prep.target.t.id;
   }
 
   /// Lets conversation `anchor` go from the disk now, whatever its age, if its archive checks out (tests, and an
@@ -581,12 +781,24 @@ export class CloudArchive {
       const conv = this.#d.store.cloudConversation(anchor);
       if (conv.blocked !== null || conv.wholly) return false;
       const usable = this.#usableReceipt(anchor, conv);
-      return usable === null ? false : await this.#evict(anchor, conv, usable);
+      if (usable === null) return false;
+      const prep = await this.#prepareEvict(anchor, conv, usable);
+      if (prep === null || !this.#commitEvict(prep)) return false;
+      await this.#letGo(prep);
+      return true;
     });
   }
 
-  async #evict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }): Promise<boolean> {
-    if (this.#deleting.has(anchor) || cmftBlocksEviction(this.#d.store.db, anchor)) return false;
+  /// What is slow of letting conversation `anchor` go, read only: its archive opened and verified, its files found and
+  /// each hashed against it (as it was found then: `size`, `mtimeMs`). Null: it may not go (an archive not found marks
+  /// the receipt stale; a file it does not hold as it is, too, to be sealed again).
+  async #prepareEvict(anchor: string, conv: CloudConversation, { receipt, target }: { receipt: CloudReceipt; target: Target }): Promise<PreparedEvict | null> {
+    if (this.#deleting.has(anchor) || cmftBlocksEviction(this.#d.store.db, anchor)) return null;
+    // (what the store says of it before the archive is read: the transaction letting it go finds it the same)
+    const store = this.#d.store;
+    const evictedThreads = store.cloudEvictedThreads(conv.threads);
+    const evictedSessions = conv.members.filter((m) => m.evictedAt !== null).map((m) => m.key);
+    const maxTouchedAt = store.cloudMaxTouchedAt(anchor);
     let manifest: Manifest;
     let read: ArchiveRead;
     try {
@@ -596,49 +808,86 @@ export class CloudArchive {
     } catch (error) {
       if (error instanceof S3HttpError && error.status === 404) this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
       log.warn("copies", "the archive is incomplete or unreachable", { anchor, error: (error as Error).message });
-      return false;
+      return null;
     }
     // What goes is what the archive holds byte for byte, of this conversation alone (found again now).
-    const { realData, files } = await this.#exclusive(conv);
+    const { realData, files, sources } = await this.#exclusive(conv);
     const held = new Map(manifest.transcripts.map((t) => [t.path, t]));
-    const going: string[] = [];
+    const going: KeptFile[] = [];
     for (const f of files) {
       const t = held.get(posix(relative(realData, f.real)));
-      if (t === undefined || (await fileSha256(f.real)) !== t.sha256) {
+      // (gone or replaced as it was looked at: it stays, checked again next round)
+      const seen = t === undefined ? null : await keptFile(f.real);
+      if (t !== undefined && seen === null) return null;
+      if (t === undefined || seen === null || (await fileSha256(f.real)) !== t.sha256) {
         log.warn("copies", "a transcript is not in the conversation's cloud archive as it is: it stays on the disk, sealed again", { conversation: anchor, path: f.real });
-        this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
-        return false;
+        this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
+        return null;
       }
-      going.push(f.real);
+      going.push(seen);
     }
-    const uploads: string[] = [];
+    const uploads: KeptFile[] = [];
     const sent = new Set(manifest.attachments.map((a) => `${a.session}\n${a.name}\n${a.sha256}`));
     const dataDir = this.#d.config().dataDir;
     for (const m of conv.members) {
       for (const file of await uploadsOf(dataDir, m.key, m.workspace, realData)) {
+        const seen = await keptFile(file);
+        if (seen === null) return null;
         if (!sent.has(`${m.key}\n${basename(file)}\n${await fileSha256(file)}`)) {
           log.warn("copies", "a file sent in a conversation is not in its cloud archive: it stays on the disk, sealed again", { conversation: anchor, file });
-          this.#d.store.cloudReceiptStale(anchor, receipt.targetId);
-          return false;
+          this.#d.store.cloudReceiptStale(anchor, receipt.targetId, true);
+          return null;
         }
-        uploads.push(file);
+        uploads.push(seen);
       }
     }
     const targets = this.#d.store.cloudReceipts(anchor).filter((r) => r.targetId === receipt.targetId || receiptFresh(r, conv)).map((r) => r.targetId);
-    const plan = { anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets };
-    // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
+    const plan: CloudEvictPlan = {
+      anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets,
+      evictedThreads, evictedSessions, maxTouchedAt, transcripts: sources,
+      receipt: { targetId: receipt.targetId, archiveId: receipt.archiveId, manifestSha256: receipt.manifestSha256 },
+    };
+    return { anchor, plan, going, uploads, realData, target, scope: this.#scope(target), encryptionKey: target.t.encryptionKey, read };
+  }
+
+  /// Lets a prepared conversation go in the store, synchronously (never an `await`: a round's evictions go in one run).
+  /// False, nothing written: it is being deleted, its target was removed or pointed elsewhere, its archive's read no longer
+  /// holds, one of its files changed since it was hashed, or the store finds it changed. `cooldownAt`: the round of upkeep
+  /// letting it go (its time kept with the eviction); none for `evictNow`.
+  #commitEvict(prep: PreparedEvict, cooldownAt?: number): boolean {
+    const { anchor, target } = prep;
+    // (what its connect keeps for a while, `cmftBlocksEviction`, the store's transaction checks again)
     if (this.#deleting.has(anchor)) return false;
+    // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
     const now = this.#targets(true).find((t) => t.t.id === target.t.id);
-    if (now === undefined || this.#scope(now) !== this.#scope(target) || now.t.encryptionKey !== target.t.encryptionKey) return false;
-    read.check();
-    if (!this.#d.store.cloudEvict(plan)) return false;
-    for (const path of [...going, ...uploads]) {
+    if (now === undefined || this.#scope(now) !== prep.scope || now.t.encryptionKey !== prep.encryptionKey) return false;
+    prep.read.check();
+    for (const f of [...prep.going, ...prep.uploads]) {
+      if (!sameFile(f)) {
+        log.info("copies", "a file of an archived conversation changed as it was let go: it stays, checked again next round", { conversation: anchor, path: f.path });
+        return false;
+      }
+    }
+    return this.#d.store.cloudEvict(prep.plan, cooldownAt);
+  }
+
+  /// A conversation let go in the store (`#commitEvict`): its files go from the disk.
+  async #letGo({ anchor, going, uploads, realData, target }: PreparedEvict): Promise<void> {
+    for (const f of [...going, ...uploads]) {
+      const { path } = f;
+      // (the file itself, never one a link now put in its place, and under the data directory)
       const real = await realpath(path).catch(() => null);
-      if (real === null || !within(real, realData)) continue;
-      await rm(path, { force: true }).catch((error) => log.warn("copies", "a file let go to the cloud archive was not removed", { path, error: (error as Error).message }));
+      if (real === null || real !== path || !within(real, realData)) continue;
+      // Written again or replaced since it was let go: not what the archive holds, so it stays. Checked with nothing
+      // awaited before it is removed; the conversation is held meanwhile, so none of the station's own work on it comes
+      // between (no removal by descriptor: what another process does in the instant between stays the system's).
+      if (!sameFile(f)) {
+        log.info("copies", "a file of a conversation let go changed before it was removed: it stays", { conversation: anchor, path });
+        continue;
+      }
+      await rm(real, { force: true }).catch((error) => log.warn("copies", "a file let go to the cloud archive was not removed", { path, error: (error as Error).message }));
     }
     log.info("copies", "an archived conversation let go to its cloud archive", { conversation: anchor, target: target.t.id, transcripts: going.length, uploads: uploads.length });
-    return true;
   }
 
   // ── Bringing back ──
@@ -1332,9 +1581,11 @@ export class CloudArchive {
         const deferShared = this.#hasUnverifiedRecovery(target);
         if (deferShared && this.#hasUnverifiedRecovery(target, true)) throw new Error("Archive recovery is incomplete");
         const origin = first.origin || this.#d.origin();
-        const cat = await this.#catalog(target, first.ws, origin, true);
-        this.#preview = undefined;
-        const failed = await markArchives(cat, store, batch, undefined, undefined, deferShared);
+        const { cat, failed } = await this.#writing(target, first.ws, origin, async () => {
+          const cat = await this.#catalog(target, first.ws, origin, true);
+          this.#preview = undefined;
+          return { cat, failed: await markArchives(cat, store, batch, undefined, undefined, deferShared) };
+        });
         const blocked = new Map<string, string>();
         let done = 0;
         for (const item of batch) {
@@ -1349,9 +1600,11 @@ export class CloudArchive {
           }
         }
         if (!done || !await cat.bundles.due(this.#d.now(), false)) return done;
-        const next = await this.#catalog(target, first.ws, origin, true);
-        await next.bundles.compact(this.#d.now(), false);
-        if (next.changed) await next.commit([], this.#d.now());
+        await this.#writing(target, first.ws, origin, async () => {
+          const next = await this.#catalog(target, first.ws, origin, true);
+          await next.bundles.compact(this.#d.now(), false);
+          if (next.changed) await next.commit([], this.#d.now());
+        });
         return done;
       } catch (error) {
         for (const item of batch) store.cloudDeleteQueueFail(item.id, (error as Error).message);
@@ -1392,20 +1645,22 @@ export class CloudArchive {
           if (visited.has(key)) continue;
           visited.add(key);
           const db = this.#d.store.db;
-          const cat = await this.#catalog(target, ws, origin, true);
-          const { pending, swept } = catalogUpkeep(db, binding, ws, origin);
-          const sweep = !force && (swept === null || now < swept || now - swept >= DAY_MS);
-          if (!sweep && !pending && !await cat.bundles.due(now, force)) continue;
-          const cursor = this.#legacyCursor.get(key) ?? { next: 0 };
-          if (pending) this.#legacyCursor.set(key, cursor);
-          await markArchives(cat, this.#d.store, [], sweep ? now : undefined, cursor);
-          if (force && this.#stopping) throw new Error("Backup cleanup stopped");
-          await cat.bundles.compact(now, force);
-          const remains = await cat.get("v:pending") === "1";
-          if (cat.changed) await cat.commit([], now);
-          const hash = cat.committedHash ?? cat.revisionHash;
-          if (!remains) this.#legacyCursor.delete(key);
-          if (hash && sweep) saveCatalogUpkeep(db, binding, ws, origin, target.t.id, hash, { sweptAt: now });
+          await this.#writing(target, ws, origin, async () => {
+            const cat = await this.#catalog(target, ws, origin, true);
+            const { pending, swept } = catalogUpkeep(db, binding, ws, origin);
+            const sweep = !force && (swept === null || now < swept || now - swept >= DAY_MS);
+            if (!sweep && !pending && !await cat.bundles.due(now, force)) return;
+            const cursor = this.#legacyCursor.get(key) ?? { next: 0 };
+            if (pending) this.#legacyCursor.set(key, cursor);
+            await markArchives(cat, this.#d.store, [], sweep ? now : undefined, cursor);
+            if (force && this.#stopping) throw new Error("Backup cleanup stopped");
+            await cat.bundles.compact(now, force);
+            const remains = await cat.get("v:pending") === "1";
+            if (cat.changed) await cat.commit([], now);
+            const hash = cat.committedHash ?? cat.revisionHash;
+            if (!remains) this.#legacyCursor.delete(key);
+            if (hash && sweep) saveCatalogUpkeep(db, binding, ws, origin, target.t.id, hash, { sweptAt: now });
+          });
         } catch (error) {
           // An unavailable bucket must not postpone another bucket's deadline.
           failure ??= error;
@@ -1433,6 +1688,33 @@ function sameState(a: CloudConversation, b: CloudConversation): boolean {
 export { AGY_DERIVED };
 
 const there = (path: string) => lstat(path).then(() => true, () => false);
+
+/// A regular file as it is now (null: gone, not a regular file, or one the system names no file of: `ino` 0, as some
+/// Windows volumes, which could never be told from another put in its place).
+async function keptFile(path: string): Promise<KeptFile | null> {
+  const st = await lstat(path, { bigint: true }).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+  return st === null ? null : keptOf(path, st);
+}
+
+export function keptOf(path: string, st: { isFile(): boolean; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint }): KeptFile | null {
+  return st.isFile() && st.ino !== 0n ? { path, dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs } : null;
+}
+
+/// Whether `now` is still the file `was` (one whose file the system does not name is never the same).
+export function sameKept(was: KeptFile, now: KeptFile | null): boolean {
+  return now !== null && was.ino !== 0n && now.dev === was.dev && now.ino === was.ino && now.size === was.size && now.mtimeNs === was.mtimeNs;
+}
+
+/// Whether `f` is still the regular file it was, as a round's evictions are written in one synchronous run.
+/// One that cannot be looked at (`EACCES`) is not: it stays, never thrown.
+function sameFile(f: KeptFile): boolean {
+  try {
+    const st = lstatSync(f.path, { bigint: true, throwIfNoEntry: false }); // sync: one step with the evictions of a round, never split by an await
+    return st !== undefined && sameKept(f, keptOf(f.path, st));
+  } catch {
+    return false;
+  }
+}
 
 async function fileSha256(path: string): Promise<string> {
   const h = createHash("sha256");
@@ -1467,14 +1749,23 @@ async function filesUnder(dir: string, realData: string, skip: readonly string[]
 async function agyFiles(home: string, id: string, realData: string): Promise<string[]> {
   const kept = agyKept(home, id);
   if (kept === null) return [];
-  const real = await realpath(dirname(dirname(kept.brain))).catch(() => null);
-  if (real === null || !within(real, realData)) return [];
-  const out: string[] = [...kept.db];
-  // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
-  for (const f of await filesUnder(kept.brain, realData, kept.derived)) {
-    if (!kept.derived.some((d) => f === d || f.startsWith(d + sep))) out.push(f);
+  // (each as it really is, none reached through a link in the home: what another directory keeps, a removed profile's
+  // home linking to it, is neither sealed nor let go with this conversation, agy-kept.ts `agyOwnReal`)
+  const out: string[] = [];
+  for (const p of kept.db) {
+    const real = await agyOwnReal(home, p, realData);
+    if (real !== null) out.push(real);
   }
-  if (await there(kept.annotations)) out.push(kept.annotations);
+  const brain = await agyOwnReal(home, kept.brain, realData);
+  if (brain !== null) {
+    const derived = kept.derived.map((d) => join(brain, relative(kept.brain, d)));
+    // (what no archive holds not walked into, so a large scratch, a checkout in it, never cuts the walk short)
+    for (const f of await filesUnder(brain, realData, derived)) {
+      if (!derived.some((d) => f === d || f.startsWith(d + sep))) out.push(f);
+    }
+  }
+  const annotations = await agyOwnReal(home, kept.annotations, realData);
+  if (annotations !== null) out.push(annotations);
   return out;
 }
 

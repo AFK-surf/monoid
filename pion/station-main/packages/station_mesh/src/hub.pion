@@ -32,26 +32,26 @@ pub let HUB_IDLE_MS : Int64 = 300000L
 
 /// (`scheduling_policy`: each full station's record of the workspace policy it keeps, station-host hub_sched.pion.
 /// A frame whose item is of a kind not named here is dropped whole, a sync's answer with it.)
-pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy",
+pub let HUB_STATE_KINDS : ImmArray[String] = [
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy", "records",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
-  station_common::str_array_contains(HUB_STATE_KINDS, k)
+  base_codec::string_in(HUB_STATE_KINDS, k)
 }
 
 // ── which requests go which way ──
 
 /// Told and not answered by their result alone: delivered at least once, through the mailbox when the station
 /// cannot be asked now.
-pub let HUB_TELL_METHODS : Array[String] = [
+pub let HUB_TELL_METHODS : ImmArray[String] = [
   "session.message", "session.notice", "session.put", "task.changed", "connect.event", "comma.changed", "share.changed",
   "xshare.changed", "share.slots", "share.autoChats", "rig.changed", "rig.hello", "rig.log", "login.told", "move.told",
   "retire.tell",
 ]
 
 /// Requests that can start a sleeping peer to complete explicit collaboration.
-pub let WAKE_METHODS : Array[String] = [
+pub let WAKE_METHODS : ImmArray[String] = [
   "session.read", "session.start", "session.configure", "session.archive", "session.close", "session.size",
   "task.prepare", "task.start", "task.stop", "task.clean",
   "vault.run", "vault.capture", "vault.revoke",
@@ -60,7 +60,7 @@ pub let WAKE_METHODS : Array[String] = [
 ]
 
 pub fn hub_wakes(method : String) -> Bool {
-  station_common::str_array_contains(WAKE_METHODS, method)
+  base_codec::string_in(WAKE_METHODS, method)
 }
 
 /// Whether an ask of `request` wakes a sleeping station: a method of `WAKE_METHODS`, or any request its asker marked
@@ -86,21 +86,21 @@ pub fn hub_ask_body(request : base_codec::Json) -> base_codec::Json {
 }
 
 /// Answers or bodies that are streams of bytes: never through the hub.
-pub let HUB_STREAM_ONLY_METHODS : Array[String] = [
+pub let HUB_STREAM_ONLY_METHODS : ImmArray[String] = [
   "file.get", "file.put", "task.file", "task.files", "session.file", "drive.walk", "drive.part", "drive.release",
   "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "handover.put", "handover.rows",
   "plugin.registry.get", "plugin.blob.get",
 ]
 
 /// Asked of each station online at once through one `fanout.ask`.
-pub let HUB_FANOUT_METHODS : Array[String] = ["search.query", "devices.list", "describe"]
+pub let HUB_FANOUT_METHODS : ImmArray[String] = ["search.query", "devices.list", "describe"]
 
 pub fn hub_is_tell(method : String) -> Bool {
-  station_common::str_array_contains(HUB_TELL_METHODS, method)
+  base_codec::string_in(HUB_TELL_METHODS, method)
 }
 
 pub fn hub_is_ask_method(method : String) -> Bool {
-  method != "" && method != "peers" && !method.starts_with("replica.") && !hub_is_tell(method) && !station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method)
+  method != "" && method != "peers" && !method.starts_with("replica.") && !hub_is_tell(method) && !base_codec::string_in(HUB_STREAM_ONLY_METHODS, method)
 }
 
 /// Whether a request to `station` goes by iroh whatever the hub: bytes with it (`has_bytes`), a file asked whole,
@@ -115,7 +115,7 @@ pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : B
   }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
   method == "peers" || method.starts_with("replica.") || station_common::json_bool_field(request, "whole").unwrap_or(false) ||
-  station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method)
+  base_codec::string_in(HUB_STREAM_ONLY_METHODS, method)
 }
 
 /// Whether an inbound Hub peer request from `station` must be rejected as iroh-only:
@@ -132,7 +132,7 @@ pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bo
   }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
   if method == "peers" || station_common::json_bool_field(request, "whole").unwrap_or(false) ||
-  station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method) {
+  base_codec::string_in(HUB_STREAM_ONLY_METHODS, method) {
     return true
   }
   method.starts_with("replica.") && method != "replica.hello" && method != "replica.drop"
@@ -555,8 +555,10 @@ pub fn hub_client_hello_sign_message(
   hub_hello_sign_message(nonce, client_id, 0L, workspaces)
 }
 
-/// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews).
-pub fn hub_client_iroh_only_path(path : String) -> Bool {
+/// Paths that must stay on direct iroh (lock proofs, bulk drive transfers, previews), and the vault writes taken only
+/// with a device proof (`deviceOf`: no Hub viewer carries one) when `method` names one (`hub-stream-routes.ts`
+/// `hubIrohOnlyPath`); their reads stay on the Hub.
+pub fn hub_client_iroh_only_path(path : String, method~ : String = "") -> Bool {
   let pb = path.to_bytes()
   let stripped = if path.starts_with("/admin/api/") {
     station_common::slice_bytes_str(pb, 10, pb.length())
@@ -573,8 +575,13 @@ pub fn hub_client_iroh_only_path(path : String) -> Bool {
   } else {
     stripped
   }
-  route.starts_with("/mesh/leaf") || route == "/lock" || route.starts_with("/lock/") ||
-  route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/")
+  if route.starts_with("/mesh/leaf") || route == "/lock" || route.starts_with("/lock/") ||
+  route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/") {
+    return true
+  }
+  let verb = station_common::ascii_lower(method)
+  verb != "" && verb != "get" && verb != "head" &&
+  (route == "/vault/boxes" || route == "/vault/asks" || route == "/vault/joins" || route == "/vault/joins/dismiss")
 }
 
 /// A frame the hub sent, checked for the fields the station reads; None when it is none (dropped, never thrown).
@@ -678,7 +685,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors"])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors", "records"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),

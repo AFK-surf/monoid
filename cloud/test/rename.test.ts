@@ -171,6 +171,9 @@ test("the preview host's files are under /_stillfail/ alone, on either host", as
   assert.match(files["_stillfail/frame.html"]!, /<script src="annotate\.js"><\/script>/);
   assert.match(files["_stillfail/frame.html"]!, /register\("sw\.js", \{ scope: "\/" \}\)/);
   assert.match(files._headers!, /\/_stillfail\/sw\.js\n  Service-Worker-Allowed: \/\n/);
+  // Every file says HSTS and no sniffing, and none says a frame rule: the web app frames this host.
+  assert.match(files._headers!, /\n\/\*\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n$/);
+  assert.doesNotMatch(files._headers!, /X-Frame-Options|frame-ancestors|includeSubDomains/i);
   assert.match(files["_stillfail/sw.js"]!, /const FRAMES = \["\/_stillfail\/frame"\];/);
   assert.equal(files["_ember/frame.html"], undefined);
   // The service worker leaves the host's own files alone.

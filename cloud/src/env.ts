@@ -2,6 +2,7 @@ import type { Account } from "./account";
 import type { Directory } from "./directory";
 import type { LoginAttempt, LoginLimiter } from "./login";
 import type { Mailer } from "./mail";
+import type { OrgAudit } from "./org-audit";
 import type { RelayLoad } from "./relay-load";
 import type { ServiceStatus } from "./status";
 import type { Relay } from "./relay-worker";
@@ -14,6 +15,8 @@ export interface Env {
   DIRECTORY: DurableObjectNamespace<Directory>;
   /** One per station, by its key: its presence socket, and whether it is enrolled (station.ts). */
   STATIONS: DurableObjectNamespace<Station>;
+  /** One per enterprise org, by its id: its audit log, written from the Directory's outbox (org-audit.ts). */
+  ORG_AUDIT: DurableObjectNamespace<OrgAudit>;
   /**
    * "primary": devices' events sockets and stations' presence sockets open on the Directory again, as before their own
    * objects (directory.ts `sockets`): the way back, deployed as a change of this variable alone. Unset: on their objects.
@@ -42,7 +45,7 @@ export interface Env {
   PUBLIC_ORIGIN: string;
   /** Older origins of the same (comma-separated): answered like PUBLIC_ORIGIN, never linked to (compat.ts). */
   PUBLIC_ORIGIN_ALIASES?: string;
-  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, beta?,
+  /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, org?, beta?,
    * google_client_id?, google_client_secret?}. */
   GUESTS?: string;
   /** Set on a cloud that moved into another: where its API's requests go (guests.ts `forward`), its releases still its own. */
@@ -55,6 +58,8 @@ export interface Env {
   MOVING?: string;
   /** The admin's console's host (its /v1/ calls come here: see index.ts). */
   ADMIN_ORIGIN: string;
+  /** The optional organization console. It has its own sign-in and no operator routes. */
+  ORG_ORIGIN?: string;
   /** Older origins of the console (comma-separated), answered like ADMIN_ORIGIN. */
   ADMIN_ORIGIN_ALIASES?: string;
   /**
@@ -91,6 +96,10 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   /** Its secret; another provider's public client (PKCE alone) has none. */
   GOOGLE_CLIENT_SECRET: string;
+  AFK_OIDC_ISSUER?: string;
+  AFK_OIDC_CLIENT_ID?: string;
+  AFK_OIDC_CLIENT_SECRET?: string;
+  AFK_OIDC_NAME?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;

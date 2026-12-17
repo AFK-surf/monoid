@@ -160,8 +160,25 @@ fn pb_wait(v : view::View, ready : () -> Bool, resume : () -> Unit) -> Unit {
   signals::end_batch()
 }
 
+// A write the core shows at once and writes behind, one of a profile at a time and a few of a station at once
+// (`cc_put_specs.pion` `PUT_OPS`, `cc_puts.pion`): a batch of them asked all in one turn, so every row shows it at the
+// press, never a lane's few at a time as each is answered.
+// A share the core can show at once alone (`put_share_plan`): off, or a list of its own (beside the stations chosen
+// among); one following the whitelist, or every station chosen among, is the station's to say.
+fn pb_at_once(op : String, params : codec::Json) -> Bool {
+  match op {
+    "profile.delete" => true
+    "profile.share" =>
+    !settings::has(Some(params), "allowAuto") &&
+    (settings::field(Some(params), "on") == Some(codec::Json::False) || !settings::has(Some(params), "among") || settings::field(Some(params), "allow") is Some(codec::Json::Array(_)))
+    _ => false
+  }
+}
+
 // Each lane sends one call at a time. Synchronous replies advance the loop
 // without recursing, asynchronous replies resume at the next unsent request.
+// One the core shows at once goes on to the next without its answer, but where
+// the next is another call of the same profile the core writes as any other.
 fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], first : Int, check : (String, String, codec::Json) -> ProfileCheck, started : (String) -> Unit, record : (String, String, ProfileStep) -> Unit, root : Option[view::View], waited~ : Bool = false) -> Unit {
   for i in first..<lane.length() {
     let (key, op, params) = lane[i]
@@ -186,6 +203,7 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
     started(key)
     let replied = signals::ref_new(false)
     let returned = signals::ref_new(false)
+    let goes_on = pb_at_once(op, params) && (i + 1 >= lane.length() || lane[i + 1].0 != key || pb_at_once(lane[i + 1].1, lane[i + 1].2))
     (core.call)(op, params, fn(answer) {
       if replied.v { return }
       replied.v = true
@@ -195,10 +213,10 @@ fn pb_send(core : settings::Core, lane : Array[(String, String, codec::Json)], f
         Err(e) => .Failed(match settings::error_text(e) { "" => sf::t("web-pages.profiles.bulk.failed"); msg => msg })
       }
       record(key, op, step)
-      if returned.v { pb_send(core, lane, i + 1, check, started, record, root) }
+      if returned.v && !goes_on { pb_send(core, lane, i + 1, check, started, record, root) }
     })
     returned.v = true
-    if !replied.v { return }
+    if !replied.v && !goes_on { return }
   }
 }
 

@@ -58,6 +58,8 @@
   "cloud.install.where.wslKeep": "現在 Windows 上の WSL で動作しています：開いている WSL ウィンドウがないと Windows が WSL を停止し、station も一緒に停止します。実行を継続するには、Windows のサインイン時に次を実行するように設定してください：wsl.exe -d {distro} --exec sleep infinity",
   "cloud.install.where.wslKept": "Windows サインイン時にバックグラウンドで WSL（{distro}）を起動して維持するため、station もオンラインのまま保たれます（スタートアップフォルダ内の stillfail-station-{distro}.vbs を使用。自動起動を止めるにはこのファイルを削除してください）",
   "cloud.install.where.wslSystemd": "現在 systemd が無効な Windows 上の WSL で動作しています：station は現在バックグラウンドで実行中ですが、WSL が停止すると一緒に停止します。実行を継続するには、sudo で /etc/wsl.conf に [boot] と systemd=true の 2 行を追加し、Windows PowerShell で wsl --shutdown を実行してから、WSL を開いてこのインストールコマンドを再実行してください。",
+  "cloud.login.afk.continue": "{name} アカウントで続ける",
+  "cloud.login.afk.unavailable": "現在 {name} でログインできません。しばらくしてから再試行するか、別のログイン方法を選んでください。",
   "cloud.login.apple.continue": "Apple で続ける",
   "cloud.login.appleLink.sent": "{email} を使用しているアカウントがすでに存在します。送信された 6 桁の確認コード（10 分間有効）を入力して、Apple でサインインを連携してください",
   "cloud.login.appleLink.submit": "確認して連携",

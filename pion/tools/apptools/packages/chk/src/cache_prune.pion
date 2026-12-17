@@ -269,9 +269,19 @@ pub let repo_cache_cap_bytes : Int64 = 7500000000L
 /// jobs in the same run. Keeping them out of `over_cap_caches` stops `cache-prune` from deleting a non-main/tag run's
 /// freshly bootstrapped toolchain before its build jobs start (2026-11-28, run 46165066060 deleted deployed/stable's
 /// 2 MB `pion-station-toolchain-*` 30 s after `pion-main-unit` saved it, forcing 3 cold bootstraps); `kind_of`,
-/// `deleted_head_cache` (5 m) and `idle_branch_cache` (2 h) still bound them.
+/// `deleted_head_cache` (a deleted branch's, 5 m) and `idle_branch_cache` (an idle branch's, 2 h) still bound them.
+/// Their versioned keys (`-v<N>-<pin>`) also keep each pin's own slot on the default branch (see `select_prune_targets`).
 fn is_pion_toolchain_cache(key : String) -> Bool {
   key.starts_with("pion-station-toolchain-") || key.starts_with("pion-ui-toolchain-")
+}
+
+/// What `over_cap_caches` never takes: the pinned toolchains above and the station host's
+/// (`pion-station-host-toolchain-<os>-<pin>`, 3 MB, keyed on the host's pion.lock; run 49288313470 deleted PR 12580's
+/// 3 m after it was saved, so its `station-host-*` jobs bootstrapped pionc from source). Only the over-cap pass: the
+/// host's has no `-v<N>`, so on the default branch an older pin's is superseded by `kind_of` as before, never kept as
+/// its own slot.
+fn is_over_cap_exempt_toolchain(key : String) -> Bool {
+  is_pion_toolchain_cache(key) || key.starts_with("pion-station-host-toolchain-")
 }
 
 fn cmp_double(a : Double, b : Double) -> Int {
@@ -360,7 +370,7 @@ pub fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) 
   }
   let others : Array[Cache] = []
   for c in kept {
-    if c.ref_ != default_head && !c.ref_.starts_with("refs/heads/release/") && !is_pion_toolchain_cache(c.key) &&
+    if c.ref_ != default_head && !c.ref_.starts_with("refs/heads/release/") && !is_over_cap_exempt_toolchain(c.key) &&
     c.size >= 1000000L {
       others.push(c)
     }
@@ -400,7 +410,7 @@ pub fn is_image_version(s : String) -> Bool {
   true
 }
 
-/// A Linux runner's compiler in a key: cc and 12 hex digits (mbui-check.yml's IMG, of clang and the C headers it
+/// A Linux runner's compiler in a key: cc and 12 hex digits (the Linux unit stores' IMG, .github/AGENTS.md: of clang and the C headers it
 /// preprocesses)
 pub fn is_cc_tag(s : String) -> Bool {
   s.length() == 14 && s.starts_with("cc") && is_hex(s)

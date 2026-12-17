@@ -375,6 +375,17 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
     let all = pool_array(out, "accounts")
     base_codec::json_obj_set(obj_fields(out), "accounts", base_codec::json_arr(pool_first_of(all, all.length() / 2)))
   }
+  while over() && pool_array(out, "applied_profile_ops").length() > 0 {
+    let ops = pool_array(out, "applied_profile_ops")
+    let keep = ops.length() / 2
+    let tail : Array[base_codec::Json] = []
+    for i in (ops.length() - keep)..<ops.length() { tail.push(ops[i]) }
+    base_codec::json_obj_set(obj_fields(out), "applied_profile_ops", base_codec::json_arr(tail))
+  }
+  while over() && pool_array(out, "logins").length() > 0 {
+    let ls = pool_array(out, "logins")
+    base_codec::json_obj_set(obj_fields(out), "logins", base_codec::json_arr(pool_first_of(ls, ls.length() / 2)))
+  }
 }
 
 // Each station told of a lease, or holding a slot of it, that it lends to no longer (its whitelist off, its word ended

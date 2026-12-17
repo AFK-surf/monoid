@@ -528,7 +528,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
-  if q == "SELECT coalesce(sum(p.length), 0) FROM part p JOIN kept k ON k.id = p.id WHERE k.kind != 'chat'" {
+  if q == KEPT_NOT_CHAT_BYTES {
     let mut sum = 0L
     let ids = self.kept.keys()
     for i in 0..<ids.length() {
@@ -1215,6 +1215,23 @@ test "downloads R2: a range of no bytes is asked of the station all the same, as
   dl_must(ranges.active("f") == 0, "let go")
 }
 
+test "downloads R2: a download whose parts cannot be kept fails once, never asks the station again and again" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  // (a disk full: every part's row is refused, so what came is never found kept)
+  kept.fail_part_put = true
+  let _ = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"film.mp4\",\"size\":8}")
+  let _ = rt.run_ready()
+  st.part(8L, None, "filmdata".to_bytes())
+  let _ = rt.run_ready()
+  let failed = dl_list(core, 91)
+  dl_must(failed.contains("\"state\":\"failed\"") && failed.contains("\"active\":false"), "failed: " + failed)
+  dl_must(st.seen.length() == 1, "the part was asked once: the round after it found nothing kept and stopped: " + st.seen.join(" | "))
+  dl_must(failed.contains("本地缓存"), "said in its words: " + failed)
+}
+
 test "downloads R2: a part whose row is refused leaves no bytes in the host's storage" {
   let rt = effect::Runtime::new()
   let kept = KeptSim::new(rt)
@@ -1283,6 +1300,11 @@ fn KeptSim::kept_of(self : KeptSim, id : String) -> Option[Array[base_codec::Jso
 
 /// The kept files `unfinished` reads of a kind: read since `since`, or asked to load.
 fn KeptSim::those(self : KeptSim, kind : String, since : Int64) -> Array[String] {
+  self.those_of(kind, since, true)
+}
+
+/// The kept files of a kind read since `since`, and those asked to load where `with_wanted`.
+fn KeptSim::those_of(self : KeptSim, kind : String, since : Int64, with_wanted : Bool) -> Array[String] {
   let out : Array[String] = []
   let ids = self.kept.keys()
   for i in 0..<ids.length() {
@@ -1293,7 +1315,7 @@ fn KeptSim::those(self : KeptSim, kind : String, since : Int64) -> Array[String]
           base_codec::Json::Num(n, _) => n.to_int64()
           _ => 0L
         }
-        if used >= since || self.wanted.get(ids[i]).is_some() {
+        if used >= since || (with_wanted && self.wanted.get(ids[i]).is_some()) {
           out.push(ids[i])
         }
       }
@@ -1326,8 +1348,8 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
   if q == KEPT_WANTED_HAS {
     return Some(if self.wanted.get(p_str(p, 0)).is_some() { kj_rows([[base_codec::json_int(1)]]) } else { kj_rows(none) })
   }
-  if q == KEPT_UNFINISHED_ROWS {
-    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+  if q == KEPT_UNFINISHED_ROWS || q == KEPT_UNFINISHED_ROWS_RECENT {
+    let ids = self.those_of(p_str(p, 0), p_int64(p, 1), q == KEPT_UNFINISHED_ROWS)
     let rows : Array[Array[base_codec::Json]] = []
     for i in 0..<ids.length() {
       match self.kept_of(ids[i]) {
@@ -1337,8 +1359,8 @@ fn KeptSim::answer_wanted(self : KeptSim, q : String, p : Array[base_codec::Json
     }
     return Some(kj_rows(rows))
   }
-  if q == KEPT_UNFINISHED_PARTS {
-    let ids = self.those(p_str(p, 0), p_int64(p, 1))
+  if q == KEPT_UNFINISHED_PARTS || q == KEPT_UNFINISHED_PARTS_RECENT {
+    let ids = self.those_of(p_str(p, 0), p_int64(p, 1), q == KEPT_UNFINISHED_PARTS)
     let rows : Array[Array[base_codec::Json]] = []
     for i in 0..<ids.length() {
       let ps = self.parts_of(ids[i])

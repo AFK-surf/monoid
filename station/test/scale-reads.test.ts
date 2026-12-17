@@ -133,7 +133,6 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["chatHistoryMessages", "chatHistoryMessages", { thread, limit: 10 }],
     ["openedChatSaid", "openedChatSaid", { thread, author: key, agentOnly: false }],
     ["sessionsAtWork", "sessionsAtWork", { processes: [key] }],
-    ["policyChecks", "policyChecks", { since, viewer }],
     ["recentConnectPeople", "recentConnectPeople", { connect: "cl", limit: 10 }],
     ["usageTurns", "usageTurns", { session: key, from: 0, until: now }],
     ["usageCalls", "usageCalls", { session: key, from: "0", to: String(now), beforeAt: String(now), beforeSeq: "0", limit: 10, viewer }],
@@ -152,6 +151,8 @@ function asks(size: ScaleSize, thread: number, mid = ""): [string, string, Recor
     ["session", "session", { key, viewer }],
     ["threads", "threads", { viewer, session: null, lang: "en" }],
     ["threads active", "threads", { viewer, session: null, lang: "en", archived: false }],
+    ["threads active page", "threads", { viewer, session: null, lang: "en", archived: false, page: "" }],
+    ["threads active page mid", "threads", { viewer, session: null, lang: "en", archived: false, page: String(thread) }],
     ["thread", "thread", { id: String(thread), viewer }],
     ["turnNotices", "turnNotices", { key, since: 0, ended: null, lang: "en", now }],
     ["saidNotices", "saidNotices", { thread, entries: [{ n: 1, kind: "message", authorKind: "person", author: "pat@example.com", text: "hello", at: now }], since: 0, lang: "en", now }],
@@ -392,8 +393,8 @@ test("Pion reads that get empty context maps never use the full ask", () => {
         seen.add(op);
         assert.doesNotMatch(arm, /\bask\b/, `${name} ${op} needs the full ask`);
       }
-      // The two lossless reads also have arms in the outer dispatch.
-      for (const op of name === "answer_in" ? ARGS_ONLY : ["policyChecks", "internalProfileHours"]) {
+      // The lossless read also has an arm in the outer dispatch.
+      for (const op of name === "answer_in" ? ARGS_ONLY : ["internalProfileHours"]) {
         assert.ok(seen.has(op), `missing ${name} arm for ${op}`);
       }
     }

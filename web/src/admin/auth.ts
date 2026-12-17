@@ -16,6 +16,7 @@
 import { useSyncExternalStore } from "preact/compat";
 import { t } from "../../ui/src/words.ts";
 import { handedOn, kept, type Handed } from "../login/handed.ts";
+import { markSelectAccount } from "../login/select-account.ts";
 
 declare const __BUILT_AT__: number;
 
@@ -540,6 +541,8 @@ export function sessionOfSub(sub: string): string | null {
 export async function signOut(sub: string): Promise<void> {
   const a = list?.find((x) => x.sub === sub);
   if (!a) return;
+  // (the next sign-in in this tab asks which account, not the one the identity provider remembers)
+  markSelectAccount();
   const session = sessionOf(a);
   await fetch(`${origin()}/v1/auth/logout`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${a.refresh}` }, body: JSON.stringify({ all: false }) })
     .then((r) => void r.body?.cancel().catch(() => undefined), () => undefined);

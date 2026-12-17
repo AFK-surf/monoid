@@ -6,6 +6,7 @@
 // folded into one (`foldNotices`) and the notice's words read as Markdown (`drawn`).
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "store"
 
@@ -403,17 +404,15 @@ fn is_cap_choice(code : base_codec::Json) -> Bool {
 /// over its agents). `agents` are the chat's sessions as its row lists them.
 pub fn mark_turn_notices(
   messages : Array[base_codec::Json],
-  agents : Array[base_codec::Json],
+  agents : Array[session_state::RawSession],
   thread : Int,
   continue_failed : Bool,
   cancel_refill~ : Bool = false,
   cap_choices : Array[Int64] = [],
 ) -> Unit {
   for ai in 0..<agents.length() {
-    let session = match base_codec::json_get(agents[ai], "session") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => agents[ai]
-    }
+    let raw = agents[ai]
+    let session = raw.as_json()
     let turn = match base_codec::json_get(session, "lastTurn") {
       Some(t) => t
       None => base_codec::json_null()
@@ -434,7 +433,7 @@ pub fn mark_turn_notices(
     if nv_int(about, "thread") != Some(thread.to_int64()) {
       continue
     }
-    let status = session_status(session)
+    let status = session_state::session_status(raw)
     let failed = outcome == "failed"
     let any_of = fn(reasons : Array[String]) -> Bool {
       for r in reasons {
@@ -445,7 +444,7 @@ pub fn mark_turn_notices(
       false
     }
     let capped = failed && status == "queued" && detail == "other: session_cap"
-    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && is_session_waiting(session) {
+    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && session_state::is_session_waiting(raw) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
       Some("againSession")
@@ -620,6 +619,15 @@ pub fn fold_notices(messages : Array[base_codec::Json], after : Array[Int64] = [
 
 /// Each notice's words read as Markdown, as its pill draws them (`drawn`: `notice.md`), kept as an agent's are.
 pub fn notice_md(messages : Array[base_codec::Json], md_store : store::MdStore, thread : Int, now_ms : Int64, origin~ : String = "") -> Array[base_codec::Json] {
+  // (their words' rows read in one statement: a coded notice's words are not those the opening read ahead)
+  let words : Array[String] = []
+  for m in messages {
+    match base_codec::json_get(m, "notice") {
+      Some(base_codec::Json::Obj(fs)) => words.push(j_str(base_codec::json_obj(fs), "words"))
+      _ => ()
+    }
+  }
+  md_preload_texts(md_store, words)
   let out : Array[base_codec::Json] = []
   for i in 0..<messages.length() {
     let m = messages[i]

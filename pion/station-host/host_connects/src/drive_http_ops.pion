@@ -288,37 +288,6 @@ fn validate_rel_http(rel : String) -> Result[String, DriveErr] {
   Ok(clean.join("/"))
 }
 
-fn protected_dirs_in_data(data : String, agent_home : String) -> Array[String] {
-  let out : Array[String] = []
-  let data_real = path_realpath_opt(data).unwrap_or(data)
-  out.push(data_real)
-  if data != data_real { out.push(data) }
-  if agent_home != "" {
-    let ah_real = path_realpath_opt(agent_home).unwrap_or(agent_home)
-    if !out.contains(ah_real) { out.push(ah_real) }
-  }
-  out
-}
-
-fn protected_dirs(w : World, data : String) -> Array[String] {
-  let ah = env_get(w, "STILLFAIL_AGENT_HOME").unwrap_or("").trim()
-  protected_dirs_in_data(data, ah)
-}
-
-fn is_protected_candidate(candidate : String, prot : Array[String]) -> Bool {
-  for p in prot {
-    if path_within(candidate, p) { return true }
-  }
-  false
-}
-
-fn is_protected_or_ancestor(candidate : String, prot : Array[String]) -> Bool {
-  for p in prot {
-    if path_within(candidate, p) || path_within(p, candidate) { return true }
-  }
-  false
-}
-
 fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, anywhere : Bool) -> Result[String, DriveErr] {
   let trimmed = root.trim()
   if trimmed == "" { return Err(d_err(400, "invalid_request", "root is required")) }
@@ -326,7 +295,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
   let root_real = match path_realpath_opt(trimmed) {
     Some(p) => p
     None => {
-      if is_protected_candidate(trimmed, prot) {
+      if is_protected_for(trimmed, data, prot, eff_anywhere) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       return Err(d_err(404, "not_found", "root not found"))
@@ -343,7 +312,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
       return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
     }
   }
-  if is_protected_candidate(root_real, prot) {
+  if is_protected_for(trimmed, data, prot, eff_anywhere) || is_protected_for(root_real, data, prot, eff_anywhere) {
     return Err(d_err(403, "protected", "station data directory is protected"))
   }
   Ok(root_real)
@@ -362,9 +331,13 @@ fn resolve_drive_target_with_prot(
   let root_real = resolve_drive_root_with_prot(data, prot, viewer, root, eff_anywhere)?
   let clean_rel = validate_rel_http(rel)?
   let full = if clean_rel == "" { root_real } else { drive_join(root_real, clean_rel) }
+  // By its own name, then as found (links followed): a link into what is protected is refused as it is.
+  if is_protected_for(full, data, prot, eff_anywhere) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
   match path_realpath_opt(full) {
     Some(target_real) => {
-      if is_protected_candidate(target_real, prot) {
+      if is_protected_for(target_real, data, prot, eff_anywhere) {
         return Err(d_err(403, "protected", "station data directory is protected"))
       }
       if !eff_anywhere && !path_within(target_real, root_real) {
@@ -377,7 +350,7 @@ fn resolve_drive_target_with_prot(
       let par = drive_parent_dir(full)
       match path_realpath_opt(par) {
         Some(par_real) => {
-          if is_protected_candidate(par_real, prot) {
+          if is_protected_for(par_real, data, prot, eff_anywhere) {
             return Err(d_err(403, "protected", "station data directory is protected"))
           }
           if !eff_anywhere && !path_within(par_real, root_real) {
@@ -511,6 +484,8 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
   // A listing stops at DRIVE_MOST_ENTRIES (`truncated`).
   let truncated = names.length() > DRIVE_MOST_ENTRIES
   let mut seen = 0
+  // (the data directory found once, not for every entry)
+  let data_real = drive_data_real(data)
   for name in names {
     seen = seen + 1
     if seen > DRIVE_MOST_ENTRIES { break }
@@ -521,7 +496,7 @@ fn drive_op_list_with_prot(data : String, prot : Array[String], viewer : DriveVi
       Some(p) => p
       None => continue
     }
-    if is_protected_candidate(child_real, prot) { continue }
+    if is_protected_for(child_full, data, prot, eff_anywhere, data_real=data_real) || is_protected_for(child_real, data, prot, eff_anywhere, data_real=data_real) { continue }
     if !eff_anywhere && !path_within(child_real, root_real) { continue }
     match stat_follow(child_full) {
       Ok(cst) => rows.push((cst.is_dir, name, child_rel, cst))
@@ -655,21 +630,22 @@ fn drive_upload_lock_key(path : String) -> String {
 }
 
 fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
-  locks.set(key, (mu, refs + 1))
-  DRIVE_UPLOAD_LOCKS.unlock()
+  let mu = DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
+    locks.set(key, (mu, refs + 1))
+    mu
+  })
 
   let _ = mu.lock()
   let result = work()
   mu.unlock()
 
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  match locks.get(key) {
-    Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
-    _ => { let _ = locks.remove(key) }
-  }
-  DRIVE_UPLOAD_LOCKS.unlock()
+  DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    match locks.get(key) {
+      Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
+      _ => { let _ = locks.remove(key) }
+    }
+  })
   result
 }
 
@@ -838,7 +814,19 @@ fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : Drive
   let (_, dst_clean, dst_full) = resolve_drive_target_with_prot(data, prot, viewer, root, to_rel, anywhere, false)?
   let src_real = path_realpath_opt(src_full).unwrap_or(src_full)
   let dst_real = path_realpath_opt(dst_full).unwrap_or(dst_full)
-  if is_protected_or_ancestor(src_real, prot) || is_protected_or_ancestor(src_full, prot) || is_protected_or_ancestor(dst_real, prot) || is_protected_or_ancestor(dst_full, prot) {
+  // Each end as it is moved: its folder as found, then its own name (reached through a link from outside, the station's
+  // own while its path and what it points at are not).
+  let src_parent = drive_parent_dir(src_full)
+  let src_entry = drive_join(path_realpath_opt(src_parent).unwrap_or(src_parent), drive_base_name(src_full))
+  let dst_parent = drive_parent_dir(dst_full)
+  let dst_entry = drive_join(path_realpath_opt(dst_parent).unwrap_or(dst_parent), drive_base_name(dst_full))
+  let ws = anywhere && viewer.home && viewer.allow_anywhere
+  let data_real = drive_data_real(data)
+  let mut guarded = false
+  for x in [src_real, src_full, src_entry, dst_real, dst_full, dst_entry] {
+    if is_protected_or_ancestor_for(x, data, prot, ws, data_real=data_real) { guarded = true }
+  }
+  if guarded {
     return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
   }
   let src_key = drive_upload_lock_key(src_full)

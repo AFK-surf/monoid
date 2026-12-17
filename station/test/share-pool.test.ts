@@ -443,7 +443,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     side = { state: () => pool.sharing.poolState(), put: (c) => pool.sharing.putPoolConfig(c) };
     const none = await onSocket(path, "GET", "/v1/pool/state");
     assert.equal(none.status, 200);
-    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null });
+    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null, logins: [] });
     assert.equal((await onSocket(path, "PUT", "/v1/pool/config", "{not json")).status, 400);
     const leaky = await onSocket(path, "PUT", "/v1/pool/config", JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, targets: [], access_token: "x" }] }));
     assert.equal(leaky.status, 400);
@@ -2041,11 +2041,14 @@ test("poolGone waits for profileGone retirement after writing config.json before
   const calls: { id: string; workspaces?: readonly string[]; stillInConfig: boolean }[] = [];
   let releaseRetire!: () => void;
   const retireGate = new Promise<void>((r) => { releaseRetire = r; });
+  let entered!: () => void;
+  const profileGoneEntered = new Promise<void>((r) => { entered = r; });
   let consumer!: Station;
   consumer = station(C, [], undefined, {
     profileGone: async (id, workspaces) => {
       const stillInConfig = (consumer.config.raw()?.profiles ?? []).some((p: any) => p.id === id);
       calls.push({ id, workspaces, stillInConfig });
+      entered();
       await retireGate;
     },
   });
@@ -2060,7 +2063,9 @@ test("poolGone waits for profileGone retirement after writing config.json before
     answered = true;
     return res;
   });
-  await new Promise((r) => setTimeout(r, 30));
+  await profileGoneEntered;
+  // One more turn of the event loop: poolGone, were it not waiting on retirement, would have answered by now.
+  await new Promise<void>((r) => setImmediate(r));
   assert.equal(calls.length, 1, "profileGone invoked");
   assert.equal(calls[0]!.stillInConfig, false, "config.json already updated before retirement");
   assert.equal(answered, false, "poolGone does not confirm heard before retirement completes");

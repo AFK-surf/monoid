@@ -1,0 +1,452 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Whitebox tests for `noel_overlay.pion`:
+// - `/noel` command parser
+// - Full interactive timeline (t=3.3 -> captions 15.4..21.2 -> hold at 23.0 while now advances -> drag orbit + tap hang -> return pill jumps 27.0..34.0 -> auto-close + dispose + focus restore)
+// - Escape immediate exit + dispose + focus restore + modal click blocking
+// - Window resize exits cleanly and disposes
+// - Reduced-motion static star fallback & no-GPU fallback
+
+///|
+struct NoelFakeLog {
+  draws : Array[(Double, Double, Double, Double)]
+  hangs : Array[(Double, Double, Double, Double, Double)]
+  mut created : Int
+  mut disposed : Int
+  mut fail_draw : Bool
+}
+
+///|
+fn noel_fake_backend(log : NoelFakeLog) -> NoelBackend {
+  NoelBackend::{
+    create: fn(_ox, _oy) {
+      log.created = log.created + 1
+      let tgt = ui::ShaderTarget::new(64, 64)
+      Some(NoelInstance::{
+        draw: fn(t, yaw, pitch, now) {
+          log.draws.push((t, yaw, pitch, now))
+          if log.fail_draw {
+            Option::None
+          } else {
+            Some(tgt)
+          }
+        },
+        hang: fn(x, y, yaw, pitch, now) {
+          log.hangs.push((x, y, yaw, pitch, now))
+        },
+        dispose: fn() {
+          log.disposed = log.disposed + 1
+          tgt.destroy()
+        },
+      })
+    },
+  }
+}
+
+///|
+test "parse_noel_command: matches standalone /noel case-insensitively and rejects extras" {
+  if !parse_noel_command("/noel") { panic("expected /noel to match") }
+  if !parse_noel_command("  /NOEL \t\n ") { panic("expected trimmed /NOEL to match") }
+  if !parse_noel_command("/Noel") { panic("expected /Noel to match") }
+  if !parse_noel_command("\u{00a0}/noel\u{3000}") { panic("expected U+00A0/U+3000 padded /noel to match") }
+  if parse_noel_command("/noel ") == false { panic("expected trailing space /noel to match") }
+  if parse_noel_command("/noel hello") { panic("expected /noel hello not to match") }
+  if parse_noel_command("/noelx") { panic("expected /noelx not to match") }
+  if parse_noel_command("hi /noel") { panic("expected hi /noel not to match") }
+  if parse_noel_command("") { panic("expected empty string not to match") }
+  if parse_noel_command("/btw") { panic("expected /btw not to match") }
+}
+
+///|
+test "noel overlay: full timeline, 23s hold with live now, orbit drag, tap hang, modal blocking, return pill 27->34 and focus restore" {
+  noel_reset()
+  let field = ui::Field::new()
+  let under_clicks = signals::ref_new(0)
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    sf::action_box_node(root, fn() { "under-btn" }, fn(_) { under_clicks.v = under_clicks.v + 1 }, fn(b) {
+      b.width(.Is(Some(120.0))).height(.Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+    noel_overlay_node(root)
+  }, w=1280.0, h=800.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:66@stillfail")
+  sf::set_words(sfbase::fill)
+  t.draw()
+  field.focus()
+  t.draw()
+  if !field.focused() { panic("setup: field should be focused") }
+
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.92)
+  t.draw()
+
+  if !noel_open() { panic("overlay should open on trigger") }
+  if field.focused() { panic("composer field should blur while overlay is open") }
+  if log.created != 1 || log.draws.is_empty() { panic("expected initial draw") }
+  if (log.draws[0].0 - noel_t_enter).abs() > 0.001 { panic("expected initial t == 3.3") }
+
+  // Advance in 200ms steps (within 0.25s dt clamp) to t=20.6s and verify caption appears.
+  let mut guard_steps = 0
+  while noel_open() && match noel_session.untracked() { Some(s) => s.t.untracked() < 20.6, None => false } && guard_steps < 120 {
+    t.frame_at(t.time() + 200.0)
+    guard_steps = guard_steps + 1
+  }
+  if t.find("fold(∘, e, 2026)") is Option::None { panic("expected fold(∘, e, 2026) caption around t=20.6") }
+
+  // Advance past 23.0s hold point and verify t stays pinned at 23.0 while now keeps advancing.
+  let mut hold_steps = 0
+  while noel_open() && match noel_session.untracked() { Some(s) => s.t.untracked() < noel_t_hold, None => false } && hold_steps < 40 {
+    t.frame_at(t.time() + 200.0)
+    hold_steps = hold_steps + 1
+  }
+  let now_before = match noel_session.untracked() {
+    Some(s) => s.now.untracked()
+    Option::None => panic("session closed unexpectedly before hold")
+  }
+  t.frame_at(t.time() + 200.0)
+  t.frame_at(t.time() + 200.0)
+  let (t_held, now_after) = match noel_session.untracked() {
+    Some(s) => (s.t.untracked(), s.now.untracked())
+    Option::None => panic("session closed unexpectedly during hold")
+  }
+  if (t_held - noel_t_hold).abs() > 0.001 { panic("expected t pinned at 23.0 during interactive hold") }
+  if !(now_after > now_before + 0.3) { panic("expected now to keep advancing while t is held at 23.0") }
+
+  // Clicking over the underlying button position must be blocked by the modal overlay.
+  t.touch_at(0, 60.0, 20.0, t.time())
+  t.touch_at(2, 60.0, 20.0, t.time())
+  t.draw()
+  if under_clicks.v != 0 { panic("modal overlay must block clicks to controls underneath") }
+  if log.hangs.length() != 1 { panic("tap during interactive phase should call scene.hang") }
+
+  // Dragging horizontally/vertically updates yaw and pitch, clamped to [noel_min_pitch, noel_max_pitch].
+  let draws_before_drag = log.draws.length()
+  t.drag(640.0, 400.0, 768.0, 320.0, steps=4)
+  t.frame_at(t.time() + 100.0)
+  if log.draws.length() <= draws_before_drag { panic("expected draw after drag") }
+  let last_draw = log.draws[log.draws.length() - 1]
+  if !(last_draw.1 > 0.1) { panic("expected positive yaw after rightward drag") }
+  if !(last_draw.2 > 0.05 && last_draw.2 <= noel_max_pitch) { panic("expected clamped positive pitch after upward drag") }
+
+  // Extreme downward drag must clamp pitch at noel_min_pitch (-0.20).
+  t.drag(640.0, 80.0, 640.0, 760.0, steps=6)
+  t.frame_at(t.time() + 100.0)
+  let down_draw = log.draws[log.draws.length() - 1]
+  if (down_draw.2 - noel_min_pitch).abs() > 0.001 {
+    panic("expected extreme downward drag pitch clamped to \{noel_min_pitch}, got \{down_draw.2}")
+  }
+
+  // Clicking the return pill jumps t to 27.0 and plays through 34.0 then closes & restores focus.
+  let click_at = t.time()
+  t.click(.Button, label=sf::t("web-main.noel.returnWork"))
+  match noel_session.untracked() {
+    Some(s) => {
+      if !s.released.untracked() { panic("expected released=true after clicking return pill") }
+      let elapsed = (t.time() - click_at) / 1000.0
+      let rt = s.t.untracked()
+      if rt < noel_t_release || rt > noel_t_release + elapsed + 0.001 {
+        panic("expected t in [27.0, 27.0 + elapsed], got t=\{rt}, elapsed=\{elapsed}")
+      }
+    }
+    Option::None => panic("session should stay open during return sequence 27..34")
+  }
+
+  let mut saw_blessing = false
+  let mut end_steps = 0
+  while noel_open() && end_steps < 60 {
+    t.frame_at(t.time() + 200.0)
+    if t.find(sf::t("web-main.noel.blessingFormula")) is Some(_) {
+      saw_blessing = true
+    }
+    end_steps = end_steps + 1
+  }
+  if !saw_blessing { panic("expected closing blessing during 31..34s") }
+  if noel_open() { panic("expected overlay to close automatically at t=34s") }
+  if log.disposed != 1 { panic("expected scene.dispose() called exactly once, got \{log.disposed}") }
+  if !field.focused() { panic("expected composer focus restored after finish") }
+
+  // Re-opening after lazy mount works cleanly and closes cleanly a second time.
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.92)
+  t.draw()
+  if !noel_open() { panic("expected overlay to re-open on second trigger") }
+  if log.created != 2 { panic("expected second backend instance, got \{log.created}") }
+  t.key(ui::key_escape)
+  t.draw()
+  if noel_open() { panic("expected second session to close on Escape") }
+  if log.disposed != 2 { panic("expected second dispose, got \{log.disposed}") }
+  noel_reset()
+}
+
+///|
+test "noel overlay: Escape closes immediately, disposes once, and restores focus" {
+  noel_reset()
+  let field = ui::Field::new()
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    noel_overlay_node(root)
+  }, w=1024.0, h=700.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:167@stillfail")
+  sf::set_words(sfbase::fill)
+  t.draw()
+  field.focus()
+  t.draw()
+
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.9)
+  t.draw()
+  if !noel_open() { panic("overlay should be open") }
+
+  t.key(ui::key_escape)
+  t.draw()
+  if noel_open() { panic("Escape should close overlay immediately") }
+  if log.disposed != 1 { panic("Escape should dispose scene once, got \{log.disposed}") }
+  if !field.focused() { panic("Escape should restore composer focus") }
+  noel_reset()
+}
+
+///|
+test "noel overlay: window resize exits cleanly and releases snapshot" {
+  noel_reset()
+  let field = ui::Field::new()
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    noel_overlay_node(root)
+  }, w=1200.0, h=800.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:195@stillfail")
+  sf::set_words(sfbase::fill)
+  t.draw()
+  field.focus()
+  t.draw()
+
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.9)
+  t.draw()
+  if !noel_open() { panic("overlay should be open") }
+
+  t.resize(900.0, 640.0)
+  t.draw()
+  if noel_open() { panic("window resize should close overlay to avoid snapshot stretching") }
+  if log.disposed != 1 { panic("window resize should dispose scene once, got \{log.disposed}") }
+  noel_reset()
+}
+
+///|
+test "noel overlay: reduced motion lights static star without GPU; no-GPU fallback cleans up" {
+  noel_reset()
+  let field = ui::Field::new()
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    noel_overlay_node(root)
+  }, w=1024.0, h=700.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:222@stillfail")
+  sf::set_words(sfbase::fill)
+  t.draw()
+  field.focus()
+  t.draw()
+
+  // Reduced motion: zero GPU allocation, static star lit.
+  t.set_reduce_motion(true)
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.9)
+  t.draw()
+  if noel_open() { panic("reduced motion must not open fullscreen animation") }
+  if log.created != 0 { panic("reduced motion must not allocate GPU scene") }
+  if !noel_star_shown("ws1/st1:s-c1") { panic("reduced motion should light static star for this chat") }
+  if noel_star_shown("ws1/st1:s-other") { panic("static star must stay scoped to its chat") }
+
+  // No-GPU fallback (backend returns None): falls back cleanly with no stuck overlay.
+  noel_reset()
+  t.set_reduce_motion(false)
+  noel_backend_override.set(Some(NoelBackend::{ create: fn(_, _) { Option::None } }))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.9)
+  t.draw()
+  if noel_open() { panic("no-GPU fallback must not leave overlay open") }
+  if !noel_star_shown("ws1/st1:s-c1") { panic("no-GPU fallback should light static star") }
+
+  // Draw failure on first frame: disposes created instance and falls back cleanly.
+  noel_reset()
+  log.created = 0
+  log.disposed = 0
+  log.fail_draw = true
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.9)
+  t.draw()
+  if noel_open() { panic("draw failure must not leave overlay open") }
+  if log.disposed != 1 { panic("draw failure must dispose scene once, got \{log.disposed}") }
+  if !noel_star_shown("ws1/st1:s-c1") { panic("draw failure should fall back to static star") }
+  noel_reset()
+}
+
+///|
+fn noel_advance_to(t : ui::Tester, target_t : Double) -> Unit {
+  let mut steps = 0
+  while noel_open() && match noel_session.untracked() { Some(s) => s.t.untracked() < target_t, None => false } && steps < 200 {
+    t.frame_at(t.time() + 200.0)
+    steps = steps + 1
+  }
+}
+
+///|
+fn noel_assert_words_within(t : ui::Tester, min_x : Double, max_x : Double, max_y : Double, label : String) -> Unit {
+  for w in t.words() {
+    if w.5 <= 0.05 || w.0 == "msg" {
+      continue
+    }
+    if w.1 < min_x - 1.0 || w.1 + w.3 > max_x + 1.0 || w.2 + w.4 > max_y + 1.0 {
+      panic("\{label}: text '\{w.0}' rect=(\{w.1}, \{w.2}, \{w.3}, \{w.4}) exceeds bounds [\{min_x}, \{max_x}] x [0, \{max_y}]")
+    }
+  }
+}
+
+///|
+test "noel overlay: 320 and 390 English HUD wraps blessing and fits formula within viewport" {
+  for pair in [(320.0, 568.0), (390.0, 844.0)] {
+    let (ww, wh) = pair
+    noel_reset()
+    let field = ui::Field::new()
+    let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+    let t = ui::Tester::tree(fn(root) {
+      root.fill() |> ignore
+      ui::field(root, field, placeholder="msg") |> ignore
+      noel_overlay_node(root)
+    }, w=ww, h=wh, loc="src/sfnoel/noel_overlay_wbtest_test.pion:300@stillfail")
+    sf::set_words(sfbase::fill)
+    sf::set_language(Some("en"))
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.draw()
+    noel_backend_override.set(Some(noel_fake_backend(log)))
+    noel_trigger("ws1/st1:s-c1", field, 0.9, 0.92)
+    t.draw()
+
+    // Caption phase (t ~ 20.6): formula + subtitle stay within viewport.
+    noel_advance_to(t, 20.6)
+    if t.find("fold(∘, e, 2026)") is Option::None { panic("en \{ww}w: expected formula caption") }
+    noel_assert_words_within(t, 0.0, ww, wh, "en \{ww}w caption")
+
+    // Interactive phase (t ~ 23.0): compact hint + return button stay within viewport.
+    noel_advance_to(t, noel_t_hold)
+    t.frame_at(t.time() + 200.0)
+    if t.find(sf::t("web-main.noel.returnWork")) is Option::None { panic("en \{ww}w: expected return button") }
+    noel_assert_words_within(t, 0.0, ww, wh, "en \{ww}w interactive")
+
+    // Release -> closing blessing phase (t ~ 32.0): blessingFull wraps cleanly inside viewport.
+    noel_release()
+    noel_advance_to(t, 32.0)
+    t.frame_at(t.time() + 200.0)
+    let joined = StringBuilder()
+    for w in t.words() {
+      if w.5 > 0.05 && w.0 != "msg" {
+        joined.write_string(w.0)
+        joined.write_string(" ")
+      }
+    }
+    let all_text = joined.to_string()
+    if !all_text.contains("Merry") || !all_text.contains("Christmas") || !all_text.contains("next year") {
+      panic("en \{ww}w: expected wrapped English blessing text, got: \{all_text}")
+    }
+    noel_assert_words_within(t, 0.0, ww, wh, "en \{ww}w blessing")
+    noel_reset()
+  }
+  sf::set_language(Option::None)
+}
+
+///|
+test "noel overlay: 800w uses compact hint above return button without collision" {
+  noel_reset()
+  let field = ui::Field::new()
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    noel_overlay_node(root)
+  }, w=800.0, h=700.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:345@stillfail")
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.draw()
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.92)
+  t.draw()
+  noel_advance_to(t, noel_t_hold)
+  t.frame_at(t.time() + 200.0)
+
+  let hint_word = collections::arr_iter(t.words()).find_first(fn(w) { w.5 > 0.05 && w.0 == sf::t("web-main.noel.hintCompact") })
+  let btn_word = collections::arr_iter(t.words()).find_first(fn(w) { w.5 > 0.05 && w.0 == sf::t("web-main.noel.returnWork") })
+  match (hint_word, btn_word) {
+    (Some(hw), Some(bw)) => {
+      if hw.2 + hw.4 > bw.2 + 0.5 {
+        panic("800w compact HUD: hint bottom (\{hw.2 + hw.4}) overlaps return button top (\{bw.2})")
+      }
+    }
+    _ => panic("800w compact HUD: expected both compact hint and returnWork button")
+  }
+  noel_assert_words_within(t, 0.0, 800.0, 700.0, "800w interactive")
+  noel_reset()
+  sf::set_language(Option::None)
+}
+
+///|
+test "noel overlay: return button and blessing card clear left, right, and bottom safe areas" {
+  let safe_l = 48.0
+  let safe_r = 52.0
+  let safe_b = 38.0
+  noel_reset()
+  let field = ui::Field::new()
+  let log = NoelFakeLog::{ draws: [], hangs: [], created: 0, disposed: 0, fail_draw: false }
+  let t = ui::Tester::tree(fn(root) {
+    root.fill() |> ignore
+    ui::field(root, field, placeholder="msg") |> ignore
+    noel_overlay_node(root, sides=fn() { (safe_l, safe_r) })
+  }, w=1100.0, h=760.0, loc="src/sfnoel/noel_overlay_wbtest_test.pion:385@stillfail")
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  ui::set_system_bars(44.0, safe_b, safe_l, safe_r)
+  t.draw()
+  noel_backend_override.set(Some(noel_fake_backend(log)))
+  noel_trigger("ws1/st1:s-c1", field, 0.9, 0.92)
+  t.draw()
+
+  // Interactive phase: return button stays clear of left/right/bottom safe areas.
+  noel_advance_to(t, noel_t_hold)
+  t.frame_at(t.time() + 200.0)
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.5 > 0.05 && w.0 == sf::t("web-main.noel.returnWork") }) {
+    Some(bw) => {
+      if bw.1 < safe_l || bw.1 + bw.3 > 1100.0 - safe_r || bw.2 + bw.4 > 760.0 - safe_b {
+        panic("return button intrudes into safe area: rect=(\{bw.1}, \{bw.2}, \{bw.3}, \{bw.4})")
+      }
+    }
+    Option::None => panic("expected returnWork button with safe areas")
+  }
+  noel_assert_words_within(t, safe_l, 1100.0 - safe_r, 760.0 - safe_b, "safe-area interactive")
+
+  // Closing blessing phase: blessing card clears left/right/bottom safe areas.
+  noel_release()
+  noel_advance_to(t, 32.0)
+  t.frame_at(t.time() + 200.0)
+  let joined = StringBuilder()
+  for w in t.words() {
+    if w.5 > 0.05 && w.0 != "msg" {
+      joined.write_string(w.0)
+      joined.write_string(" ")
+    }
+  }
+  let all_text = joined.to_string()
+  if !all_text.contains("Merry") || !all_text.contains("Christmas") {
+    panic("safe-area: expected closing blessing, got: \{all_text}")
+  }
+  noel_assert_words_within(t, safe_l, 1100.0 - safe_r, 760.0 - safe_b, "safe-area blessing")
+
+  noel_reset()
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  sf::set_language(Option::None)
+}

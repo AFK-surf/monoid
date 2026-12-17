@@ -1,0 +1,571 @@
+// Compare the scanners with the original regular expressions on the same inputs.
+// Keep the patterns and the old implementation together as the test oracle.
+
+import "i18n"
+import "regex"
+
+let g_re_img : regex::Regex = fv_compile_re("!\\[[^\\]\\n]*\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
+let g_re_link : regex::Regex = fv_compile_re("\\[([^\\]\\n]*)\\]\\(\\s*<?([^)\\s>]*)>?[^)]*\\)")
+let g_re_slack_link_label : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+\\|([^>]+)>")
+let g_re_slack_link_bare : regex::Regex = fv_compile_re("<(?:https?|mailto):[^>\\|\\s]+>")
+// A link, picture or Slack link the text ends in the middle of (a station cut the message short): no `(?m)`, so `$`
+// is the text's end alone, never a line's.
+let g_re_img_trunc : regex::Regex = fv_compile_re(
+  "(?i)!\\[[^\\]\\n]*\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
+)
+let g_re_link_trunc : regex::Regex = fv_compile_re(
+  "(?i)\\[([^\\]\\n]*)\\]\\(\\s*<?((?:https?:|mailto:|www\\.)[^)\\s\\n>]*)[^)\\n]*$",
+)
+let g_re_slack_link_label_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|([^>\\n]+)$")
+let g_re_slack_link_bare_trunc : regex::Regex = fv_compile_re("(?i)<(?:https?|mailto):[^>\\|\\s\\n]+\\|?$")
+let g_re_slack_chan : regex::Regex = fv_compile_re("<#[A-Z0-9]+\\|([^>]+)>")
+let g_re_slack_user : regex::Regex = fv_compile_re("<@[A-Z0-9]+\\|([^>]+)>")
+let g_re_slack_special : regex::Regex = fv_compile_re("<!(here|channel|everyone)(?:\\|[^>]*)?>")
+let g_re_bare_url : regex::Regex = fv_compile_re("(?i)https?://[^\\s<>()\u{E000}-\u{F8FF}]+")
+let g_re_bold_star : regex::Regex = fv_compile_re("\\*\\*(\\S[^\\n]*?\\S|\\S)\\*\\*")
+let g_re_bold_under : regex::Regex = fv_compile_re("__(\\S[^\\n]*?\\S|\\S)__")
+let g_re_strike : regex::Regex = fv_compile_re("~~(\\S[^\\n]*?\\S|\\S)~~")
+let g_re_italic_star : regex::Regex = fv_compile_re("\\*([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])\\*")
+let g_re_italic_under : regex::Regex = fv_compile_re("_([^\\s*_][^\\n]*?[^\\s*_]|[^\\s*_])_")
+let g_re_escape : regex::Regex = fv_compile_re("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])")
+let g_re_fence : regex::Regex = fv_compile_re("^ {0,3}(?:```|~~~)")
+let g_re_table_sep : regex::Regex = fv_compile_re("^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)*\\|?\\s*$")
+let g_re_heading_quote : regex::Regex = fv_compile_re("^ {0,3}(?:#{1,6}\\s+|>\\s?)+")
+let g_re_list : regex::Regex = fv_compile_re("^\\s*(?:[-*+•]|\\d+[.)])\\s+(?:\\[[ xX]\\]\\s+)?")
+let g_re_table_row : regex::Regex = fv_compile_re("^\\s*\\|(.*?)\\|?\\s*$")
+let g_re_hr : regex::Regex = fv_compile_re("^ {0,3}(?:[-*_]\\s*){3,}$")
+let g_re_mentions : regex::Regex = fv_compile_re("<@[A-Z0-9]+>")
+let g_re_ws : regex::Regex = fv_compile_re("\\s+")
+
+fn fp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("format_preview_fastpath_test failed: " + msg)
+  }
+}
+
+fn fp_point(cp : Int) -> String {
+  let sb = StringBuilder::new()
+  jc_write_point(sb, cp)
+  sb.to_string()
+}
+
+fn fp_same(text : String, lang : String) -> Unit {
+  let want = old_plain_text_preview(text, lang=lang)
+  let got = plain_text_preview(text, lang=lang)
+  fp_must(got == want, "preview of [" + text + "] (" + lang + "): got [" + got + "], before [" + want + "]")
+}
+
+let FP_CASES : Array[String] = [
+  "",
+  " ",
+  "hello world",
+  "  hello   world  ",
+  "纯中文消息，没有任何标记。",
+  "中英 mixed 文本 with words",
+  "a\tb\nc\r\nd",
+  "line one\nline two\n",
+  "\n\n\n",
+  "# Heading\n## Sub heading\n####### seven",
+  "   # three spaces\n    # four spaces",
+  "> quote\n> > nested\n>no space",
+  "- item\n* star\n+ plus\n• bullet\n1. one\n2) two\n10. ten\n-notlist\n1.notlist",
+  "- [ ] todo\n- [x] done\n- [X] Done",
+  "１. fullwidth digit\n٣. arabic digit\n\u{3000}- ideographic space list",
+  "| a | b |\n|---|---|\n| 1 | 2 |\n|:--|--:|",
+  "   | indented | row |",
+  "---\n***\n___\n- - -\n* * *\n--",
+  "text\n---\nmore",
+  "```\ncode block\n```\n~~~js\nx\n~~~",
+  "    ```not fence",
+  "**bold** and __under__ and ~~strike~~ and *it* and _it_",
+  "a*b*c a_b_c snake_case_name 2*3*4",
+  "**unclosed and *half",
+  "\\*escaped\\* \\_x\\_ \\[y\\] \\\\ \\q",
+  "[label](https://example.com) [](https://example.com) [](pic.png) [](doc.pdf) [ ](www.x.com)",
+  "![alt](https://img.example.com/a.png) ![x](local.jpg) ![y](file.zip) ![z](<a b.png>)",
+  "[a [nested] b](url) [x](y) trailing",
+  "<https://slack.com|label> <http://bare.link> <mailto:a@b.c|mail> <#C123|general> <@U123|bob> <!here> <!channel|x> <!everyone>",
+  "hi <@U123ABC> and <@U9> there <@lower>",
+  "see https://example.com/path?q=1 and HTTP://UPPER.CASE/x and http://a(b)",
+  "&lt;tag&gt; &amp;amp; &lt &gt; &&&",
+  "`code` and ``double `tick` code`` and ```triple``` and `unclosed",
+  "``a``b`` c`",
+  "`**not bold**` **`bold code`**",
+  "[`code label`](url)",
+  "\u{E000}\u{E001}\u{F8FF} private use",
+  "\u{E000}`x`\u{E001}",
+  "\u{F8FF} alone *\u{F000}* and `c`\u{F123}",
+  "https://a\u{F8FF}b ![\u{EFFF}](x) **\u{F8FF}**",
+  "nb\u{A0}sp and ideo\u{3000}graphic and en\u{2002}space and line\u{2028}sep and \u{85}nel and \u{FEFF}bom",
+  "\u{3000}lead and trail\u{3000}",
+  "\u{A0}\u{A0}",
+  "tabs\t\tand\u{0B}vt\u{0C}ff",
+  "emoji 😀🎉 and **bold 😀**",
+  "![](x.PNG?y=1) ![](X.JPEG) ![](mailto:a) ![](HTTPS://x)",
+  "[](WWW.X.COM) [](Mailto:x) [](a.WebP#f) [](a.heic?) [](a.avif)",
+  "#tag not heading\n#  heading",
+  "> - quoted list\n> 1. numbered",
+  "- | cell | list |",
+  "word\r\nwindows\r\n",
+  "\r",
+  "a\rb",
+  "[排查原因](https://app.example.test/o/01EXAMPLE/aaaa/bot%40hub",
+  "前 [](https://example.com/very/long",
+  "[](www.example.com/cut",
+  "[](a.png?x=1",
+  "![shot](https://example.com/a/very/long",
+  "![x](www.example.com/a.png",
+  "[说明](<https://example.com/long",
+  "[说明](https://example.com/long title",
+  "[a](https://x.y) 和 [b](https://cut",
+  "[备注](待补充",
+  "a*x* *y* *z* **a**b**c** _x_ _y_ ~~x~~~~y~~",
+  "a *x* *y*\n*_x_*\n__😀__ **😀**\n***x**y*",
+  "   >>> # ３٣. [X] | a | b |\u{3000}\n|:---|---:|\n| \u{85} | c |",
+  "foo<http:a<mailto:b|bar> <http:x|<@U1|ann>> <!everyone|> <@U1>",
+  "[a](\n <HTTPſ://cut\n[b](\u{85}<WWW.cut",
+  "[](HTTPſ://cut",
+  "<HTTPſ:a|truncated",
+  "![[nested](x.svg) [\u{3000}](file) [cut](MAILTO:a",
+  "第一行 [a](https://unclosed\n第二行",
+  "<https://example.com/long|标题",
+  "<https://example.com/long",
+  "<https://example.com/long|",
+  "<mailto:a@b.c",
+  "<https://x.y|a> 和 <https://cut",
+  "<https://x.y|多\n行",
+]
+
+test "plain_text_preview answers what it did before its guards, on hand-picked texts" {
+  for t in FP_CASES {
+    fp_same(t, "zh")
+    fp_same(t, "en")
+    fp_same(t, "ja")
+  }
+}
+
+let FP_TOKENS : Array[String] = [
+  "a", "b", "word", "中", "文字", "，", "。", "😀", " ", "  ", "\t", "\n", "\r\n", "\n\n", "\u{A0}", "\u{3000}",
+  "\u{2009}", "\u{85}", "*", "**", "_", "__", "~", "~~", "`", "``", "```", "~~~", "\\", "\\*", "\\[", "\\q", "[",
+  "]", "(", ")", "![", "](", "](https://x.y/z.png)", "](doc)", "](https://cut", "](<www.cut", "<", ">", "<@U1>", "<@U2|ann>", "<#C9|dev>",
+  "<!here>", "<https://s.l|lab>", "<http://bare>", "<https://cut|", "<mailto:cut", "https://ex.com/p?q=1", "HTTPS://X.Y", "http://", ":", "&",
+  "&lt;", "&gt;", "&amp;", "#", "# ", "## ", "> ", ">", "- ", "* ", "+ ", "• ", "1. ", "12) ", "１. ", "|", "| a |",
+  "---", "|---|", " - - -", "   ", "    ", "\u{E000}", "\u{E5A5}", "\u{F8FF}", "x.png", "www.", "mailto:", "-", "0",
+  "9", "@", "!",
+]
+
+fn fp_next(seed : Array[Int64]) -> Int {
+  // A fixed LCG (Knuth's MMIX constants), so a failure names a case that comes again.
+  let x = seed[0] * 6364136223846793005L + 1442695040888963407L
+  seed[0] = x
+  ((x >> 33) & 0x7FFFFFFFL).to_int()
+}
+
+test "plain_text_preview answers what it did before its guards, on 3000 seeded random mixtures" {
+  let seed : Array[Int64] = [20261215L]
+  let langs = ["zh", "en", "ja", "ko", "zh-TW"]
+  for k in 0..<3000 {
+    let sb = StringBuilder::new()
+    let parts = 1 + fp_next(seed) % 24
+    for _ in 0..<parts {
+      sb.write_string(FP_TOKENS[fp_next(seed) % FP_TOKENS.length()])
+    }
+    fp_same(sb.to_string(), langs[k % langs.length()])
+  }
+}
+
+test "fv_squeeze_space folds runs of \\s as g_re_ws and trim do, malformed bytes too" {
+  let cases = [
+    "", " ", "a", " a", "a ", "a b", "a  b", "a\tb", "\u{3000}a\u{3000}", "a\u{A0}b", "a\u{2028}\u{2029}b", "\u{85}",
+    "a\u{1680}b\u{205F}c\u{202F}d", "\xC2", "a\xC2 b", "\xE2\x80", "a\xE2\x80 b", "\xE3\x80\x80x", "x\xC2\xA0", "\u{FEFF}",
+    "a \u{3000} b", "\u{180E}", "\x1C\x1D\x1E\x1F",
+  ]
+  for t in cases {
+    fp_must(fv_squeeze_space(t) == g_re_ws.replace_all(t, " ").trim(), "squeeze [" + t + "]")
+  }
+}
+
+test "fv_is_space_point is regex's \\s, every scalar" {
+  for cp in 0..<0x110000 {
+    if cp >= 0xD800 && cp <= 0xDFFF {
+      continue
+    }
+    fp_must(fv_is_space_point(cp) == g_re_ws.is_match(fp_point(cp)), "\\s at " + cp.to_string())
+  }
+}
+
+test "fv_decimal agrees with \\d on every non-ASCII scalar" {
+  let digit = fv_compile_re("^\\d$")
+  for cp in 0x80..<0x110000 {
+    if cp >= 0xD800 && cp <= 0xDFFF {
+      continue
+    }
+    fp_must(fv_decimal(cp) == digit.is_match(fp_point(cp)), "decimal at " + cp.to_string())
+  }
+}
+
+test "fv_replace_literal and fv_index_of answer what they did" {
+  let cases = [("", "&lt;"), ("&lt;", "&lt;"), ("a&lt;b&lt;", "&lt;"), ("&&lt;lt;", "&lt;"), ("aaaa", "aa"), ("x", "xy"), ("中&amp;文", "&amp;")]
+  for c in cases {
+    fp_must(fv_replace_literal(c.0, c.1, "<") == old_fv_replace_literal(c.0, c.1, "<"), "replace " + c.0)
+    fp_must(fv_index_of(c.0, c.1) == old_fv_index_of(c.0, c.1), "index_of " + c.0)
+  }
+  fp_must(fv_index_of("abc", "") == old_fv_index_of("abc", ""), "empty needle")
+}
+
+// ---------------------------------------------------------------------------
+// The preview as it was before its guards (`format_view.pion` at 565a7d2dd1), kept verbatim but for `old_` names.
+// ---------------------------------------------------------------------------
+
+fn old_fv_re_replace_cb(re : regex::Regex, text : String, f : (regex::Captures) -> String) -> String {
+  let caps = re.captures_iter(text)
+  if caps.length() == 0 {
+    return text
+  }
+  let sb = StringBuilder::new()
+  let mut last = 0
+  for i in 0..<caps.length() {
+    let c = caps[i]
+    match c.get(0) {
+      Some(m0) => {
+        if m0.start > last {
+          sb.write_string(text.slice(last, m0.start))
+        }
+        sb.write_string(f(c))
+        last = m0.end
+      }
+      None => ()
+    }
+  }
+  if last < text.length() {
+    sb.write_string(text.slice(last, text.length()))
+  }
+  sb.to_string()
+}
+
+fn old_fv_index_of(s : String, needle : String) -> Int {
+  let n = s.length()
+  let m = needle.length()
+  if m == 0 {
+    return 0
+  }
+  if m > n {
+    return -1
+  }
+  for i in 0..<(n - m + 1) {
+    if s.slice(i, i + m) == needle {
+      return i
+    }
+  }
+  -1
+}
+
+fn old_fv_is_image_url(url : String) -> Bool {
+  let low = ascii_lower(url)
+  let qi = old_fv_index_of(low, "?")
+  let q = if qi >= 0 { low.slice(0, qi) } else { low }
+  q.ends_with(".png") ||
+  q.ends_with(".jpg") ||
+  q.ends_with(".jpeg") ||
+  q.ends_with(".gif") ||
+  q.ends_with(".webp") ||
+  q.ends_with(".svg") ||
+  q.ends_with(".heic") ||
+  q.ends_with(".avif")
+}
+
+fn old_fv_starts_with_scheme(url : String) -> Bool {
+  let low = ascii_lower(url)
+  low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") || low.starts_with("www.")
+}
+
+fn old_fv_starts_with_http_or_mailto(url : String) -> Bool {
+  let low = ascii_lower(url)
+  low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:")
+}
+
+fn old_fv_strip_italic_delim(part : String, delim_re : regex::Regex) -> String {
+  // Apply `/(^|[^\w*])([*_])(?=[^\s*_])([^\n]*?[^\s*_])\2(?![\w*])/gm` safely with Unicode regex
+  let caps = delim_re.captures_iter(part)
+  if caps.length() == 0 {
+    return part
+  }
+  let n = part.length()
+  let sb = StringBuilder::new()
+  let mut last = 0
+  for i in 0..<caps.length() {
+    let c = caps[i]
+    match (c.get(0), c.get(1)) {
+      (Some(m0), Some(inner)) => {
+        let prev_ok = if m0.start == 0 {
+          true
+        } else {
+          let pc = s_code(part, m0.start - 1)
+          pc == 10 || (!fv_is_word_byte(pc) && pc != 42)
+        }
+        let after_ok = if m0.end >= n {
+          true
+        } else {
+          let ac = s_code(part, m0.end)
+          !fv_is_word_byte(ac) && ac != 42
+        }
+        if prev_ok && after_ok && m0.start >= last {
+          if m0.start > last {
+            sb.write_string(part.slice(last, m0.start))
+          }
+          sb.write_string(inner.as_str())
+          last = m0.end
+        }
+      }
+      _ => ()
+    }
+  }
+  if last < n {
+    sb.write_string(part.slice(last, n))
+  }
+  sb.to_string()
+}
+
+fn old_fv_replace_literal(s : String, needle : String, repl : String) -> String {
+  let nlen = needle.length()
+  if nlen == 0 || !s.contains(needle) {
+    return s
+  }
+  let sb = StringBuilder::new()
+  let slen = s.length()
+  let mut pos = 0
+  while pos < slen {
+    let sub = s.slice(pos, slen)
+    let idx = old_fv_index_of(sub, needle)
+    if idx < 0 {
+      sb.write_string(sub)
+      break
+    }
+    if idx > 0 {
+      sb.write_string(sub.slice(0, idx))
+    }
+    sb.write_string(repl)
+    pos += idx + nlen
+  }
+  sb.to_string()
+}
+
+fn old_fv_strip_inline_marks(part : String, w_link : String, w_image : String, w_file : String) -> String {
+  let mut s = old_fv_re_replace_cb(g_re_img, part, fn(c : regex::Captures) -> String {
+    let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    if old_fv_starts_with_http_or_mailto(url) || old_fv_is_image_url(url) { w_image } else { w_file }
+  })
+  s = old_fv_re_replace_cb(g_re_link, s, fn(c : regex::Captures) -> String {
+    let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
+    if label.trim().length() > 0 {
+      label
+    } else if old_fv_starts_with_scheme(url) {
+      w_link
+    } else if old_fv_is_image_url(url) {
+      w_image
+    } else {
+      w_file
+    }
+  })
+  s = old_fv_re_replace_cb(g_re_img_trunc, s, fn(c : regex::Captures) -> String {
+    let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    if old_fv_starts_with_http_or_mailto(url) || old_fv_is_image_url(url) { w_image } else { w_file }
+  })
+  s = old_fv_re_replace_cb(g_re_link_trunc, s, fn(c : regex::Captures) -> String {
+    let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
+    if label.trim().length() > 0 {
+      label
+    } else if old_fv_starts_with_scheme(url) {
+      w_link
+    } else if old_fv_is_image_url(url) {
+      w_image
+    } else {
+      w_file
+    }
+  })
+  s = g_re_slack_link_label.replace_all(s, "$1")
+  s = g_re_slack_link_bare.replace_all(s, w_link)
+  s = g_re_slack_link_label_trunc.replace_all(s, "$1")
+  s = g_re_slack_link_bare_trunc.replace_all(s, w_link)
+  s = g_re_slack_chan.replace_all(s, "#$1")
+  s = g_re_slack_user.replace_all(s, "@$1")
+  s = g_re_slack_special.replace_all(s, "@$1")
+  s = g_re_bare_url.replace_all(s, w_link)
+  s = g_re_bold_star.replace_all(s, "$1")
+  s = g_re_bold_under.replace_all(s, "$1")
+  s = g_re_strike.replace_all(s, "$1")
+  s = old_fv_strip_italic_delim(s, g_re_italic_star)
+  s = old_fv_strip_italic_delim(s, g_re_italic_under)
+  s = g_re_escape.replace_all(s, "$1")
+  s = old_fv_replace_literal(s, "&lt;", "<")
+  s = old_fv_replace_literal(s, "&gt;", ">")
+  s = old_fv_replace_literal(s, "&amp;", "&")
+  s
+}
+
+/// Convert raw message Markdown text into single-line plain preview text
+/// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`).
+fn old_plain_text_preview(text : String, lang : String = "zh") -> String {
+  let w_link = i18n::tr(lang, "core-views.plain.link")
+  let w_image = i18n::tr(lang, "core-views.plain.image")
+  let w_file = i18n::tr(lang, "core-views.plain.file")
+
+  // Split by lines, drop fence lines & table separator lines, strip line prefixes.
+  let cleaned_lines = StringBuilder::new()
+  let n = text.length()
+  let mut start = 0
+  let mut line_idx = 0
+  while start <= n {
+    let mut end = start
+    while end < n && s_code(text, end) != 10 {
+      end += 1
+    }
+    let line = if end > start && s_code(text, end - 1) == 13 {
+      text.slice(start, end - 1)
+    } else {
+      text.slice(start, end)
+    }
+    if !g_re_fence.is_match(line) && !g_re_table_sep.is_match(line) {
+      let mut stripped = g_re_heading_quote.replace(line, "")
+      stripped = g_re_list.replace(stripped, "")
+      stripped = old_fv_re_replace_cb(g_re_table_row, stripped, fn(c : regex::Captures) -> String {
+        let inner = match c.get(1) { Some(m) => m.as_str(); None => "" }
+        let csb = StringBuilder::new()
+        let mut cs = 0
+        let mut ci_idx = 0
+        for ci in 0..<(inner.length() + 1) {
+          if ci == inner.length() || s_code(inner, ci) == 124 {
+            if ci_idx > 0 {
+              csb.write_string(" ")
+            }
+            csb.write_string(inner.slice(cs, ci).trim())
+            ci_idx += 1
+            cs = ci + 1
+          }
+        }
+        csb.to_string()
+      })
+      if g_re_hr.is_match(stripped) {
+        stripped = ""
+      }
+      if line_idx > 0 {
+        cleaned_lines.write_string("\n")
+      }
+      cleaned_lines.write_string(stripped)
+      line_idx += 1
+    }
+    if end >= n {
+      break
+    }
+    start = end + 1
+  }
+  let joined = cleaned_lines.to_string()
+
+  // As in plain.ts, hold each code span and original private-use character as one letter so
+  // emphasis and link labels can cross code. Marks can discard letters (e.g. an image label).
+  let kept : Array[String] = []
+  let held = StringBuilder::new()
+  let raw = joined.to_bytes()
+  let jn = joined.length()
+  let mut pos = 0
+  let mut seg_start = 0
+  while pos < jn {
+    let (cp, next) = jc_decode_utf8_at(raw, pos, jn)
+    let mut end = next
+    let mut ticks = 0
+    if cp == 96 {
+      let mut max_ticks = 0
+      while pos + max_ticks < jn && s_code(joined, pos + max_ticks) == 96 {
+        max_ticks += 1
+      }
+      // Match JS `/(`+)([^`]*?)\1/` with greedy-then-backtrack tick count.
+      ticks = max_ticks
+      let mut close_at = -1
+      while ticks >= 1 && close_at < 0 {
+        let mut p = pos + ticks
+        while p + ticks <= jn {
+          if s_code(joined, p) == 96 {
+            let mut t2 = 0
+            while p + t2 < jn && s_code(joined, p + t2) == 96 {
+              t2 += 1
+            }
+            if t2 >= ticks {
+              close_at = p
+            }
+            break
+          } else {
+            p += 1
+          }
+        }
+        if close_at < 0 {
+          ticks -= 1
+        }
+      }
+      if close_at < 0 {
+        pos += max_ticks
+        continue
+      }
+      end = close_at + ticks
+    } else if cp < 0xE000 || cp > 0xF8FF {
+      pos = next
+      continue
+    }
+    if pos > seg_start {
+      held.write_string(joined.slice(seg_start, pos))
+    }
+    let key = 0xE000 + kept.length()
+    if key <= 0xF8FF {
+      jc_write_point(held, key)
+      kept.push(joined.slice(pos + ticks, end - ticks))
+    } else if ticks > 0 {
+      // Past the last letter, plain.ts drops private-use characters and strips marks from code too.
+      held.write_string(joined.slice(pos + ticks, end - ticks))
+    }
+    pos = end
+    seg_start = end
+  }
+  if seg_start > 0 && seg_start < jn {
+    held.write_string(joined.slice(seg_start, jn))
+  }
+  let part = if kept.length() == 0 { joined } else { held.to_string() }
+  let stripped = old_fv_strip_inline_marks(part, w_link, w_image, w_file)
+  let no_mentions = g_re_mentions.replace_all(old_fv_restore_code(stripped, kept), "")
+  g_re_ws.replace_all(no_mentions, " ").trim()
+}
+
+fn old_fv_restore_code(text : String, kept : Array[String]) -> String {
+  if kept.length() == 0 { return text }
+  let raw = text.to_bytes()
+  let out = StringBuilder::new()
+  let mut pos = 0
+  while pos < raw.length() {
+    let (cp, next) = jc_decode_utf8_at(raw, pos, raw.length())
+    let index = cp - 0xE000
+    if index >= 0 && index < kept.length() {
+      out.write_string(kept[index])
+    } else {
+      jc_write_point(out, cp)
+    }
+    pos = next
+  }
+  out.to_string()
+}
+
+test "plain_text_preview preserves adjacent delimiters, Unicode and cut links" {
+  let parts = [
+    "**", "*", "***", "____", "_", "~~", "~~~", "!", "[", "](", ")", "\\", "x", "a", "b", " ", "\n", "\r\n", "\u{85}", "\u{3000}", "\u{E000}", "\u{F8FF}",
+    "😀", "٣４) ", "## > ", "- [x] ", "|a|b|\n|:---|---:|\n", "`x`", "HTTPſ://x", "https:", "MAILTO:", "www.",
+    "<", "|", ">", "<@X1>", "<!here|", "<http:x|", "[**x**](a)", "![ ](www.", "<MAILTO:a|cut",
+  ]
+  let seed : Array[Int64] = [81173L]
+  for i in 0..<4000 {
+    let sb = StringBuilder::new()
+    let count = 2 + fp_next(seed) % 64
+    for _ in 0..<count {
+      sb.write_string(parts[fp_next(seed) % parts.length()])
+    }
+    fp_same(sb.to_string(), if i % 2 == 0 { "zh" } else { "en" })
+  }
+}

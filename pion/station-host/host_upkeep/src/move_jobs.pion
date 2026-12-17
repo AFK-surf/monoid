@@ -236,4 +236,4 @@ pub fn move_vault_moved_set(data : String, id : String, present : Bool) -> Resul
   kept_set_update(data,data + "/move/vault-moved.json",id,present)
 }
 
-pub fn moved_settings_list() -> Array[String] { MOVED_SETTINGS }
+pub fn moved_settings_list() -> Array[String] { MOVED_SETTINGS.to_array() }

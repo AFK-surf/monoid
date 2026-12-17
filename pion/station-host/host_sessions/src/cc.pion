@@ -320,7 +320,7 @@ fn cc_send_one_via(
         let paths : Array[String] = []
         for f in job.files { paths.push(f.0) }
         let reply_ts = if dest.thread_ts != "" { Some(dest.thread_ts) } else { None }
-        host_connects::feishu_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None)
+        host_connects::feishu_post_message(world, job.data, dest.connect, job.want_ws, job.home_ws, dest.channel, reply_ts, body_text, paths, None, card_thread_ts=dest.thread_ts)
       } else {
         let file_arr : Array[(String, String, Int64)] = []
         for f in job.files { file_arr.push(f) }

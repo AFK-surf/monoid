@@ -148,3 +148,37 @@ test "customizing the rail replaces its menu immediately, leaving the new panel 
 fn rail_workspace_shown(t : ui::Tester, name : String) -> (Double, Double, Double, Double) {
   collections::opt_unwrap(t.query(.Button, label=name)).rect
 }
+
+///|
+test "opener active: the rail key owns its fixed-position menu in both looks" {
+  for comma in [false, true] {
+    let t = wide_tester([], env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] })
+    t.host_says_finger(Some(false))
+    t.run_for(ui::move_most_ms)
+    let (x, y) = rr_mid(t, "文件")
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let grounds = fn() {
+      collections::arr_map(collections::arr_filter(tree.drawn(), fn(d) {
+        d.x <= x && d.y <= y && d.x + d.w >= x && d.y + d.h >= y && d.w <= 64.0 && d.ground != 0L
+      }), fn(d) { d.ground })
+    }
+    let rest = grounds()
+    t.right_click(x, y)
+    t.run_for(ui::move_most_ms)
+    let (mx, my) = collections::opt_unwrap(t.find("自定义侧边条"))
+    t.move_to(mx, my)
+    t.run_for(ui::move_most_ms)
+    let active = fn() {
+      collections::arr_iter(tree.drawn()).any(fn(d) {
+        d.x <= x && d.y <= y && d.x + d.w >= x && d.y + d.h >= y &&
+        tree.view_of(d.id) is Some(v) && v.opener_active()
+      })
+    }
+    if !active() || grounds() == rest { panic("rail menu lost its opener") }
+    t.key(ui::key_escape)
+    t.frame()
+    if active() { panic("closing menu kept its opener active") }
+    t.run_for(ui::move_most_ms)
+    if grounds() != rest { panic("rail ground did not recover") }
+  }
+}

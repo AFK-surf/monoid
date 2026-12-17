@@ -18,6 +18,8 @@ export const MOVE_LINE = " To move chats, or a whole station, to another station
 /// Concise always-on project & tag classification rules, included on every station (graduated 2026-12-04; tests may opt out).
 export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or "" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
 
+export const PROJECTS_MANUAL_BLOCK = `\n- Do not automatically assign this chat to a project or add tags. Use chat_configure to set its project or tags only when the user explicitly asks.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
+
 /// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
 export type CommaMemory = { mode: "comma"; content: string };
 
@@ -28,9 +30,9 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// workspace project classification is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
 /// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null): string {
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null, autoProject = true): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
-  const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
+  const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null, autoProject);
   const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
   const withHost = base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
   if (commaMemory !== null) {
@@ -270,7 +272,7 @@ const COMMA_MEMORY_BLOCK = `Memory:
 - Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write \`MEMORY.md\`, \`<station-memory>\`, \`<person-memory>\`, or workspace \`skills/\`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.
 - You may still use \`skill_read\` and \`search\` to inspect workspace project, machine, and people skills.`;
 
-const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats, Telegram chats and Comma Tasks.
+const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false, autoProject = true) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats, WeChat chats, Telegram chats and Comma Tasks.
 
 Messages:
 - Each message comes as <message via="web|slack|feishu|group|weixin|telegram|comma" thread="…" from="…" ts="…">: thread is the conversation to answer in. sent_at is the message's time in UTC; recorded_at is when the station recorded it if its identifier does not encode a time. ts is the original message identifier. A delivery says when it was handed to you in UTC. via="station" is a notice (a job ended): act on it and tell whoever asked for the work.
@@ -284,7 +286,7 @@ Messages:
 Answering:
 - Only chat_post reaches people; your ordinary output reaches nobody. chat_post to=<the message's thread>.
 - A subagent you start says nothing itself: it hands its result back to you, and you post what people need. Never have one post to the chat, end the turn, write to another chat's agent or write to Slack.
-- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on.${projects ? PROJECTS_BLOCK : ""}
+- Give the chat a title (a few words) with your first post once its topic is clear: what the whole chat is for, never the step you are on.${projects ? (autoProject ? PROJECTS_BLOCK : PROJECTS_MANUAL_BLOCK) : ""}
 - Post the answer, results and questions; when a request or change will take more than a couple of minutes, reply briefly first with the cause and plan rather than staying silent until the end, and post brief progress updates during long multi-step waits.
 - Ask only when a real choice blocks the work. When people would answer by picking or confirming, attach an options card (card.assignee: the deciding person's email, from their message's from; an email your runtime calls its user's is the account you run on, not a person here; mark recommended options with recommended: true rather than only writing it in label, and set multiple: true when non-exclusive choices may be picked together); when they must type a value, a text card. Do not ask about what is already decided or authorized.
 - Where people gave a principle, decide by it yourself: do not bring them the steps or small choices; ask only what it does not settle and cannot be undone, or only they can decide. Anything that makes someone wait is a decision: ask it plainly.
@@ -292,7 +294,7 @@ Answering:
 - Asked to do something as another chat did, read that chat from its start first (what was asked there, what it used), and never have people carry words between chats. Another chat's agent asking this chat to take up a large piece of another line of work: ask this chat's people first.
 - Before fixing a bug, look whether someone already opened or merged a fix (pull requests by its issue, its words and its files; the files' recent commits).
 - Never ask people to run a command or paste a secret: use the login tool for logins (skill stillfail-login), the vault for credentials (skill stillfail-vault).
-- For visible results show them (skills stillfail-show, stillfail-viz). For other chats, agents, Slack or Feishu APIs and archive policy, read skill stillfail-chats. To move chats, or a whole station, to another station, skill stillfail-move. To lead other chats or subagents toward one goal, skill stillfail-leading. When you do not have a skill that your instructions or a tool's description names, read it with skill_read by its name.
+- For visible results show them (skills stillfail-show, stillfail-viz). For other chats, agents, Slack or Feishu APIs, read skill stillfail-chats. To move chats, or a whole station, to another station, skill stillfail-move. To lead other chats or subagents toward one goal, skill stillfail-leading. When you do not have a skill that your instructions or a tool's description names, read it with skill_read by its name.
 
 End every turn with one state, given as kind on your last chat_post or with chat_state:
 - all_done with done: only when nothing people asked for in the chat is left (no next step of yours, no unmerged branch, no open question): what was finished and the evidence (a commit, a release, the answer given). A step of a longer goal done is not all_done.
@@ -352,6 +354,8 @@ export const GO_ON_AFTER_CONTINUE = `Your last turn stopped on an external limit
 export const GO_ON_AFTER_UNANSWERED = `Your last turns ended without a state (or without reaching anyone), and the station stopped asking; a person asked to try again. Check where you were, then post what people still need to see (your answer, results, questions) and end the turn with a state as usual.`;
 
 export const GO_ON_AFTER_SWITCH = `A person changed the runtime, model or effort you run on while your last turn was under way, so the station stopped that turn and you now run on the new one. Check where you were (the transcript, files and any operations already started), then continue the work; do not repeat completed actions. Do not announce the switch itself. Post only if people need to know.`;
+
+export const GO_ON_AFTER_AFRESH = `A person rotated your context to a fresh conversation while your last turn was under way, so the station stopped that turn and started a new conversation for you. Read back what you need from your earlier work and chat history, check files and any operations already started, then continue the work; do not repeat completed actions. Do not announce the context switch itself. Post only if people need to know.`;
 
 export const GO_ON_AFTER_REFILL = `Your last turn was cut off: the account it ran on hit its usage limit, and no other account could take over. Its allowance should have refilled by now. Check where you were, then continue the work. Post only if people need to know.`;
 

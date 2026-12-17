@@ -1,0 +1,16 @@
+///|
+/// What a refused tidy-up says: a station reached says its own reason (no model to plan with: 503; the model failed:
+/// 502); none reached, or a gateway's answer with no words, is said as none reached.
+test "folders: a refused plan's words: a station's reason as said, none reached as such" {
+  sf::set_words(fill)
+  let e = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let reason = "这个 station 没有可用于整理的默认模型，请先在设置里选一个"
+  let said = folder_refusal(e([("status", codec::Json::Number(503.0, Option::None)), ("message", codec::Json::String(reason))]), "x")
+  if !(said == reason) { panic("a 503's reason as said: " + said) }
+  let failed = folder_refusal(e([("status", codec::Json::Number(502.0, Option::None)), ("message", codec::Json::String("模型调用失败"))]), "x")
+  if !(failed == "模型调用失败") { panic("a 502's reason as said: " + failed) }
+  let none = sf::t("web-main.folders.organize_unreached")
+  if !(folder_refusal(e([("code", codec::Json::String("offline")), ("message", codec::Json::String("offline"))]), "x") == none) { panic("offline: none reached") }
+  if !(folder_refusal(e([("status", codec::Json::Number(503.0, Option::None))]), "x") == none) { panic("a bare 503: none reached") }
+  if !(folder_refusal(e([]), "x") == "x") { panic("nothing said: the fallback") }
+}

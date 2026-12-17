@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "settings"
+import "sf"
 import "sfbase"
 import "ui"
 
@@ -356,6 +357,7 @@ test "the default mode shows tie-break order under flowchart and omits technical
 
 ///|
 test "tie-break order respects weights, negative weights, strictScorerOrder, strictMeteredPriority, trace breakdown, empty scorers and builtin fallback" {
+  sf::set_words(sfbase::fill)
   let sc = fn(name : String, weight : Double) { settings::obj([("name", settings::str(name)), ("weight", codec::Json::Number(weight, Option::None))]) }
   let got_rule = fn(id : String) { Some(settings::obj([("trace", settings::obj([("matchedRuleId", settings::str(id))]))])) }
   let policy = Some(settings::obj([(

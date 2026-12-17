@@ -349,6 +349,7 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
     id: "1",
     args: base_codec::json_stringify(remote_args),
     done: host_http::Pending::headed(done_ch),
+    box: None,
   }
   let peer_res = create_peer_chat_with(
     tool_call,

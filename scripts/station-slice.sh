@@ -7,7 +7,7 @@
 # eight runs of 2026-11-14. Seconds are user and system time alone on Studio with four workers (LOCK_FORK_WORKERS=4,
 # as CI's runners have), 2026-11-14. On CI those two model runners cost more than that beside a slice's other files:
 # dealt at 125 and 46, check-station (0) with rules-fork was 145-187 s and (1) with lock-roster4 127-152, the others
-# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, feat/mbui-viz 43593193529), so they count 230
+# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, 43593193529), so they count 230
 # and 90, what those runs make of them. A file named here and gone is skipped; one grown long is added.
 # Measured again file by file (each alone, four side by side, Studio, 2026-11-14): every file of 5 s or more at
 # its seconds, rules-fork and lock-roster4 kept at what CI makes of their models' workers. Dealt with the old list's
@@ -72,72 +72,62 @@ fi
 # 49075211846, 24 slices across 1082 test files): every file of 5 s or more at its three-run recalibrated
 # seconds, the rest at 2; the seven LOCK_FORK_WORKERS=4 core_weighted files are recalibrated at 1.4x their
 # three-run mean from 24-slice regression (r=0.918), and scale-reads (25 s) and scale-propagate (20 s) live here.
+# Recalibrated on CI runners with Linux /dev/shm tmpfs scratch (2026-12-16, run 49727799116, 8 slices across 1125
+# test files): updated all >= 5 s non-core files and dropped files shrunk below 5 s; core_weighted stays unchanged.
+# Recalibrated on 5 green post-tmpfs CI runs (2026-12-16, runs 49748224452, 49750247664, 49750498365,
+# 49752782885 and 49753029723, 40 slices across 1115 test files): 5-run medians for all >= 5 s non-core
+# files, 1.6x 5-run wall medians for the 7 LOCK_FORK_WORKERS=4 core_weighted files (keeping all 5 heavy
+# 4-worker files on separate shards), and 4-core proportional weights for the 6 split test pairs.
+# Recalibrated on 5 green eight-slice merge-queue runs (2026-12-16, 49909396862, 49910920887, 49916044820,
+# 49917479191 and 49917602126): 5-run medians (a run not listing a file counts it at 2) for every >= 5 s non-core file,
+# the rest at 2; the 7 core_weighted files at 1.5x their 5-run wall medians (1.6x put lock-roster4 and
+# rules-fork-person-c on one slice; 1.5x keeps the 5 heavy 4-worker files on 5 slices). Those runs' slices summed
+# 274-608 s; dealt by these, the largest slice of each run comes to 385-487 (was 440-594), within 37-72 s of its
+# smallest (was 154-279).
 # The model files dealt at their core-seconds, not their wall (run-files.mjs leaves them out of its comparison):
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/hub.test.ts:74 test/chat-handover.test.ts:73"
-long="$long test/memory-sync-random.test.ts:70 test/agy.test.ts:63 test/chat-handover-back.test.ts:63"
-long="$long test/move-accounts.test.ts:63 test/rules-fork.test.ts:60 test/replica-heap-bounded.test.ts:57"
-long="$long test/mb-dirsync.test.ts:56 test/replica-retire.test.ts:55 test/lock-roster4.test.ts:50"
-long="$long test/mb-replica.test.ts:49 test/replica-stations.test.ts:48 test/chat-handover-moves.test.ts:47"
-long="$long test/mb-reader-usage-page-compact.test.ts:46 test/move-plan-bounded.test.ts:46 test/chat-handover-steps.test.ts:44"
-long="$long test/workspace-connects.test.ts:44 test/chat-handover-told.test.ts:42"
-long="$long test/rules-fork-person-c.test.ts:42 test/rules-fork-person-b.test.ts:41"
-long="$long test/mb-reader-timeline.test.ts:40 test/mb-reader-usage-page.test.ts:40 test/cloud-archive.test.ts:37"
-long="$long test/rules-fork-person-a.test.ts:37 test/dirsync.test.ts:36 test/mb-legacy.test.ts:35"
-long="$long test/builders-replica.test.ts:34 test/projects-jsonl-and-sync.test.ts:33"
-long="$long test/override-replace.test.ts:28 test/hub-tools.test.ts:27 test/remote.test.ts:26"
-long="$long test/scale-reads.test.ts:25 test/accounts-routes.test.ts:24 test/store.test.ts:24"
-long="$long test/connect-directory.test.ts:23 test/replica-transcript.test.ts:23"
-long="$long test/repo-branch-cleanup.test.ts:23 test/lock-fork-choice.test.ts:21 test/cold-hub.test.ts:20"
-long="$long test/legacy-decision-session-store.test.ts:20 test/legacy-said-write-bounded.test.ts:20"
-long="$long test/scale-propagate.test.ts:20 test/usage-15m.test.ts:20 test/new-account-cap.test.ts:17"
-long="$long test/replica-s3.test.ts:17 test/hub-routes.test.ts:16 test/usage-cache.test.ts:16"
-long="$long test/chat-list-home-interleaved.test.ts:15 test/comma-router-once.test.ts:15"
-long="$long test/rules-lock.test.ts:15 test/agent-start-errors.test.ts:14 test/cas-image.test.ts:14"
-long="$long test/hub-e2e.test.ts:14 test/json-startup.test.ts:14 test/mb-usage-counter.test.ts:14"
-long="$long test/xshare-hub.test.ts:14 test/card-answers-window.test.ts:13"
-long="$long test/chat-list-scope-visibility.test.ts:13 test/move-sizes.test.ts:13"
-long="$long test/preset-projects.test.ts:13 test/autoarchive-last-bounded.test.ts:12"
-long="$long test/lock-moved-model.test.ts:12 test/usage-counter.test.ts:12"
-long="$long test/vault-mine-authors-bounded.test.ts:12 test/w10-0-station-pion-guards.test.ts:12"
-long="$long test/reader-line.test.ts:11 test/relay.test.ts:11 test/thumbs.test.ts:11"
-long="$long test/usage-compact-source.test.ts:11 test/builders-stateful.test.ts:10"
-long="$long test/chat-handover-usage.test.ts:10 test/cloud-archive-interop.test.ts:10"
-long="$long test/mb-recent-chat.test.ts:10 test/p0-privacy-delete-archive.test.ts:10"
-long="$long test/shared-upload-delete.test.ts:10 test/delete-marks-bounded.test.ts:9"
-long="$long test/handover-bounded.test.ts:9 test/handover-codex-stop-switch.test.ts:9"
-long="$long test/mb-reader-shared-rows-perf.test.ts:9 test/replica-archive-batch.test.ts:9"
-long="$long test/replica-handoff.test.ts:9 test/selection-intent.test.ts:9 test/builders-core.test.ts:8"
-long="$long test/cc-thread-index.test.ts:8 test/chat-list-index.test.ts:8 test/codex.test.ts:8"
-long="$long test/context.test.ts:8 test/feishu.test.ts:8 test/latest-thread-index.test.ts:8"
-long="$long test/legacy-decision-session-dropped.test.ts:8 test/legacy-edits-widget-gate.test.ts:8"
-long="$long test/manual-archive-mention.test.ts:8 test/mb-packed.test.ts:8"
-long="$long test/pending-delivery-reader.test.ts:8 test/share-pool-login.test.ts:8 test/updates.test.ts:8"
-long="$long test/widget-source-index.test.ts:8 test/catalog-access.test.ts:7 test/chat-moving-writes.test.ts:7"
-long="$long test/jobs-logs.test.ts:7 test/jobs.test.ts:7 test/legacy-said-store.test.ts:7"
-long="$long test/lock-roster.test.ts:7 test/mb-reader-session-place.test.ts:7"
-long="$long test/mb-reader-shared-chats.test.ts:7 test/restate-card-concurrent-write.test.ts:7"
-long="$long test/state-default-card-reader.test.ts:7 test/state-question-reader.test.ts:7"
-long="$long test/autoarchive-unread-bounded.test.ts:6 test/browser-signin-revocation.test.ts:6"
-long="$long test/builders-index.test.ts:6 test/builders-permit.test.ts:6 test/builders-recent.test.ts:6"
-long="$long test/card-outbox-scan.test.ts:6 test/chat-handover-opener.test.ts:6"
-long="$long test/chat-list-home-index.test.ts:6 test/chat-list-index-entry-rowid.test.ts:6"
-long="$long test/comma-stats.test.ts:6 test/legacy-closed-index-store.test.ts:6"
-long="$long test/messages-page-legacy-letters.test.ts:6 test/projects-classification.test.ts:6"
-long="$long test/reader-contract-packed.test.ts:6 test/reclaim-storage.test.ts:6"
-long="$long test/search-scope-lifecycle.test.ts:6 test/session-chat-index.test.ts:6"
-long="$long test/session-counts.test.ts:6 test/sidebar-said-rowid.test.ts:6 test/signed.test.ts:6"
-long="$long test/slack-routes.test.ts:6 test/subagent-hook.test.ts:6 test/telegram.test.ts:6"
-long="$long test/waiting-progress.test.ts:6 test/builders-requested.test.ts:5 test/chat-configure.test.ts:5"
-long="$long test/chat-handover-history.test.ts:5 test/comma-adaptive-page.test.ts:5"
-long="$long test/comma-cmft-v2.test.ts:5 test/default-visibility.test.ts:5 test/group-connect.test.ts:5"
-long="$long test/job-chat-latest-prepared-bounded.test.ts:5 test/legacy-decision-time-store.test.ts:5"
-long="$long test/legacy-said-read-bounded.test.ts:5 test/mb-outflow-chats.test.ts:5"
-long="$long test/mb-session-backfill.test.ts:5 test/mesh-handover.test.ts:5 test/move-scheduler.test.ts:5"
-long="$long test/old-turn-count-startup.test.ts:5 test/open-stuck.test.ts:5"
-long="$long test/platform-edit-legacy-bounded.test.ts:5 test/policy-decisions-bounded.test.ts:5"
-long="$long test/process-jobs-index.test.ts:5 test/projects-bounded.test.ts:5 test/replica-manifest.test.ts:5"
-long="$long test/replica-path-escape-security.test.ts:5 test/usage-chat-backfill.test.ts:5"
+long="test/rules-fork.test.ts:81 test/replica-heap-bounded.test.ts:70 test/cloud-archive.test.ts:63"
+long="$long test/cloud-archive-upkeep.test.ts:62 test/chat-handover.test.ts:60 test/rules-fork-person-a.test.ts:56"
+long="$long test/hub.test.ts:55 test/move-accounts.test.ts:55 test/lock-roster4.test.ts:52 test/agy.test.ts:50"
+long="$long test/chat-handover-back.test.ts:49 test/move-plan-bounded.test.ts:49 test/memory-sync-random.test.ts:48"
+long="$long test/mb-reader-usage-page.test.ts:46 test/rules-fork-person-c.test.ts:46 test/replica-retire.test.ts:44"
+long="$long test/replica-stations.test.ts:44 test/rules-fork-person-b.test.ts:40 test/agy-lifecycle.test.ts:38"
+long="$long test/chat-handover-moves.test.ts:37 test/mb-reader-usage-page-compact-en.test.ts:36"
+long="$long test/mb-reader-usage-page-en.test.ts:36 test/dirsync.test.ts:35 test/mb-dirsync.test.ts:32"
+long="$long test/mb-reader-timeline.test.ts:30 test/memory-sync-random-2.test.ts:30 test/override-replace.test.ts:29"
+long="$long test/chat-handover-steps.test.ts:28 test/workspace-connects.test.ts:22"
+long="$long test/mb-reader-usage-page-compact.test.ts:21 test/repo-branch-cleanup.test.ts:21"
+long="$long test/json-startup.test.ts:20 test/mb-replica.test.ts:20 test/replica-transcript.test.ts:20"
+long="$long test/chat-handover-told.test.ts:19 test/hub-routes.test.ts:18 test/lock-fork-choice.test.ts:18"
+long="$long test/store.test.ts:18 test/builders-replica.test.ts:17 test/hub-tools.test.ts:17"
+long="$long test/mb-legacy.test.ts:17 test/mb-reader-search-chats.test.ts:17 test/usage-15m.test.ts:17"
+long="$long test/mb-replica-fold.test.ts:16 test/remote.test.ts:16 test/replica-s3.test.ts:16"
+long="$long test/accounts-routes.test.ts:15 test/cold-hub.test.ts:15 test/connect-directory.test.ts:15"
+long="$long test/usage-cache.test.ts:15 test/hub-e2e.test.ts:14 test/cas-image.test.ts:13"
+long="$long test/chat-list-home-interleaved.test.ts:13 test/codex.test.ts:13"
+long="$long test/legacy-said-write-bounded.test.ts:13 test/new-account-cap.test.ts:13"
+long="$long test/projects-jsonl-and-sync.test.ts:13 test/rules-lock.test.ts:13 test/scale-reads.test.ts:13"
+long="$long test/lock-moved-model.test.ts:12 test/telegram.test.ts:12 test/card-answers-window.test.ts:11"
+long="$long test/chat-list-scope-visibility.test.ts:11 test/mb-reader-threads.test.ts:11 test/reader-line.test.ts:11"
+long="$long test/agent-start-errors.test.ts:10 test/chat-handover-pause.test.ts:10 test/comma-router-once.test.ts:10"
+long="$long test/mb-recent-chat.test.ts:10 test/reader-serve.test.ts:10 test/scale-propagate.test.ts:10"
+long="$long test/thumbs.test.ts:10 test/vault-mine-authors-bounded.test.ts:10 test/autoarchive-last-bounded.test.ts:9"
+long="$long test/browser-headful-config.test.ts:9 test/move-sizes.test.ts:9 test/run-held.test.ts:9"
+long="$long test/session-folder-bounded.test.ts:9 test/updates.test.ts:9 test/context.test.ts:8"
+long="$long test/lock-roster.test.ts:8 test/mb-packed.test.ts:8 test/mb-reader-shared-rows-perf.test.ts:8"
+long="$long test/p0-privacy-delete-archive.test.ts:8 test/preset-projects.test.ts:8 test/share-pool-login.test.ts:8"
+long="$long test/shared-upload-delete.test.ts:8 test/w10-0-station-pion-guards.test.ts:8 test/xshare-hub.test.ts:8"
+long="$long test/chat-handover-usage.test.ts:7 test/delete-marks-bounded.test.ts:7 test/handover-bounded.test.ts:7"
+long="$long test/mb-reader-session-place.test.ts:7 test/mb-usage-counter.test.ts:7"
+long="$long test/usage-compact-source.test.ts:7 test/usage-counter.test.ts:7 test/browser-signin-revocation.test.ts:6"
+long="$long test/builders-stateful.test.ts:6 test/cloud-archive-interop.test.ts:6 test/jobs-logs.test.ts:6"
+long="$long test/jobs.test.ts:6 test/latest-thread-index.test.ts:6 test/legacy-said-store.test.ts:6"
+long="$long test/manual-archive-mention.test.ts:6 test/mb-reader-shared-chats.test.ts:6 test/relay.test.ts:6"
+long="$long test/sessions-handover.test.ts:6 test/signed.test.ts:6 test/subagent-hook.test.ts:6"
+long="$long test/widget-source-index.test.ts:6 test/cc-thread-index.test.ts:5 test/comma-adaptive-page.test.ts:5"
+long="$long test/comma-stats.test.ts:5 test/mb-outflow-chats.test.ts:5 test/mb-replica-carry.test.ts:5"
+long="$long test/reader-contract-packed.test.ts:5 test/reclaim-storage.test.ts:5 test/replica-handoff.test.ts:5"
+long="$long test/session-chat-index.test.ts:5"
 ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
   function put(f, c,   g, b) { b = 0; for (g = 1; g < n; g++) if (load[g] < load[b]) b = g; load[b] += c; if (b == i) print f }
   BEGIN { k = split(long, l, " ") }

@@ -6,6 +6,7 @@
 // confirmed again.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "protocol"
 import "sql"
@@ -112,7 +113,7 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     _ => ()
   }
   self.transcripts.timeline_reads += 1
-  let span = store::transcript_ends(self.db, st, key)
+  let span = self.transcript_ends_cached(st, key)
   let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
     Some(f) => f
@@ -186,7 +187,7 @@ pub fn ClientCore::live_value(self : ClientCore, st : String, key : String) -> b
 
 // Internal projections ask for fields only. A history or agent card reads
 // the log synchronously inside present without publishing its mutable array.
-fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached : LiveTimeline, timeline : Array[base_codec::Json] = []) -> base_codec::Json {
+fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached : LiveTimeline, timeline : Array[base_codec::Json] = [], include_activity : Bool = true) -> base_codec::Json {
   let k = tk(st, key)
   let older = match self.transcripts.olders.get(k) {
     Some(o) =>
@@ -198,16 +199,16 @@ fn ClientCore::live_fields(self : ClientCore, st : String, key : String, cached 
     None => None
   }
   let view = self.transcript_view(st, key)
-  let stations = self.station_names(present::choose_scope_of(st))
+  let stations = if include_activity { self.station_names(present::choose_scope_of(st)) } else { [] }
   let activity_base = match view {
-    Some(_) => {
+    Some(_) if include_activity => {
       let (base, scanned) = cached.log.activity(stations, self.lang)
       if scanned { self.transcripts.activity_scans += 1 }
       Some(base)
     }
-    None => None
+    _ => None
   }
-  present::live_topic_value(cached.from, timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, offset_min=self.utc_offset_min)
+  present::live_topic_value(cached.from, timeline, cached.end, view, older, self.live_online(st), stations, self.lang, activity_base=activity_base, include_activity=include_activity, offset_min=self.utc_offset_min)
 }
 
 /// The `live` topic.
@@ -217,7 +218,17 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", self.live_value(st, topic_text(topic, "key"))), None))
+  let key = topic_text(topic, "key")
+  let view = match self.transcript_view(st, key) {
+    Some(v) => v
+    None => return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([]), None))
+  }
+  let cached = self.live_timeline_of(st, key)
+  let stations = self.station_names(present::choose_scope_of(st))
+  let (base, scanned) = cached.log.activity(stations, self.lang)
+  if scanned { self.transcripts.activity_scans += 1 }
+  let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in
@@ -229,7 +240,7 @@ fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : p
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
   }
   match raw {
-    base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang, now=c.now.to_double())
+    base_codec::Json::Obj(_) => views::session_shown(session_state::raw_session(raw), None, reads, lang=lang).as_json()
     _ => raw
   }
 }
@@ -290,10 +301,7 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
   match self.chat_find_by_links([link], here=here, columns_only=true, check_chats_key=true).get(link) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }
@@ -302,10 +310,7 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : S
 /// for one no list has, 新对话 for one never titled.
 pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String) -> Option[String] {
   match self.chat_find_by_ids([(station, id)], columns_only=true, check_chats_key=true).get(station + "\u{1}" + id) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }
@@ -391,11 +396,15 @@ fn ClientCore::evaluate_history_topic(self : ClientCore, id : Int64, topic : pro
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("HistoryView", self.history_value(st, key)), None))
+  Some(protocol::CoreEvent::Value(id, self.read_history(st, key, true), None))
 }
 
 /// What the `history` topic says of `key` on `st`.
 pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -> base_codec::Json {
+  self.read_history(st, key, false)
+}
+
+fn ClientCore::read_history(self : ClientCore, st : String, key : String, shaped : Bool) -> base_codec::Json {
   let detail = match self.session_value(st, key) { Some(Ok(d)) => d; _ => base_codec::Json::Null }
   let owner = tk(st, key)
   let memo = match self.transcripts.histories.get(owner) {
@@ -409,8 +418,8 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
     }
   }
   let cached = self.live_timeline_of(st, key)
-  present::history_topic_value(
-    self.live_fields(st, key, cached),
+  let value = present::history_topic_value(
+    self.live_fields(st, key, cached, include_activity=false),
     detail,
     self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
     self.live_members_index(present::choose_scope_of(st)),
@@ -430,6 +439,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
     memo=Some(memo),
     log=Some(cached.log),
   )
+  if shaped { memo.shaped_history(value) } else { value }
 }
 
 // ── calls ──

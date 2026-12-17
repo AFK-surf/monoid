@@ -29,8 +29,8 @@ fn bound_account_ids(profiles : Array[base_codec::Json]) -> Array[base_codec::Js
 /// `station_models`' options that could match `id`, in its order, as far as `#runsBound` reads them.
 /// Filters each profile's models to those whose key matches `model_key(id)` (or the Devin Fusion lead key, when
 /// `id` is a valid fusion pairing), skipping unrelated models before gathering or `sort_model_order`.
-fn bound_options(served : Array[base_codec::Json], id : String, lang : String) -> Array[BoundOption] {
-  let target_k = model_key(id)
+fn bound_options(served : Array[base_codec::Json], id : String, lang : String, keys_of : Map[String, String]) -> Array[BoundOption] {
+  let target_k = catalog_key(keys_of, id)
   let lead_key : Option[String] = match split_devin_fusion(target_k) {
     Some((_, lead, side)) =>
     match devin_fusion_sides_for(lead) {
@@ -40,7 +40,7 @@ fn bound_options(served : Array[base_codec::Json], id : String, lang : String) -
     None => None
   }
   let keys : Array[String] = []
-  let on : Map[String, ModelGather] = Map::new()
+  let on : Map[String, ModelGather[base_codec::Json]] = Map::new()
   let mut acp_default_count = 0
   for i in 0..<served.length() {
     let p = served[i]
@@ -58,7 +58,7 @@ fn bound_options(served : Array[base_codec::Json], id : String, lang : String) -
         _ => continue
       }
       has_model = true
-      let mk = if m == id { target_k } else { model_key(m) }
+      let mk = if m == id { target_k } else { catalog_key(keys_of, m) }
       let matches = m == id || mk == target_k || (!is_acp_only && match lead_key {
         Some(lk) => mk == lk
         None => false
@@ -70,7 +70,7 @@ fn bound_options(served : Array[base_codec::Json], id : String, lang : String) -
       let entry = match on.get(k) {
         Some(e) => e
         None => {
-          let e = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
+          let e : ModelGather[base_codec::Json] = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
           on.set(k, e)
           keys.push(k)
           e
@@ -167,11 +167,33 @@ pub fn station_runs_bound(overview : base_codec::Json, pm : base_codec::Json, wo
       served.push(all[i])
     }
   }
-  let entry = match bound_option_of(bound_options(served, id, lang), id) {
+  // An exact spelling on the requested runtime proves membership in the ordinary bucket.
+  // Only an ACP-only profile can put the same spelling in a second bucket. In that case
+  // let option_of's ordering decide. Speed and terminal checks need the complete option.
+  let rt = cj_text(pm, "runtime")
+  match rt {
+    Some(wanted) if wanted != "acp" && !cj_true(pm, "tui") && cj_string(pm, "speed") != Some("ultrafast") => {
+      let mut exact = false
+      let mut ambiguous = false
+      for p in served {
+        let runs = ch_strings(cj_arr(p, "runtimes"))
+        let matches = ch_has(runs, wanted)
+        if !matches && !ch_has(runs, "acp") { continue }
+        for m in cj_arr(p, "models") {
+          if m is base_codec::Json::Str(name) && name == id {
+            if matches { exact = true } else { ambiguous = true }
+            break
+          }
+        }
+      }
+      if exact && !ambiguous { return runtime_installed(overview, rt) }
+    }
+    _ => ()
+  }
+  let entry = match bound_option_of(bound_options(served, id, lang, Map::new()), id) {
     Some(e) => e
     None => return false
   }
-  let rt = cj_text(pm, "runtime")
   let runtimes = entry.runtimes
   if cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !ch_has(runtimes, "claude") || !cj_true(overview, "claudeTui")) {
     return false

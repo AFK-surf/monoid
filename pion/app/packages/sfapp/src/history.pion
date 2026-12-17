@@ -202,8 +202,9 @@ fn agent_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Doub
 }
 
 ///|
-/// What is wrong (agent_notes', as nodes) in `v`, `top` over it, as `card` says it now: a line each in its level's
-/// colour. Nothing while nothing is.
+/// What is wrong (agent_notes', as nodes) in `v`, `top` over it, as `card` says it now: a note each on its tone's
+/// ground (@sfpages.agent_note_node's, as the desktop's card draws them), 6 apart; a compaction note starting afresh
+/// where `on_compaction` gives what it does, saying so. Nothing while nothing is.
 fn agent_notes_node(v : view::View, card : () -> Option[codec::Json], top : Double, px? : Double, pb? : Double, on_compaction? : () -> Option[() -> Unit]) -> Unit {
   let px = match px { Some(v2) => v2, None => sf::text_in }
   let pb = match pb { Some(v2) => v2, None => 8.0 }
@@ -211,38 +212,25 @@ fn agent_notes_node(v : view::View, card : () -> Option[codec::Json], top : Doub
 
   let notes = fn() { settings::items(card(), "attention") }
   v.show(at_once=true, fn() { notes().length() > 0 }, fn(b) {
-    b.padding(.Is((px, top, px, pb)), loc="src/sfapp/history.pion@stillfail").gap(.Is(2.0), loc="src/sfapp/history.pion@stillfail") |> ignore
+    b.padding(.Is((px, top, px, pb)), loc="src/sfapp/history.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history.pion@stillfail") |> ignore
     b.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
       let k = i.untracked()
       let n = fn() { collections::arr_get(notes(), k) }
-      let look = fn() { if settings::text(n(), "level") == "amber" { note_amber } else { note_red } }
       x.pick(at_once=true, fn() { settings::text(n(), "kind") == "compaction" && on_compaction() is Some(_) }, fn(p, clickable) {
         if clickable {
-          sf::action_box_node(p, fn() { settings::text(n(), "text") }, fn(_) {
+          sfpages::agent_note_node(p, n, Some(fn() {
             match signals::untracked(on_compaction) {
               Some(f) => f()
               Option::None => ()
             }
-          }, fn(r) {
-            r.row(.Is(true), loc="src/sfapp/history.pion@stillfail").gap(.Is(4.0), loc="src/sfapp/history.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/history.pion@stillfail") |> ignore
-            sf::words_node(r, fn() { settings::text(n(), "text") }, look, loc="src/sfapp/history.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
-            sf::icon_node(r, "chevron-right", 13.0, .By(fn() { if settings::text(n(), "level") == "amber" { sf::theme().p.warn_ink } else { sf::theme().p.red } }), loc="src/sfapp/history.pion@stillfail") |> ignore
-          }, loc="src/sfapp/history.pion@stillfail") |> ignore
+          }), true)
         } else {
-          sf::words_node(p, fn() { settings::text(n(), "text") }, look, loc="src/sfapp/history.pion@stillfail") |> ignore
+          sfpages::agent_note_node(p, n, Option::None, false)
         }
       }, loc="src/sfapp/history.pion@stillfail")
     }, loc="src/sfapp/history.pion@stillfail")
   }, loc="src/sfapp/history.pion@stillfail")
 }
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: note_red
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: note_amber
 
 ///|
 /// The details' labels' column (as @sf.facts_list_node makes it: as wide as the widest label, this at least), a

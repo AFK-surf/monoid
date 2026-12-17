@@ -170,31 +170,21 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
         assert.equal((await put(denied)).status, 401, JSON.stringify(denied));
       }
     }
-    // mbui-check.yml may stage on main (push, schedule, workflow_dispatch, with or without job_workflow_ref)
-    // and when called from mbui-testflight.yml or pipeline.yml at the same ref, while direct
-    // pipeline.yml@refs/heads/main, cross-ref callers, mismatched job_workflow_ref, or workflow_run stay refused.
+    // Only pipeline.yml and ci.yml stage. The retired mbui-check.yml (deleted with the MoonBit app in #10203) staged on
+    // main, directly or called from pipeline.yml or the TestFlight workflow: its tokens are refused now, whatever calls it.
     const mainRef = "refs/heads/main";
-    for (const allowed of [
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "schedule", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-    ]) {
-      assert.equal((await put(allowed)).status, 201);
-    }
+    const retired = `o/r/.github/workflows/mbui-check.yml@${mainRef}`;
     for (const wrongMain of [
       { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
-      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/other.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "pull_request", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_run", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-check.yml@${mainRef}` },
-      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}`, job_workflow_ref: `o/r/.github/workflows/mbui-testflight.yml@${mainRef}` },
+      { ref: mainRef, event_name: "push", workflow_ref: retired },
+      { ref: mainRef, event_name: "schedule", workflow_ref: retired },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: retired, job_workflow_ref: retired },
+      { ref: ref, event_name: "push", workflow_ref: `o/r/.github/workflows/mbui-check.yml@${ref}` },
+      { ref: mainRef, event_name: "workflow_dispatch", workflow_ref: `o/r/.github/workflows/testflight.yml@${mainRef}`, job_workflow_ref: retired },
+      { ref: mainRef, event_name: "push", workflow_ref: `o/r/.github/workflows/pipeline.yml@${mainRef}`, job_workflow_ref: retired },
     ]) {
-      assert.equal((await put(wrongMain)).status, 401);
+      assert.equal((await put(wrongMain)).status, 401, JSON.stringify(wrongMain));
     }
     const sent = await put({});
     assert.equal(sent.status, 201);

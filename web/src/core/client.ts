@@ -1,11 +1,10 @@
-import { UNTRACKED_OPERATIONS } from "./operations.ts";
 // The UI's side of the core: one channel to the worker
 // that runs it, calls with request ids, and subscriptions that survive the
 // worker being replaced. Each tab has a dedicated Worker; one of them runs the
 // core and the others' relay to it (worker.ts).
 import { BUILT_AT } from "./built.ts";
 import { workerPage } from "./worker-page.ts";
-import { pageLife } from "../mbui/page-life.ts";
+import { pageLife } from "../app/page-life.ts";
 import { BETA } from "../channel.ts";
 import { applyDelta, type DeltaOp } from "./delta.ts";
 import { t } from "../i18n.ts";
@@ -13,8 +12,6 @@ import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/device-topics.ts";
 
 /** What a UI can subscribe to (`Topic` in client/core-ts/src/protocol.ts). */
 export type Topic =
-  | { topic: "decisionForm"; station: string; form: string }
-  | { topic: "policyForm"; station: string; form: string }
   | { topic: "agentEnvForm"; station: string; form: string }
   | { topic: "profileFlow"; station: string; form: string }
   | { topic: "connectFlow"; station: string; form: string }
@@ -129,7 +126,7 @@ export type Topic =
   // How its person likes it on this device, and what the device is (prefs.ts).
   | { topic: "prefs" }
   // What people set going on this device and the core has not finished: each call that changes something, until it
-  // answers (client/core-ts/src/doing.ts; doing.ts).
+  // answers (client/core-ts/src/doing.ts).
   | { topic: "doing" }
   | { topic: "composer"; key: string }
   | { topic: "previewLoad"; station: string; port: number }
@@ -165,7 +162,8 @@ export type Topic =
   | { topic: "driveTransfers"; workspace: string }
   // A chat's files being downloaded to this device (client/core-ts views/downloads.ts), how far each has come.
   | { topic: "downloads" }
-  | { topic: "vaultUses"; workspace: string; vault: string; item: string };
+  | { topic: "vaultUses"; workspace: string; vault: string; item: string }
+  | { topic: "vaultGrants"; workspace: string; vault?: string; item?: string };
 
 /** A chat as a page shows it (`client.focus`): by its thread, or its key before it has one; `end`: its end in view. */
 interface ChatShown { station: string; thread: number | null; session: string | null; end?: boolean }
@@ -278,20 +276,6 @@ interface ClientOptions {
 const RETRY_MS = [0, 1000, 2000, 5000, 10_000, 30_000];
 /** A worker that answered before and says nothing this long after the page is back is taken for gone. */
 export const WAKE_ANSWER_MS = 5000;
-
-// Promise identity survives thin generated bindings. Only identifying scalar params are retained, never bodies/tokens.
-interface CallDetails { name: string; on: Record<string, string | number | boolean>; tracked: boolean }
-const calls = new WeakMap<Promise<unknown>, CallDetails>();
-let capturing: CallDetails[] | undefined;
-/** Identifies the call behind a thin .then/async adapter. Multi-call orchestration keeps local feedback. */
-export function captureCall<T>(run: () => Promise<T>): { promise: Promise<T>; details: CallDetails | undefined } {
-  const parent = capturing;
-  const found: CallDetails[] = [];
-  capturing = found;
-  try { const promise = run(); return { promise, details: calls.get(promise) ?? (found.length === 1 ? found[0] : undefined) }; }
-  finally { capturing = parent; }
-}
-export const callDetails = (promise: Promise<unknown>) => calls.get(promise);
 
 export class CoreClient {
   readonly #open: Opener;
@@ -407,11 +391,6 @@ export class CoreClient {
         signal.addEventListener("abort", onAbort, { once: true });
       }
     });
-    const on = Object.fromEntries(Object.entries((params ?? {}) as Record<string, unknown>).filter(([k, v]) =>
-      !/token|code|password|secret/i.test(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))) as CallDetails["on"];
-    const details = { name, on, tracked: !UNTRACKED_OPERATIONS.has(name) };
-    calls.set(promise, details);
-    capturing?.push(details);
     return promise;
   }
 
@@ -753,10 +732,10 @@ export class CoreClient {
         }
       }
       for (const [id, sub] of this.#subs) {
-        if (sub.topic.topic === "vaults" && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
+        if ((sub.topic.topic === "vaults" || (sub.topic.topic === "vaultGrants" && !sub.topic.vault)) && typeof sub.topic.workspace === "string" && deps.has(sub.topic.workspace)) {
           this.#invalidateSub(id, sub);
         } else if (
-          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses") &&
+          (sub.topic.topic === "vaultItems" || sub.topic.topic === "vaultUses" || sub.topic.topic === "vaultGrants") &&
           sub.topic.workspace === auth.workspace &&
           sub.topic.vault === auth.vault
         ) {
@@ -767,7 +746,7 @@ export class CoreClient {
   }
 
   #isVaultTopic(topic: Topic): boolean {
-    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses";
+    return topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses" || topic.topic === "vaultGrants";
   }
 
   #topicWorkspace(topic: Topic): string | undefined {
@@ -890,6 +869,8 @@ export class CoreClient {
 
   #receive(data: unknown): void {
     if (typeof data !== "object" || data === null) return;
+    if (typeof (data as { bootProgress?: { loaded?: unknown } }).bootProgress?.loaded === "number") return;
+    if ((data as { coreReady?: unknown }).coreReady === true) return;
     this.#heard++;
     const message = data as { id?: number; ok?: unknown; value?: unknown; bytes?: Uint8Array; delta?: DeltaOp[]; waiting?: boolean; error?: ErrorBody; fatal?: string; fault?: WorkerFault; retired?: boolean; rejoin?: boolean };
     // A newer build's core took over: this page is of the older build, so it loads the newer one.

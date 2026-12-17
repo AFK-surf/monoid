@@ -193,8 +193,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
           let id = e2e_jstr(msg, "id")
           if m == "stats.index" || m == "task.index" {
             let p = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_null())
-            pages1.lock().push(base_codec::json_stringify(p))
-            pages1.unlock()
+            pages1.with_lock(fn(items) { items.push(base_codec::json_stringify(p)) })
             if held.length() < 2 {
               held.push(id)
               let _ = probes1.fetch_add(1)
@@ -236,9 +235,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
   })
   match wc1 { Err(e) => return Err(e); Ok(_) => () }
   match err1 { Some(e) => return Err(e); None => () }
-  let ps1 = pages1.lock()
-  let n1 = ps1.length()
-  pages1.unlock()
+  let n1 = pages1.with_lock(fn(ps1) { ps1.length() })
   if n1 != 2 { return Err("comma-workspace-inflight: expected only 2 initial probes, got " + n1.to_string()) }
 
   // 2. Live WS `comma-surface-scope`: unchanged task.read succeeds; workspace flip mid-read returns error without leaking;
@@ -317,8 +314,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
           if e2e_jstr(msg, "type") == "request" {
             let _ = e2e_ws_send(w, cfd1, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{}}")
           } else if id == "req-ok" {
-            ok_rep.lock().push(raw)
-            ok_rep.unlock()
+            ok_rep.with_lock(fn(items) { items.push(raw) })
             got_ok = true
           }
         }
@@ -345,12 +341,10 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
           if e2e_jstr(msg, "type") == "request" {
             let _ = e2e_ws_send(w, cfd2, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{}}")
           } else if id == "req-scope" {
-            sc_rep.lock().push(raw)
-            sc_rep.unlock()
+            sc_rep.with_lock(fn(items) { items.push(raw) })
             break
           } else {
-            s2_rep.lock().push(raw)
-            s2_rep.unlock()
+            s2_rep.with_lock(fn(items) { items.push(raw) })
           }
         }
         let _ = s2_ended.fetch_add(1)
@@ -368,8 +362,7 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
       e2e_write_cloud(dir2, "ws-2")
       let mut waited = 0
       while waited < 400 {
-        let n = sc_rep.lock().length()
-        sc_rep.unlock()
+        let n = sc_rep.with_lock(fn(items) { items.length() })
         if n > 0 || s2_ended.load() > 0 { break }
         sleep_ms(w, 10)
         waited = waited + 1
@@ -382,18 +375,19 @@ fn test_comma_ws_inflight_and_surface_scope(w : World, base : String) -> Result[
   })
   match wc2 { Err(e) => return Err(e); Ok(_) => () }
   match err2 { Some(e) => return Err(e); None => () }
-  let oks = ok_rep.lock()
-  let ok_good = oks.length() == 1 && oks[0].contains("\"type\":\"response\"") && oks[0].contains("synthetic private message")
-  ok_rep.unlock()
+  let ok_good = ok_rep.with_lock(fn(oks) {
+    oks.length() == 1 && oks[0].contains("\"type\":\"response\"") && oks[0].contains("synthetic private message")
+  })
   if !ok_good { return Err("comma-surface-scope: unchanged task.read failed") }
-  let scs = sc_rep.lock()
-  let sc_good = scs.length() == 1 && scs[0].contains("\"type\":\"error\"") && !scs[0].contains("synthetic private message")
-  sc_rep.unlock()
+  let sc_good = sc_rep.with_lock(fn(scs) {
+    scs.length() == 1 && scs[0].contains("\"type\":\"error\"") && !scs[0].contains("synthetic private message")
+  })
   if !sc_good { return Err("comma-surface-scope: workspace-changed task.read leaked or did not error") }
-  let s2s = s2_rep.lock()
-  let mut stale_leaked = false
-  for r in s2s { if r.contains("stale socket private") || r.contains("req-stale") || r.contains("read failed") { stale_leaked = true } }
-  s2_rep.unlock()
+  let stale_leaked = s2_rep.with_lock(fn(s2s) {
+    let mut stale_leaked = false
+    for r in s2s { if r.contains("stale socket private") || r.contains("req-stale") || r.contains("read failed") { stale_leaked = true } }
+    stale_leaked
+  })
   if stale_leaked { return Err("comma-surface-scope: old socket reply leaked to replacement socket") }
   test_comma_ws_wave6_parity(w, base)
 }

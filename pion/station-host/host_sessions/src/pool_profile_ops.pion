@@ -1,0 +1,181 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+// Console pool profile_ops execution (station/src/share/index.ts `applyPoolProfileOpOnce`,
+// sessions/agents.ts `applyPoolProfileOp`): applies idempotent rename and enable/disable
+// patches to local owned non-machine profiles through config.json and triggers cooldown clear,
+// health check, quota refresh, or disable cleanup.
+
+fn ProfileDoor::apply_pool_profile_ops(
+  self : ProfileDoor,
+  q : host_upkeep::ShareEventQueue,
+  expected_left_gen : Int64,
+  raw : String,
+  w_opt : Option[World],
+  db_opt : Option[sql_db::Db],
+  owner_opt : Option[TurnOwner],
+  updater~ : Option[((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String]] = None,
+) -> (Map[String, (Option[String], Option[Bool])], Array[String]) {
+  let patched : Map[String, (Option[String], Option[Bool])] = Map::new()
+  let settled : Array[String] = []
+  if raw == "" { return (patched, settled) }
+  let ops = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => return (patched, settled) }
+  let q_applied = q.applied_profile_ops()
+  for op in ops {
+    let (cur_left, cur_pool) = q.pool_role_state()
+    if !cur_pool || cur_left != expected_left_gen { break }
+    let op_id = field(op, "id")
+    if op_id != "" {
+      if q_applied.contains(op_id) { continue }
+      if self.logins.pool_ops_seen.contains(op_id) {
+        settled.push(op_id)
+        continue
+      }
+    }
+    let pid = field(op, "profile_id")
+    if pid == "" {
+      if op_id != "" {
+        self.logins.pool_ops_seen.set(op_id, true)
+        settled.push(op_id)
+      }
+      continue
+    }
+    let existing = match w_opt { Some(w) => config_profile(w, self.data, pid); None => config_profile_local(self.data, pid) }
+    let prof = match existing {
+      Some(p) => p
+      None => {
+        if op_id != "" {
+          self.logins.pool_ops_seen.set(op_id, true)
+          settled.push(op_id)
+        }
+        continue
+      }
+    }
+    if is_borrowed(prof) || (prop(prof, "machine") is Bool(true)) {
+      if op_id != "" {
+        self.logins.pool_ops_seen.set(op_id, true)
+        settled.push(op_id)
+      }
+      continue
+    }
+    let was_enabled = !(prop(prof, "enabled") is Bool(false))
+    let name_opt = match base_codec::json_get(op, "name") { Some(Str(s)) => Some(s); _ => None }
+    let enabled_opt = match base_codec::json_get(op, "enabled") { Some(Bool(b)) => Some(b); _ => None }
+    if name_opt.is_none() && enabled_opt.is_none() {
+      if op_id != "" {
+        self.logins.pool_ops_seen.set(op_id, true)
+        settled.push(op_id)
+      }
+      continue
+    }
+    let mut updated_prof : Option[base_codec::Json] = None
+    let mutate = fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+      let mut changed = false
+      let next_ps : Array[base_codec::Json] = []
+      match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
+        Some(Arr(ps)) => {
+          for p in ps {
+            if field(p, "id") == pid && !is_borrowed(p) && !(prop(p, "machine") is Bool(true)) {
+              let pfs : Array[(String, base_codec::Json)] = []
+              match p { Obj(xs) => { for kv in xs { pfs.push(kv) } }; _ => () }
+              let cur_enabled = !(prop(p, "enabled") is Bool(false))
+              match name_opt { Some(n) => { base_codec::json_obj_set(pfs, "name", base_codec::json_str(n)); changed = true }; None => () }
+              match enabled_opt {
+                Some(false) => {
+                  let filtered : Array[(String, base_codec::Json)] = []
+                  for kv in pfs { if kv.0 != "withheld" { filtered.push(kv) } }
+                  pfs.clear()
+                  for kv in filtered { pfs.push(kv) }
+                  base_codec::json_obj_set(pfs, "enabled", base_codec::json_bool(false))
+                  changed = true
+                }
+                Some(true) => {
+                  let filtered : Array[(String, base_codec::Json)] = []
+                  for kv in pfs { if kv.0 != "enabled" && (cur_enabled || kv.0 != "withheld") { filtered.push(kv) } }
+                  pfs.clear()
+                  for kv in filtered { pfs.push(kv) }
+                  changed = true
+                }
+                None => ()
+              }
+              let np = base_codec::json_obj(pfs)
+              updated_prof = Some(np)
+              next_ps.push(np)
+            } else {
+              next_ps.push(p)
+            }
+          }
+        }
+        _ => ()
+      }
+      if changed { base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next_ps)) }
+      Ok(changed)
+    }
+    let ok = match (w_opt, updater) {
+      (Some(w), _) => host_upkeep::update_config(w, self.data, mutate).is_ok()
+      (None, Some(u)) => u(mutate).is_ok()
+      (None, None) => false
+    }
+    if !ok { continue }
+    if op_id != "" {
+      self.logins.pool_ops_seen.set(op_id, true)
+      settled.push(op_id)
+    }
+    let prev_patch = patched.get(pid).unwrap_or((None, None))
+    patched.set(pid, (match name_opt { Some(_) => name_opt; None => prev_patch.0 }, match enabled_opt { Some(_) => enabled_opt; None => prev_patch.1 }))
+    let next_prof = match updated_prof { Some(p) => p; None => continue }
+    let now_enabled = !(prop(next_prof, "enabled") is Bool(false))
+    if was_enabled && !now_enabled {
+      match (w_opt, db_opt, owner_opt) {
+        (Some(w), Some(db), Some(owner)) => {
+          fail_auth_recheck_for_profile(db, owner, pid, "Profile " + pid + " was disabled", owner.wall_ms(w))
+          retire_withdrawn_profiles_from_disk(w, db, owner)
+        }
+        _ => ()
+      }
+    } else if !was_enabled && now_enabled {
+      self.login_cooldown.clear(pid)
+      match (w_opt, db_opt, owner_opt) {
+        (Some(w), Some(db), Some(owner)) => {
+          if is_local_claude_setup_token(w, self.data, next_prof) {
+            let _ = self.token_quota(w, db, owner, pid, false, None)
+          } else {
+            let _ = self.submit_quota(pid, next_prof, None)
+          }
+          let (prev_check, _) = status_of(db, pid)
+          let _ = self.submit_check_any(pid, base_codec::json_stringify(next_prof), false, "", prev_check_opt_json(prev_check), from="pool_profile_ops:re_enable")
+        }
+        _ => {
+          let _ = self.submit_quota(pid, next_prof, None)
+          let _ = self.submit_check_any(pid, base_codec::json_stringify(next_prof), false, "", "", from="pool_profile_ops:re_enable")
+        }
+      }
+    }
+  }
+  (patched, settled)
+}
+
+fn patch_state_accounts(fields : Array[(String, base_codec::Json)], patched : Map[String, (Option[String], Option[Bool])]) -> Unit {
+  if patched.length() == 0 { return }
+  match base_codec::json_obj_get(fields, "accounts") {
+    Some(Arr(accs)) => {
+      let next_accs : Array[base_codec::Json] = []
+      for a in accs {
+        let pid = field(a, "profile_id")
+        match patched.get(pid) {
+          Some((name_opt, enabled_opt)) => {
+            let afs : Array[(String, base_codec::Json)] = []
+            match a { Obj(xs) => { for kv in xs { afs.push(kv) } }; _ => () }
+            match name_opt { Some(n) => base_codec::json_obj_set(afs, "label", base_codec::json_str(n)); None => () }
+            match enabled_opt { Some(b) => base_codec::json_obj_set(afs, "enabled", base_codec::json_bool(b)); None => () }
+            next_accs.push(base_codec::json_obj(afs))
+          }
+          None => next_accs.push(a)
+        }
+      }
+      base_codec::json_obj_set(fields, "accounts", base_codec::json_arr(next_accs))
+    }
+    _ => ()
+  }
+}

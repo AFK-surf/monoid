@@ -4,6 +4,7 @@
 import { tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type ScreenHub, ScreenRefused, type ViewShown, viewOn } from "../screens/hub.ts";
+import type { ScreenSource } from "../screens/source.ts";
 import type { Tool } from "./mcp.ts";
 
 export const SCREEN = {
@@ -23,8 +24,16 @@ export const SCREEN = {
 
 /// What the agent is told: the screens (one, with `id`), and how to hand one to a person. `base`: this station's place
 /// in its control plane's pages (`<cloud>/w/<workspace>/s/<station>`), none when it has no pages.
-export function described(hub: ScreenHub, base: string | null, id?: string): string {
-  const all = hub.listed("en").screens.filter((s) => !s.userTab);
+export function described(
+  hub: ScreenHub,
+  base: string | null,
+  id?: string,
+  visible?: (source: ScreenSource) => boolean,
+): string {
+  const all = hub
+    .listedEntries("en")
+    .entries.filter((e) => !e.source.userTab && (!visible || visible(e.source)))
+    .map((e) => e.data);
   const shown = id === undefined ? all : all.filter((s) => s.id === id);
   if (id !== undefined && shown.length === 0) {
     if (hub.get(id)?.userTab) throw new Error(tr("en", "station.screen.userOnly"));
@@ -46,9 +55,18 @@ export function described(hub: ScreenHub, base: string | null, id?: string): str
 }
 
 /// A person's request carried out: `action` of the views of `id`, `by` the agent (as they are told who ended their view).
-export function letGo(hub: ScreenHub, by: string, id: unknown, action: string, view: unknown): string {
+export function letGo(
+  hub: ScreenHub,
+  by: string,
+  id: unknown,
+  action: string,
+  view: unknown,
+  visible?: (source: ScreenSource) => boolean,
+): string {
   if (typeof id !== "string" || id === "") throw new Error(`${action} needs id, the screen`);
-  if (hub.get(id)?.userTab) throw new Error(tr("en", "station.screen.userOnly"));
+  const source = hub.get(id);
+  if (source?.userTab) throw new Error(tr("en", "station.screen.userOnly"));
+  if (source !== undefined && visible !== undefined && !visible(source)) throw new Error(tr("en", "station.screen.notFound"));
   const one = () => {
     if (typeof view !== "string" || view === "") throw new Error(`${action} needs view, a view's id from the list`);
     return view;
@@ -73,20 +91,26 @@ export function letGo(hub: ScreenHub, by: string, id: unknown, action: string, v
   }
 }
 
-/// `base`: as `described` takes it. `name`: a session's name among a screen's people ("agent: <its chat's title>").
-export function screenTools(hub: ScreenHub, base: () => string | null, name: (session: string) => string = (session) => session): Tool[] {
+/// `base`: as `described` takes it, for `session`'s workspace. `name`: a session's name among a screen's people ("agent: <its chat's title>").
+export function screenTools(
+  hub: ScreenHub,
+  base: (session: string) => string | null,
+  name: (session: string) => string = (session) => session,
+  visible?: (session: string, source: ScreenSource) => boolean,
+): Tool[] {
   return [
     {
       ...SCREEN,
       run: async (session, args) => {
+        const canSee = visible ? (source: ScreenSource) => visible(session, source) : undefined;
         if (typeof args.action === "string" && args.action !== "" && args.action !== "list") {
-          const said = letGo(hub, name(session), args.id, args.action, args.view);
+          const said = letGo(hub, name(session), args.id, args.action, args.view, canSee);
           log.info("screens", "an agent let go of a view", { session, screen: String(args.id), action: args.action, view: String(args.view ?? "") });
           return said;
         }
         // The desktop as it is now (its size; on macOS its grants).
         await hub.refresh();
-        return described(hub, base(), typeof args.id === "string" && args.id !== "" ? args.id : undefined);
+        return described(hub, base(session), typeof args.id === "string" && args.id !== "" ? args.id : undefined, canSee);
       },
     },
   ];

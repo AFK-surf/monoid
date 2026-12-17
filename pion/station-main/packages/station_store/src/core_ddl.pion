@@ -12,24 +12,18 @@ pub let PROFILE_SPENT_DDL : String = "CREATE TABLE IF NOT EXISTS profile_spent (
 // station `api/routes/inbox-state.ts`), carried across devices and kept across restarts/handovers.
 pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
+pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
+
 // Per-session compaction timestamp ring (bounded 20-entry ascending JSON array of epoch-ms);
 // kept in a side table so `sessions` row width and scan cost stay unchanged for uncompacted sessions.
 pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_compactions (session TEXT PRIMARY KEY, times TEXT NOT NULL) WITHOUT ROWID;"
 
+// Sessions whose context a person rotated to go on afresh (store.ts `addReadBack`, `setRuntimeSessionId` readBack),
+// counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
+pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
-  "CREATE TABLE IF NOT EXISTS archive_suggestions (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_policy (" +
-  "  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS archive_verdicts (" +
-  "  thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL" +
-  ");" +
-  "CREATE TABLE IF NOT EXISTS decision_checks (" +
-  "  id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL" +
-  ");" +
   "CREATE TABLE IF NOT EXISTS sessions (" +
   "  key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT," +
   "  runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT," +
@@ -40,6 +34,7 @@ pub fn core_schema_ddl() -> String {
   "  cwd TEXT, original_runtime TEXT, conv TEXT, told_notes INTEGER, ws TEXT, came_from TEXT, began_on TEXT, cloud_evicted_at INTEGER" +
   ");" +
   SESSION_COMPACTIONS_DDL +
+  SESSION_READ_BACK_DDL +
   "CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
   "CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
@@ -48,7 +43,7 @@ pub fn core_schema_ddl() -> String {
   "  title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT," +
   "  hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER," +
   "  auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT," +
-  "  project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER," +
+  "  project_locked INTEGER NOT NULL DEFAULT 0, auto_project INTEGER NOT NULL DEFAULT 1, tags TEXT, default_hidden INTEGER NOT NULL DEFAULT 0, cloud_evicted_at INTEGER," +
   "  UNIQUE (surface, channel, thread_ts)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS thread_sessions (" +
@@ -253,6 +248,7 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
   INBOX_STATE_DDL +
+  SIDEBAR_ORDERS_DDL +
   "CREATE TABLE IF NOT EXISTS workspace_settings (" +
   "  ws TEXT PRIMARY KEY, json TEXT NOT NULL" +
   ");" +

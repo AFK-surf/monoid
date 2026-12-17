@@ -5,15 +5,17 @@
 //      package's `init_consts()` runs so core globals are immortalized.
 //   1. `host::install()` installs `invar/packages/host` (Metal / GTK4 / D3D11 / Android).
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
-//   3. `pion_stillfail_host_attach()` ensures Pion MT mode (idempotent / fallback on MSVC),
+//   3. `sql_native::install()` answers the core's SQLite in the process (`pion/client-core/packages/sql_native`).
+//   4. `pion_stillfail_host_attach()` ensures Pion MT mode (idempotent / fallback on MSVC),
 //      binds `pion/app/packages/core` directly to `pion/client-core` (`core_runtime`), marks
 //      `stillfail`'s `core_linked() == 1`, and wires routed remote-screen media/acks.
-//   4. `stillfail::run_app()` opens the real native window and starts the core.
+//   5. `stillfail::run_app()` opens the real native window and starts the core.
 
 import "core_runtime"
 import "host"
 import "sf_assets_native"
 import "sfapp_assets_native"
+import "sql_native"
 import "stillfail"
 
 extern "C" fn pion_stillfail_host_attach() -> Unit
@@ -22,9 +24,14 @@ fn main() -> Unit {
   // Reference `core_runtime` so its package initializers and `pub extern "C"` driver
   // exports (`pion_core_runtime_*`) are linked into this executable.
   let _ = core_runtime::pion_core_runtime_on_wake
+  // (and `sql_native`'s, which Android's native host calls before any core thread starts: stillfail_host_android.c)
+  let _ = sql_native::pion_sql_native_install
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any; where the host
+  // installed it already, as Android's does, nothing more)
+  sql_native::install()
   pion_stillfail_host_attach()
   stillfail::set_core_kind("pion")
   stillfail::run_app()

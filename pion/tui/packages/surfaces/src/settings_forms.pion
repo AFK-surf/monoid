@@ -114,16 +114,6 @@ fn Settings::rebuild_flow(self : Settings, name : String, prefix : String, submi
     panel.valid = writable && !flag(state, "pending") && !flag(state, "invalid")
     panel.submit = Some(FormCommand::{ call: prefix + submit, params, container: "input" })
     panel.note = "Enter or paste KEY=value assignments. This terminal masks the draft."
-  } else if name == "decisionForm" {
-    widgets.push(f(state, "enabled", "Automatic completion", FieldType::Toggle))
-    widgets.push(f(state, "model", "Decision model", FieldType::Text))
-    panel.valid = writable && !flag(state, "pending")
-    panel.submit = Some(FormCommand::{ call: prefix + submit, params, container: "input" })
-  } else if name == "policyForm" {
-    widgets.push(f(state, "policy", "Archive policy", FieldType::Text))
-    widgets.push(f(state, "options", "Policy options (JSON)", FieldType::JsonValue))
-    panel.valid = writable && !flag(state, "pending")
-    panel.submit = Some(FormCommand::{ call: prefix + submit, params, container: "input" })
   }
   if self.ctx.read_only { panel.edit = None }
   panel.set_fields(widgets, buttons)
@@ -312,21 +302,13 @@ fn Settings::rebuild_form(self : Settings) -> Unit {
       widgets.push(FormField::{ path: ["strength"], label: "Mode", kind: FieldType::Choice(["remind", "require"]), value: get(value, "progressStrength"), required: true, error: "" })
       panel.submit = Some(command("progress.set", w))
     }
-    Route::AutoCompletion => {
-      for station in collection(self.data("stations"), "items") {
-        let id = field(station, "station")
-        buttons.push(action(field(station, "name"), preference("AutoCompletion", [("station", str(id))]), flag(station, "online")))
-      }
-      panel.note = "Choose a station to edit its completion rule."
-    }
     Route::StationArchiving(station) => {
       let value = self.data("stationPart")
       widgets.push(f(value, "days", "Archive after days", FieldType::Number))
-      widgets.push(f(value, "reviewed", "Review before archiving", FieldType::Toggle))
       widgets.push(f(value, "slackDays", "Slack retention days", FieldType::Number))
       panel.note = first(value, ["note", "text"])
       let params = [("station", str(station))]
-      for name in ["days", "reviewed", "slackDays"] {
+      for name in ["days", "slackDays"] {
         if lookup(value, name) is Some(existing) { params.push((name, existing)) }
       }
       panel.submit = Some(command("archiving.save", params))

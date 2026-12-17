@@ -1,0 +1,170 @@
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn arc_filter_clear(h : view::View, ws : String) -> Unit {
+  h.min_height(.Is(Some(44.0))) |> ignore
+  h.show(at_once=true, fn() { sfbase::has_active_list_filters(ws) }, fn(slot) {
+    sf::panel_link_button_node(slot, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+      sfbase::clear_list_filters(ws)
+    }, tone=.Accent, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+  })
+}
+
+///|
+fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, has_value : Bool) -> Unit {
+  row.row(.Is(true)).lines_up(.Is(Some(.Start))).gap(.Is(12.0)) |> ignore
+  sf::first_line_node(row, .Ui, fn(lead) {
+    sf::icon_node(lead, "", 18.0, .By(fn() { sf::theme().p.muted }), name_now=icon, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+  }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+  let label = sf::words_node(row, title, fn() { ui::text_style(size=.Ui, wrap=!has_value) }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+  if has_value { label.shrink(.Is(0.0)) |> ignore }
+}
+
+///|
+/// The clear target reaches 22pt past its center, the visible cross only 4.5pt.
+let arc_filter_outset : Double = 17.5
+
+///|
+/// Keep the clear button beside the link so that it never opens the picker.
+fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, open : () -> Unit, value? : () -> String, active? : () -> Bool, clear? : (String, () -> Unit), action? : Bool) -> Unit {
+  let active = active.unwrap_or(fn() { false })
+  let action = action.unwrap_or(false)
+  col.box(fn(line) {
+    line.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    line.margin(.Is((-arc_filter_outset, 0.0, -arc_filter_outset, 0.0))) |> ignore
+    let said = fn() { match value { Some(words) => title() + ", " + words(); None => title() } }
+    sf::panel_content_row_node(line, said, fn(_) { open() }, fn(row) {
+      sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+      row.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).focus_ring_theme() |> ignore
+      row.padding(.Is((arc_filter_outset, 0.0, 8.0, 0.0))) |> ignore
+      row.min_height(.Is(Some(48.0))).lies_along(.Is(.Middle)) |> ignore
+      row.box(fn(content) {
+        content.width_share(.Is(1.0)) |> ignore
+        arc_filter_lead(content, icon, title, value.is_some())
+        content.box(fn(space) { space.grow(.Is(1.0)) |> ignore }) |> ignore
+        match value {
+          Some(words) => {
+            let text = sf::words_node(content, words, fn() { ui::text_style(size=.Meta, wrap=false, w=.Cut) }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+            .ink(.By(fn() { let p = sf::theme().p; if active() { p.accent_text } else { p.muted } }))
+            .shrink(.Is(1.0)).min_width(.Is(Some(0.0))).cuts(.Is(true)).allow_ellipsis(.Is(true))
+            sf::on_baseline(text, .Ui, .Meta, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+          }
+          None => ()
+        }
+        if !action {
+          content.show(at_once=true, fn() { !active() }, fn(end) {
+            // The chevron reaches 3.25pt past center on the same edge.
+            end.width(.Is(Some(32.0))).padding(.Is((11.75, 0.0, 5.25, 0.0))) |> ignore
+            sf::first_line_node(end, .Ui, fn(arrow) {
+              sf::icon_node(arrow, "chevron-right", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+            }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+          })
+        }
+      }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+    }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+    match clear {
+      Some(pair) => line.show(at_once=true, active, fn(end) {
+        sf::icon_button_node(end, "close", fn() { sf::t(pair.0) }, pair.1, size=44.0, icon_size=16.0, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+      })
+      None => ()
+    }
+  }) |> ignore
+}
+
+///|
+fn arc_filter_rule(col : view::View) -> Unit {
+  col.box(fn(section) {
+    section.width_share(.Is(1.0)).padding(.Is((0.0, 7.0, 0.0, 7.0))) |> ignore
+    cvp_rule_node(section)
+  }) |> ignore
+}
+
+///|
+fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, choices : Array[(String, String)], current : () -> String, select : (String) -> Unit) -> Unit {
+  let parent = filter_menu_serial.v
+  let serial = signals::ref_new(-1)
+  sf::panel_nodes(sf::t(title), fn(pv, close) {
+    pv.owns(fn() { if filter_menu_serial.v == serial.v { filter_menu_serial.v = parent } })
+    pv.box(fn(list) {
+      list.row(.Is(false)).width_share(.Is(1.0)) |> ignore
+      for item in choices {
+        let key = item.0
+        let words = item.1
+        sf::choice_row_node(list, fn() { sf::t(words) }, fn() { current() == key }, press=fn() {
+          select(key)
+          if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() }
+        }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+      }
+    }) |> ignore
+  }, from=from, w=cvp_panel_w, along=along, hugs=true)
+  serial.v = sf::last_presented()
+  filter_menu_serial.v = serial.v
+}
+
+///|
+/// The root only reads the current filters. Each search panel owns its list.
+fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_now : () -> String, go : (String) -> Unit, close : () -> Unit, from : sf::Anchor, along : view::Along, waiting : Bool) -> Unit {
+  col.gap(.Is(0.0)) |> ignore
+  let scopes = [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  let display = [("standard", "web-main.folders.display_standard"), ("compact", "web-main.folders.display_compact")]
+  let mode = fn() { if sfbase::list_compact(src) { "compact" } else { "standard" } }
+  let chosen = fn(items : Array[(String, String)], key : String) -> String {
+    for pair in items { if pair.0 == key { return sf::t(pair.1) } }
+    sf::t("web-main.projects.filter_all")
+  }
+  arc_filter_row(col, fn() { "filter" }, fn() { sf::t("web-main.projects.scope") }, fn() {
+    close()
+    arc_filter_choice(from, along, "web-main.projects.scope", scopes, scope_now, go)
+  }, value=fn() { chosen(scopes, scope_now()) })
+  arc_filter_row(col, fn() { "folder" }, fn() { sf::t("web-main.projects.filter_project") }, fn() {
+    close()
+    open_project_filter_panel(src, ws, from, along=along, from_menu=true, fixed_check=true)
+  }, value=fn() {
+    match sfbase::project_filter_of(ws) {
+      .Named(name) => name
+      .Unclassified => sf::t("web-main.projects.unclassified")
+      .All => sf::t("web-main.projects.filter_all")
+    }
+  }, active=fn() { sfbase::project_filter_of(ws) != .All }, clear=("web-main.projects.clear_project_filter", fn() { sfbase::set_project_filter(ws, .All) }))
+  arc_filter_row(col, fn() { "ticket" }, fn() { sf::t("web-main.projects.filter_tag") }, fn() {
+    close()
+    open_tag_filter_panel(src, ws, from, along=along, from_menu=true, fixed_check=true)
+  }, value=fn() {
+    match sfbase::tag_filter_of(ws) { Some(name) => "#" + name; None => sf::t("web-main.projects.filter_all") }
+  }, active=fn() { sfbase::tag_filter_of(ws).is_some() }, clear=("web-main.projects.clear_tag_filter", fn() { sfbase::set_tag_filter(ws, None) }))
+  col.box(fn(row) {
+    let label = fn() { sf::t("web-main.projects.filter_unread") }
+    row.row(.Is(true)).lines_up(.Is(Some(.Middle))).min_height(.Is(Some(48.0))).width_share(.Is(1.0)) |> ignore
+    row.box(fn(words) {
+      words.grow(.Is(1.0)) |> ignore
+      arc_filter_lead(words, fn() { "bubble-alert" }, label, false)
+    }) |> ignore
+    sf::switch_node(row, fn() { sfbase::unread_filter_of(ws) }, fn(v) { sfbase::set_unread_filter(ws, v) }, label, loc="src/sfpages/arc_filter_list.pion@stillfail")
+  }) |> ignore
+  arc_filter_rule(col)
+  arc_filter_row(col, fn() { "list" }, fn() { sf::t("web-main.folders.display") }, fn() {
+    close()
+    arc_filter_choice(from, along, "web-main.folders.display", display, mode, fn(k) { sfbase::set_list_compact(src, k == "compact") })
+  }, value=fn() { chosen(display, mode()) })
+  let can_collapse = fn() { sfbase::project_filter_of(ws) == .All && sfbase::has_grouped_collapse_hook(ws) }
+  // The reveal clips to its own bounds, including the row's press tint.
+  sf::reveal_part_node(col, can_collapse, look=fn(_) {
+    ui::style(mx=sf::room_of(-arc_filter_outset), px=sf::room_of(arc_filter_outset))
+  }, fn(slot) {
+    slot.presses(.By(can_collapse)).in_use(.By(can_collapse)).hides(.By(fn() { !can_collapse() }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
+    slot.width_share(.Is(1.0)) |> ignore
+    let collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }
+    arc_filter_row(slot, fn() { if collapsed() { "expand" } else { "shrink" } }, fn() {
+      sf::t(if collapsed() { "web-main.projects.expand_all" } else { "web-main.projects.collapse_all" })
+    }, fn() { sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(collapsed)) }, action=true)
+  })
+  arc_filter_rule(col)
+  if waiting {
+    arc_filter_row(col, fn() { "bell" }, fn() { sf::t("web-main.filter.waiting") }, fn() { go("attention"); close() })
+  }
+  arc_filter_row(col, fn() { "archive" }, fn() { sf::t("web-main.filter.archived") }, fn() { go("archive"); close() })
+}

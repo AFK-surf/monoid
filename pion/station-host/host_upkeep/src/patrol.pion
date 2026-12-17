@@ -123,46 +123,50 @@ pub fn UpkeepTimestamps::new() -> UpkeepTimestamps {
 }
 
 fn UpkeepTimestamps::merge(self : UpkeepTimestamps, disk_branches : Option[Int64], disk_orphans : Option[Int64]) -> (Option[Int64], Option[Int64]) {
-  let f = self.inner.lock()
-  f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
-  f.last_orphan_rooms_at = merge_newer_ts(disk_orphans, f.last_orphan_rooms_at)
-  let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
+    f.last_orphan_rooms_at = merge_newer_ts(disk_orphans, f.last_orphan_rooms_at)
+    let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
+    out
+  })
   out
 }
 
 fn UpkeepTimestamps::snapshot(self : UpkeepTimestamps) -> (Option[Int64], Option[Int64]) {
-  let f = self.inner.lock()
-  let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    let out = (f.last_repo_branches_at, f.last_orphan_rooms_at)
+    out
+  })
   out
 }
 
 fn UpkeepTimestamps::merge_repo_branches(self : UpkeepTimestamps, disk_branches : Option[Int64]) -> Option[Int64] {
-  let f = self.inner.lock()
-  f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
-  let out = f.last_repo_branches_at
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    f.last_repo_branches_at = merge_newer_ts(disk_branches, f.last_repo_branches_at)
+    let out = f.last_repo_branches_at
+    out
+  })
   out
 }
 
 fn UpkeepTimestamps::repo_branches(self : UpkeepTimestamps) -> Option[Int64] {
-  let f = self.inner.lock()
-  let out = f.last_repo_branches_at
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    let out = f.last_repo_branches_at
+    out
+  })
   out
 }
 
 fn UpkeepTimestamps::set_repo_branches(self : UpkeepTimestamps, at : Int64) -> Unit {
-  let f = self.inner.lock()
-  f.last_repo_branches_at = merge_newer_ts(Some(at), f.last_repo_branches_at)
-  self.inner.unlock()
+  self.inner.with_lock(fn(f) {
+    f.last_repo_branches_at = merge_newer_ts(Some(at), f.last_repo_branches_at)
+  })
 }
 
 fn UpkeepTimestamps::set_orphan_rooms(self : UpkeepTimestamps, at : Int64) -> Unit {
-  let f = self.inner.lock()
-  f.last_orphan_rooms_at = merge_newer_ts(Some(at), f.last_orphan_rooms_at)
-  self.inner.unlock()
+  self.inner.with_lock(fn(f) {
+    f.last_orphan_rooms_at = merge_newer_ts(Some(at), f.last_orphan_rooms_at)
+  })
 }
 
 struct DedicatedCacheInner {
@@ -188,30 +192,33 @@ pub fn DedicatedCacheState::new() -> DedicatedCacheState {
 }
 
 fn DedicatedCacheState::merge_last_external_caches_at(self : DedicatedCacheState, disk_val : Option[Int64]) -> Option[Int64] {
-  let f = self.inner.lock()
-  f.last_external_caches_at = merge_newer_ts(disk_val, f.last_external_caches_at)
-  let out = f.last_external_caches_at
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    f.last_external_caches_at = merge_newer_ts(disk_val, f.last_external_caches_at)
+    let out = f.last_external_caches_at
+    out
+  })
   out
 }
 
 fn DedicatedCacheState::last_external_caches_at(self : DedicatedCacheState) -> Option[Int64] {
-  let f = self.inner.lock()
-  let out = f.last_external_caches_at
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    let out = f.last_external_caches_at
+    out
+  })
   out
 }
 
 fn DedicatedCacheState::set_last_external_caches_at(self : DedicatedCacheState, at : Int64) -> Unit {
-  let f = self.inner.lock()
-  f.last_external_caches_at = merge_newer_ts(Some(at), f.last_external_caches_at)
-  self.inner.unlock()
+  self.inner.with_lock(fn(f) {
+    f.last_external_caches_at = merge_newer_ts(Some(at), f.last_external_caches_at)
+  })
 }
 
 pub fn DedicatedCacheState::no_gain_until(self : DedicatedCacheState) -> Int64 {
-  let f = self.inner.lock()
-  let out = if f.external_no_gain_until.length() > 0 { f.external_no_gain_until[0] } else { 0L }
-  self.inner.unlock()
+  let out = self.inner.with_lock(fn(f) {
+    let out = if f.external_no_gain_until.length() > 0 { f.external_no_gain_until[0] } else { 0L }
+    out
+  })
   out
 }
 
@@ -487,11 +494,11 @@ fn run_dedicated_caches_locked(
     }
     None => ()
   }
-  let f = dedicated.inner.lock()
-  if f.external_no_gain_until.length() > 0 && no_gain.length() > 0 {
-    f.external_no_gain_until[0] = no_gain[0]
-  }
-  dedicated.inner.unlock()
+  dedicated.inner.with_lock(fn(f) {
+    if f.external_no_gain_until.length() > 0 && no_gain.length() > 0 {
+      f.external_no_gain_until[0] = no_gain[0]
+    }
+  })
   if !host_runtime::cancelled(t) {
     let _ = lock.lock()
     let saved = save("lastExternalCachesAt", base_codec::json_int64(now))

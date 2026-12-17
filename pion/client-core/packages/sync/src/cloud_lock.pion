@@ -135,12 +135,18 @@ fn ClientCore::cloud_lock_req_k(
     return
   }
   let answered = [false]
+  // (a lock POST kept as out till its answer is taken: the head it moves the cloud to, told first, is not read back)
+  let echo = self.lock_echo_begin(sub, method, path, body)
   let finish = fn(step : CloudLockStep) -> Unit {
     if answered[0] {
       return
     }
     answered[0] = true
     k(step)
+    match echo {
+      Some(n) => self.lock_echo_end(n)
+      None => ()
+    }
   }
   let silent = self.cloud_silent()
   let deadline = self.rt.fork_quiet_named("cloud-lock-deadline", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {

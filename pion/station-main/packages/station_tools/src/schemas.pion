@@ -407,6 +407,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("tags", s_str_arr("Replace chat tags (max 3).")),
           ("tags_add", s_str_arr("Add tags (max 3 total).")),
           ("tags_remove", s_str_arr("Remove tags.")),
+          ("title", s_str("Rename a chat you lead (for: \"me\"), not one people named. Alone; rename your own chat with chat_post's title.")),
         ],
         [],
       ),
@@ -447,37 +448,6 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
           ("args", s_any_obj("", false)),
         ],
         ["action"],
-      ),
-    ),
-  )
-  let archive_opt_item = s_obj(
-    [
-      ("id", s_str("The option's id as read (lowercase letters, digits, _): keep each existing one's; omit for a new one.")),
-      ("name", s_str("A few words, in the language people use.")),
-      ("rubric", s_str("One line: when a chat is in this situation.")),
-      ("archive", s_bool("Whether a chat in this situation is recommended for archiving.")),
-    ],
-    ["name", "rubric", "archive"],
-  )
-  out.push(
-    make_tool_decl(
-      "archive_policy",
-      "Read or change this station's archive policy: after a turn ends all_done, a decision model reads the chat and picks one of the policy's options; the chat is recommended for archiving when that option counts as archive. Each option is a situation counted as archive or not. Without arguments, returns the current policy. Change it when a person says archive recommendations are wrong in a way the policy causes; when the model only picked the wrong option, say so and leave the policy. Tell the person in the chat what you changed: people see who changed what, from which chat.",
-      s_obj(
-        [
-          ("policy", s_str("The new policy in words, whole (omit to keep it).")),
-          (
-            "options",
-            base_codec::json_obj(
-              [
-                ("type", base_codec::json_str("array")),
-                ("description", base_codec::json_str("The new options, whole and in order (omit to keep them); 2 to 20, at least one archive and one not.")),
-                ("items", archive_opt_item),
-              ],
-            ),
-          ),
-        ],
-        [],
       ),
     ),
   )
@@ -925,10 +895,10 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_move",
-      "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app; history: with/without a chat's execution history (ask the person where a chat has over 1 GB of it). back {module, item, to}: back here. status: where each stands. stop: stops the move under way.",
+      "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app; history: with/without a chat's execution history (ask the person where a chat has over 1 GB of it). back {module, item, to}: back here. status, pause/resume chat files, stop.",
       s_obj(
         [
-          ("action", s_str_enum(["plan", "move", "back", "status", "stop"], "")),
+          ("action", s_str_enum(["plan", "move", "back", "status", "pause", "resume", "stop"], "")),
           ("to", s_str("The other station: name or id (station_list).")),
           ("module", s_str("")),
           ("item", s_str("")),

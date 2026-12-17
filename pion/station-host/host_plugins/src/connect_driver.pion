@@ -82,12 +82,13 @@ pub fn ConnectInbox::new() -> ConnectInbox {
 }
 
 fn ConnectInbox::put(self : ConnectInbox, it : InboxItem) -> Bool {
-  let q = self.items.lock()
-  let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
-  if ok {
-    q.push(it)
-  }
-  self.items.unlock()
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
+    if ok {
+      q.push(it)
+    }
+    ok
+  })
   if ok {
     self.wake.notify()
   }
@@ -100,11 +101,11 @@ pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> 
 
 pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
   // (an end is never lost to a full inbox: the socket would stay held)
-  let q = self.items.lock()
-  if self.closed.load() == 0 {
-    q.push(InboxItem::Dropped(conn, why))
-  }
-  self.items.unlock()
+  self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::Dropped(conn, why))
+    }
+  })
   self.wake.notify()
 }
 
@@ -126,11 +127,12 @@ pub fn ConnectInbox::nudge(self : ConnectInbox) -> Unit {
 
 /// Closes the inbox: what still waits in it is answered as not taken.
 pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
-  let q = self.items.lock()
-  self.closed.store(1)
-  let left = q.copy()
-  q.clear()
-  self.items.unlock()
+  let left : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    for item in q { left.push(item) }
+    q.clear()
+  })
   for it in left {
     match it {
       InboxItem::Post(_, _, _, reply) => {
@@ -144,10 +146,11 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
 
 /// What waits in the inbox, taken out.
 pub fn ConnectInbox::waiting(self : ConnectInbox) -> Array[InboxItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.items.unlock()
+  let out : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+  })
   out
 }
 

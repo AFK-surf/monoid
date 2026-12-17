@@ -6,18 +6,19 @@ import "base_codec"
 import "host_shim"
 import "station_sys"
 
-let LAUNCHER_EVENT_FIELDS : Array[String] = [
+let LAUNCHER_EVENT_FIELDS : ImmArray[String] = [
   "kind", "at", "pid", "version", "how", "uptimeMs", "taken", "failures",
   "heartbeatTimeoutMs", "misses", "probeMs", "retries", "reason", "exitTimeoutMs",
   "healthAgeMs", "rssBytes", "openFds", "heldMaxMs", "front", "presenceOnline",
   "relayConflict", "procState", "wchan", "pcpu", "threads", "kernelStack", "mainStack",
+  "pionVersion", "fallbackEngine", "fallbackPionVersion",
 ]
 
-let LAUNCHER_ERROR_KINDS : Array[String] = [
+let LAUNCHER_ERROR_KINDS : ImmArray[String] = [
   "node_hung_killed", "node_crashed", "front_hung_killed", "mesh_unready_recover",
 ]
 
-let CRASH_FIELDS : Array[String] = ["at", "pid", "version", "origin", "error"]
+let CRASH_FIELDS : ImmArray[String] = ["at", "pid", "version", "origin", "error"]
 let CRASH_ERROR_MAX : Int = 4000
 
 pub struct LauncherEvent {

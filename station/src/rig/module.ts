@@ -62,6 +62,10 @@ export type RigDeps = {
   /// by them until it has read them again (`RigGrants.reload`).
   beforeServe?: Promise<void>;
   fibers?: Fibers;
+  /// How busy this machine is now (jobs/load.ts `Load`, as `describe` says it; bounded by its measure), said to the
+  /// stations beside how this rig is (`rig.describe`, `rig.hello`, `rig.changed`) for their members' pages; none: not
+  /// measured, and nothing is said of it.
+  load?: () => Promise<Json | null>;
 };
 
 export class Rig {
@@ -339,7 +343,7 @@ export class Rig {
     try {
       switch (method) {
         case "rig.describe":
-          return this.described(workspace);
+          return this.#withLoad(this.described(workspace));
         case "rig.grant":
           return { ...this.grants.grant(workspace, peer, request.signed, request.chain), boot: this.#boot, rev: this.grants.rev() };
         case "rig.revoke":
@@ -433,13 +437,43 @@ export class Rig {
     }
   }
 
+  /// What `rig.describe` answers: how this rig is, and how busy its machine is now where that is measured.
+  async #withLoad(described: Json): Promise<Json> {
+    const load = await this.#load();
+    return load === null || Object.keys(described).length === 0 ? described : { ...described, load };
+  }
+
+  /// How busy this machine is now (`RigDeps.load`): an object, or none (not measured, failed, or not one).
+  async #load(): Promise<Json | null> {
+    if (this.#d.load === undefined) return null;
+    const load = await this.#d.load().catch(() => null);
+    return load !== null && typeof load === "object" && !Array.isArray(load) ? load : null;
+  }
+
   #tell(workspace: string, station: string, more: { ended?: Ended }, hello = false): void {
     const self = this.selfFor(workspace);
     if (self === null || !this.#stations(workspace).includes(station)) return;
     const k = `${workspace}\0${station}`;
     this.#untold.get(k)?.stop();
     this.#untold.delete(k);
-    const request = { method: hello ? "rig.hello" : "rig.changed", workspace, ...this.described(workspace), ...more } as Json;
+    // With its load, measured first (bounded by its measure): how the rig is is read after it, so a tell sent later
+    // says a `rev` no older than one sent before, which the station orders by (rigs/module.ts `RigSnapshotOrder`).
+    if (this.#d.load !== undefined) {
+      void this.#load().then((load) => {
+        if (!this.#closed) this.#send(workspace, station, k, load, more, hello);
+      });
+      return;
+    }
+    this.#send(workspace, station, k, null, more, hello);
+  }
+
+  #send(workspace: string, station: string, k: string, load: Json | null, more: { ended?: Ended }, hello: boolean): void {
+    // (measured meanwhile: stopped, no longer a rig there, or the station gone from it, nothing is told; a tell begun
+    // meanwhile for the same station may have left a retry, stopped here so one waits at most)
+    if (this.#closed || this.selfFor(workspace) === null || !this.#stations(workspace).includes(station)) return;
+    this.#untold.get(k)?.stop();
+    this.#untold.delete(k);
+    const request = { method: hello ? "rig.hello" : "rig.changed", workspace, ...this.described(workspace), ...(load !== null ? { load } : {}), ...more } as Json;
     const attempt = (wait: number, until: number) => {
       void this.#d.bus.ask(station, request).catch((error) => {
         if (error instanceof Refused || this.#fibers.now() >= until) return;

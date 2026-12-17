@@ -51,6 +51,8 @@ fn admin_put_connect(
     Err(e) => return reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     Ok(_) => ()
   }
+  // (a Telegram connect turned off ends its run now, not once the reload is taken)
+  if base_codec::json_get(patch, "enabled") is Some(Bool(false)) { host_connects::connect_run_cancel(data, connect_id) }
   // P2-1: synchronously clear 401/403 latch on disable or credential/workspace change (no 100 ms supervisor race).
   let clear_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
   || match base_codec::json_get(patch, "comma") {
@@ -118,6 +120,7 @@ fn admin_delete_connect_begin(
     Err(e) => return Err(reply(if e.starts_with("unknown") { 404 } else { 400 }, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
     Ok(_) => ()
   }
+  host_connects::connect_run_cancel(data, connect_id)
   for wc in prev_weixin {
     host_connects::cleanup_weixin_state(data, wc)
   }

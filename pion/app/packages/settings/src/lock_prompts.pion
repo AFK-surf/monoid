@@ -322,7 +322,7 @@ pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
         )
       }
       close()
-    }, tone=.Primary, disabled=fn() { !live() || approving() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    }, tone=.Primary, busy=approving, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(tr("web-pages.security.pendingTitle"), from=.Unanchored, foot=foot, fn(v, close) {

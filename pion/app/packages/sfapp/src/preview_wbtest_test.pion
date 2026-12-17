@@ -25,15 +25,16 @@ import "view"
 ///|
 /// The made-up chat with one of its made-up files open in the preview (preview_fixture.mbt), the window `w` wide, on
 /// `platform`'s screen; `finish` false, its pictures decoded only as the test says (Tester::finish).
-fn preview_tester(what : String, w? : Double, platform? : Int, finish? : Bool) -> ui::Tester {
+fn preview_tester(what : String, w? : Double, h? : Double, platform? : Int, finish? : Bool) -> ui::Tester {
   let w = match w { Some(x) => x, None => 390.0 }
+  let h = match h { Some(x) => x, None => 844.0 }
   let platform = match platform { Some(x) => x, None => 0 }
   let finish = match finish { Some(x) => x, None => true }
 
   new_run()
   let src = sffixture::fixture("chat-preview-" + what)
   preview_src.v = Some(src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, finish=finish, loc="src/sfapp/preview_wbtest.mbt:18:11-18:103@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, finish=finish, loc="src/sfapp/preview_wbtest.mbt:18:11-18:103@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   // seen once it is in (grown from its thumbnail, or faded in)
@@ -800,6 +801,8 @@ test "a long log a message names: its first part shown at once, the next read as
   if !(settings::number(Some(reads()[0].1), "offset") == 0.0) { panic("assert_eq failed at preview_wbtest.mbt:760") }
   if !(settings::number(Some(reads()[0].1), "length") == sfbase::flow_part.to_double()) { panic("assert_eq failed at preview_wbtest.mbt:761") }
   if !(t.find("[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms") is Some(_)) { panic("assertion failed at preview_wbtest.mbt:762: expected true") }
+  // (never read whole, yet it can be downloaded: read whole as it is asked)
+  if !(!t.get(.Button, label=sf::t("web-main.preview.download")).disabled) { panic("a text shown as it comes: 下载 able") }
   // scrolled on towards the end of what has come: the next part read
   for _ in 0..<80 {
     if reads().length() > 1 {

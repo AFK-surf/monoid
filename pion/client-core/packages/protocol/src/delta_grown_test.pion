@@ -167,3 +167,15 @@ test "json_length counts numbers and strings as json_stringify writes them" {
     if json_length(v) != want { panic("json_length " + base_codec::json_stringify(v) + ": " + json_length(v).to_string() + " != " + want.to_string()) }
   }
 }
+
+test "a group's day headings that say one label twice come through a keyed change whole (keyed by place and label)" {
+  let brk = fn(at : Int, label : String) -> base_codec::Json { base_codec::json_obj([("at", base_codec::json_int(at)), ("label", base_codec::json_str(label))]) }
+  let group = fn(breaks : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([("days", base_codec::json_arr([])), ("groups", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("project:board")), ("kind", base_codec::json_str("project")), ("items", base_codec::json_arr([])), ("dayBreaks", base_codec::json_arr(breaks))])]))])
+  }
+  let old = group([brk(0, "星期日")])
+  let next = group([brk(0, "星期日"), brk(5, "昨天"), brk(18, "星期日")])
+  let ops = diff_keyed(old, next, spec_for_topic("chats"))
+  let got = apply_keyed(old, ops)
+  if base_codec::json_stringify(got) != base_codec::json_stringify(next) { panic("whole: " + base_codec::json_stringify(got)) }
+}

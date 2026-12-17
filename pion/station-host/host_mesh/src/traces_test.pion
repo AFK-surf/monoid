@@ -439,3 +439,67 @@ test "parity(traces): buffer overflow during backoff is reported in drop log" {
   debug_assert(drops.length() == 1 && drops[0].error == "trace buffer full" && drops[0].count == 5, "reports 5 overflowed spans on recovery")
   tr.close()
 }
+
+test "parity(traces): replica.level payloads keep only allowed enums, flags and counts, in order, tail-sampled at slowMs" {
+  let clk = TestClockNs::{ ns: 1000L }
+  let tr = Traces::new(true, tail_only=true, mono_ns=fn() -> Int64 { clk.ns })
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let level = fn(attrs : Array[(String, base_codec::Json)], start : Int, end : Int, failed : Bool, always : Bool) -> Unit {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("name", base_codec::json_str("replica.level")),
+      ("startMs", base_codec::json_int(start)),
+      ("endMs", base_codec::json_int(end)),
+      ("attributes", base_codec::json_obj(attrs)),
+      ("failed", base_codec::json_bool(failed)),
+      ("alwaysKeep", base_codec::json_bool(always)),
+    ]
+    if !always { fields.push(("slowMs", base_codec::json_int(500))) }
+    record_trace_payload(Some(tr), base_codec::json_obj(fields))
+  }
+  // A quick success is dropped under tail sampling; a slow one is kept.
+  level([("stillfail.target_kind", base_codec::json_str("station")), ("stillfail.missing", base_codec::json_int(0))], 100, 599, false, false)
+  debug_assert(tr.spans.length() == 0, "quick ok dropped at slowMs=500")
+  level([("stillfail.target_kind", base_codec::json_str("station")), ("stillfail.missing", base_codec::json_int(2))], 100, 600, false, false)
+  debug_assert(tr.spans.length() == 1, "500ms ok kept")
+  // A quick failure is kept, its values filtered.
+  level([
+    ("stillfail.target_kind", base_codec::json_str("station")),
+    ("stillfail.reason", base_codec::json_str("error")),
+    ("stillfail.answers", base_codec::json_bool(true)),
+    ("stillfail.refused_copies", base_codec::json_bool(true)),
+    ("error.type", base_codec::json_str("network")),
+    ("stillfail.peer", base_codec::json_str(peer)),
+    ("stillfail.workspace", base_codec::json_str("ws-secret")),
+    ("error.message", base_codec::json_str("connect to " + peer + " failed")),
+    ("stillfail.reason", base_codec::json_str("offline")),
+  ], 100, 110, true, false)
+  debug_assert(tr.spans.length() == 2, "failed kept")
+  let a = match base_codec::json_get(tr.spans[1], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes") }
+  let keys : Array[String] = []
+  for x in a { keys.push(attr_str(x).0) }
+  debug_assert(keys.join(",") == "stillfail.target_kind,stillfail.reason,stillfail.answers,stillfail.refused_copies,error.type", "allowed, in order, once: " + keys.join(","))
+  debug_assert(attr_str(a[1]).1 == "error", "first reason kept")
+  debug_assert(!base_codec::json_stringify(tr.spans[1]).contains(peer) && !base_codec::json_stringify(tr.spans[1]).contains("ws-secret"), "no peer or workspace")
+  debug_assert(base_codec::json_get(base_codec::json_get(tr.spans[1], "status").unwrap_or(base_codec::json_null()), "code") is Some(Num(n, _)) && n == 2.0, "status error")
+  // Values outside the enums, wrong types and negative or fractional counts are dropped.
+  level([
+    ("stillfail.target_kind", base_codec::json_str("bucket-secret")),
+    ("stillfail.reason", base_codec::json_str("S3 answered 403")),
+    ("error.type", base_codec::json_str("export")),
+    ("stillfail.answers", base_codec::json_str("true")),
+    ("stillfail.missing", base_codec::json_num(-1.0)),
+    ("stillfail.not_lan", base_codec::json_int(1)),
+  ], 100, 110, true, false)
+  let b = match base_codec::json_get(tr.spans[2], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes b") }
+  debug_assert(b.length() == 0, "nothing outside the allow list")
+  level([("stillfail.missing", base_codec::json_num(1.5))], 100, 110, true, false)
+  let c = match base_codec::json_get(tr.spans[3], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes c") }
+  debug_assert(c.length() == 0, "fractional count dropped")
+  // A stale export is always kept, quick or not.
+  level([("stillfail.target_kind", base_codec::json_str("s3")), ("stillfail.reason", base_codec::json_str("stale_export"))], 100, 101, true, true)
+  debug_assert(tr.spans.length() == 5, "stale export kept")
+  let d = match base_codec::json_get(tr.spans[4], "attributes") { Some(Arr(xs)) => xs; _ => panic("attributes d") }
+  debug_assert(attr_str(d[1]) == ("stillfail.reason", "stale_export"), "stale_export kept")
+  debug_assert(base_codec::json_get(tr.spans[4], "name") is Some(Str("replica.level")), "name")
+  tr.close()
+}

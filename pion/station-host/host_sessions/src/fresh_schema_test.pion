@@ -18,7 +18,7 @@ fn fsp_assert(cond : Bool, msg : String) -> Unit {
 }
 
 fn fsp_open(tag : String) -> (sql_db::Db, String) {
-  let path = "/tmp/stillfail-fresh-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-fresh-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => (db, path)
     Err(e) => panic("open " + path + ": " + e.message)

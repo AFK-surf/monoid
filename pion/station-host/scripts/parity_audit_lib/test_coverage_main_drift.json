@@ -306,6 +306,27 @@
    "bugs_fixed": [],
    "missing_assertions": [],
    "notes": "store.ts CUT_OFF_LAST and host_sessions cut_off_kept.pion the same text: the cut-off session's own agent's last words by the time it was cut off (whitespace folded), never another agent's of the chat they share (s-other), nor what it said after."
+  },
+  {
+   "ts_file": "station/test/cut-off-kept-bounded.test.ts",
+   "status": "ported_new",
+   "pion_tests": [
+    {
+     "file": "pion/station-host/host_sessions/src/cut_off_kept_test.pion",
+     "test": "cut_off_kept: read by the open sessions and their latest turns, never turns_ended"
+    },
+    {
+     "file": "pion/station-host/host_sessions/src/cut_off_kept_test.pion",
+     "test": "cut_off_kept: a hundred archived chats cut off with a long past cost nothing and are not offered, the open one is"
+    },
+    {
+     "file": "pion/station-host/host_sessions/src/cut_off_kept_test.pion",
+     "test": "cut_off_kept: the latest of turns started at once by rowid, let be until cut off again, a chat left running too"
+    }
+   ],
+   "bugs_fixed": [],
+   "missing_assertions": [],
+   "notes": "store.ts CUT_OFF_KEPT and host_sessions CUT_OFF_KEPT_SQL the same text: by sessions_live and each open session's latest turn (turns_by_session by rowid), never turns_ended; archived chats not offered and not read (Node counts the turns looked at, Pion holds it to a VM step budget the turns_ended read overruns); ties by rowid, let be until a later cut off, a session still marked running offered."
   }
  ]
 }

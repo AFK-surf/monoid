@@ -1,11 +1,13 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_upkeep"
 import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_replica"
+import "station_sys"
 
 // The station's settings as members change them over the mesh (api/routes/workspace-settings.ts, progress.ts,
 // network.ts, agent-env.ts, context.ts, diagnostics.ts, search.ts, tools.ts): kept where Node keeps them (the store's
@@ -72,6 +74,16 @@ fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
 
 fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data + "/config.json").unwrap_or(base_codec::json_obj([])) }
 
+// config.json as a decision that changes something must read it: none where it cannot be read or is not a JSON object
+// (that turn decides nothing, as Node keeps the config it last read), `{}` only where there is none, its defaults.
+fn config_strict(data : String) -> Option[base_codec::Json] {
+  match host_native::config_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) if j is Obj(_) => Some(j); _ => None }
+    Err(station_sys::StrictReadErr::NotFound) => Some(base_codec::json_obj([]))
+    Err(_) => None
+  }
+}
+
 // config.json changed: the overview told again (`events.overviewChanged`).
 fn overview_changed(owner : TurnOwner) -> Unit {
   account_summary_due()
@@ -83,7 +95,7 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
   match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
-    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w)))
+    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w),aside=fn(session : String) { cloud_notify_chat_seen(w,self.db,owner,session,0L,a.viewer.email) },self_station=fn() { self_station_id(w,owner.data) }))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
     ("PUT","/agent-env") => SettingsAnswered(agent_env_put(w,owner,a))
     ("PUT","/context/settings") => SettingsAnswered(context_settings(w,owner,a))
@@ -265,10 +277,14 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
+// Compactions after which a session goes on afresh at its next idle turn where config.json says none; 0 there turns it
+// off (cache-policy.ts `DEFAULT_AFRESH_AFTER_COMPACTIONS`).
+let DEFAULT_AFRESH_AFTER_COMPACTIONS : Int = 8
+
 fn afresh_after_compactions_of(v : base_codec::Json) -> Int {
   match v {
     Num(n,_) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => n.to_int()
-    _ => 0
+    _ => DEFAULT_AFRESH_AFTER_COMPACTIONS
   }
 }
 
@@ -304,7 +320,7 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
     match resume { Some(Bool(true)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
-    match after_compactions { Some(Num(n,_)) => if n == 0.0 { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
+    match after_compactions { Some(Num(n,_)) => if n == DEFAULT_AFRESH_AFTER_COMPACTIONS.to_double() { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))

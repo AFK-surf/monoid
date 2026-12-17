@@ -21,6 +21,7 @@
   "workers_dev": false,
   "routes": [
     { "pattern": "app.still.fail/v1/*", "zone_name": "still.fail" },
+    { "pattern": "org.still.fail/v1/*", "zone_name": "still.fail" },
     { "pattern": "admin.still.fail/v1/*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/healthz*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install.sh*", "zone_name": "still.fail" },
@@ -52,6 +53,7 @@
   "vars": {
     "PUBLIC_ORIGIN": "https://app.still.fail",
     "PUBLIC_ORIGIN_ALIASES": "https://ember.3720.org",
+    "ORG_ORIGIN": "https://org.still.fail",
     "ADMIN_ORIGIN": "https://admin.still.fail",
     "ADMIN_ORIGIN_ALIASES": "https://admin.ember.3720.org",
     // The web app's test channel (stillfail-web-beta); removing it turns the channel off (its calls answer 421).
@@ -79,6 +81,8 @@
       { "name": "DIRECTORY", "class_name": "Directory" },
       // One per station, by its key: its presence socket, and whether it is enrolled (src/station.ts).
       { "name": "STATIONS", "class_name": "Station" },
+      // One per enterprise org, by its id: its audit log, written from the Directory's outbox (src/org-audit.ts).
+      { "name": "ORG_AUDIT", "class_name": "OrgAudit" },
       { "name": "LOGINS", "class_name": "LoginAttempt" },
       { "name": "LOGIN_LIMITS", "class_name": "LoginLimiter" },
       { "name": "TELEMETRY_LIMITS", "class_name": "TelemetryLimiter" },
@@ -101,5 +105,6 @@
     { "tag": "stillfail-v2", "new_sqlite_classes": ["RelayLoad"] },
     { "tag": "stillfail-v3", "new_sqlite_classes": ["ServiceStatus"] },
     { "tag": "stillfail-v4", "new_sqlite_classes": ["Station"] },
+    { "tag": "stillfail-v5", "new_sqlite_classes": ["OrgAudit"] },
   ],
 }

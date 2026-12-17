@@ -105,7 +105,7 @@ struct QuotedSnap {
 fn QuotedSnap::none() -> QuotedSnap { QuotedSnap::{ parent: "", text: "", files_json: "" } }
 
 enum PendingInboundItem {
-  Direct(host_connects::ConnectInboundEvent, Option[(World, Bool) -> Unit], QuotedSnap)
+  Direct(host_connects::ConnectInboundEvent, Option[ForwardDone], QuotedSnap)
   SlackLoginCode(SlackLoginCodeLocal)
   Group(GroupLocalInbound)
   GroupEdit(GroupLocalEdit)
@@ -314,7 +314,7 @@ fn may_have_taken_peer_reply(rep : host_mesh::PeerReply) -> Bool {
 
 fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
   let ev_type = field(prop(request, "event"), "type")
-  ev_type == "loginCode" || ev_type == "slack-login-code"
+  ev_type == "loginCode" || ev_type == "slack-login-code" || ev_type == "capAction" || ev_type == "cap-action"
 }
 
 fn ask_connect_event_with_stopping_retry_with(
@@ -478,6 +478,7 @@ struct RouteNoticeFail {
 
 fn post_connect_route_notice(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   home_ws : String,
   ws : String,
@@ -488,12 +489,13 @@ fn post_connect_route_notice(
   text : String,
   groups : Option[host_connects::GroupBridge],
 ) -> Unit {
-  let _ = post_connect_route_notice_told(w, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
+  let _ = post_connect_route_notice_told(w, stop, data, home_ws, ws, connect_id, kind, channel, thread_ts, text, groups)
 }
 
 // `post_connect_route_notice`, telling a Telegram notice's failure (a durable cursor waits for it: connects_live.pion).
 fn post_connect_route_notice_told(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   home_ws : String,
   ws : String,
@@ -509,12 +511,11 @@ fn post_connect_route_notice_told(
   if kind == "slack" {
     let _ = host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked)
   } else if kind == "feishu" {
-    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None)
+    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None, card_thread_ts=thread_ts)
   } else if kind == "group" {
     let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
   } else if kind == "telegram" {
-    // (nothing stops a notice: the pool job holds no stop of its own)
-    match telegram_peer_post_typed(w, data, connect_id, host_runtime::CancelToken::new(), channel, thread_ts, "", marked, [], None) {
+    match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, "", marked, [], None) {
       Ok(_) => ()
       Err(e) => return Err(RouteNoticeFail::{ text: e.text, never: e.never })
     }

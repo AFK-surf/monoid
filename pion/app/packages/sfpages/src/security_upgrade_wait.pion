@@ -1,0 +1,209 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// 升级安全模式 while a return to a chain of its own waits for stations to update (the core's `upgrade` with its
+// `waitedCount`, views/lock.ts `returnUpgradeOf`), on 设置 › 安全 (the user, 2026-12-15: 「占空间小点，只显示还有几个
+// station没升级，点开能看到并且可以点升级/自动更新」): one row, what it brings in a line and how many are left; pressed,
+// their dialog, as the stations' updates' (station_updates.pion `station_updates_dialog`): why it is offered, then a
+// row a station, its name and its update, its version, its 自动更新; its foot updates them all or turns their 自动更新
+// on. Closed by itself once none is left (the page shows its button then).
+
+///|
+/// The row of the return waiting for stations (`upgrade-wait`): 升级安全模式, what it brings in a line, and how many
+/// stations are left (amber, ›); pressed, `upgrade_wait_dialog`.
+fn upgrade_wait_node(b : view::View, core : settings::Core, lock : () -> Option[codec::Json]) -> Unit {
+  sf::group_node(b, fn(gr) {
+    sf::link_row_node(gr, fn() { sf::t("web-pages.security.returnLinearTitle") }, fn() { upgrade_wait_dialog(core, lock) }, note=fn() {
+      sf::t("web-pages.security.returnLinearWaitShortNote")
+    }, value=fn() {
+      sf::t("web-pages.security.returnLinearWaitCount", args=[("n", upgrade_waited(lock).to_string())])
+    }, value_warn=fn() { true }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+  }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+}
+
+///|
+/// How many stations the return still waits for (the core's `waitedCount`; none once it waits for none).
+fn upgrade_waited(lock : () -> Option[codec::Json]) -> Int {
+  let n = settings::number(settings::field(lock(), "upgrade"), "waitedCount")
+  n.to_int()
+}
+
+///|
+/// The stations the return waits for, a line each (the core's `upgrade.lines`, every one a station's).
+fn upgrade_wait_listed(lock : () -> Option[codec::Json]) -> Array[codec::Json] {
+  collections::arr_filter(settings::items(settings::field(lock(), "upgrade"), "lines"), fn(it) { settings::text(Some(it), "of") == "station" })
+}
+
+///|
+/// The dialog of the stations the return waits for (a sheet from the foot on 小屏): its fixed title, why it is offered
+/// and what it brings (the core's `noteText`), then a card with a row a station (`upgrade_wait_row_node`). Its foot:
+/// 全部开启自动更新 where any listed can be turned to update itself, then 全部更新 where any can be updated from here,
+/// else 关闭. Closed once none is left.
+pub fn upgrade_wait_dialog(core : settings::Core, lock : () -> Option[codec::Json]) -> Unit {
+  let listed = fn() { upgrade_wait_listed(lock) }
+  let busy = fn(station : String) { station_update_busy(core, station) || station_auto_busy(core, station) }
+  let updatable = fn() {
+    collections::arr_filter(listed(), fn(it) { settings::flag(Some(it), "canUpdate") && !busy(settings::text(Some(it), "station")) })
+  }
+  // (those whose 自动更新 can be turned on from here and is not being turned on, nor their update asked)
+  let auto_eligible = fn() {
+    collections::arr_filter(listed(), fn(it) {
+      settings::flag(Some(it), "canAuto") && !settings::flag(Some(it), "updating") && !busy(settings::text(Some(it), "station"))
+    })
+  }
+  let any_auto_busy = fn() { collections::arr_iter(listed()).any(fn(it) { station_auto_busy(core, settings::text(Some(it), "station")) }) }
+  let title = sf::t("web-pages.security.returnLinearTitle")
+  sf::panel_nodes(title, fn(v, close) {
+    // (closed once none is left: none waited for as it opened is none it closes for)
+    let had = signals::ref_new(signals::untracked(fn() { upgrade_waited(lock) }) > 0)
+    v.reacts(fn() { upgrade_waited(lock) > 0 }, fn(some) {
+      if some {
+        had.v = true
+      } else if had.v {
+        close()
+      }
+    })
+    v.box(fn(g) {
+      sf::style_node(g, station_updates_block, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      sf::words_node(g, fn() { settings::text(settings::field(lock(), "upgrade"), "noteText") }, fn() { sec_said }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      g.box(fn(stations) {
+        stations.gap(.Is(ui::Space::S2.px()), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+        sf::words_node(stations, fn() {
+          sf::t("web-pages.security.returnLinearWaitDialogLead", args=[("n", upgrade_waited(lock).to_string())])
+        }, fn() { sw_note }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+        sf::group_node(stations, fn(card) {
+          // (the rule keyed to the first station now, so it follows one gone)
+          card.each(listed, fn(it) { settings::text(Some(it), "station") }, fn(row, it) {
+            row.show(fn() {
+              let items = listed()
+              !items.is_empty() && settings::text(Some(items[0]), "station") != settings::text(Some(it.get()), "station")
+            }, at_once=true, fn(rule) {
+              rule.padding(.Is((su_mark_side + ui::Space::S3.px(), 0.0, 0.0, 0.0)), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+              sf::card_rule_node(rule, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+            }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+            upgrade_wait_row_node(row, core, fn() { Some(it.get()) })
+          }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+    |> ignore
+  }, foot=fn(f, shut) {
+    // (pressed: it turns while what it asked is on its way; a station's own 更新 turns on its own row)
+    let all_asked = AllAsked::new()
+    let show_auto = fn() {
+      collections::arr_iter(listed()).any(fn(it) { settings::flag(Some(it), "canAuto") && !settings::flag(Some(it), "updating") }) || any_auto_busy()
+    }
+    let show_update = fn() { collections::arr_iter(listed()).any(fn(it) { settings::flag(Some(it), "canUpdate") }) }
+    f.lies_along(.By(fn() { if show_auto() { .Between } else { .End } }), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+    f.show(show_auto, fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.stationUpdates.enableAutoAll") }, fn() {
+        for it in auto_eligible() {
+          station_auto_call(core, settings::text(Some(it), "station"), bulk=true)
+        }
+      }, tone=.Plain, busy=fn() { station_updates_auto_all_in_flight.get() > 0 && any_auto_busy() }, disabled=fn() { auto_eligible().is_empty() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+    f.pick(show_update, fn(e, can) {
+      if can {
+        sf::button_node(e, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
+          all_asked.update(core, collections::arr_map(updatable(), fn(it) { settings::text(Some(it), "station") }))
+        }, tone=.Primary, busy=fn() { all_asked.busy() }, disabled=fn() { updatable().is_empty() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        |> ignore
+      } else {
+        sf::button_node(e, fn() { sf::t("common.close") }, fn() { shut() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+  }, from=.Unanchored, w=444.0, live=fn() { (title, "", "") })
+}
+
+///|
+/// A station the return waits for, as the stations' updates' rows (station_updates.pion `station_update_row_node`):
+/// its name and, on its first line, its update under way (how far), 更新 (重试 once it failed) where this person may
+/// update it from here, else 离线 or 待同步; under it its version (away: when to update it), and 开启自动更新 where its
+/// 自动更新 can be turned on from here, or 已开启自动更新; failed, what it said.
+fn upgrade_wait_row_node(row : view::View, core : settings::Core, it : () -> Option[codec::Json]) -> Unit {
+  let station = settings::text(signals::untracked(it), "station")
+  let auto_busy = fn() { station_auto_busy(core, station) }
+  let updating = fn() { settings::flag(it(), "updating") }
+  let online = fn() { !(settings::field(it(), "online") is Some(codec::Json::False)) }
+  let failed = fn() { settings::flag(it(), "failed") || software_failed.get(station) is Option::Some(_) }
+  let auto_shown = fn() { (settings::flag(it(), "canAuto") && !updating()) || auto_busy() }
+  let auto_on = fn() { !auto_shown() && settings::flag(it(), "auto") }
+  let progress = fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }
+  su_row_node(row, fn(m) {
+    sf::icon_node(m, "server", su_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+  }, fn() { settings::text(it(), "name") }, fn(line) {
+    line.pick(fn() {
+      if updating() {
+        0
+      } else if settings::flag(it(), "canUpdate") || station_update_busy(core, station) {
+        1
+      } else if !online() {
+        2
+      } else {
+        3
+      }
+    }, fn(act, which) {
+      match which {
+        0 => {
+          // (in the button's place and room: the row keeps its height as one turns into the other)
+          su_end_slot(act)
+          act.pick(progress, fn(p, known) {
+            if known {
+              su_progress_node(p, fn() { Some(settings::number(it(), "percent") / 100.0) })
+            } else {
+              sf::first_line_node(p, .Ui, leading=.L6, fn(s) {
+                sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+              }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        }
+        1 => {
+          su_end_button_box(act)
+          sf::button_node(act, fn() { sf::t(if failed() { "common.retry" } else { "web-main.versions.update" }) }, fn() { station_update_call(core, station) }, tone=.Plain, busy=fn() { station_update_busy(core, station) }, disabled=fn() {
+            auto_busy() || !settings::flag(it(), "canUpdate")
+          }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+          |> ignore
+        }
+        _ =>
+        sf::first_line_node(act, .Ui, leading=.L6, fn(w) {
+          sf::words_node(w, fn() { sf::t(if which == 2 { "web-pages.security.returnLinearWaitOffline" } else { "web-pages.security.returnLinearWaitPending" }) }, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+        }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+  }, fn(col) {
+    let version = fn() { if online() { settings::text(it(), "versionText") } else { sf::t("web-pages.security.returnLinearWaitOfflineNote") } }
+    col.show(fn() { version() != "" || auto_shown() || auto_on() }, fn(meta) {
+      sf::style_node(meta, fn() { sf::card_row }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      meta.wraps(.Is(Some(su_lines_gap)), loc="src/sfpages/security_upgrade_wait.pion@stillfail").lies_along(.Is(.Between), loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      meta.show(fn() { version() != "" }, fn(v) {
+        sf::words_node(v, version, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      meta.show(auto_shown, fn(a) {
+        sf::style_node(a, fn() { sf::beside }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        a.show(auto_busy, fn(spin) { sf::spinner_node(spin, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, style=fn() { if station_update_busy(core, station) || auto_busy() { su_version } else { su_auto } }, disabled=fn() { station_update_busy(core, station) || auto_busy() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      meta.show(auto_on, fn(a) {
+        sf::words_node(a, fn() { sf::t("web-pages.security.returnLinearAutoOn") }, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+      }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+    col.show(fn() { failed() && (settings::text(it(), "detail") != "" || software_failed.get(station) is Option::Some(_)) }, fn(w) {
+      sf::words_node(w, fn() {
+        match software_failed.get(station) {
+          Option::Some(why) => why
+          Option::None => settings::text(it(), "detail")
+        }
+      }, fn() { su_failed_line }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+  })
+}

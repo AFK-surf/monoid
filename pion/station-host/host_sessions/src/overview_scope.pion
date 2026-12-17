@@ -399,19 +399,19 @@ struct SessionCountsSinkState {
 let SESSION_COUNTS_SINKS : Mutex[SessionCountsSinkState] = Mutex::new(SessionCountsSinkState::{ sinks: Map::new(), done: Map::new(), undelivered: Map::new() })
 
 fn clear_session_counts_done(db_path : String) -> Unit {
-  let st = SESSION_COUNTS_SINKS.lock()
-  let _ = st.done.remove(db_path)
-  let _ = st.undelivered.remove(db_path)
-  SESSION_COUNTS_SINKS.unlock()
+  SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    let _ = st.done.remove(db_path)
+    let _ = st.undelivered.remove(db_path)
+  })
 }
 
 fn deliver_session_counts_try(db_path : String, box : host_runtime::Mailbox[Request], err : String) -> Bool {
   if box.try_send(Request::Profiled(ProfileDone::SessionCountsReady(0L, err))) {
-    let st = SESSION_COUNTS_SINKS.lock()
-    if st.undelivered.get(db_path) == Some(err) {
-      let _ = st.undelivered.remove(db_path)
-    }
-    SESSION_COUNTS_SINKS.unlock()
+    SESSION_COUNTS_SINKS.with_lock(fn(st) {
+      if st.undelivered.get(db_path) == Some(err) {
+        let _ = st.undelivered.remove(db_path)
+      }
+    })
     wake()
     true
   } else {
@@ -421,14 +421,15 @@ fn deliver_session_counts_try(db_path : String, box : host_runtime::Mailbox[Requ
 }
 
 fn register_session_counts_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
-  let st = SESSION_COUNTS_SINKS.lock()
-  st.sinks.set(db_path, box)
-  let early = st.done.get(db_path)
-  match early {
-    Some(err) => st.undelivered.set(db_path, err)
-    None => ()
-  }
-  SESSION_COUNTS_SINKS.unlock()
+  let early = SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    st.sinks.set(db_path, box)
+    let early = st.done.get(db_path)
+    match early {
+      Some(err) => st.undelivered.set(db_path, err)
+      None => ()
+    }
+    early
+  })
   match early {
     Some(err) => { let _ = deliver_session_counts_try(db_path, box, err) }
     None => ()
@@ -436,19 +437,20 @@ fn register_session_counts_sink(db_path : String, box : host_runtime::Mailbox[Re
 }
 
 fn unregister_session_counts_sink(db_path : String) -> Unit {
-  let st = SESSION_COUNTS_SINKS.lock()
-  let _ = st.sinks.remove(db_path)
-  let _ = st.done.remove(db_path)
-  let _ = st.undelivered.remove(db_path)
-  SESSION_COUNTS_SINKS.unlock()
+  SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    let _ = st.sinks.remove(db_path)
+    let _ = st.done.remove(db_path)
+    let _ = st.undelivered.remove(db_path)
+  })
 }
 
 fn notify_session_counts_done(db_path : String, err : String) -> Unit {
-  let st = SESSION_COUNTS_SINKS.lock()
-  st.done.set(db_path, err)
-  st.undelivered.set(db_path, err)
-  let sink = st.sinks.get(db_path)
-  SESSION_COUNTS_SINKS.unlock()
+  let sink = SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    st.done.set(db_path, err)
+    st.undelivered.set(db_path, err)
+    let sink = st.sinks.get(db_path)
+    sink
+  })
   match sink {
     Some(box) => { let _ = deliver_session_counts_try(db_path, box, err) }
     None => ()
@@ -458,12 +460,13 @@ fn notify_session_counts_done(db_path : String, err : String) -> Unit {
 /// Consumes any completion notice whose non-blocking `try_send` hit a full mailbox so the sessions actor
 /// never misses a wakeup and startup never blocks on a full mailbox.
 fn take_undelivered_session_counts_done(db_path : String) -> Option[String] {
-  let st = SESSION_COUNTS_SINKS.lock()
-  let pending = st.undelivered.get(db_path)
-  if pending.is_some() {
-    let _ = st.undelivered.remove(db_path)
-  }
-  SESSION_COUNTS_SINKS.unlock()
+  let pending = SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    let pending = st.undelivered.get(db_path)
+    if pending.is_some() {
+      let _ = st.undelivered.remove(db_path)
+    }
+    pending
+  })
   pending
 }
 
@@ -501,10 +504,11 @@ fn consume_undelivered_session_counts(
 
 /// Retries non-blocking delivery of a queued completion notice into the registered sink mailbox once slots free up.
 fn flush_session_counts_done(db_path : String) -> Bool {
-  let st = SESSION_COUNTS_SINKS.lock()
-  let pending = st.undelivered.get(db_path)
-  let sink = st.sinks.get(db_path)
-  SESSION_COUNTS_SINKS.unlock()
+  let (pending, sink) = SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    let pending = st.undelivered.get(db_path)
+    let sink = st.sinks.get(db_path)
+    (pending, sink)
+  })
   match (pending, sink) {
     (Some(err), Some(box)) => deliver_session_counts_try(db_path, box, err)
     _ => false

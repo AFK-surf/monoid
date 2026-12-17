@@ -6,7 +6,7 @@ import "station_sessions"
 import "station_store"
 
 // What chat_configure changes of a chat's runs (chat-configure.ts `MODEL_CHANGE_KEYS`).
-let MODEL_CHANGE_KEYS : Array[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
+let MODEL_CHANGE_KEYS : ImmArray[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
 // Picks the login a chat runs on for (runtime, model, the login named or "").
 // `run` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile);
 // `runtimes` says the runtimes the workspace's logins run a model on (chat-configure.ts `applyHere`'s `matching`).
@@ -56,13 +56,14 @@ fn runtime_models_check_at(w_opt : Option[World], db : sql_db::Db, data : String
   if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Ok(()) }
   let mut any_ws = false
   let mut any_serving = false
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
       Ok(p) => {
         any_ws = true
-        if station_drivers::profile_serves_model(live_catalog(db,p),model) {
+        if station_drivers::profile_serves_model(snap.live_catalog(p),model) {
           any_serving = true
           break
         }
@@ -82,6 +83,7 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
   let out : Array[String] = []
   let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return out }
   let disabled = string_items(prop(cfg,"disabledRuntimes"))
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
@@ -91,7 +93,7 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
       if out.contains(rt) { continue }
       match station_drivers::runtime_kind_from_str(rt) { Some(k) if !station_drivers::is_runtime_disabled(k,disabled) => (); _ => continue }
       // (`runs`: one it offers, never merely one not turned off)
-      match parse_profile_config(cfg,data,id,rt) { Ok(p) if station_drivers::profile_serves_model(live_catalog(db,p),Some(model)) => out.push(rt); _ => () }
+      match parse_profile_config(cfg,data,id,rt) { Ok(p) if station_drivers::profile_serves_model(snap.live_catalog(p),Some(model)) => out.push(rt); _ => () }
     }
   }
   out
@@ -303,7 +305,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   let repick = prop(change,"repick") is Bool(true)
   let asked_profile = match base_codec::json_get(change,"profile") { Some(Str(p)) => p; _ => "" }
-  let profiles = base_codec::json_get(change,"profiles")
+  let clear_profile = match base_codec::json_get(change,"profile") { Some(Null) => true; Some(Str(p)) if p.trim() == "" => true; _ => false }
+  let profiles = match base_codec::json_get(change,"profiles") {
+    Some(v) => Some(v)
+    None if clear_profile => Some(base_codec::json_null())
+    None => None
+  }
   // Match TS `accounts.ts:1366-1368` & `lifecycle.ts:407,436`: an explicit single-element `profiles` or `profile`
   // pins that account even if `repick: true` is also supplied; `repick: true` alone preserves an unpinned subset.
   let single_asked = if asked_profile != "" { asked_profile } else {
@@ -380,6 +387,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     if acp_switch {
       let _ = t.run("UPDATE sessions SET runtime_session_id=NULL,compactions=NULL,context_before=NULL WHERE key=?1",[k])?
       let _ = t.run("DELETE FROM session_compactions WHERE session=?1",[k])?
+      let _ = t.run("DELETE FROM session_read_back WHERE session=?1",[k])?
     } else {
       let _ = t.run("UPDATE sessions SET context_before=NULL WHERE key=?1",[k])?
     }
@@ -520,7 +528,7 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
   let change = parse_change(args,presets)?
   let target = configured_chat(db,cloud,ws,caller,field(args,"chat").trim())?
   let key = base_codec::json_str(target)
-  let empty_eff = ConfigureEffect::{ before: RunShown::empty(), after: RunShown::empty(), updated: false, afresh_only: false }
+  let empty_eff = ConfigureEffect::{ before: RunShown::empty(), after: RunShown::empty(), updated: false, afresh_only: false, by: "", afresh: None }
   if change.is_none() && mode == "" { return Ok((target,describe(db,key)?,None,empty_eff)) }
   let was = lead_was(db,target)
   let non_afresh = has_non_afresh_change(change)
@@ -534,10 +542,25 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
     Ok((
       base_codec::json_obj([("updated",base_codec::json_bool(change.is_some() || led)),("before",before),("after",after)]),
       led,
-      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh },
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh, by: "agent:" + caller, afresh: match change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
   })?
   Ok((target,out,if led { Some(was) } else { None },eff))
+}
+
+// chat-configure.ts `retitle` where the chat is here: session `caller` renames chat `args.chat`, one it leads.
+fn configure_title(db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
+  if has_classification(args) || has_chat_settings(args) { return Err(reject("title cannot be combined with other changes; call chat_configure separately")) }
+  let given = match prop(args,"title") { Str(t) => t; _ => return Err(reject("title must be a string")) }
+  let _ = led_title(given)?
+  let chat = field(args,"chat").trim()
+  if chat == "" || station_common::ascii_lower(chat) == "self" { return Err(reject("title renames a chat you lead; rename this chat with chat_post's title")) }
+  let cloud = remoting.cloud_state()
+  let target = configured_chat(db,cloud,workspace.unwrap_or(field(cloud,"workspace")),caller,chat)?
+  let (text,thread) = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(t,target,"",caller,given) })?
+  told_led_chat(owner,target,"",caller,thread)
+  Ok(text)
 }
 
 fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker) -> Result[(String,base_codec::Json,Option[Option[LeadWas]]),sql_db::SqlError] {
@@ -566,11 +589,12 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
     }
   } else if eff.afresh_only || led.is_some() {
     told_session(owner,target)
+    if eff.afresh_only { emit_session_configured_log(w, target, eff) }
   }
   Ok(out)
 }
 
-fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64) -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
+fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_ms : Int64, by~ : String = "") -> Result[(base_codec::Json,ConfigureEffect),sql_db::SqlError] {
   let k = base_codec::json_str(key)
   let home = failover_home_ws(w_opt,owner.data).unwrap_or("")
   let ws = match db.first("SELECT ws FROM sessions WHERE key=?",[k])? { Some(r) => optional(text_column(r,"ws")).unwrap_or(home); None => return Err(reject("unknown chat")) }
@@ -584,7 +608,7 @@ fn configure_settings_db(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
     let after = describe(t,k)?
     let after_run = run_shown_from_db(t,key,cfg)?
     let out = base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)])
-    Ok((out, ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh }))
+    Ok((out, ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: change.is_some() && !non_afresh, by, afresh: match change { Some(c) => base_codec::json_get(c, "afresh"); None => None } }))
   })
 }
 
@@ -597,17 +621,18 @@ fn configure_settings_at(
   args : base_codec::Json,
   now_ms : Int64,
   now_switch~ : Bool = false,
+  by~ : String = "",
   on_compact~ : Option[(String) -> Unit] = None,
   on_deliver~ : Option[(String) -> Unit] = None,
   on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Result[base_codec::Json,sql_db::SqlError] {
-  let (out, eff) = configure_settings_db(w_opt,db,owner,key,args,now_ms)?
+  let (out, eff) = configure_settings_db(w_opt,db,owner,key,args,now_ms,by=by)?
   after_session_configured_with(w_opt,db,owner,key,eff,now_ms,now_switch=now_switch,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   Ok(out)
 }
 
-fn configure_settings(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_switch~ : Bool = false) -> Result[base_codec::Json,sql_db::SqlError] {
-  let (out, eff) = configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w))?
+fn configure_settings(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, now_switch~ : Bool = false, by~ : String = "") -> Result[base_codec::Json,sql_db::SqlError] {
+  let (out, eff) = configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by=by)?
   after_session_configured(w,s,e,db,owner,key,eff,now_switch=now_switch)
   Ok(out)
 }

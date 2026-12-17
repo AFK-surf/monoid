@@ -1,0 +1,135 @@
+// Only the previous window's sources. Keep these separate: a manual row
+// can also occur in both ordered reads. Apply deduplication after replay.
+import "store"
+import "sql"
+
+struct GroupPrefix {
+  asked : Int
+  rows : Array[store::ChatWindowRow]
+}
+
+struct ManualPrefix {
+  order : Array[String]
+  mut probed : Int
+  rows : Array[(store::ChatWindowRow, Int)]
+}
+
+struct GroupWindow {
+  gen : Int64
+  moved_gen : Int64
+  active : Map[String, GroupPrefix]
+  stopped : Map[String, GroupPrefix]
+  manual : Map[String, ManualPrefix]
+}
+
+fn GroupWindow::new(gen : Int64, moved_gen : Int64) -> GroupWindow {
+  GroupWindow::{ gen, moved_gen, active: Map::new(), stopped: Map::new(), manual: Map::new() }
+}
+
+/// Detach before shape_for clears the old window. Nothing is installed
+/// until all the reads and projection of the new window have succeeded.
+fn ListReads::take_groups(self : ListReads, db : sql::Sql, gen : Int64, moved_gen : Int64, tag_gen : Int64, stations : Array[String], mine : Bool, hidden : Int, watching : Bool, f : store::ChatListFilter) -> Option[GroupWindow] {
+  let saved = self.group_window
+  self.group_window = None
+  guard saved is Some(old) else { return None }
+  if old.gen != gen || gen < 0L || self.window_gen != gen || self.count_gen != gen ||
+  moved_gen < 0L || old.moved_gen != moved_gen || self.tag_gen != tag_gen || (f.tag.is_some() && tag_gen < 0L) || self.db_id != db.id ||
+  self.window.is_none() || self.refill.is_some() || self.told_overflow || self.told_seen.length() > 0 ||
+  self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) { return None }
+  guard self.made is Some(m) && physical_equal(m.db, db) else { return None }
+  guard self.query is Some(q) else { return None }
+  let was = self.filter
+  if q.mine != mine || q.hidden != hidden || q.watching != watching || !same_list_args(q.stations, stations) ||
+  q.apart_threads.length() != 0 || q.apart_sessions.length() != 0 ||
+  was.unread != f.unread || was.project != f.project || was.tag != f.tag || was.project_mode != f.project_mode { return None }
+  saved
+}
+
+fn take_group_row(key : String, row : store::ChatWindowRow, most : Int, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> Unit {
+  let n = taken.get(key).unwrap_or(0)
+  if n >= most { return }
+  let k = memo_key(row.station, row.id)
+  if seen.contains(k) { return }
+  seen.set(k, true)
+  taken.set(key, n + 1)
+  cands.push((row, false))
+}
+
+/// Fewer than the cap proves exhaustion, also for the two unclassified
+/// buckets together. Never replay more than the new request's prefix.
+fn replay_group(key : String, cap : Int, most : Int, old : Option[GroupWindow], next : Map[String, GroupPrefix], active : Bool, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> Bool {
+  let rows : Array[store::ChatWindowRow] = []
+  next.set(key, GroupPrefix::{ asked: cap, rows })
+  guard old is Some(w) else { return false }
+  let source = if active { w.active } else { w.stopped }
+  guard source.get(key) is Some(held) else { return false }
+  if held.asked < cap && held.rows.length() >= held.asked { return false }
+  for r in held.rows {
+    if rows.length() >= cap { break }
+    rows.push(r)
+    take_group_row(key, r, most, seen, taken, cands)
+  }
+  true
+}
+
+/// Each pass asks for at most the unfilled places of each group, in
+/// folder order. A missing, duplicate or filtered key consumes no place.
+fn manual_candidates(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pg : GroupPaging,
+  wanted : Map[String, Int], old : Option[GroupWindow], next : GroupWindow, seen : Map[String, Bool],
+  taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> sql::SqlResult[Unit] {
+  let keys = wanted.keys()
+  for key in keys {
+    let order = pg.manual_of(key)
+    let cap = wanted.get(key).unwrap_or(0)
+    let now = ManualPrefix::{ order, probed: 0, rows: [] }
+    next.manual.set(key, now)
+    if old is Some(w) && w.manual.get(key) is Some(prev) && same_list_args(order, prev.order) {
+      for item in prev.rows {
+        now.rows.push(item)
+        take_group_row(key, item.0, cap, seen, taken, cands)
+        if now.rows.length() >= cap { break }
+      }
+      now.probed = if now.rows.length() == cap { now.rows[cap - 1].1 } else { prev.probed }
+    }
+  }
+  while true {
+    let batch : Array[(String, String, String)] = []
+    let slots : Array[(String, Int)] = []
+    for key in keys {
+      guard next.manual.get(key) is Some(p) else { continue }
+      let project = key.slice(8, key.length())
+      let queued : Map[String, Bool] = Map::new()
+      let mut left = wanted.get(key).unwrap_or(0) - p.rows.length()
+      while left > 0 && p.probed < p.order.length() && batch.length() < store::MANUAL_BATCH {
+        let k = p.order[p.probed]
+        p.probed += 1
+        let mut cut = k.length() - 1
+        while cut >= 0 && k.code_unit_at(cut) != 47 { cut -= 1 }
+        if cut <= 0 { continue }
+        let station = k.slice(0, cut)
+        let id = k.slice(cut + 1, k.length())
+        if !q.stations.contains(station) || seen.contains(memo_key(station, id)) || queued.contains(k) { continue }
+        queued.set(k, true)
+        batch.push((station, id, project))
+        slots.push((key, p.probed))
+        left -= 1
+      }
+      if batch.length() >= store::MANUAL_BATCH { break }
+    }
+    if batch.length() == 0 { break }
+    match store::query_chat_manual_rows(db, q, f, batch) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for pair in rs {
+          let (row, i) = pair
+          let (key, pos) = slots[i]
+          if seen.contains(memo_key(row.station, row.id)) { continue }
+          guard next.manual.get(key) is Some(p) else { continue }
+          p.rows.push((row, pos))
+          take_group_row(key, row, wanted.get(key).unwrap_or(0), seen, taken, cands)
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}

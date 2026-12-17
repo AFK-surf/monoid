@@ -13,16 +13,17 @@ let UPDATES_SEEN : Mutex[Array[host_upkeep::UpdatesDoor]] = Mutex::new([])
 
 fn keep_updates_door(door : Option[host_upkeep::UpdatesDoor]) -> Unit {
   match door {
-    Some(d) => { let held = UPDATES_SEEN.lock(); held.clear(); held.push(d); UPDATES_SEEN.unlock() }
+    Some(d) => { UPDATES_SEEN.with_lock(fn(held) { held.clear(); held.push(d) }) }
     None => ()
   }
 }
 
 /// The overview's `updates` (updates.ts `get` in the station's language); None where this host has no updates.
 fn updates_view(w : World, data : String) -> Option[base_codec::Json] {
-  let held = UPDATES_SEEN.lock()
-  let door = if held.length() > 0 { Some(held[0]) } else { None }
-  UPDATES_SEEN.unlock()
+  let door = UPDATES_SEEN.with_lock(fn(held) {
+    let door = if held.length() > 0 { Some(held[0]) } else { None }
+    door
+  })
   match door { Some(d) => Some(d.view(w, data, "")); None => None }
 }
 
@@ -48,7 +49,7 @@ fn updates_answer(w : World, owner : TurnOwner, pool : WaitPool, ops : MemberOps
     None => ()
   }
   let door = match ops.updates { Some(d) => d; None => return Some(said(404, words.tr("station.admin.updatesUnavailable", []))) }
-  let job = OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: UpdatesAsked(door, path) }
+  let job = OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: UpdatesAsked(door, path) }
   if pool.submit(OpsAsked(job)) { None } else { Some(said(503, "the station is busy; try again shortly")) }
 }
 

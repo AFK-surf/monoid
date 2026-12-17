@@ -607,7 +607,7 @@ fn chat_read_place(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
         // the chat read again for it)
         a.last
       } else {
-        match chat_said_ends(src, r, fn() { v }).1 {
+        match chat_said_last(src, r, fn() { v }) {
           Some(m) => m.notice_last_seq
           Option::None => a.last
         }

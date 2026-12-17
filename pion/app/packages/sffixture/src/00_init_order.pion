@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core"
 import "player"
+import "settings"
 import "sfbase"
 import "signals"
 import "ui"
@@ -160,6 +161,10 @@ pub let fix_working_status : signals::Ref[String] = signals::ref_new("running")
 // origin: chat_fixture.mbt:1283:5:43:55
 pub let fix_handoff_refused : signals::Ref[Bool] = signals::ref_new(false)
 
+/// Why a chat-handoff… mode's station is down where a test sets it (the core's `link.cause`), else as its mode says
+/// (chat-handoff-network: `network`, the rest `unreached`); told by `settings::fixture_changed`.
+pub let fix_away_cause : signals::Ref[String] = signals::ref_new("")
+
 // origin: chat_fixture.mbt:1439:5:44:63
 pub let fix_put_up : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
@@ -244,19 +249,19 @@ pub let viz_answer : String =
 #|```
 
 // origin: chat_fixture.mbt:2790:5:1:1
-pub let mbui_viz_answer : String =
-#|把内联 HTML 预览换成了原生 mbui 组件，零 WebView 开销，首帧直接算好高度：
+pub let widget_viz_answer : String =
+#|把内联 HTML 预览换成了原生 Pion 组件，零 WebView 开销，首帧直接算好高度：
 #|
 #|[发布与性能看板](release.mbui)
 
 // origin: chat_fixture.mbt:2823:5:1:1
-pub let memory_mbui_viz_answer : String =
+pub let memory_widget_viz_answer : String =
 #|整理了设置里「记忆」页的 3 种设计方案对比，可直接切换方案或展开规则行查看：
 #|
 #|[记忆页方案对比](memory-schemes.mbui)
 
 // origin: chat_fixture.mbt:2829:5:1:1
-pub let fixture_viz_memory_mbui : String =
+pub let fixture_viz_memory_widget : String =
 #|{
 #|  "title": "设置 › 记忆",
 #|  "subtitle": "点击切换 3 种方案预览（各行均可点击展开）",
@@ -336,7 +341,7 @@ pub let fixture_viz_memory_mbui : String =
 #|                  "subtitle": "skills/instrbench/SKILL.md · 在 Studio 上对比改前改后的指令数与布局次数",
 #|                  "open": false,
 #|                  "body": [
-#|                    { "type": "code", "text": "bash apps/mbui/scripts/instrbench.sh compare" }
+#|                    { "type": "code", "text": "bash pion/app/scripts/instrbench.sh compare" }
 #|                  ]
 #|                },
 #|                { "type": "divider" },
@@ -435,7 +440,7 @@ pub let fixture_viz_html : String =
 #|<button onclick="openai.setWidgetState({seen:true})">看过了</button></div>
 
 // origin: chat_fixture.mbt:3187:5:1:1
-pub let fixture_viz_mbui : String =
+pub let fixture_viz_widget : String =
 #|{
 #|  "title": "0.25.0 发布与性能看板",
 #|  "wasm": "AGFzbQEAAAABFQRgA39/fwF/YAN/f38AYAAAYAABfwIrAgRtYnVpDXN0YXRlX2dldF9pMzIAAARtYnVpDXN0YXRlX3NldF9pMzIAAQMDAgIDBQMBAAEHHAILbWJ1aV91cGRhdGUAAgpiZW5jaF9zdGVwAAMKSAIZAEEQQQtBAEELQQAQAAR/QQoFQeQACxABCywBAX9BIEEEQQEQAEEBaiEAQSBBBCAAEAFBMEEJQdwAIABBAmxqIgAQASAACws4BABBAAsLY2FuYXJ5X29ubHkAQRALC3JvbGxvdXRfcGN0AEEgCwRydW5zAEEwCwlnYXRlX3Bhc3M=",
@@ -449,7 +454,7 @@ pub let fixture_viz_mbui : String =
 #|  "root": {
 #|    "type": "card",
 #|    "title": "0.25.0 发布与性能看板",
-#|    "subtitle": "原生 mbui + Wasm 沙箱渲染",
+#|    "subtitle": "原生 Pion + Wasm 沙箱渲染",
 #|    "badge": "灰度 ${rollout_pct}%",
 #|    "badge_tone": "ok",
 #|    "children": [
@@ -512,7 +517,7 @@ pub let fixture_viz_mbui : String =
 #|                  "nodes": [
 #|                    { "label": "Wasm 沙箱", "badge": "0.02 ms", "tone": "info" },
 #|                    { "label": "Signals", "badge": "第 ${runs} 轮", "tone": "accent" },
-#|                    { "label": "mbui 节点树", "badge": "GPU 直绘", "tone": "ok" }
+#|                    { "label": "Pion 节点树", "badge": "GPU 直绘", "tone": "ok" }
 #|                  ]
 #|                }
 #|              ]
@@ -570,7 +575,7 @@ pub let fixture_viz_mbui : String =
 #|            "gap": 8,
 #|            "children": [
 #|              { "type": "badge", "label": "架构", "tone": "info" },
-#|              { "type": "text", "text": "多端共用一套 TS core 接口，组件圆角与间距遵循 mbui 阶梯" }
+#|              { "type": "text", "text": "多端共用一套 TS core 接口，组件圆角与间距遵循 Pion 阶梯" }
 #|            ]
 #|          }
 #|        ]
@@ -617,7 +622,7 @@ pub let fixture_viz_mbui : String =
 pub let need_state : (String, String, String) = ("要你帮忙：在手机上试新列表", "need", "在手机上试新列表")
 
 // origin: chat_fixture.mbt:3798:5:33:33
-pub let working_step : String = "在 Willow 上跑整套检查：先编译 mbui 的原生测试，再逐个对比手机、平板和桌面三种宽度下的截图"
+pub let working_step : String = "在 Willow 上跑整套检查：先编译 Pion 的原生测试，再逐个对比手机、平板和桌面三种宽度下的截图"
 
 // origin: chat_fixture.mbt:3803:5:51:63
 pub let fix_working_now : signals::Ref[(String, String)] = signals::ref_new(("call:1", working_step))
@@ -741,7 +746,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("arcSidebar", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -765,6 +770,8 @@ let fixture_languages : collections::OrderedMap[Int, String] = collections::orde
 let fixture_screen_prefs : collections::OrderedMap[Int, collections::OrderedMap[String, codec::Json]] = collections::ordered_map_new()
 let fixture_inbox_dismissed : collections::OrderedMap[Int, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()
 let fixture_inbox_snoozed : collections::OrderedMap[Int, collections::OrderedMap[String, Double]] = collections::ordered_map_new()
+let fixture_inbox_kept : collections::OrderedMap[Int, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()
+let fixture_inbox_read : collections::OrderedMap[Int, collections::OrderedMap[String, Bool]] = collections::ordered_map_new()
 
 // origin: fixture.mbt:4499:5:40:40
 pub let fix_failed_again_ms : Double = 1500.0
@@ -779,7 +786,7 @@ pub let said_steps : signals::Ref[Option[collections::OrderedMap[String, Array[A
 let widest_steps : signals::Ref[Option[collections::OrderedMap[String, Array[(Array[String], String)]]]] = signals::ref_new(Option::None)
 
 // origin: fonts_fixture.mbt:11:5:87:87
-pub let fixture_face_list : Array[(String, String, Bool, Bool, Array[Int], Double)] = [("inter", "Inter", false, false, [0], 457818.0), ("noto-sans-sc", "思源黑体", false, true, [0], 11276563.0), ("noto-serif-sc", "思源宋体", false, true, [0], 15454579.0), ("lxgw-wenkai", "霞鹜文楷", false, true, [400, 500], 26176912.0), ("jetbrains-mono", "JetBrains Mono", true, false, [0], 90579.0), ("fira-code", "Fira Code", true, false, [0], 137151.0), ("maple-mono", "Maple Mono", true, true, [400, 600], 16790677.0)]
+pub let fixture_face_list : Array[(String, String, Bool, Bool, Array[Int], Double)] = [("inter", "Inter", false, false, [0], 457818.0), ("noto-sans-sc", "思源黑体", false, true, [0], 11276563.0), ("noto-serif-sc", "思源宋体", false, true, [0], 15454579.0), ("lxgw-wenkai", "霞鹜文楷", false, true, [400, 500], 26176912.0), ("jetbrains-mono", "JetBrains Mono", true, false, [0], 90579.0), ("fira-code", "Fira Code", true, false, [0], 137151.0), ("maple-mono", "Maple Mono", true, true, [400, 600], 16790677.0), ("geist-mono", "Geist Mono", true, false, [0], 88642.0)]
 
 // origin: fonts_fixture.mbt:24:5:36:36
 pub let fixture_face_gz : String = "H4sIAAAAAAAC/0tUyE1MSdUtLVBIS0xOVUjLL1IoyQDReSXFCgWJ6anqxQolqcUlxQBVWnvtKQAAAA=="
@@ -805,6 +812,7 @@ pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next", "
 // origin-probes: mbt_val_set_probe=7:22,8:22,9:13
 let init_made : Unit = {
   sfbase::made_reset.v = fixture_reset
+  settings::register_fixture_reset()
   // (the parts a fixture mode opens the app over: sfapp's fixture_open.pion, never naming this package)
   sfbase::made_kit.v = Some(made_kit())
   sfbase::made_frame.v = fn(c) {
@@ -929,7 +937,7 @@ pub let fix_srt : String =
 pub let preview_coming : signals::Ref[Option[(String, Option[codec::Json])]] = signals::ref_new(Option::None)
 
 ///|
-/// The picture past big_file (MBUI_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
+/// The picture past big_file (STILLFAIL_FIXTURE=chat-preview-big), its station answering its preview where it is asked for one.
 pub let preview_big : String = "全景原图.png"
 
 // origin: preview_fixture.mbt:53:5:41:60
@@ -1229,3 +1237,107 @@ let fixture_terminal_made_cwd : String = "~/still.fail/app"
 
 // origin: terminal_fixture.mbt:106:1:45:45
 let fixture_terminal_made_screen : String = "\u{1b}[32m~/still.fail/app\u{1b}[0m \u{1b}[36mmain\u{1b}[0m \u{1b}[32m❯\u{1b}[0m "
+
+// (remote_folders_fixture.pion: 远程's folders and bookmarks as the made-up core keeps them, put back as a fixture is
+// made: fix_records_seed)
+let fix_records : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_on : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+pub let fx_arc_zero : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+let fx_arc_folders : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+let fx_arc_gone : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+
+// origin: folders_fixture.pion
+let fx_arc_sessions : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+// (the Arc sidebar's top: each workspace's order, what it showed last, the chats pinned here, their ids by session, the
+// titles a mode pins first, and each chat.pin asked)
+pub let fx_arc_top : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+let fx_arc_top_shown : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+let fx_arc_pinned : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+let fx_arc_ids : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
+pub let fx_arc_pin_titles : Array[String] = []
+pub let fx_arc_pins : Array[codec::Json] = []
+// (each folder's own mark, and each project.updateInfo asked)
+pub let fx_arc_icons : collections::OrderedMap[String, String] = collections::ordered_map_new()
+pub let fx_arc_infos : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+let fx_arc_loose : Array[(String, Double, String)] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_ms : signals::Ref[Double] = signals::ref_new(900.0)
+
+// origin: folders_fixture.pion
+pub let fx_arc_apply_ms : signals::Ref[Double] = signals::ref_new(140.0)
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_says : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+let fx_arc_used : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+
+// origin: folders_fixture.pion
+pub let fx_arc_last_apply : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_deletes : Array[String] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_existing : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+let fx_arc_versions : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+pub let fx_arc_unversioned : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+pub let fx_arc_delete_as_of : Array[String] = []
+
+// origin: folders_fixture.pion
+let fx_arc_clock : signals::Ref[Double] = signals::ref_new(1000.0)
+
+// origin: folders_fixture.pion
+let fx_arc_now : collections::OrderedMap[String, (String, Bool)] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+let fx_folder_order : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+let fx_folder_natural : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+pub let fx_reorders : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_list_display : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+pub let fx_arc_keyed : signals::Ref[String] = signals::ref_new("")
+
+// origin: projects_fixture.pion
+let fx_folder_order_most : Int = 200
+
+// origin: projects_fixture.pion
+let fx_thread_keys : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_extra : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_classifies : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_classify_refuse : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: projects_fixture.pion
+pub let fx_classify_refuse_wait : signals::Ref[Double] = signals::ref_new(300.0)

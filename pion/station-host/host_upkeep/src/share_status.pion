@@ -29,20 +29,20 @@ pub fn ShareSeen::shown(self : ShareSeen, peer : String, ws : Option[String]) ->
 
 // (kept as text, each station's workspaces one a line, this station's own id under ""; a copy taken each time)
 pub fn ShareHandle::seen(self : ShareHandle) -> ShareSeen {
-  let kept = self.seen.lock()
   let of : Map[String,Array[String]] = Map::new()
-  for k in kept.keys() { if k != "" { of.set(k,kept[k].split("\n")) } }
-  let out = ShareSeen::{station:kept.get("").unwrap_or(""),of:of}
-  self.seen.unlock()
-  out
+  let station = self.seen.with_lock(fn(kept) {
+    for k in kept.keys() { if k != "" { of.set(k,kept[k].split("\n")) } }
+    kept.get("").unwrap_or("")
+  })
+  ShareSeen::{station,of}
 }
 
 fn Sharing::keep_seen(self : Sharing) -> Unit {
-  let kept = self.seen.lock()
-  kept.clear()
-  kept.set("",self.rosters.station)
-  for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
-  self.seen.unlock()
+  self.seen.with_lock(fn(kept) {
+    kept.clear()
+    kept.set("",self.rosters.station)
+    for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
+  })
 }
 
 // Async events emitted by the Sharing actor to the sessions actor (`host_sessions`),
@@ -61,17 +61,19 @@ pub enum ShareEvent {
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
 fn Sharing::is_host_unreachable_now(self : Sharing, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
@@ -81,13 +83,13 @@ pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
   status_asks : Array[(String, Bool, String, host_mesh::PeerRequest)]
-  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login`
-  // handed on, and the sign-in as the sessions actor says it, with when it ended (-1: under way).
+  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
+  // `logins` + `profile_ops` handed on, and the sign-ins as the sessions actor says them (each with ended_at, -1 while under way).
   mut pool_is : Bool
   mut pool_left_gen : Int64
   pool_ops : Array[PoolConfigOp]
-  mut pool_said : String
-  mut pool_said_ended : Int64
+  mut pool_said_entries : Array[(String, Int64)]
+  pool_applied_ops : Array[String]
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
@@ -106,24 +108,24 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       pool_is: false,
       pool_left_gen: 0L,
       pool_ops: [],
-      pool_said: "",
-      pool_said_ended: -1L,
+      pool_said_entries: [],
+      pool_applied_ops: [],
     }),
   }
 }
 
 pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String, not_renewed~ : Bool = false) -> Unit {
   if id == "" { return }
-  let st = self.inner.lock()
-  st.borrow_unavailable.set(id, not_renewed)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.borrow_unavailable.set(id, not_renewed)
+  })
 }
 
 pub fn ShareEventQueue::push_host_recovered(self : ShareEventQueue, host : String) -> Unit {
   if host == "" { return }
-  let st = self.inner.lock()
-  st.host_recovered.set(host, true)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.host_recovered.set(host, true)
+  })
 }
 
 pub fn ShareEventQueue::try_push_status_ask(
@@ -133,35 +135,35 @@ pub fn ShareEventQueue::try_push_status_ask(
   restricted : String,
   req : host_mesh::PeerRequest,
 ) -> Bool {
-  let st = self.inner.lock()
-  if st.status_asks.length() >= SHARE_STATUS_ASK_CAP {
-    self.inner.unlock()
-    return false
-  }
-  st.status_asks.push((pid, recheck, restricted, req))
-  self.inner.unlock()
-  true
+  self.inner.with_lock(fn(st) {
+    if st.status_asks.length() >= SHARE_STATUS_ASK_CAP {
+      false
+    } else {
+      st.status_asks.push((pid, recheck, restricted, req))
+      true
+    }
+  })
 }
 
 pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
   let out : Array[ShareEvent] = []
-  let st = self.inner.lock()
-  for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id, st.borrow_unavailable.get(id).unwrap_or(false))) }
-  st.borrow_unavailable.clear()
-  for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
-  st.host_recovered.clear()
-  for item in st.status_asks {
-    let (pid, recheck, restricted, req) = item
-    out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
-  }
-  st.status_asks.clear()
-  if st.pool_ops.length() > 0 {
-    let ops : Array[PoolConfigOp] = []
-    for o in st.pool_ops { ops.push(o) }
-    out.push(ShareEvent::PoolConfigured(ops))
-    st.pool_ops.clear()
-  }
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    for id in st.borrow_unavailable.keys() { out.push(ShareEvent::BorrowUnavailable(id, st.borrow_unavailable.get(id).unwrap_or(false))) }
+    st.borrow_unavailable.clear()
+    for h in st.host_recovered.keys() { out.push(ShareEvent::HostRecovered(h)) }
+    st.host_recovered.clear()
+    for item in st.status_asks {
+      let (pid, recheck, restricted, req) = item
+      out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
+    }
+    st.status_asks.clear()
+    if st.pool_ops.length() > 0 {
+      let ops : Array[PoolConfigOp] = []
+      for o in st.pool_ops { ops.push(o) }
+      out.push(ShareEvent::PoolConfigured(ops))
+      st.pool_ops.clear()
+    }
+  })
   out
 }
 

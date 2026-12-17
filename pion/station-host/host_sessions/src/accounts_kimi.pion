@@ -299,16 +299,17 @@ fn renew_kimi_token(
 }
 
 fn kimi_registry_lock_of(reg : Mutex[Map[String, Mutex[Int]]], home : String) -> Mutex[Int] {
-  let m = reg.lock()
-  let lk = match m.get(home) {
-    Some(existing) => existing
-    None => {
-      let fresh = Mutex::new(0)
-      m.set(home, fresh)
-      fresh
+  let lk = reg.with_lock(fn(m) {
+    let lk = match m.get(home) {
+      Some(existing) => existing
+      None => {
+        let fresh = Mutex::new(0)
+        m.set(home, fresh)
+        fresh
+      }
     }
-  }
-  reg.unlock()
+    lk
+  })
   lk
 }
 

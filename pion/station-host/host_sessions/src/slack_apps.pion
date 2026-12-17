@@ -216,11 +216,15 @@ fn slack_identity(w : World, token : String) -> Result[base_codec::Json,String] 
 }
 
 // A token pair checked without connecting (`verifySlackTokens`): who the bot is, and what is wrong, in the asker's words.
-fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : String) -> (Option[base_codec::Json],Array[String]) {
+// `bot_token` is None for an OAuth app whose install has not delivered a bot token yet (`station.slackApp.notInstalled`).
+fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : Option[String]) -> (Option[base_codec::Json],Array[String]) {
   let errors : Array[String] = []
   let mut identity : Option[base_codec::Json] = None
-  if !bot_token.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
-    match slack_identity(w,bot_token) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+  match bot_token {
+    None => errors.push(words.tr("station.slackApp.notInstalled",[]))
+    Some(bt) => if !bt.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
+      match slack_identity(w,bt) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+    }
   }
   if !app_token.starts_with("xapp-") { errors.push(words.tr("station.slackTokens.appPrefix",[])) } else {
     match slack_web(w,"apps.connections.open",app_token,[]) { Ok(_) => (); Err(e) => errors.push(words.tr("station.slackTokens.appNoSocket",[("error",e)])) }
@@ -531,9 +535,10 @@ fn for_app_core(
   for p in params { if p.0 == "app_id" { app_id = p.1 } }
   let cache_key = scope_key + "\u{0}" + by + "\u{0}" + app_id
   let cached_team = if app_id != "" {
-    let m = SLACK_APP_OWNER_CACHE.lock()
-    let found = m.get(cache_key)
-    SLACK_APP_OWNER_CACHE.unlock()
+    let found = SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+      let found = m.get(cache_key)
+      found
+    })
     found
   } else {
     None
@@ -548,9 +553,9 @@ fn for_app_core(
           Ok(access) => match call_api(method,access,params) {
             Ok(d) => return Ok(d)
             Err(Said(_,"app_not_found",_)) => {
-              let m = SLACK_APP_OWNER_CACHE.lock()
-              let _ = m.remove(cache_key)
-              SLACK_APP_OWNER_CACHE.unlock()
+              SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+                let _ = m.remove(cache_key)
+              })
             }
             Err(e) => return Err(e)
           }
@@ -568,9 +573,9 @@ fn for_app_core(
       Ok(access) => match call_api(method,access,params) {
         Ok(d) => {
           if app_id != "" {
-            let m = SLACK_APP_OWNER_CACHE.lock()
-            m.set(cache_key,tid)
-            SLACK_APP_OWNER_CACHE.unlock()
+            SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+              m.set(cache_key,tid)
+            })
           }
           return Ok(d)
         }
@@ -686,9 +691,9 @@ fn create_app(w : World, data : String, by : String, team : String, manifest : b
   // (apps.ts `createApp`: the app is of the workspace it was made in, asked there first by `for_app`)
   match made {
     Ok((app_id,_,_)) if app_id != "" => {
-      let m = SLACK_APP_OWNER_CACHE.lock()
-      m.set(data + "\u{0}" + by + "\u{0}" + app_id,team)
-      SLACK_APP_OWNER_CACHE.unlock()
+      SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+        m.set(data + "\u{0}" + by + "\u{0}" + app_id,team)
+      })
     }
     _ => ()
   }

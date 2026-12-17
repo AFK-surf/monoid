@@ -533,7 +533,7 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
     "workspace_up_sessions",
   ]
   let tables = v13_fresh_tables_except(fresh_db, lazy_derived)
-  debug_assert(tables.length() >= 78, "expected >= 78 business/startup tables, got " + tables.length().to_string())
+  debug_assert(tables.length() >= 74, "expected >= 74 business/startup tables, got " + tables.length().to_string())
   let mut has_signin_pending = false
   for t in tables {
     if t == "signin_save_pending" {
@@ -585,4 +585,56 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
   v13_cleanup_db(legacy_path)
   v13_cleanup_db(fresh_path)
   v13_cleanup_db(drifted_path)
+}
+
+// The archive review's tables (archive_suggestions, archive_policy, archive_verdicts, decision_checks) and their old
+// lookups are no longer made, but a station from before keeps them: it opens at once, nothing is dropped (a drop would
+// write a whole table at startup and leave nothing for a rollback), and their triggers still take writes.
+test "parity(v13-archive-review-tables): open_schema_db keeps a v13 store's archive review tables, rows and lookups" {
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = "/tmp/sf-v13-archive-review-" + ts + ".sqlite"
+  v13_cleanup_db(path)
+  let seed = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create v13 archive review db: " + e.message)
+  }
+  debug_assert(seed.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  debug_assert(seed.exec(v13_legacy_baseline_ddl()).is_ok(), "seed frozen full v13 baseline DDL")
+  debug_assert(
+    seed.exec(
+      "CREATE INDEX decision_checks_lately ON decision_checks (created_at, session);" +
+      "CREATE INDEX archive_policy_by_ws ON archive_policy(ws);" +
+      "CREATE TABLE legacy_decision_session_repair_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,complete INTEGER NOT NULL,cursor INTEGER,end_id INTEGER) WITHOUT ROWID;" +
+      "INSERT INTO legacy_decision_session_repair_meta VALUES(1,1,0,NULL,NULL);" +
+      "CREATE TABLE legacy_decision_session_repair(id INTEGER PRIMARY KEY,session TEXT NOT NULL) WITHOUT ROWID;" +
+      "CREATE TRIGGER legacy_decision_session_repair_insert AFTER INSERT ON decision_checks BEGIN INSERT INTO legacy_decision_session_repair(id,session) SELECT id,session FROM decision_checks WHERE id=NEW.id ON CONFLICT(id) DO UPDATE SET session=excluded.session; END;" +
+      "INSERT INTO archive_suggestions(thread, version, at) VALUES (1, 4, 100);" +
+      "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES (1, 4, 100, '{}');" +
+      "INSERT INTO archive_policy(id, at, policy, author, summary, ws) VALUES (1, 100, '{}', '{}', 's', NULL);" +
+      "INSERT INTO decision_checks(id, session, created_at, result) VALUES (1, 's1', 100, '{}');",
+    ).is_ok(),
+    "seed archive review rows, indexes and a lookup trigger",
+  )
+  seed.close()
+
+  debug_assert(open_schema_db(path, 1000L).is_ok(), "open_schema_db on a v13 store with archive review tables")
+  debug_assert(open_schema_db(path, 1000L).is_ok(), "reopen stays ok")
+  let db = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach v13 archive review db: " + e.message)
+  }
+  for t in ["archive_suggestions", "archive_verdicts", "archive_policy", "decision_checks", "legacy_decision_session_repair"] {
+    match db.first("SELECT COUNT(*) AS n FROM " + t, []) {
+      Ok(Some(r)) => debug_assert(sql_db::row_int(r, "n") == 1, t + " kept with its row")
+      _ => panic(t + " is gone after open_schema_db")
+    }
+  }
+  // (an old trigger on a kept table still takes a write, as a station from before rolled back to would make)
+  debug_assert(db.exec("INSERT INTO decision_checks(id, session, created_at, result) VALUES (2, 's2', 200, '{}')").is_ok(), "old trigger still runs")
+  match db.first("SELECT COUNT(*) AS n FROM legacy_decision_session_repair", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_int(r, "n") == 2, "repair lookup is filled by its trigger alone")
+    _ => panic("read legacy_decision_session_repair")
+  }
+  db.close()
+  v13_cleanup_db(path)
 }

@@ -186,7 +186,7 @@ test "mb-reader-sessions: summary and sessions list with came_from, handed:/comi
 
 test "mb-reader-shared-chats & mb-reader-shared-rows-perf: sharedOf/sharedChats/chatMarks + production SQL EXPLAIN QUERY PLAN" {
   let dir = scratch("mb-reader-shared")
-  mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"kind\":\"slack\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team One\"}}}],\"automaticDecisions\":{\"completion\":{\"enabled\":true}}}")
+  mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"kind\":\"slack\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team One\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Una\",\"email\":\"una@x\"}}}")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = mb_c_db()

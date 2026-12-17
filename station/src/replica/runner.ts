@@ -4,7 +4,7 @@
 import { sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { MbProcess, readerBinary } from "../read/mb-reader.ts";
-import { readerTelemetry } from "../read/reader-telemetry.ts";
+import { cpuMsOf, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { Passed, Places, Told } from "./export.ts";
 
 /// A pass, and whether the station has no chat of its own (a copy is taken back only into such a one).
@@ -51,7 +51,7 @@ type Thread = {
 
 /// The work in the program (`--builder replica-export`).
 export function exportThread(o: RunnerOptions, binary?: string): Thread {
-  const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads"];
+  const args = ["--builder", "replica-export", "--db", o.db, "--replica", o.replica, "--data-dir", o.dataDir, "--origin", o.origin, "--sep", sep, "--compact-heads", "--compact-disk-heads", "--ipc-reuse-files"];
   if (o.chunkBytes !== undefined) args.push("--chunk-bytes", String(o.chunkBytes));
   if (o.transcriptPassFiles !== undefined) args.push("--transcript-pass-files", String(o.transcriptPassFiles));
   if (o.transcriptPassBytes !== undefined) args.push("--transcript-pass-bytes", String(o.transcriptPassBytes));
@@ -74,7 +74,11 @@ export class ProgramRunner implements Runner {
   readonly #closeGraceMs: number;
   #worker: Thread | null = null;
   #closing: Thread | null = null;
-  readonly #waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; at: number; close?: boolean }>();
+  readonly #waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; at: number; close?: boolean; pass?: boolean }>();
+  /// Each workspace's head `files` as the process last answered them in a pass (`--ipc-reuse-files`): a head saying
+  /// `filesSame` is given these back, the very object, so its 40k names are neither sent nor parsed again. The process
+  /// keeps the same (the last pass's workspaces alone), so this goes with it: emptied whenever it ends.
+  #prevFiles = new Map<string, Record<string, number>>();
   #next = 0;
   #places: Places | null = null;
   #closed = false;
@@ -89,19 +93,41 @@ export class ProgramRunner implements Runner {
   #begin(resolved?: string): Thread {
     if (this.#worker !== null) return this.#worker;
     const worker = this.#isDefaultStart ? exportThread(this.#o, resolved) : this.#start(this.#o);
-    worker.on("message", (m: { id: number; answer?: unknown; error?: string }) => {
+    worker.on("message", (m: { id: number; answer?: unknown; error?: string; cpuMs?: number }) => {
       const w = this.#waiting.get(m.id);
       this.#waiting.delete(m.id);
-      if (w !== undefined && !w.close && worker instanceof MbProcess) {
-        readerTelemetry.recordCall(worker.engine, worker.mode, wall.now() - w.at, m.error === undefined);
+      const told = (ok: boolean) => {
+        if (w !== undefined && !w.close && worker instanceof MbProcess) {
+          readerTelemetry.recordCall(worker.engine, worker.mode, wall.now() - w.at, ok, cpuMsOf(m));
+        }
+      };
+      if (m.error !== undefined) {
+        told(false);
+        w?.reject(new Error(m.error));
+      } else if (w?.pass === true) {
+        let answer;
+        try {
+          answer = this.#filesBack(m.answer as WorkPassed);
+        } catch (e) {
+          // (the process holds files this side lost: it is ended, and the next one says every head whole)
+          told(false);
+          w.reject(e as Error);
+          fail(e as Error);
+          worker.kill?.();
+          return;
+        }
+        told(true);
+        w.resolve(answer);
+      } else {
+        told(true);
+        w?.resolve(m.answer);
       }
-      if (m.error !== undefined) w?.reject(new Error(m.error));
-      else w?.resolve(m.answer);
     });
     const fail = (e: Error) => {
       if (this.#worker !== worker && this.#closing !== worker) return;
       if (this.#worker === worker) this.#worker = null;
       if (this.#closing === worker) this.#closing = null;
+      this.#prevFiles = new Map();
       const now = wall.now();
       for (const w of this.#waiting.values()) {
         if (!this.#closed && worker instanceof MbProcess) {
@@ -118,12 +144,39 @@ export class ProgramRunner implements Runner {
     return worker;
   }
 
+  /// `passed` with each head saying `filesSame` given the `files` the process said for its workspace before (in the
+  /// head's own order), and what it said now kept for the next. A head saying `filesSame` of a workspace this side
+  /// holds none of throws: the pass is refused, never read as having no files.
+  #filesBack(passed: WorkPassed): WorkPassed {
+    const heads = (passed?.heads ?? {}) as Record<string, Record<string, unknown>>;
+    const next = new Map<string, Record<string, number>>();
+    for (const ws of Object.keys(heads)) {
+      const head = heads[ws];
+      if (head === null || typeof head !== "object") continue;
+      if (head.filesSame === true) {
+        const prev = this.#prevFiles.get(ws);
+        if (prev === undefined) throw new Error(`the copies' thread said the files of ${ws} were as before, but none were kept`);
+        const whole: Record<string, unknown> = {};
+        for (const k of Object.keys(head)) {
+          if (k === "filesSame") whole.files = prev;
+          else whole[k] = head[k];
+        }
+        heads[ws] = whole;
+        next.set(ws, prev);
+      } else if (head.files !== null && typeof head.files === "object" && !Array.isArray(head.files)) {
+        next.set(ws, head.files as Record<string, number>);
+      }
+    }
+    this.#prevFiles = next;
+    return passed;
+  }
+
   #sendAsk<T>(worker: Thread, m: Asked): Promise<T> {
     if (this.#closed) return Promise.reject(new Error("the copies' thread is closed"));
     const id = ++this.#next;
     const at = wall.now();
     return new Promise<T>((resolve, reject) => {
-      this.#waiting.set(id, { resolve, reject, at });
+      this.#waiting.set(id, m.type === "pass" ? { resolve, reject, at, pass: true } : { resolve, reject, at });
       worker.postMessage({ ...m, id, now: at });
     });
   }
@@ -158,13 +211,18 @@ export class ProgramRunner implements Runner {
     this.#closed = true;
     const worker = this.#worker;
     this.#worker = null;
-    if (worker === null) return;
+    if (worker === null) {
+      // (a close waiting on a pass under way leaves its files for its answer)
+      if (this.#closing === null) this.#prevFiles = new Map();
+      return;
+    }
     this.#closing = worker;
     if (graceMs <= 0) {
       try {
         worker.kill?.();
       } finally {
         if (this.#closing === worker) this.#closing = null;
+        this.#prevFiles = new Map();
         const err = new Error("the copies' thread is closed");
         for (const w of this.#waiting.values()) w.reject(err);
         this.#waiting.clear();
@@ -195,6 +253,7 @@ export class ProgramRunner implements Runner {
     } finally {
       stop();
       if (this.#closing === worker) this.#closing = null;
+      this.#prevFiles = new Map();
       const err = new Error("the copies' thread is closed");
       for (const w of this.#waiting.values()) w.reject(err);
       this.#waiting.clear();

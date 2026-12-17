@@ -94,6 +94,12 @@ fn resolve_latest_thread_bounded(db : sql_db::Db, session : String, cancel : Opt
 // request, while it still waits; the card's (thread, ts). A platform thread (Slack, Feishu, Comma, group, WeChat) is
 // said the card's words and where to answer it (`hint`'s words), and the card goes to the session's still.fail chat for
 // its decider (secrets.ts `#postCard`); with none to go to, only the words are said: `(platform thread, "")`.
+// The words a vault card says, in the station's language as it is posted (host_vault's `said`).
+fn vault_card_said(w : World, data : String) -> Option[(String, Array[(String, String)]) -> String] {
+  let words = host_upkeep::config_lang(w, data)
+  Some(fn(key : String, args : Array[(String, String)]) -> String { words.tr(key, args) })
+}
+
 fn post_request_card(db : sql_db::Db, session : String, ws : String, id : String, text : String, card_json : String, thread : Option[Int64] = None, box : Option[host_runtime::Mailbox[Request]] = None, cancel : Option[host_runtime::CancelToken] = None, words~ : Option[host_upkeep::Words] = None) -> Result[(Int64, String), String] {
   let latest_tid = match thread {
     Some(th) => th
@@ -481,16 +487,7 @@ fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller,
 fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String, browser_use : Bool = false, browser : Option[host_connects::BrowserVault] = None) -> Unit {
   let decided = match self.door.decided(ws, id) { Some(d) => d; None => return }
   let db = match attach_host_db(self.door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
-  match decided.card {
-    Some((thread, ts)) => {
-      let closed = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-        t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND card IS NOT NULL", [base_codec::json_str(decided.session), base_codec::json_int64(clock_now_ms(w)), base_codec::json_int64(thread), base_codec::json_str(ts)])
-      })
-      // (the card no longer waiting shown so on the devices following its chat)
-      match closed { Ok(n) if n > 0 => thread_told(Some(self.box), thread, []); _ => () }
-    }
-    None => ()
-  }
+  close_decided_card(db, self.box, decided, clock_now_ms(w))
   signin_save_decided(w,db,self.box,ws,decided.session,id)
   let notice = if browser_use {
     match self.install_browser_use(w,ws,id,decided.session,browser,stop=Some(host_runtime::CancelToken::new())) {
@@ -511,6 +508,27 @@ fn VaultRuns::told_decided(self : VaultRuns, w : World, ws : String, id : String
   } else { decided.text }
   tell_decided(self.box, decided.session, notice)
   db.close()
+}
+
+// A decided request's card closed (`closed_cards`), shown so on the devices following its chat: decided by a
+// member, let go or withdrawn by its agent alike (secrets.ts `#settle`). One the decision's own transaction closed
+// already (a vault's `POST /vault/saves`, `/described`, `/removed`) is told all the same, or it waits on their devices.
+fn close_decided_card(db : sql_db::Db, box : host_runtime::Mailbox[Request], decided : host_vault::Decided, now_ms : Int64) -> Unit {
+  let (thread, ts) = match decided.card { Some(c) => c; None => return }
+  // (its card: the agent's entry at `ts` in `thread`, store.ts `closeCard`)
+  let n = match db.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 AND author_kind='agent' AND author=?3 AND card IS NOT NULL LIMIT 1", [base_codec::json_int64(thread), base_codec::json_str(ts), base_codec::json_str(decided.session)]) {
+    Ok(Some(row)) => int_column(row, "n")
+    _ => return
+  }
+  let closed = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [base_codec::json_int64(thread), base_codec::json_int64(n), base_codec::json_str(decided.session), base_codec::json_int64(now_ms)])
+  })
+  let shut = match closed {
+    Ok(k) if k > 0 => true
+    Ok(_) => db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [base_codec::json_int64(thread), base_codec::json_int64(n)]) is Ok(Some(_))
+    Err(_) => false
+  }
+  if shut { thread_told(Some(box), thread, [], closed=Some(n)) }
 }
 
 // What a request decided says to its agent (secrets.ts `#settle`: `hub.notify`, the agent's station notice alone),

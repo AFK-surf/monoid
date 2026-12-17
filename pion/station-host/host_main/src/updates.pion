@@ -122,23 +122,24 @@ struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
 struct Works { done : Mutex[Array[Work]] }
 
 fn Works::put(self : Works, door : host_upkeep::UpdatesDoor, work : Work) -> Unit {
-  let d = self.done.lock()
-  d.push(work)
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    d.push(work)
+  })
   door.wake()
 }
 
 fn Works::take(self : Works) -> Array[Work] {
-  let d = self.done.lock()
   let out : Array[Work] = []
-  for x in d { out.push(x) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for x in d { out.push(x) }
+    d.clear()
+  })
   out
 }
 
 /// The actor's state.
 struct Updates {
+  logins : host_upkeep::MachineLogins
   data : String
   app : String
   door : host_upkeep::UpdatesDoor

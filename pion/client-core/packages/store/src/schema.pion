@@ -12,12 +12,20 @@ pub fn schema_version() -> Int { 1 }
 
 /// Forward-only migrations taking a database from version `i` to `i + 1` (schema.ts `MIGRATIONS`).
 pub fn migrations() -> Array[String] {
+  account_migrations(false)
+}
+
+// On account open, create new tables with the columns that the same open adds to older tables.
+// SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
+// need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
+fn account_migrations(whole : Bool) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS station (\n" +
     "  address TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER,\n" +
+    (if whole { "  made INTEGER,\n" } else { "" }) +
     "  PRIMARY KEY (address, kind)\n" +
     ");\n" +
     "CREATE TABLE IF NOT EXISTS slack_app (station TEXT NOT NULL, connect TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER, PRIMARY KEY (station, connect));\n" +
@@ -29,6 +37,7 @@ pub fn migrations() -> Array[String] {
     "  unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n" +
     "  tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n" +
     "  json TEXT NOT NULL,\n" +
+    (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
     "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
@@ -278,6 +287,62 @@ pub fn sql_ensure_thread_digest() -> String {
   "END;"
 }
 
+/// DDL for the `chat_opened_named` sidecar (this core's alone, derived from `chat`): what `chat_named_many` finds of
+/// each `(station, req_id)` a chat's opened list asks (`found` 0: no chat; else its first candidate's columns and its
+/// record as the list reads it, `chat_opened_slim_json`), dropped in the very statement of any write by either core of
+/// a row that is or could become one of its candidates: a row whose id or session is `req_id` (its triggers; `ord`,
+/// `unread` and `last_active` alone leave it, so a key is kept only where no place could change which candidate is
+/// first). A row put also drops every target it was kept as first of (`chat_opened_named_id`), so a REPLACE (recursive
+/// triggers off: no delete trigger, and an after-insert trigger sees no old row) drops the session of the row it
+/// replaced too. Made with its triggers where any is missing, whatever it held then let go of: a row is only ever kept
+/// while its triggers stand.
+pub fn sql_ensure_chat_opened_named() -> String {
+  "CREATE TABLE IF NOT EXISTS chat_opened_named (\n" +
+  "  station TEXT NOT NULL,\n" +
+  "  req_id TEXT NOT NULL,\n" +
+  "  found INTEGER NOT NULL,\n" +
+  "  archived INTEGER NOT NULL,\n" +
+  "  id TEXT NOT NULL,\n" +
+  "  title TEXT,\n" +
+  "  thread INTEGER,\n" +
+  "  archived_mark INTEGER NOT NULL,\n" +
+  "  mine INTEGER NOT NULL,\n" +
+  "  json TEXT,\n" +
+  "  PRIMARY KEY (station, req_id)\n" +
+  ") WITHOUT ROWID;\n" +
+  "DELETE FROM chat_opened_named;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_named_id ON chat_opened_named (station, id);\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_ins AFTER INSERT ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id IN (NEW.id, NEW.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
+  "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
+  "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id IN (NEW.id, NEW.session);\n" +
+  "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_del AFTER DELETE ON chat\n" +
+  "BEGIN\n" +
+  "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id IN (OLD.id, OLD.session);\n" +
+  "END;"
+}
+
+/// What an older build of this core kept in place of `chat_opened_named` (`chat_opened_meta` and its triggers), let
+/// go of as a database opens, so `chat` carries only `chat_opened_named`'s four triggers.
+pub fn sql_drop_chat_opened_meta() -> String {
+  "DROP TRIGGER IF EXISTS chat_opened_meta_drop_ins;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_meta_drop_upd;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_meta_drop_key;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_meta_drop_del;\n" +
+  "DROP TABLE IF EXISTS chat_opened_meta;"
+}
+
 /// DDL adding derived `chat` columns and covering partial `chat_recent` index (schema.ts `ensureChatColumns`).
 pub fn sql_ensure_chat_window_indexes() -> String {
   "DROP INDEX IF EXISTS chat_recent;\n" +
@@ -290,7 +355,13 @@ pub fn ensure_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
 }
 
 pub fn ensure_md_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
-  db.exec(sql_ensure_md_kept())
+  match db.exec(sql_ensure_md_kept()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("md_kept", true)
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 pub fn ensure_moved(db : sql::Sql) -> sql::SqlResult[Unit] {
@@ -306,6 +377,17 @@ pub fn ensure_shared_sidecar(db : sql::Sql) -> sql::SqlResult[Unit] {
 
 pub fn ensure_thread_digest(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_thread_digest())
+}
+
+/// Makes `chat_opened_named` and its triggers, and holds it read (`verified_tables`) once they stand.
+pub fn ensure_chat_opened_named(db : sql::Sql) -> sql::SqlResult[Unit] {
+  match db.exec(sql_ensure_chat_opened_named()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set(CHAT_OPENED_NAMED, true)
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 /// DDL for `session_detail` split table (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`).
@@ -370,7 +452,7 @@ pub fn ensure_session_detail(db : sql::Sql) -> sql::SqlResult[Unit] {
       sql::SqlResult::Ok(_) => ()
     }
     let had : Map[String, String] = Map::new()
-    match b.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'") {
+    match b.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session' AND name GLOB 'session_detail_sync_*'") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for r in rows {
@@ -727,6 +809,16 @@ pub fn sql_ensure_pending_unlisted() -> String {
   "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')"
 }
 
+pub fn sql_has_changing_thread() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'changing_thread'"
+}
+
+/// `changing`'s rows by station and chat (schema.ts `CHANGING_THREAD`): one chat's read by its index
+/// (`list_changing_for_thread`), a row that is not JSON in none.
+pub fn sql_ensure_changing_thread() -> String {
+  "CREATE INDEX IF NOT EXISTS changing_thread ON changing (station, json_extract(json, '$.thread')) WHERE json_valid(json)"
+}
+
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -737,13 +829,13 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
   migrate_from(db, found)
 }
 
-fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
+fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlResult[Bool] {
   let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
   }
-  let migs = migrations()
+  let migs = if version < target { account_migrations(whole) } else { [] }
   while version < target {
     let sql_step = migs[version]
     let next_v = version + 1
@@ -761,7 +853,7 @@ fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
       }
     }
   }
-  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted())] {
+  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted()), (sql_has_changing_thread(), sql_ensure_changing_thread())] {
     match db.all(index.0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { continue }
@@ -810,7 +902,7 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     }
     sql::SqlResult::Ok(v) => v
   }
-  let writable = match migrate_from(db, found) {
+  let writable = match migrate_from(db, found, true) {
     sql::SqlResult::Err(e) => {
       db.close()
       return sql::SqlResult::Err(e)
@@ -830,6 +922,14 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = tag_counts_open(db, defs, false)
+      }
+      _ => ()
+    }
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
       sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
         match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {
@@ -838,6 +938,18 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
         }
       }
       _ => ()
+    }
+    if db.verified_tables.contains("chat_counts") {
+      match db.all("SELECT name, sql FROM sqlite_master WHERE name GLOB 'chat_ws_counts*' OR name = 'chat_ws_group'") {
+        sql::SqlResult::Ok(rows) => {
+          let defs : Map[String, String] = Map::new()
+          for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+          if defs.get("chat_ws_group") == Some(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")) {
+            let _ = workspace_counts_open(db, defs, false)
+          }
+        }
+        _ => ()
+      }
     }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
@@ -851,9 +963,44 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = entry_span_open(db, defs, false)
+      }
+      _ => ()
+    }
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_media','entry_media_put','entry_media_set','entry_media_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_MEDIA_FILL_KEY)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = entry_media_open(db, defs, false, false)
+      }
+      _ => ()
+    }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'") {
       sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
       _ => ()
+    }
+    // (a thread's members read by `thread_member_thread` (`THREAD_MEMBERS`) go without it where a newer core's database lacks it)
+    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_member_thread'") {
+      sql::SqlResult::Ok(rows) if rows.length() > 0 => ()
+      _ => db.indexes_later.set("thread_member_thread", true)
+    }
+    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_archive_top','chat_station_archive_top','chat_station_archive_project_top','chat_tag_archive_top')") {
+      sql::SqlResult::Ok(rows) => {
+        let has : Map[String, Bool] = Map::new()
+        for r in rows { has.set(sql::col_text(r, 0), true) }
+        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
+          if !has.contains(idx) { db.indexes_later.set(idx, true) }
+        }
+      }
+      _ => {
+        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
+          db.indexes_later.set(idx, true)
+        }
+      }
     }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
@@ -864,12 +1011,23 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) => db.verified_tables.set("session_detail", rows.length() > 0)
       sql::SqlResult::Err(_) => ()
     }
-    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {
+    match db.all(CONNECT_SCHEMA, params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME), base_codec::json_str(SESSION_CONNECT_ACTIVE)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
           let idx_name = sql::col_text(r, 0)
+          names.set(idx_name, true)
+          if idx_name == "chat_marks" && sql::col_text(r, 1) == "match" { db.verified_tables.set(idx_name, true) }
           if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
           if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+        }
+        if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+        if names.contains(SESSION_CONNECT_ACTIVE) {
+          db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+        } else if names.contains("session_connect_active_row") && !names.contains("session_connect_active_fill") && names.contains("session_connect_active_put") && names.contains("session_connect_active_set") && names.contains("session_connect_active_drop") {
+          db.verified_tables.set("session_connect_active_row", true)
+        }
+        if connect_running_ready(names) {
+          db.verified_tables.set("session_connect_running", true)
         }
       }
       sql::SqlResult::Err(_) => ()
@@ -892,4 +1050,58 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     read_only: !writable,
     slack: slack,
   })
+}
+
+// The snapshot stays readable by older cores. Their writes supersede any
+// newer jobs kept separately, including those on an inline legacy detail.
+fn detail_jobs_triggers() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for table in ["session", "session_detail"] {
+    let prefix = if table == "session" { "session_detail_jobs_sess_" } else { "session_detail_jobs_det_" }
+    for event in [("ins", "AFTER INSERT"), ("upd", "AFTER UPDATE OF detail"), ("del", "AFTER DELETE")] {
+      let name = prefix + event.0
+      let row = if event.0 == "del" { "old" } else { "new" }
+      let condition = if table == "session" && row == "new" { " WHEN new.detail IS NOT NULL" } else { "" }
+      out.push((name, "CREATE TRIGGER " + name + " " + event.1 + " ON " + table + condition +
+        " BEGIN DELETE FROM session_detail_jobs WHERE station = " + row + ".station AND key = " + row + ".key; END"))
+    }
+  }
+  out
+}
+
+pub fn has_session_detail_jobs(db : sql::Sql) -> Bool {
+  if !has_session_detail(db) { return false }
+  match db.verified_tables.get("session_detail_jobs") {
+    Some(v) => v
+    None => match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail_jobs'") {
+      sql::SqlResult::Ok(rows) => {
+        db.verified_tables.set("session_detail_jobs", rows.length() > 0)
+        rows.length() > 0
+      }
+      _ => false
+    }
+  }
+}
+
+pub fn ensure_session_detail_jobs(db : sql::Sql) -> sql::SqlResult[Unit] {
+  if !has_session_detail(db) { return sql::SqlResult::Ok(()) }
+  let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec("CREATE TABLE IF NOT EXISTS session_detail_jobs (station TEXT NOT NULL, key TEXT NOT NULL, jobs TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    for t in detail_jobs_triggers() {
+      match b.exec("DROP TRIGGER IF EXISTS " + t.0) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match b.exec(t.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    b.exec("DELETE FROM session_detail_jobs WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session s WHERE s.station = session_detail_jobs.station AND s.key = session_detail_jobs.key AND (s.detail IS NOT NULL OR EXISTS (SELECT 1 FROM session_detail d WHERE d.station=s.station AND d.key=s.key)))")
+  })
+  db.verified_tables.set("session_detail_jobs", result is sql::SqlResult::Ok(_))
+  result
 }

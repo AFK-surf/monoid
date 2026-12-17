@@ -27,15 +27,17 @@ import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { logAdminDenied } from "./admin";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { passwordSignIn } from "./password";
-import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
+import { adminOrigins, betaOrigin, orgOrigin, header, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
+import { strictTransport } from "./hsts";
 import type { Env } from "./env";
 import { revokeRetired } from "./l4es";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
@@ -47,11 +49,12 @@ export { LoginAttempt, LoginLimiter } from "./login";
 export { RelayLoad } from "./relay-load";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
+export { OrgAudit } from "./org-audit";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
-import { PROBE_EVERY_MIN, probeRelays } from "./probes";
-import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, type QuarantineChange } from "./relay-registry";
+import { PROBE_EVERY_MIN, probeRelays, probeRelaysHttp } from "./probes";
+import { evaluateRelayQuarantine, QUARANTINE_CHECK_EVERY_MIN, relaysToProbeHttp, type QuarantineChange } from "./relay-registry";
 import { allRelayUrls, sameUrl } from "./relays";
 
 /** The minute of each hour the models' catalog is made afresh (`scheduled`). */
@@ -105,18 +108,9 @@ const toPublic = (env: Env, url: URL) => new Response(null, { status: 302, heade
 
 export default {
   // A /v1/* call in a recorded trace (a client core's) is a span of it, sent once the answer is out.
+  // Every answer to a request that came over HTTPS says HSTS (hsts.ts): forwarded, answered here, a trace's CORS.
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    setCloud(env.PUBLIC_ORIGIN);
-    // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
-    if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
-    // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
-    // zone is still the one it reached (changelog.ts popChangelogKey).
-    const zone = new URL(request.url).origin;
-    request = served(request, env);
-    reachedAt(request, zone);
-    const origin = new URL(request.url).origin;
-    env = asOrigin(env, origin);
-    return asProductOf(env.PUBLIC_ORIGIN === origin || betaOrigin(env) === origin ? origin : env.PUBLIC_ORIGIN, () => answer(request, env, ctx));
+    return strictTransport(request, await reach(request, env, ctx));
   },
   // Every minute (wrangler.jsonc triggers): still.fail's own relay's counters, for the console (relay-load.ts; the
   // operator's devices told they were sampled), then the services checked for still.fail/status (status.ts); every
@@ -127,6 +121,21 @@ export default {
     return scheduled(controller, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
+
+/** The API's answer to `request` before HSTS (`fetch`). */
+async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  setCloud(env.PUBLIC_ORIGIN);
+  // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
+  if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
+  // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
+  // zone is still the one it reached (changelog.ts popChangelogKey).
+  const zone = new URL(request.url).origin;
+  request = served(request, env);
+  reachedAt(request, zone);
+  const origin = new URL(request.url).origin;
+  env = asOrigin(env, origin);
+  return asProductOf(env.PUBLIC_ORIGIN === origin || betaOrigin(env) === origin ? origin : env.PUBLIC_ORIGIN, () => answer(request, env, ctx));
+}
 
 async function answer(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const path = new URL(request.url).pathname;
@@ -267,7 +276,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   const path = url.pathname;
   if (path === "/healthz" && request.method === "GET") {
     // The Worker's name, which it keeps (Cloudflare knows it by it).
-    return Response.json({ service: "stillfail-cloud", google_login: authConfigured(env), apple_login: authConfigured(env) && appleConfigured(env) });
+    return Response.json({ service: "stillfail-cloud", google_login: authConfigured(env), afk_login: authConfigured(env) && afkConfigured(env), apple_login: authConfigured(env) && appleConfigured(env) });
   }
   const onPublic = publicOrigins(env).includes(url.origin);
   const onBeta = url.origin === betaOrigin(env);
@@ -349,9 +358,12 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       });
     }
   }
+  const onOrg = url.origin === orgOrigin(env);
+  if (onOrg && path === "/v1/me" && request.method !== "GET") return notFound();
+  if (onOrg && !CONSOLE_CALLS.has(path) && path !== "/v1/auth/google/start" && path !== "/v1/auth/apple/start" && path !== "/v1/orgs" && !path.startsWith("/v1/orgs/")) return notFound();
   const onConsole = adminOrigins(env).includes(url.origin);
   if (path.startsWith("/v1/")) {
-    if (!onPublic && !onConsole && !onBeta) return reply({ error: "invalid_origin" }, 421);
+    if (!onPublic && !onConsole && !onOrg && !onBeta) return reply({ error: "invalid_origin" }, 421);
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
     if (env.MOVING && !path.startsWith("/v1/icons/")) return moving();
@@ -361,7 +373,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (ofBeta && !path.startsWith("/v1/auth/") && (await notBeta(request, env))) return notBetaReply(env, request);
   }
   if (onConsole) {
-    if ((path === "/v1/auth/google/start" || path === "/v1/auth/apple/start") && request.method === "GET") return toPublic(env, url);
+    if ((path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start") && request.method === "GET") return toPublic(env, url);
     if (path.startsWith("/v1/admin/")) {
       const supplied = bearerToken(request);
       if (supplied?.startsWith("sfa_")) return adminKeyApi(request, env, path, supplied);
@@ -370,9 +382,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!CONSOLE_CALLS.has(path)) return notFound();
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
+  }
+  if (path === "/v1/auth/afk/start" && request.method === "GET") {
+    if (!afkConfigured(env)) return reply({ error: "afk_login_not_configured" }, 503);
+    return googleStart(env, request, "afk");
   }
   if (path === "/v1/auth/apple/start" && request.method === "GET") {
     if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);
@@ -382,7 +398,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const lang = requestLang(request);
     return devicePage(lang, tr(lang, "cloud.login.complete.title"), `<p>${tr(lang, "cloud.login.complete.body")}</p>`);
   }
-  // Where an app's browser sign-in ends once the browser has come back to it (mbui's browser_login `done`): it is
+  // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
   // The sign-in page's forms (Google, or a code sent to an email: login.ts `choose`).
@@ -407,10 +423,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return reply({ error: "invalid_request" }, 400);
     }
   }
-  if (path === "/v1/auth/google/callback" && request.method === "GET") {
+  if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
     const state = url.searchParams.get("state");
     if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
-    return env.LOGINS.getByName(state).callback(state, request);
+    return env.LOGINS.getByName(state).callback(state, request, path === "/v1/auth/afk/callback" ? "afk" : undefined);
   }
   if (path === "/v1/auth/apple/callback" && request.method === "POST") {
     if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);
@@ -586,15 +602,33 @@ export async function reconcileRelayQuarantine(env: Env): Promise<QuarantineChan
   return applied;
 }
 
-/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging.
+/** The relays probed (probes.ts), each probe's result a `relay probe` line of that relay in Cloud Logging; those silent
+ * or quarantined asked for `/ping` beside (a `relay http probe` line each), within the same wait.
  * Quarantined relays stay included so they automatically recover as soon as a probe succeeds. */
 async function probeAndSay(env: Env): Promise<void> {
-  const found = await probeRelays(allRelayUrls(await env.DIRECTORY.getByName("primary").relaysNow()), (input, init) => fetch(input, init), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const dir = env.DIRECTORY.getByName("primary");
+  const loads = env.RELAY_LOAD.getByName("primary");
+  const get = (input: string, init?: RequestInit) => fetch(input, init);
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const relays = allRelayUrls(await dir.relaysNow());
+  const silent = await (async () => {
+    const state = await dir.relayQuarantineState();
+    const ownNorm = sameUrl(state.own);
+    const candidates = state.relays.filter((r) => r.target === null && sameUrl(r.url) !== ownNorm).map((r) => r.url);
+    if (candidates.length === 0) return [];
+    const { lastSampled } = await loads.healthSnapshot(candidates);
+    return relaysToProbeHttp(state.own, state.relays, lastSampled, nowSeconds());
+  })().catch(() => [] as string[]);
+  const [found, httpFound] = await Promise.all([probeRelays(relays, get, wait), probeRelaysHttp(silent, get, wait)]);
   for (const [relay, lines] of found) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay probe", fields })));
+  for (const [relay, lines] of httpFound) await relayToTelemetry(env, relay, null, lines.map((fields) => ({ what: "relay http probe", fields })));
+  const unsettled = silent.filter((relay) => !httpFound.has(relay));
+  if (unsettled.length > 0) console.warn(`relay http probe: refused or unsettled, kept what was found before: ${unsettled.join(", ")}`);
   // Kept for the console's 中继 page too (its latest by relay), which is told to read again.
-  if (found.size > 0) {
-    await env.RELAY_LOAD.getByName("primary").recordProbes(Object.fromEntries(found)).catch(() => undefined);
+  if (found.size > 0) await loads.recordProbes(Object.fromEntries(found)).catch(() => undefined);
+  if (httpFound.size > 0) await loads.recordHttpProbes(Object.fromEntries(httpFound)).catch(() => undefined);
+  if (found.size > 0 || httpFound.size > 0) {
     await reconcileRelayQuarantine(env).catch(() => undefined);
-    await env.DIRECTORY.getByName("primary").tellAdmins({ type: "relays" }).catch(() => undefined);
+    await dir.tellAdmins({ type: "relays" }).catch(() => undefined);
   }
 }

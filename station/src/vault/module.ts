@@ -34,7 +34,7 @@ export const VaultLive = Layer.effectDiscard(
     const parts = yield* Parts;
     const plane = yield* ControlPlane;
     const cloud = plane.state;
-    const { hub, remote, cardOutcomes, pages } = yield* Agents;
+    const { hub, remote, cardOutcomes, stationBase } = yield* Agents;
     const previous = yield* Previous;
     const vaults = vaultStore(store.db, previous.pid === null);
     // (what the vault's lock where no safe mode is made of besides the person logs: cloud/vault-lock.ts)
@@ -78,7 +78,10 @@ export const VaultLive = Layer.effectDiscard(
         revokeSignIn: (session, request) => browsers.revokeSignIn(session, request),
         reconcileSignIns: (isActive) => browsers.reconcileSignIns(isActive),
       },
+      station: () => cloud.state?.station ?? null,
     });
+    // (nothing of a grant goes with it: who may see them reads GET vault/grants again)
+    secrets.onGrantsChanged((ws) => events.tell("vault-grants-changed", {}, `vault-grants-changed\0${ws}`, { workspace: ws }));
     const offCloud = cloud.listen(() => secrets.recheck());
     yield* Effect.addFinalizer(() => Effect.sync(() => offCloud()));
     yield* Effect.addFinalizer(() => Effect.promise(() => secrets.close()));
@@ -95,9 +98,9 @@ export const VaultLive = Layer.effectDiscard(
       db: store.db, hub, cardOutcomes, now: () => wall.now(), after: (ms, f) => wall.after(ms, f),
       backfill: { previousGone: previous.exited, priority: store.backfillPriority },
       workspace: (session) => store.sessionWs(session) ?? cloud.home(),
-      screenLink: (tab) => {
-        const s = pages();
-        return s ? `${s.origin}/w/${s.workspace}/s/${s.station}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
+      screenLink: (tab, session) => {
+        const base = stationBase(session);
+        return base ? `${base}/screen/${encodeURIComponent(`browser:${tab}`)}` : null;
       },
       browser: {
         tabs: (session) => browsers.tabs(session),

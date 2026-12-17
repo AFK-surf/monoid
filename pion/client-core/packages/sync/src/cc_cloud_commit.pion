@@ -37,6 +37,7 @@ pub fn ClientCore::commit_cloud_me(
   tombstone : Bool = false,
   previous_workspaces : Option[Array[String]] = None,
   patch_workspace : Option[String] = None,
+  effective_me_out : Option[Array[base_codec::Json]] = None,
 ) -> Result[Bool, String] {
   if me.sub.length() == 0 {
     return Err("account_sub_mismatch: empty /v1/me sub")
@@ -135,11 +136,23 @@ pub fn ClientCore::commit_cloud_me(
   }
 
   // Classify removed workspaces (`to_drop`) and rejoined workspaces (`rejoin_pending` + `rejoined`).
+  // Terminal tombstones (`403 not_beta`, `prior_account_login`) drop ALL workspaces unconditionally.
+  // Normal full `/v1/me` drops respect BOTH `ws_commit_seq` and `ws_write_seq` (`applies(wid)`), so an
+  // in-flight `/v1/me` without `W` never destructively purges a workspace that was just re-added via
+  // a `WorkspacesChanged(entry)` patch; instead we set `skipped_removal` and trigger one follow-up
+  // `/v1/me` reconcile (with `req_seq' > ws_write_seq && > ws_commit_seq`) to converge cleanly.
   let to_drop : Array[(String, Array[String])] = []
+  let mut skipped_removal = false
   for i in 0..<existing_ws.length() {
     let wid = existing_ws[i]
-    if raw_me_ws_ids.get(wid).is_none() && applies(wid) {
+    if tombstone {
       to_drop.push((wid, self.collect_stations_to_purge(wid)))
+    } else if raw_me_ws_ids.get(wid).is_none() {
+      if applies(wid) {
+        to_drop.push((wid, self.collect_stations_to_purge(wid)))
+      } else if patch_workspace.is_none() {
+        skipped_removal = true
+      }
     }
   }
   let rejoin_pending : Array[(String, Array[String])] = []
@@ -172,6 +185,10 @@ pub fn ClientCore::commit_cloud_me(
   }
   let effective_me_json = if patch_workspace.is_some() { me.raw } else {
     build_merged_effective_me_json(self.db, me, self.membership, req_seq)
+  }
+  match effective_me_out {
+    Some(out) => out.push(effective_me_json)
+    None => ()
   }
   let raw_json = base_codec::json_stringify(effective_me_json)
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
@@ -500,7 +517,21 @@ pub fn ClientCore::commit_cloud_me(
     }
     None => ()
   }
+  self.membership.cloud_me_error = None
+  if skipped_removal {
+    match self.on_me_reconcile_needed {
+      Some(cb) => cb()
+      None => ()
+    }
+  }
   Ok(true)
+}
+
+/// Register a callback invoked when a full `/v1/me` commit had to skip removing a workspace due to a
+/// newer per-workspace sequence fence (or was preempted by a local replay), so the runtime schedules
+/// one authoritative follow-up `/v1/me` reconcile to converge membership.
+pub fn ClientCore::set_on_me_reconcile_needed(self : ClientCore, cb : () -> Unit) -> Unit {
+  self.on_me_reconcile_needed = Some(cb)
 }
 
 /// Single non-reentrant atomic Cloud `/v1/workspaces/<id>` commit point:
@@ -583,6 +614,14 @@ pub fn ClientCore::commit_cloud_workspace(
   }
   if self.membership.is_revoked(ws.id) {
     self.membership.leave_commit_guard()
+    if full_read {
+      // Cloud returned 200 for a workspace locally marked revoked: trigger one `/v1/me` reconcile
+      // so membership converges if this account was re-added while revoked.
+      match self.on_me_reconcile_needed {
+        Some(cb) => cb()
+        None => ()
+      }
+    }
     return Ok(false)
   }
 
@@ -648,12 +687,22 @@ pub fn ClientCore::commit_cloud_workspace(
     let _ = self.membership.bind_station_checked(ws.id, ws.stations[i].id)
   }
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
-  let raw_json = base_codec::json_stringify(ws.raw)
-  let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
+  let manages = merged_role_opt == Some("owner") || merged_role_opt == Some("admin")
+  let raw_json = base_codec::json_stringify(if manages || !present::cj_in(ws.raw, "multi_workspace_warnings") {
+    ws.raw
+  } else {
+    j_without_keys(ws.raw, ["multi_workspace_warnings"])
+  })
+  let kept_goes = full_read || !manages
   let burst = sql::Burst::new(self.db)
   let gone_stations : Array[String] = []
+  let clean : Array[Map[String, Bool]] = []
+  // (what was found clean is let go of until this commits: one rolled back is found again)
+  let was_clean = self.ws_inventory_clean.get(ws.id)
+  self.ws_inventory_clean.remove(ws.id)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match self.cloud_stations_gone(b, ws, prev_roster) {
+    clean.clear()
+    match self.cloud_stations_gone(b, ws, prev_roster, was_clean=was_clean, clean=clean) {
       sql::SqlResult::Ok(stations) => { for st in stations { gone_stations.push(st) } }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
@@ -687,7 +736,7 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
     if kept_goes {
-      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws.id), base_codec::json_str("station_memberships")]) {
+      match store::delete_workspace_pref_in_burst(b, ws.id, "station_memberships") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -700,7 +749,9 @@ pub fn ClientCore::commit_cloud_workspace(
       self.membership.leave_commit_guard()
       return Err(e.to_string())
     }
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => if clean.length() == 1 {
+      self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
+    }
   }
   // (a write's answer is ordered by its fence and `rev`, never by a seq: it moves none, so a read sent before it and
   // answered after it is still taken where it is newer)
@@ -1103,28 +1154,23 @@ pub fn ClientCore::took_cloud_write(
     }
   }
   let manages = role == "owner" || role == "admin"
-  let kept = if manages {
-    match held {
-      Some(h) => base_codec::json_get(h, "station_memberships")
-      None => None
-    }
-  } else {
-    None
-  }
+  let read_only = ["station_memberships", "multi_workspace_warnings"]
   let fields : Array[(String, base_codec::Json)] = []
   match view {
     base_codec::Json::Obj(fs) => {
-      for i in 0..<fs.length() {
-        if fs[i].0 != "station_memberships" {
-          fields.push(fs[i])
-        }
+      for field in fs {
+        if !read_only.contains(field.0) { fields.push(field) }
       }
     }
     _ => return Err("malformed workspace: root must be object")
   }
-  match kept {
-    Some(sm) => fields.push(("station_memberships", sm))
-    None => ()
+  if manages && held is Some(h) {
+    for key in read_only {
+      match base_codec::json_get(h, key) {
+        Some(value) => fields.push((key, value))
+        None => ()
+      }
+    }
   }
   let w = match parse_cloud_workspace_strict(base_codec::json_obj(fields), f.ws) {
     Err(msg) => return Err(msg)

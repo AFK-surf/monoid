@@ -29,6 +29,7 @@ import { handOver, FolderPlace, type Known, type Place, level, nothingHeld } fro
 import { readCopy, takeBack } from "./reference/replica-restore.ts";
 import type { Told } from "../src/replica/export.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
+import { retryGateFile } from "../src/replica/retry-gate.ts";
 import { Store } from "../src/store/store.ts";
 import { HOME, OTHER, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
 
@@ -969,6 +970,56 @@ test("a keeper that answers but whose copies time out is tried again and gets no
   await mesh.settle();
   assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
   assert.equal(((await a.copies.overview(HOME)) as Json).keepers.find((k: Json) => k.station === first).error, null);
+});
+
+test("a keeper failing is waited for across restarts as it was, and tried at once once it says it is up", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const others = ["b", "c", "d"].map(id);
+  mesh.rosters.set(HOME, [A, ...others]);
+  const made = station();
+  let a = mesh.add(A, [HOME], made);
+  for (const s of others) mesh.add(s, [HOME]);
+  const [first] = keepers(HOME, A, [A, ...others]);
+  const key = `${HOME}\nstation:${first!}`;
+  const gate = () => JSON.parse(readFileSync(retryGateFile(a.data), "utf8")).entries[key];
+  const puts = () => [...(mesh.asked.get(first!) ?? new Map()).entries()].filter(([k]) => k.startsWith("put:")).reduce((n, [, v]) => n + v, 0);
+  // (it answers, but its puts time out: this station's uplink full)
+  mesh.slow.add(first!);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(RETRY_MS);
+  await mesh.settle();
+  await mesh.clock.move(2 * RETRY_MS);
+  await mesh.settle();
+  assert.equal(gate().tries, 3);
+  assert.equal(gate().fp, "");
+  assert.equal(gate().nextAtMs, mesh.clock.currentTimeMillisUnsafe() + 4 * RETRY_MS);
+  // (started again: the next process waits the 20 s kept, never 5 s again)
+  await a.copies.close(undefined, { handover: true });
+  a = mesh.add(A, [HOME], made);
+  await a.copies.start();
+  chat(made.store, made.data, "chat:after", null, 2);
+  await mesh.settle();
+  const before = puts();
+  await mesh.clock.move(4 * RETRY_MS - 1);
+  await mesh.settle();
+  assert.equal(puts(), before, "nothing put before the kept backoff ends");
+  await mesh.clock.move(1);
+  await mesh.settle();
+  assert.ok(puts() > before, "tried again once it ended");
+  assert.equal(gate().tries, 4);
+  // (it says it is up: tried at once, its backoff begun again)
+  const tried = puts();
+  mesh.nodes.get(first!)!.copies.configChanged();
+  await mesh.settle();
+  assert.ok(puts() > tried, "tried at once as it said it is up");
+  assert.equal(gate().tries, 1);
+  // (fast again: brought level, nothing kept of its backoff)
+  mesh.slow.delete(first!);
+  await mesh.clock.move(RETRY_MS);
+  await mesh.settle();
+  assert.equal(gate(), undefined);
 });
 
 test("with both keepers away, the stand-ins are brought their first copies one at a time", async () => {
@@ -2726,8 +2777,65 @@ test("NotLan exclusion skips level warning and ends replica.level span without e
     assert.ok(failedSpan, "real unreachable peer still ends replica.level span with failed=true and error.type=network");
     assert.equal(attrMap(failedSpan.attributes).get("stillfail.target_kind"), "station");
     assert.equal(attrMap(failedSpan.attributes).has("stillfail.not_lan"), false);
+    // (why it failed, as `#failedWhy` found it: not reached, so offline and not answering)
+    assert.deepEqual(failedSpan.attributes, [
+      ["stillfail.target_kind", "station"],
+      ["stillfail.reason", "offline"],
+      ["stillfail.answers", false],
+      ["error.type", "network"],
+    ]);
+    for (const s of levelSpans) {
+      const said = JSON.stringify(s.attributes);
+      for (const secret of [A, B, C, HOME]) assert.ok(!said.includes(secret), `replica.level says no station or workspace: ${said}`);
+    }
   } finally {
     hearLines(null);
+  }
+});
+
+test("replica.level says a slow station answers and one refusing copies refused them, never naming either", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const B = id("b");
+  const C = id("c");
+  mesh.rosters.set(HOME, [A, B, C]);
+  const ended: { name: string; attributes: [string, unknown][]; failed: boolean }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, attributes: [string, unknown][], failed: boolean) => {
+      ended.push({ name, attributes, failed });
+    },
+  } as unknown as Traces;
+  const a = mesh.add(A, [HOME], station(), { traces: () => fakeTraces });
+  const b = mesh.add(B, [HOME]);
+  const c = mesh.add(C, [HOME]);
+  mesh.slow.add(B);
+  mesh.through.set(C, async (_ws, request) => {
+    if (request?.method === "replica.put") throw new Refused("this station is not accepting copies (its disk is low)");
+    return across(await c.bus.handle(HOME, A, across(request)));
+  });
+  await a.copies.start();
+  await b.copies.start();
+  await c.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(5_000);
+  await mesh.settle();
+
+  const failed = ended.filter((s) => s.name === "replica.level" && s.failed);
+  const slow = failed.find((s) => new Map(s.attributes).get("stillfail.answers") === true && !new Map(s.attributes).has("stillfail.refused_copies"));
+  assert.ok(slow, "a slow station that answers ends a failed replica.level span");
+  assert.deepEqual(slow.attributes, [
+    ["stillfail.target_kind", "station"],
+    ["stillfail.reason", "error"],
+    ["stillfail.answers", true],
+    ["error.type", "network"],
+  ]);
+  const refused = failed.find((s) => new Map(s.attributes).get("stillfail.refused_copies") === true);
+  assert.ok(refused, "a station refusing copies says so");
+  assert.deepEqual(refused.attributes.map(([k]) => k), ["stillfail.target_kind", "stillfail.reason", "stillfail.answers", "stillfail.refused_copies", "error.type"]);
+  for (const s of ended) {
+    const said = JSON.stringify(s.attributes);
+    for (const secret of [A, B, C, HOME, "disk is low", "timed out"]) assert.ok(!said.includes(secret), `replica.level says no station, workspace or error words: ${said}`);
   }
 });
 

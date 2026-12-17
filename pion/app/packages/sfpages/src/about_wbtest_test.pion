@@ -46,12 +46,12 @@ test "关于, at each width and with either hand: this build, 更新日志, the 
 }
 
 ///|
-/// On monoid (its build's MBUI_PRODUCT), the terms are monoid.build's: in English under /en.
+/// On monoid (its build's STILLFAIL_PRODUCT), the terms are monoid.build's: in English under /en.
 test "关于 on monoid: 服务条款 opens monoid.build's terms, in English monoid.build/en's" {
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")])
   t.tap_text("服务条款")
   if !(t.opened().contains("https://monoid.build/terms")) { panic("assertion failed at about_wbtest.mbt:39: " + t.opened().join(",")) }
-  let t = setting_tester(.About, 390.0, platform=2, env=[("MBUI_PRODUCT", "monoid"), ("MBUI_LOCALE", "en-US")])
+  let t = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid"), ("STILLFAIL_LOCALE", "en-US")])
   t.tap_text("Terms of Service")
   if !(t.opened().contains("https://monoid.build/en/terms")) { panic("assertion failed at about_wbtest.mbt:42: " + t.opened().join(",")) }
   sf::set_language(Option::None)
@@ -327,7 +327,7 @@ test "关于's 本机 Station in English, at each width and with either hand, up
     for mode in ["settings", "settings-station-away"] {
       let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{mode}"
       // (English as the device says it: what a test sets before its Tester is put back as the Tester starts)
-      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("MBUI_LOCALE", "en-US")], host=fn(h) {
+      let t = setting_tester(.About, w, platform=platform, mode=mode, env=[("STILLFAIL_LOCALE", "en-US")], host=fn(h) {
         h.set_app_said("local_station", about_local)
       })
       if !((t.find("0.1.1288") is Some(_)) == (platform == 0)) { panic("assert_eq failed at about_wbtest.mbt:331: " + at) }
@@ -546,4 +546,9 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   t.draw()
   if !(t.subtree_timeline_count(a_view) > 0) { panic("assertion failed at about_wbtest.mbt:562: woken about_node should resume poller") }
   ui::run_let_go()
+}
+
+///|
+fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
 }

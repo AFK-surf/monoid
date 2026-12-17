@@ -18,12 +18,13 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
     return live_profile_for_acp(db,cfg,data,id)
   }
   let named = if named == "" { "" } else { config_profile_named(cfg,named)? }
+  let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
     if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
       Ok(p) => {
-        let live = live_catalog(db,p)
+        let live = snap.live_catalog(p)
         if station_drivers::profile_serves_model(live,model) { return Ok(live) }
       }
       Err(_) => ()
@@ -90,6 +91,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
   let made : Array[String] = []
+  let made_threads : Array[Int64] = []
   let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     if given != "" {
       match db.first("SELECT child FROM opened_chats WHERE parent_station=?1 AND parent=?2 AND key=?3 AND child_station=''",args)? {
@@ -146,7 +148,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
         Err(e) => return Err(e)
       }
     }
-    let (child,tid) = new_chat(w,db,r.data,title,base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
+    let (child,tid) = new_chat(w,db,r.data,"",base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
+    name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
@@ -160,7 +163,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     ])?
     match prop(ask,"project") {
       Str(project) => match station_store::normalize_project(project) {
-        Ok(value) => { let _ = db.run("UPDATE threads SET project=?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
+        Ok(value) => { let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
         Err(e) => return Err(reject(e))
       }
       _ => ()
@@ -172,9 +175,17 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     }
     let thread = peer_thread(db,cloud,ws,child)?
     made.push(child)
+    made_threads.push(tid)
     peer_opened_answer(db,cloud,ws,child,thread,opener)
   })
-  // (a chat made here, its rows committed: the plugins' `chat.created`)
+  // (a chat made here, its rows committed: told to members' streams as store.ts `createSession`/`openThread` tell it,
+  // then the plugins' `chat.created`)
+  if out is Ok(_) && made.length() > 0 {
+    let rows : Array[base_codec::Json] = []
+    for k in made { rows.push(comma_session_row(k)) }
+    for id in made_threads { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
+    r.events.changed(rows)
+  }
   if out is Ok(_) { for k in made { r.hooks.made(k,now) } }
   out
 }
@@ -221,7 +232,9 @@ fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : Strin
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let _ = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  let set = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
+  if set > 0 { r.events.changed([comma_session_row(parent)]) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
   r.notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
@@ -337,6 +350,21 @@ fn peer_configure_at(
   let key = text_column(thread,"home")
   if key == "" { return Err(reject("that conversation has no chat to configure")) }
   let key_j = base_codec::json_str(key)
+  // (chat-configure.ts `configureForPeer`'s `title`: a leader on another station renames the chat it leads)
+  match base_codec::json_get(ask,"title") {
+    None => ()
+    Some(Str(given)) => {
+      if base_codec::json_get(ask,"change").is_some() || base_codec::json_get(ask,"lead").is_some() { return Err(reject("title cannot be combined with other changes; call chat_configure separately")) }
+      if peer == "" { return Err(reject("caller station is required to rename a chat")) }
+      let parent = field(ask,"session")
+      let (text,named) = db_conn.tx(fn(db : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(db,key,peer,parent,given) })?
+      told_led_chat(owner,key,peer,parent,named)
+      return Ok(base_codec::json_obj([
+        ("text",base_codec::json_str(text)),("target",key_j),("title",base_codec::json_str(led_title(given)?)),("retitled",base_codec::json_bool(true)),
+      ]))
+    }
+    Some(_) => return Err(reject("title must be a string"))
+  }
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")
   let previous = lead_was(db_conn,key)
@@ -345,7 +373,7 @@ fn peer_configure_at(
     let before = describe(db,key_j)?
     let before_run = run_shown_from_db(db,key,cfg)?
     if change is Null && lead is Null {
-      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false }))
+      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false, by: "", afresh: None }))
     }
     if !(change is Null) && !(change is Obj(_)) { return Err(reject("change must be an object")) }
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
@@ -372,10 +400,18 @@ fn peer_configure_at(
     let after = describe(db,key_j)?
     let after_run = run_shown_from_db(db,key,cfg)?
     let non_afresh = has_non_afresh_change(parsed_change)
+    let peer_caller = field(ask, "session").trim()
+    let peer_by = if peer != "" {
+      if peer_caller != "" { "agent:" + peer + "/" + peer_caller } else { "agent:" + peer }
+    } else if peer_caller != "" {
+      "agent:" + peer_caller
+    } else {
+      "agent"
+    }
     Ok((
       base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),
       changed,
-      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh },
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh, by: peer_by, afresh: match parsed_change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
   })?
   if lead_changed { on_lead(key,field(lead,"mode"),previous) }
@@ -383,6 +419,9 @@ fn peer_configure_at(
     after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   } else if change is Obj(_) || lead_changed {
     told_session(owner,key)
+    if eff.afresh_only {
+      match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+    }
   }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
   let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)

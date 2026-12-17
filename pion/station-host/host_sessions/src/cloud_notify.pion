@@ -45,6 +45,9 @@ struct CloudNotifier {
   mut waiting : Array[base_codec::Json]
   mut head : Int
   mut gather_due_at : Option[Int64]
+  // Whose phones were pushed which chats, and the dismissals waiting with their workspaces (cloud_notify_dismiss.pion).
+  pushed : PushedRecently
+  mut waiting_dismiss : Array[(String, base_codec::Json)]
 }
 
 fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
@@ -55,6 +58,8 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     waiting: [],
     head: 0,
     gather_due_at: None,
+    pushed: PushedRecently::new(),
+    waiting_dismiss: [],
   }
 }
 
@@ -584,9 +589,25 @@ fn CloudNotifier::take_due_from_disk(
   db : sql_db::Db,
   now_ms : Int64,
 ) -> Option[Result[Array[(Option[String], Array[base_codec::Json])], String]] {
+  match self.take_due_with_cloud(w, data, db, now_ms) {
+    Some(Ok((_, items))) => Some(Ok(items))
+    Some(Err(e)) => Some(Err(e))
+    None => None
+  }
+}
+
+/// `take_due_from_disk` with the `mesh/cloud.json` it read beside the batches (the plane and home workspace a tick's
+/// dismissals go by), so a tick reads it once.
+fn CloudNotifier::take_due_with_cloud(
+  self : CloudNotifier,
+  w : Option[World],
+  data : String,
+  db : sql_db::Db,
+  now_ms : Int64,
+) -> Option[Result[(base_codec::Json, Array[(Option[String], Array[base_codec::Json])]), String]] {
   if self.next_delay_ms(now_ms) != 0L { return None }
   match failover_disk_json(w, data + "/mesh/cloud.json") {
-    Ok(cloud) => Some(Ok(self.take_due_batches(db, cloud, now_ms)))
+    Ok(cloud) => Some(Ok((cloud, self.take_due_batches(db, cloud, now_ms))))
     Err(e) => Some(Err(e))
   }
 }
@@ -604,16 +625,47 @@ fn cloud_notify_tick(
   owner : TurnOwner,
   now_ms : Int64,
 ) -> Unit {
-  let batches = match owner.failover.cloud_notifier.take_due_from_disk(Some(w), data, db, now_ms) {
-    Some(Ok(items)) => items
+  let notifier = owner.failover.cloud_notifier
+  let due = notifier.next_delay_ms(now_ms) == 0L
+  let (cloud, batches) = match notifier.take_due_with_cloud(Some(w), data, db, now_ms) {
+    Some(Ok(got)) => got
     _ => return
   }
-  if batches.length() == 0 { return }
-  let wire : Array[(Option[String], String)] = []
-  for item in batches {
-    wire.push((item.0, base_codec::json_stringify(base_codec::json_arr(item.1))))
+  // (the dismissals waiting go with them, still.fail's plane alone: notify.ts `gathered`)
+  let home = field(cloud, "workspace")
+  let dismissing = if due { notifier.take_dismiss() } else { [] }
+  if notifier.waiting_dismiss.length() > 0 && notifier.gather_due_at is None {
+    notifier.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
   }
-  let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire), data: data, stop: stop, box: box, share: share, ask: 0L }))
+  let groups : Array[(Option[String], Array[base_codec::Json], Array[base_codec::Json])] = []
+  for item in batches { groups.push((item.0, item.1, [])) }
+  if cloud_is_stillfail_plane(cloud) && !cloud_notifier_is_removed(cloud) {
+    for d in dismissing {
+      if !cloud_has_membership(cloud, d.0) { continue }
+      let target : Option[String] = if d.0 == home { None } else { Some(d.0) }
+      let mut placed = false
+      for g in groups {
+        if g.0 == target {
+          g.2.push(d.1)
+          placed = true
+          break
+        }
+      }
+      if !placed { groups.push((target, [], [d.1])) }
+    }
+  }
+  if groups.length() == 0 { return }
+  let wire : Array[(Option[String], String)] = []
+  for g in groups {
+    let ws_of = match g.0 { Some(ws) => ws; None => home }
+    wire.push((g.0, base_codec::json_stringify(base_codec::json_obj([
+      ("ws", base_codec::json_str(ws_of)),
+      ("at", sql_db::int64_to_json(now_ms)),
+      ("notices", base_codec::json_arr(g.1)),
+      ("dismiss", base_codec::json_arr(g.2)),
+    ]))))
+  }
+  let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L }))
 }
 
 /// Splits notices so each notice has at most `NOTIFY_MAX_TO` (20) recipients and each batch has at most
@@ -656,19 +708,31 @@ fn post_cloud_notify_batch_with(
   notices : Array[base_codec::Json],
   read_cloud : (String) -> Result[base_codec::Json, String],
   send_signed : (String, String, base_codec::Json) -> Result[Unit, String],
+  dismiss~ : Array[base_codec::Json] = [],
 ) -> Result[Unit, String] {
   let batches = split_cloud_notify_batches(notices)
-  if batches.length() == 0 { return Ok(()) }
-  let spec = match read_cloud(data + "/mesh/cloud.json") {
-    Ok(cloud) => cloud_notify_spec_for(cloud)
-    Err(_) => station_cloud::stillfail_spec()
+  let (spec, stillfail) = match read_cloud(data + "/mesh/cloud.json") {
+    Ok(cloud) => (cloud_notify_spec_for(cloud), cloud_is_stillfail_plane(cloud))
+    Err(_) => (station_cloud::stillfail_spec(), true)
   }
+  // (dismissals with the first batch, still.fail's plane alone, at most NOTIFY_MAX_BATCH: plane.ts `notify`)
+  let dismissing : Array[base_codec::Json] = []
+  if stillfail {
+    for d in dismiss {
+      if dismissing.length() < NOTIFY_MAX_BATCH { dismissing.push(d) }
+    }
+  }
+  if batches.length() == 0 && dismissing.length() == 0 { return Ok(()) }
+  if batches.length() == 0 { batches.push([]) }
+  let mut first = true
   for batch in batches {
     let fields : Array[(String, base_codec::Json)] = [("notices", base_codec::json_arr(batch))]
     match ws_opt {
       Some(ws) => fields.push(("workspace", base_codec::json_str(ws)))
       None => ()
     }
+    if first && dismissing.length() > 0 { fields.push(("dismiss", base_codec::json_arr(dismissing))) }
+    first = false
     send_signed(spec.notify_path, spec.notify_tag, base_codec::json_obj(fields))?
   }
   Ok(())
@@ -682,11 +746,13 @@ fn post_cloud_notify_batch(
   data : String,
   ws_opt : Option[String],
   notices : Array[base_codec::Json],
+  dismiss : Array[base_codec::Json],
 ) -> Result[Unit, String] {
   post_cloud_notify_batch_with(
     data,
     ws_opt,
     notices,
+    dismiss=dismiss,
     fn(path : String) -> Result[base_codec::Json, String] { failover_disk_json(Some(w), path) },
     fn(path : String, tag : String, body : base_codec::Json) -> Result[Unit, String] {
       let _ = signed_cloud_post(w, stop, data, path, tag, body)?
@@ -695,17 +761,31 @@ fn post_cloud_notify_batch(
   )
 }
 
+/// Posts each gathered workspace batch (`{ws, at, notices, dismiss}`, as `cloud_notify_tick` makes it; a plain array of
+/// notices from before), and says for each sent its chats pushed (`ws`, the notices' JSON, `at`) for `told`.
 fn post_cloud_notify_batches_json(
   w : World,
   stop : host_runtime::CancelToken,
   data : String,
   batches : Array[(Option[String], String)],
+  told~ : (String, String, Int64) -> Unit = fn(_ : String, _ : String, _ : Int64) { () },
 ) -> Result[Int, String] {
   let mut sent = 0
   for item in batches {
-    let notices = match base_codec::json_parse(item.1) { Ok(Arr(xs)) => xs; _ => continue }
-    if notices.length() == 0 { continue }
-    post_cloud_notify_batch(w, stop, data, item.0, notices)?
+    let (ws_of, at, notices, dismiss) = match base_codec::json_parse(item.1) {
+      Ok(Arr(xs)) => ("", 0L, xs, [])
+      Ok(o) => {
+        if !(o is Obj(_)) { continue }
+        let ns = match prop(o, "notices") { Arr(xs) => xs; _ => [] }
+        let ds = match prop(o, "dismiss") { Arr(xs) => xs; _ => [] }
+        let at = match prop(o, "at") { Num(n, _) => n.to_int64(); _ => 0L }
+        (field(o, "ws"), at, ns, ds)
+      }
+      _ => continue
+    }
+    if notices.length() == 0 && dismiss.length() == 0 { continue }
+    post_cloud_notify_batch(w, stop, data, item.0, notices, dismiss)?
+    if notices.length() > 0 && ws_of != "" { told(ws_of, base_codec::json_stringify(base_codec::json_arr(notices)), at) }
     sent += 1
   }
   Ok(sent)

@@ -586,6 +586,7 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-2", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   }
   owner.active.set("s-prog", run_t2)
   // Stale PostProgress from turn-1 must NOT clear turn-2's progress_post.
@@ -663,7 +664,7 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
 }
 
 test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" {
-  let dir = "/tmp/sq-timer-race-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sq-timer-race-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -683,6 +684,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-race", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   // 1. Consecutive waiting(5s) -> waiting(600s) on the same turn across two WAL connections:
@@ -749,13 +751,12 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 1,
     deadline_ms: 5000L,
-    on_busy: Some(fn() -> Unit {
-      if busy_hits.fetch_add(1) == 0 {
-        let _ = db2.exec("COMMIT")
-      }
-    }),
   }
-  retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
+  retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L }, on_busy=fn() -> Unit {
+    if busy_hits.fetch_add(1) == 0 {
+      let _ = db2.exec("COMMIT")
+    }
+  })
   debug_assert(busy_hits.load() == 1, "attempt 1 hit SQLITE_BUSY, attempt 2 succeeded")
   // Reply is withheld until the actor processes StateWriteDone (causal ordering before MID_TURN_WAITS / progress_post).
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "retry reply must wait for actor StateWriteDone")
@@ -803,7 +804,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
 }
 
 test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" {
-  let dir = "/tmp/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -837,6 +838,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-legacy-wait", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   // 1. restore_mid_turn_waits on legacy turns (missing state_seq) must NOT silently drop the timer.
@@ -873,7 +875,6 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     done: host_http::Pending::waiting(reply_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
-    on_busy: None,
   }
   retry_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
   debug_assert(!(reply_ch.try_recv() is Ok(Some(_))), "legacy retry reply waits for actor StateWriteDone")
@@ -920,7 +921,6 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       done: host_http::Pending::waiting(stop_ch2),
       busy_wait_ms: 5000,
       deadline_ms: 5000L,
-      on_busy: None,
     }
     stopped_job.run_with_clock(fn() -> Int64 { clock_monotonic_us() / 1000L })
     let r2 = match stop_ch2.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply") }
@@ -1004,6 +1004,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       input: ext_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-ext-wait", thread_id: 2L, trigger_ts: "", opening: false,
       direct_ack: 0,
+      compact: false,
     })
     let ext_wait_ch : Channel[host_http::Reply] = Channel::new(1)
     let ext_wait_job = ConnectPostJob::{
@@ -1019,6 +1020,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       state_recorded: true,
       decl_seq: 1L,
       progress_seq: 1L,
+      tid: 0L,
     }
     let ext_rep = reply(200, "{\"ok\":\"ext-wait\"}")
     notify_connect_post_committed(ext_wait_job, ext_wait_committed, done_rep=Some((ext_wait_job.done, ext_rep)))

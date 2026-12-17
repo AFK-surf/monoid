@@ -139,11 +139,11 @@ let PACE_CACHE_SUMS : String = "SUM(total_in) AS ti, SUM(cache_read) AS cr, SUM(
 let PACE_CACHE_HOURS_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?3 OR (?4=1 AND scope='')) AND quarter>=?2 AND profile=?1 AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?5)) GROUP BY 1, 2, 3, 4"
 let PACE_CACHE_HOURS_BATCH_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
 let PACE_CACHE_QUARTERS_BATCH_SQL : String = "SELECT quarter AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
-let PACE_CACHE_COUNTS : Array[(String, String)] = [("totalIn", "ti"), ("cacheRead", "cr"), ("cont", "ct"), ("drop", "dr"), ("dropHot", "dh"), ("dropTtl", "dt"), ("dropSwitch", "ds"), ("expTok", "ex"), ("lostTok", "lt")]
+let PACE_CACHE_COUNTS : ImmArray[(String, String)] = [("totalIn", "ti"), ("cacheRead", "cr"), ("cont", "ct"), ("drop", "dr"), ("dropHot", "dh"), ("dropTtl", "dt"), ("dropSwitch", "ds"), ("expTok", "ex"), ("lostTok", "lt")]
 
 /// The columns a cache row says (`PACE_CACHE_SUMS`) of a noted session's row's metrics (builders_usage
 /// `UsageCacheRow.m`, in `CACHE_METRICS`' order).
-let PACE_CACHE_OF_METRICS : Array[(String, Int)] = [("ti", 2), ("cr", 3), ("ct", 4), ("dr", 5), ("dh", 6), ("dt", 7), ("ds", 8), ("ex", 9), ("lt", 10), ("l1", 11), ("l5", 12), ("li", 13)]
+let PACE_CACHE_OF_METRICS : ImmArray[(String, Int)] = [("ti", 2), ("cr", 3), ("ct", 4), ("dr", 5), ("dh", 6), ("dt", 7), ("ds", 8), ("ex", 9), ("lt", 10), ("l1", 11), ("l5", 12), ("li", 13)]
 
 /// Batch cache rows across all allowed profiles as were every noted session made again (profile-hours.ts `readCacheBuckets`):
 /// those read of what is kept, and the noted sessions' rows of allowed profiles the viewer sees (`ws`, the home one's '' where `home`)
@@ -317,153 +317,241 @@ fn pace_read_json_file(path : String) -> Option[base_codec::Json] {
   }
 }
 
+/// The profiles `viewer` sees of the station's (`config.json`), by the home workspace (`cloud.json`): each one's runtime,
+/// and their ids in JS order.
+struct PaceAllowed {
+  home : String
+  allowed : Map[String, String]
+  ids : Array[String]
+}
+
+/// The home workspace (`cloud.json`'s), "" where none is read.
+fn pace_home_in(data : String) -> String {
+  match pace_read_json_file(data + "/mesh/cloud.json") {
+    Some(j) => field(j, "workspace")
+    None => ""
+  }
+}
+
+fn pace_allowed_in(data : String, viewer : host_mesh::Viewer) -> PaceAllowed {
+  let home = pace_home_in(data)
+  let ps = match pace_read_json_file(data + "/config.json") {
+    Some(cfg) => match prop(cfg, "profiles") { Arr(a) => a; _ => [] }
+    None => []
+  }
+  let allowed : Map[String, String] = Map::new()
+  let ids : Array[String] = []
+  for p in ps {
+    let id = field(p, "id")
+    if id != "" && profile_allowed_in_pace(p, viewer, home) {
+      if !allowed.contains(id) { ids.push(id) }
+      allowed.set(id, field(p, "runtime"))
+    }
+  }
+  pace_sort_strings_js(ids)
+  PaceAllowed::{ home: home, allowed: allowed, ids: ids }
+}
+
+/// A quota hour's windows as kept (`windows_json`): its array, else none.
+fn pace_windows_of(raw : Option[String]) -> base_codec::Json {
+  match raw {
+    Some(s) => match base_codec::json_parse(s) { Ok(Arr(a)) => base_codec::json_arr(a); _ => base_codec::json_arr([]) }
+    None => base_codec::json_arr([])
+  }
+}
+
+/// What a v1 view adds up of the rows read, by profile, hour and model (both its reads: of the store, and of
+/// `PACE_READ_CACHE`).
+struct PaceAcc {
+  quotas_by_profile : Map[String, Array[(Int64, Int64, base_codec::Json)]]
+  spend_by_profile : Map[String, Map[String, (Int64, String, Double)]]
+  sh_out : Map[String, Int64]
+  sh_ms : Map[String, Int64]
+  sh_meta : Map[String, (Int64, String)]
+  sq_out : Map[String, Int64]
+  sq_ms : Map[String, Int64]
+  sq_meta : Map[String, (Int64, String)]
+  cache_hours : PaceCacheSums
+  cache_quarters : PaceCacheSums
+}
+
+fn pace_acc() -> PaceAcc {
+  PaceAcc::{
+    quotas_by_profile: Map::new(),
+    spend_by_profile: Map::new(),
+    sh_out: Map::new(),
+    sh_ms: Map::new(),
+    sh_meta: Map::new(),
+    sq_out: Map::new(),
+    sq_ms: Map::new(),
+    sq_meta: Map::new(),
+    cache_hours: pace_cache_sums(),
+    cache_quarters: pace_cache_sums(),
+  }
+}
+
+fn PaceAcc::quota(self : PaceAcc, pid : String, h : Int64, at : Int64, wins : base_codec::Json) -> Unit {
+  if !self.quotas_by_profile.contains(pid) { self.quotas_by_profile.set(pid, []) }
+  self.quotas_by_profile[pid].push((h, at, wins))
+}
+
+/// A spend row (hour, profile, runtime, model, speed) of an allowed profile: its weight in each scope, and its speed.
+fn PaceAcc::spend(
+  self : PaceAcc,
+  models : Option[base_codec::Json],
+  allowed : Map[String, String],
+  pid : String,
+  hr : Int64,
+  raw_rt : String,
+  m : String,
+  fast : Int64,
+  inp : Int64,
+  cr : Int64,
+  cw : Int64,
+  cwl : Int64,
+  outp : Int64,
+  gm : Int64,
+  go : Int64,
+) -> Unit {
+  let row_rt = if raw_rt != "" { raw_rt } else { allowed[pid] }
+  let weight = pace_spend_weight(models, m, fast, inp, outp, cr, cw, cwl)
+  if weight > 0.0 {
+    if !self.spend_by_profile.contains(pid) { self.spend_by_profile.set(pid, Map::new()) }
+    let sp = self.spend_by_profile[pid]
+    for sc in pace_spend_scopes(row_rt, m) {
+      let k = hr.to_string() + "\u{0}" + sc
+      let prev = match sp.get(k) { Some((_, _, w0)) => w0; None => 0.0 }
+      sp.set(k, (hr, sc, prev + weight))
+    }
+  }
+  if m != "" && gm > 0L {
+    let sk = hr.to_string() + "\u{0}" + m
+    self.sh_out.set(sk, self.sh_out.get(sk).unwrap_or(0L) + go)
+    self.sh_ms.set(sk, self.sh_ms.get(sk).unwrap_or(0L) + gm)
+    self.sh_meta.set(sk, (hr, m))
+  }
+}
+
+fn PaceAcc::speed_quarter(self : PaceAcc, qtr : Int64, m : String, gm : Int64, go : Int64) -> Unit {
+  if m != "" && gm > 0L {
+    let qk = qtr.to_string() + "\u{0}" + m
+    self.sq_out.set(qk, self.sq_out.get(qk).unwrap_or(0L) + go)
+    self.sq_ms.set(qk, self.sq_ms.get(qk).unwrap_or(0L) + gm)
+    self.sq_meta.set(qk, (qtr, m))
+  }
+}
+
 fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now : Int64) -> base_codec::Json {
   let now_hour = now / PACE_HOUR_MS
   let from_hour = now_hour - PACE_HOURS_WINDOW
   let since_ms = from_hour * PACE_HOUR_MS
   let from_qtr = from_hour * 4L
   let speed_qtr_from = (now_hour - PACE_SPEED_QUARTER_HOURS) * 4L
-  let home = match pace_read_json_file(data + "/mesh/cloud.json") {
-    Some(j) => field(j, "workspace")
-    None => ""
-  }
-  let ps = match pace_read_json_file(data + "/config.json") {
-    Some(cfg) => match prop(cfg, "profiles") { Arr(a) => a; _ => [] }
-    None => []
-  }
-  let allowed : Map[String, String] = Map::new()
-  let allowed_ids : Array[String] = []
-  for p in ps {
-    let id = field(p, "id")
-    if id != "" && profile_allowed_in_pace(p, viewer, home) {
-      if !allowed.contains(id) { allowed_ids.push(id) }
-      allowed.set(id, field(p, "runtime"))
-    }
-  }
-  pace_sort_strings_js(allowed_ids)
-
-  let quotas_by_profile : Map[String, Array[(Int64, Int64, base_codec::Json)]] = Map::new()
-  let spend_by_profile : Map[String, Map[String, (Int64, String, Double)]] = Map::new()
-  let sh_out : Map[String, Int64] = Map::new()
-  let sh_ms : Map[String, Int64] = Map::new()
-  let sh_meta : Map[String, (Int64, String)] = Map::new()
-  let sq_out : Map[String, Int64] = Map::new()
-  let sq_ms : Map[String, Int64] = Map::new()
-  let sq_meta : Map[String, (Int64, String)] = Map::new()
-  let cache_hours = pace_cache_sums()
-  let cache_quarters = pace_cache_sums()
+  let seen = pace_allowed_in(data, viewer)
+  let allowed = seen.allowed
+  let acc = pace_acc()
   let models = catalog_models_in(data)
 
-  if allowed_ids.length() > 0 {
-    // 1. Batch quota hours (1 SQL, PK range scan via recursive CTE).
+  if seen.ids.length() > 0 {
+    // 1. Batch quota hours (1 SQL, PK range scan via recursive CTE), the windows parsed off the cursor.
+    let raw : Array[(String, Int64, Int64, Option[String])] = []
     let _ = db.each_row(readops_core::QUOTA_HOURS_READ_SQL, [sql_db::int64_to_json(from_hour)], fn(cur : sql_db::RowCursor) -> Unit {
       let pid = cur.str(0)
       if !allowed.contains(pid) { return }
-      let h = cur.i64(1, 0L)
-      let at = cur.i64(2, 0L)
-      let wins = match cur.opt_str(3) {
-        Some(s) => match base_codec::json_parse(s) { Ok(Arr(a)) => base_codec::json_arr(a); _ => base_codec::json_arr([]) }
-        None => base_codec::json_arr([])
-      }
-      if !quotas_by_profile.contains(pid) { quotas_by_profile.set(pid, []) }
-      quotas_by_profile[pid].push((h, at, wins))
+      raw.push((pid, cur.i64(1, 0L), cur.i64(2, 0L), cur.opt_str(3)))
     })
+    for r in raw {
+      acc.quota(r.0, r.1, r.2, pace_windows_of(r.3))
+    }
 
     // 2. Batch spend hours + speed hours (1 SQL: prefer `usage_15m`, fallback to `usage`).
-    let has_15m = match db.has_schema("table", "usage_15m") { Ok(true) => true; _ => false }
-    let has_scope_totals = if has_15m {
-      match db.has_schema("table", "usage_scope_totals") { Ok(true) => true; _ => false }
-    } else {
-      false
-    }
-    let spend_sql = if has_15m && has_scope_totals {
-      readops_core::SPEND_HOURS_READ_SQL
-    } else if has_15m {
-      PACE_SPEND_15M_FALLBACK_SQL
-    } else {
-      PACE_SPEND_USAGE_FALLBACK_SQL
-    }
-    let spend_arg = if has_15m { from_qtr } else { since_ms }
-    let _ = db.each_row(spend_sql, [sql_db::int64_to_json(spend_arg)], fn(cur : sql_db::RowCursor) -> Unit {
-      let pid = cur.str(1)
-      if !allowed.contains(pid) { return }
-      let hr = cur.i64(0, 0L)
-      let raw_rt = cur.str(2)
-      let row_rt = if raw_rt != "" { raw_rt } else { allowed[pid] }
-      let m = cur.str(3)
-      let fast = cur.i64(4, 0L)
-      let inp = cur.i64(6, 0L)
-      let cr = cur.i64(7, 0L)
-      let cw = cur.i64(8, 0L)
-      let cwl = cur.i64(9, 0L)
-      let outp = cur.i64(10, 0L)
-      let gm = cur.i64(11, 0L)
-      let go = cur.i64(12, 0L)
-      let weight = pace_spend_weight(models, m, fast, inp, outp, cr, cw, cwl)
-      if weight > 0.0 {
-        if !spend_by_profile.contains(pid) { spend_by_profile.set(pid, Map::new()) }
-        let sp = spend_by_profile[pid]
-        for sc in pace_spend_scopes(row_rt, m) {
-          let k = hr.to_string() + "\u{0}" + sc
-          let prev = match sp.get(k) { Some((_, _, w0)) => w0; None => 0.0 }
-          sp.set(k, (hr, sc, prev + weight))
+    let (has_15m, has_scope_totals) = pace_spend_schema(db)
+    if has_15m && has_scope_totals {
+      match readops_core::read_spend_hours(db, from_hour) {
+        Ok(rows) => {
+          for r in rows {
+            if !allowed.contains(r.profile) { continue }
+            acc.spend(models, allowed, r.profile, r.hour, r.runtime, r.model, r.fast, r.sums[1], r.sums[2], r.sums[3], r.sums[4], r.sums[5], r.sums[6], r.sums[7])
+          }
         }
+        Err(_) => ()
       }
-      if m != "" && gm > 0L {
-        let sk = hr.to_string() + "\u{0}" + m
-        sh_out.set(sk, sh_out.get(sk).unwrap_or(0L) + go)
-        sh_ms.set(sk, sh_ms.get(sk).unwrap_or(0L) + gm)
-        sh_meta.set(sk, (hr, m))
-      }
-    })
+    } else {
+      let spend_arg = if has_15m { from_qtr } else { since_ms }
+      let _ = db.each_row(pace_spend_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(spend_arg)], fn(cur : sql_db::RowCursor) -> Unit {
+        let pid = cur.str(1)
+        if !allowed.contains(pid) { return }
+        acc.spend(models, allowed, pid, cur.i64(0, 0L), cur.str(2), cur.str(3), cur.i64(4, 0L), cur.i64(6, 0L), cur.i64(7, 0L), cur.i64(8, 0L), cur.i64(9, 0L), cur.i64(10, 0L), cur.i64(11, 0L), cur.i64(12, 0L))
+      })
+    }
 
     // 3. Batch 15-minute quarter speed buckets (1 SQL: last 8 hours from `usage_15m`, fallback to `usage`).
-    let speed_qtr_sql = if has_15m && has_scope_totals {
-      readops_core::SPEED_QUARTERS_READ_SQL
-    } else if has_15m {
-      PACE_SPEED_QTR_15M_FALLBACK_SQL
-    } else {
-      PACE_SPEED_QTR_USAGE_FALLBACK_SQL
-    }
     let speed_qtr_arg = if has_15m { speed_qtr_from } else { speed_qtr_from * PACE_QUARTER_MS }
-    let _ = db.each_row(speed_qtr_sql, [sql_db::int64_to_json(speed_qtr_arg)], fn(cur : sql_db::RowCursor) -> Unit {
+    let _ = db.each_row(pace_speed_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(speed_qtr_arg)], fn(cur : sql_db::RowCursor) -> Unit {
       let pid = cur.str(1)
       if !allowed.contains(pid) { return }
-      let qtr = cur.i64(0, 0L)
-      let m = cur.str(2)
-      let gm = cur.i64(3, 0L)
-      let go = cur.i64(4, 0L)
-      if m != "" && gm > 0L {
-        let qk = qtr.to_string() + "\u{0}" + m
-        sq_out.set(qk, sq_out.get(qk).unwrap_or(0L) + go)
-        sq_ms.set(qk, sq_ms.get(qk).unwrap_or(0L) + gm)
-        sq_meta.set(qk, (qtr, m))
-      }
+      acc.speed_quarter(cur.i64(0, 0L), cur.str(2), cur.i64(3, 0L), cur.i64(4, 0L))
     })
 
     // 4 & 5. Batch cache statistic (2 SQLs, only when `usage_cache_15m` exists).
     let has_cache = match builders_usage::has_usage_cache(db) { Ok(true) => true; _ => false }
     if has_cache {
       let (cache_noted, cache_made) = match builders_usage::usage_cache_dirty(db, from_qtr) { Ok(d) => d; Err(_) => ([], []) }
-      let cache_ws_text = if viewer.workspace != "" { viewer.workspace } else { home }
-      let cache_ws = base_codec::json_str(cache_ws_text)
-      let cache_home = sql_db::int64_to_json(if viewer.home { 1L } else { 0L })
-      let cache_noted_arg = builders_usage::usage_cache_noted_arg(cache_made)
-      match db.all(PACE_CACHE_HOURS_BATCH_SQL, [sql_db::int64_to_json(from_qtr), cache_ws, cache_home, cache_noted_arg]) {
-        Ok(rows) => pace_cache_add(models, cache_hours, pace_cache_merged_batch(rows, cache_noted, allowed, cache_ws_text, viewer.home, from_qtr, true))
-        Err(_) => ()
-      }
-      match db.all(PACE_CACHE_QUARTERS_BATCH_SQL, [sql_db::int64_to_json(speed_qtr_from), cache_ws, cache_home, cache_noted_arg]) {
-        Ok(rows) => pace_cache_add(models, cache_quarters, pace_cache_merged_batch(rows, cache_noted, allowed, cache_ws_text, viewer.home, speed_qtr_from, false))
-        Err(_) => ()
+      let cache_ws_text = if viewer.workspace != "" { viewer.workspace } else { seen.home }
+      for hours in [true, false] {
+        let from = if hours { from_qtr } else { speed_qtr_from }
+        match builders_usage::usage_cache_with_dirty(db, hours, from, cache_noted, cache_made) {
+          Ok(rows) => {
+            let visible = pace_cached_cache_rows(pace_cache_rows_of(rows), allowed, cache_ws_text, viewer.home, if hours { from_hour } else { from })
+            pace_cache_add(models, if hours { acc.cache_hours } else { acc.cache_quarters }, visible)
+          }
+          Err(_) => ()
+        }
       }
     }
   }
+  pace_v1_out(acc, seen.ids, now, from_hour)
+}
 
+/// Whether the store keeps `usage_15m`, and `usage_scope_totals` beside it.
+fn pace_spend_schema(db : sql_db::Db) -> (Bool, Bool) {
+  let has_15m = match db.has_schema("table", "usage_15m") { Ok(true) => true; _ => false }
+  let has_scope_totals = if has_15m {
+    match db.has_schema("table", "usage_scope_totals") { Ok(true) => true; _ => false }
+  } else {
+    false
+  }
+  (has_15m, has_scope_totals)
+}
+
+/// The spend hours' read (`?1` a quarter where `usage_15m` is kept, else a time).
+fn pace_spend_sql(has_15m : Bool, has_scope_totals : Bool) -> String {
+  if has_15m && has_scope_totals {
+    readops_core::SPEND_HOURS_READ_SQL
+  } else if has_15m {
+    PACE_SPEND_15M_FALLBACK_SQL
+  } else {
+    PACE_SPEND_USAGE_FALLBACK_SQL
+  }
+}
+
+/// The speed quarters' read (`?1` a quarter where `usage_15m` is kept, else a time).
+fn pace_speed_sql(has_15m : Bool, has_scope_totals : Bool) -> String {
+  if has_15m && has_scope_totals {
+    readops_core::SPEED_QUARTERS_READ_SQL
+  } else if has_15m {
+    PACE_SPEED_QTR_15M_FALLBACK_SQL
+  } else {
+    PACE_SPEED_QTR_USAGE_FALLBACK_SQL
+  }
+}
+
+/// A v1 view of what `acc` added up for the profiles `ids`, at `now`.
+fn pace_v1_out(acc : PaceAcc, ids : Array[String], now : Int64, from_hour : Int64) -> base_codec::Json {
   let profiles_fields : Array[(String, base_codec::Json)] = []
-  for id in allowed_ids {
+  for id in ids {
     let quotas : Array[base_codec::Json] = []
-    match quotas_by_profile.get(id) {
+    match acc.quotas_by_profile.get(id) {
       Some(qlist) => {
         pace_sort(qlist, fn(a : (Int64, Int64, base_codec::Json), b : (Int64, Int64, base_codec::Json)) -> Int {
           if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }
@@ -475,7 +563,7 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
       None => ()
     }
     let spend_rows : Array[(Int64, String, Double)] = []
-    match spend_by_profile.get(id) {
+    match acc.spend_by_profile.get(id) {
       Some(sp) => {
         for k in sp.keys() {
           let (hr, sc, wt) = sp[k]
@@ -493,52 +581,37 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
     }
     profiles_fields.push((id, base_codec::json_obj([("quotas", base_codec::json_arr(quotas)), ("spend", base_codec::json_arr(spend))])))
   }
-
-  let sh_rows : Array[(Int64, String, Int64, Int64)] = []
-  for k in sh_meta.keys() {
-    let (at, m) = sh_meta[k]
-    sh_rows.push((at, m, sh_out.get(k).unwrap_or(0L), sh_ms.get(k).unwrap_or(0L)))
-  }
-  pace_sort(sh_rows, fn(a : (Int64, String, Int64, Int64), b : (Int64, String, Int64, Int64)) -> Int {
-    if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { js_json::js_compare(a.1, b.1) }
-  })
-  let speed_hours : Array[base_codec::Json] = []
-  for r in sh_rows {
-    speed_hours.push(base_codec::json_obj([
-      ("at", sql_db::int64_to_json(r.0)),
-      ("model", base_codec::json_str(r.1)),
-      ("output", sql_db::int64_to_json(r.2)),
-      ("ms", sql_db::int64_to_json(r.3)),
-    ]))
-  }
-
-  let sq_rows : Array[(Int64, String, Int64, Int64)] = []
-  for k in sq_meta.keys() {
-    let (at, m) = sq_meta[k]
-    sq_rows.push((at, m, sq_out.get(k).unwrap_or(0L), sq_ms.get(k).unwrap_or(0L)))
-  }
-  pace_sort(sq_rows, fn(a : (Int64, String, Int64, Int64), b : (Int64, String, Int64, Int64)) -> Int {
-    if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { js_json::js_compare(a.1, b.1) }
-  })
-  let speed_quarters : Array[base_codec::Json] = []
-  for r in sq_rows {
-    speed_quarters.push(base_codec::json_obj([
-      ("at", sql_db::int64_to_json(r.0)),
-      ("model", base_codec::json_str(r.1)),
-      ("output", sql_db::int64_to_json(r.2)),
-      ("ms", sql_db::int64_to_json(r.3)),
-    ]))
-  }
-
   base_codec::json_obj([
     ("nowAt", sql_db::int64_to_json(now)),
     ("fromHour", sql_db::int64_to_json(from_hour)),
     ("profiles", base_codec::json_obj(profiles_fields)),
-    ("speedHours", base_codec::json_arr(speed_hours)),
-    ("speedQuarters", base_codec::json_arr(speed_quarters)),
-    ("cacheHours", pace_cache_json(cache_hours)),
-    ("cacheQuarters", pace_cache_json(cache_quarters)),
+    ("speedHours", pace_speed_json(acc.sh_meta, acc.sh_out, acc.sh_ms)),
+    ("speedQuarters", pace_speed_json(acc.sq_meta, acc.sq_out, acc.sq_ms)),
+    ("cacheHours", pace_cache_json(acc.cache_hours)),
+    ("cacheQuarters", pace_cache_json(acc.cache_quarters)),
   ])
+}
+
+/// Speed buckets by `at` and model, in that order (JS order for the model).
+fn pace_speed_json(meta : Map[String, (Int64, String)], outs : Map[String, Int64], mss : Map[String, Int64]) -> base_codec::Json {
+  let rows : Array[(Int64, String, Int64, Int64)] = []
+  for k in meta.keys() {
+    let (at, m) = meta[k]
+    rows.push((at, m, outs.get(k).unwrap_or(0L), mss.get(k).unwrap_or(0L)))
+  }
+  pace_sort(rows, fn(a : (Int64, String, Int64, Int64), b : (Int64, String, Int64, Int64)) -> Int {
+    if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { js_json::js_compare(a.1, b.1) }
+  })
+  let out : Array[base_codec::Json] = []
+  for r in rows {
+    out.push(base_codec::json_obj([
+      ("at", sql_db::int64_to_json(r.0)),
+      ("model", base_codec::json_str(r.1)),
+      ("output", sql_db::int64_to_json(r.2)),
+      ("ms", sql_db::int64_to_json(r.3)),
+    ]))
+  }
+  base_codec::json_arr(out)
 }
 
 fn build_profile_pace_v1(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, now_override : Option[Int64] = None) -> base_codec::Json {
@@ -564,7 +637,7 @@ fn pace_h16(v : base_codec::Json) -> String {
   base_codec::hex_encode(crypto::sha256(base_codec::json_stringify(v).to_bytes())).slice(0, 16)
 }
 
-let PACE_SECTIONS : Array[String] = ["fromHour", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters"]
+let PACE_SECTIONS : ImmArray[String] = ["fromHour", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters"]
 
 /// A v2 answer's rev (pace.ts `hashPaceV2`'s word, kept here in the rev itself: this host keeps nothing between
 /// requests): its whole content's hash, then each section's and each profile's, so a `sinceRev` says what it held.
@@ -676,78 +749,6 @@ fn pace_v2_answer(v1 : base_codec::Json, since_rev : String) -> base_codec::Json
     ("cacheHours", prop(v1, "cacheHours")),
     ("cacheQuarters", prop(v1, "cacheQuarters")),
   ])
-}
-
-struct MemberPaceJob {
-  stop : host_runtime::CancelToken
-  data : String
-  viewer : host_mesh::Viewer
-  query : String
-  cache_key : String
-  cache_sig : String
-  from_hour : Int64
-  if_none_match : Option[String]
-  kept_logical : Option[(String, String)]
-  ask : host_mesh::MemberAsk
-}
-
-fn MemberPaceJob::run(self : MemberPaceJob, w : World) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    return
-  }
-  let params = parse_query_map(self.query)
-  let now_ms = clock_now_ms(w)
-  // Fast zero-SQL path when the actor hit `PACE_KEPT` for a `compact=1` 200 request.
-  match self.kept_logical {
-    Some((etag, logical_json)) if params.get("compact").unwrap_or("") == "1" => {
-      match base_codec::json_parse(logical_json) {
-        Ok(compact) => {
-          let body = pace_compact_http_body(compact, etag, now_ms, params)
-          self.ask.answer_headers(200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(body))
-          return
-        }
-        Err(_) => ()
-      }
-    }
-    _ => ()
-  }
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-    Ok(d) => d
-    Err(e) => {
-      self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))])))
-      return
-    }
-  }
-  let v1_res = profile_pace_v1_snapshot(w, db, self.data, self.viewer, now_override=Some(now_ms))
-  db.close()
-  let v1 = match v1_res {
-    Ok(v) => v
-    // (as the store not opening: no answer, no rev, a read that could not be one snapshot)
-    Err(e) => {
-      self.ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-      return
-    }
-  }
-  let compact_logical = pace_compact_logical_of_v1(v1)
-  let logical_json = base_codec::json_stringify(compact_logical)
-  let etag = pace_etag_of(self.viewer, logical_json)
-  let actual_from_hour = pace_json_i64(prop(v1, "fromHour"))
-  if self.cache_sig != "" && actual_from_hour == self.from_hour {
-    pace_kept_put(self.cache_key, self.cache_sig, actual_from_hour, etag, logical_json)
-  }
-  if readops_core::if_none_match_hit(self.if_none_match, etag) {
-    self.ask.answer_headers(304, [("etag", etag), (PACE_NOW_AT_HEADER, now_ms.to_string())], "")
-    return
-  }
-  if params.get("compact").unwrap_or("") == "1" {
-    let body = pace_compact_http_body(compact_logical, etag, now_ms, params)
-    self.ask.answer_headers(200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(body))
-    return
-  }
-  let is_v2 = params.get("v").unwrap_or("") == "2" || params.get("v2").unwrap_or("") == "1" || params.contains("sinceRev")
-  let body = if is_v2 { pace_v2_answer(v1, params.get("sinceRev").unwrap_or("").trim()) } else { v1 }
-  self.ask.answer_headers(200, [("content-type", "application/json"), ("etag", etag)], base_codec::json_stringify(body))
 }
 
 // P1-2 R5: Build canonical `station_drivers::Profile` from config.json object and delegate runtime derivation to `station_drivers::profile_runtimes`.

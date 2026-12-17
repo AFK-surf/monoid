@@ -50,6 +50,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
+    retry_gate: RetryGate::load(base, 0L),
   }
   CopiesHandle::{
     s3: s3,
@@ -66,7 +67,7 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     roster_dirty: AtomicInt::new(0),
     chats: ChatReads::new(),
     history: history,
-    restarts: Channel::new(1), writes: kept_write_gate_new(),
+    restarts: Channel::new(1), writes: kept_write_gate_new(), traces: host_runtime::BoundedChan::new(1),
   }
 }
 
@@ -179,9 +180,7 @@ test "phase3 replica-low-disk: disk_low_now recovery clears pause and notifies p
       let expected_paused = station_ops::next_disk_low_paused(true, tier)
       let got_paused = disk_low_now(base, h)
       debug_assert(got_paused == expected_paused, "disk_low_now matches next_disk_low_paused(true, tier)")
-      let items = h.said.lock()
-      let len = items.length()
-      h.said.unlock()
+      let len = h.said.with_lock(fn(items) { items.length() })
       if !expected_paused {
         debug_assert(h.disk_low.load() == 0, "disk_low cleared on Ok recovery")
         debug_assert(h.woken.load() == 1, "recovery wakes copies loop")

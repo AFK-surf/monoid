@@ -54,15 +54,25 @@ fn pooled_live(db : sql_db::Db, p : Pooled, now : Int64, device_on : Option[(Lea
   !mine_lapses(db, p.ws, g) && current_listing(db, p.ws, g).is_ok()
 }
 
-fn pool_expire(pool : Map[String, Pooled], now : Int64) -> Unit {
+fn pool_expire(pool : Map[String, Pooled], now : Int64) -> Array[String] {
   let keys : Array[String] = []
   for k in pool.keys() { keys.push(k) }
+  let gone : Array[String] = []
   for k in keys {
     match pool.get(k) {
-      Some(p) if pooled_out(p, now) => { let _ = pool.remove(k) }
+      Some(p) if pooled_out(p, now) => {
+        let _ = pool.remove(k)
+        if !gone.contains(p.ws) { gone.push(p.ws) }
+      }
       _ => ()
     }
   }
+  gone
+}
+
+// As `pool_expire`, each workspace whose shared grant ran out told (keeper.ts `#poolForget`).
+fn VaultActor::pool_expire_told(self : VaultActor, pool : Map[String, Pooled], now : Int64) -> Unit {
+  for ws in pool_expire(pool, now) { self.grants_changed(ws) }
 }
 
 // Whether `g`'s signer's device is still on the workspace's lock as `lock` has it.
@@ -86,14 +96,14 @@ fn VaultActor::pool_share(self : VaultActor, db : sql_db::Db, ws : String, id : 
   if !g.mine || g.reused != "" || g.cross_ws != "" || g.run_on != "" || g.signer == "" { return }
   let shared = Pooled::{ ws, id, lease: Lease::{ ..g, mine_end: g.at + MINE_LASTS }, until }
   let key = pooled_key(shared)
-  let pool = self.handover.pool.lock()
-  pool_expire(pool, now)
-  let keep = match pool.get(key) {
-    Some(there) => there.until >= until && pooled_live(db, there, now, device_on)
-    None => false
-  }
-  if !keep { pool.set(key, shared) }
-  self.handover.pool.unlock()
+  self.handover.pool.with_lock(fn(pool) {
+    self.pool_expire_told(pool, now)
+    let keep = match pool.get(key) {
+      Some(there) => there.until >= until && pooled_live(db, there, now, device_on)
+      None => false
+    }
+    if !keep { pool.set(key, shared) }
+  })
 }
 
 // The station's shared grant of `ws`'s `vault` and `item` its owner (`sub`) approved for all their chats, by `mode`,
@@ -101,17 +111,18 @@ fn VaultActor::pool_share(self : VaultActor, db : sql_db::Db, ws : String, id : 
 // has its signer's devices; else None (one no longer good is let go). The caller holds `self.held`.
 fn VaultActor::pool_source(self : VaultActor, db : sql_db::Db, ws : String, vault : String, item : String, sub : String, mode : String, hosts : Array[String], now : Int64, ls : lock::LockState) -> Option[Pooled] {
   let key = pool_key(ws, vault, item, sub, mode)
-  let pool = self.handover.pool.lock()
-  pool_expire(pool, now)
-  let found = match pool.get(key) {
-    Some(p) if pooled_live(db, p, now, Some(device_on_lock(ls))) => Some(p)
-    Some(_) => {
-      let _ = pool.remove(key)
-      None
+  let found = self.handover.pool.with_lock(fn(pool) {
+    self.pool_expire_told(pool, now)
+    let found = match pool.get(key) {
+      Some(p) if pooled_live(db, p, now, Some(device_on_lock(ls))) => Some(p)
+      Some(_) => {
+        let _ = pool.remove(key)
+        None
+      }
+      None => None
     }
-    None => None
-  }
-  self.handover.pool.unlock()
+    found
+  })
   let p = match found { Some(p) => p; None => return None }
   let granted = p.lease.hosts.to_array()
   for h in hosts {
@@ -125,62 +136,62 @@ fn VaultActor::pool_source(self : VaultActor, db : sql_db::Db, ws : String, vaul
 fn VaultActor::pool_renew(self : VaultActor, db : sql_db::Db, ws : String, id : String, g : Lease, now : Int64) -> Unit {
   if !g.mine || g.idle_sec <= 0L { return }
   let key = pool_key(ws, g.vault, g.item, g.signer, g.mode)
-  let pool = self.handover.pool.lock()
-  match pool.get(key) {
-    Some(p) if (p.id == id || p.id == g.reused) && p.lease.idle_sec > 0L => {
-      if pooled_live(db, p, now, None) {
-        let end = mine_end_of(p.lease)
-        let next = if now + p.lease.idle_sec < end { now + p.lease.idle_sec } else { end }
-        pool.set(key, Pooled::{ ..p, until: next })
-      } else {
-        let _ = pool.remove(key)
+  self.handover.pool.with_lock(fn(pool) {
+    match pool.get(key) {
+      Some(p) if (p.id == id || p.id == g.reused) && p.lease.idle_sec > 0L => {
+        if pooled_live(db, p, now, None) {
+          let end = mine_end_of(p.lease)
+          let next = if now + p.lease.idle_sec < end { now + p.lease.idle_sec } else { end }
+          pool.set(key, Pooled::{ ..p, until: next })
+        } else {
+          let _ = pool.remove(key)
+        }
       }
+      _ => ()
     }
-    _ => ()
-  }
-  self.handover.pool.unlock()
+  })
 }
 
 // Lets go of the shared grants (of `ws_filter`, or all) no longer good as each workspace's lock has it now. The caller
 // holds `self.held`.
 fn VaultActor::pool_recheck(self : VaultActor, db : sql_db::Db, ws_filter : Option[String], lock_for : (String) -> Option[lock::LockState], now : Int64) -> Unit {
-  let pool = self.handover.pool.lock()
-  let keys : Array[String] = []
-  for k in pool.keys() { keys.push(k) }
-  for k in keys {
-    match pool.get(k) {
-      Some(p) => {
-        match ws_filter {
-          Some(w) if w != p.ws => continue
-          _ => ()
+  self.handover.pool.with_lock(fn(pool) {
+    let keys : Array[String] = []
+    for k in pool.keys() { keys.push(k) }
+    for k in keys {
+      match pool.get(k) {
+        Some(p) => {
+          match ws_filter {
+            Some(w) if w != p.ws => continue
+            _ => ()
+          }
+          let live = match lock_for(p.ws) {
+            Some(ls) if ls.ws == p.ws => pooled_live(db, p, now, Some(device_on_lock(ls)))
+            _ => false
+          }
+          if !live { let _ = pool.remove(k) }
         }
-        let live = match lock_for(p.ws) {
-          Some(ls) if ls.ws == p.ws => pooled_live(db, p, now, Some(device_on_lock(ls)))
-          _ => false
-        }
-        if !live { let _ = pool.remove(k) }
+        None => ()
       }
-      None => ()
     }
-  }
-  self.handover.pool.unlock()
+  })
 }
 
 // The shared grants as a handover carries them (`Carried.pool`, the shape of `held`'s entries). The caller holds
 // `self.held`.
 fn VaultActor::pool_json(self : VaultActor) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let pool = self.handover.pool.lock()
-  let keys : Array[String] = []
-  for k in pool.keys() { keys.push(k) }
-  keys.sort()
-  for k in keys {
-    match pool.get(k) {
-      Some(p) => out.push(held_entry_json(p.ws, p.id, p.lease, p.until, 0))
-      None => ()
+  self.handover.pool.with_lock(fn(pool) {
+    let keys : Array[String] = []
+    for k in pool.keys() { keys.push(k) }
+    keys.sort()
+    for k in keys {
+      match pool.get(k) {
+        Some(p) => out.push(held_entry_json(p.ws, p.id, p.lease, p.until, 0))
+        None => ()
+      }
     }
-  }
-  self.handover.pool.unlock()
+  })
   out
 }
 
@@ -188,20 +199,20 @@ fn VaultActor::pool_json(self : VaultActor) -> Array[base_codec::Json] {
 // owner's chats with its signer, of a vault (not the plain library), not run out; never past 30 days from its
 // approval; one lasting no longer than the one here is dropped. Rechecked with the held ones as they are carried.
 fn VaultActor::pool_carry(self : VaultActor, carried : Array[base_codec::Json], now : Int64) -> Unit {
-  let _ = self.held.lock()
-  let pool = self.handover.pool.lock()
-  for h in carried {
-    let (ws, id, l, until, _) = match lease_from_carried(h, now) { Some(x) => x; None => continue }
-    let sig = base_codec::json_get(h, "signer").unwrap_or(base_codec::json_null())
-    let lease = Lease::{ ..l, signer: field(sig, "sub"), device: field(sig, "device"), sign_key: field(sig, "signKey") }
-    if !lease.mine || lease.reused != "" || lease.vault == "plain" || lease.signer == "" || lease.device == "" || lease.sign_key == "" { continue }
-    let p = Pooled::{ ws, id, lease: Lease::{ ..lease, mine_end: mine_end_of(lease) }, until }
-    let key = pooled_key(p)
-    match pool.get(key) {
-      Some(there) if there.until >= until => ()
-      _ => pool.set(key, p)
-    }
-  }
-  self.handover.pool.unlock()
-  self.held.unlock()
+  self.held.with_lock(fn(_) {
+    self.handover.pool.with_lock(fn(pool) {
+      for h in carried {
+        let (ws, id, l, until, _) = match lease_from_carried(h, now) { Some(x) => x; None => continue }
+        let sig = base_codec::json_get(h, "signer").unwrap_or(base_codec::json_null())
+        let lease = Lease::{ ..l, signer: field(sig, "sub"), device: field(sig, "device"), sign_key: field(sig, "signKey") }
+        if !lease.mine || lease.reused != "" || lease.vault == "plain" || lease.signer == "" || lease.device == "" || lease.sign_key == "" { continue }
+        let p = Pooled::{ ws, id, lease: Lease::{ ..lease, mine_end: mine_end_of(lease) }, until }
+        let key = pooled_key(p)
+        match pool.get(key) {
+          Some(there) if there.until >= until => ()
+          _ => pool.set(key, p)
+        }
+      }
+    })
+  })
 }

@@ -384,7 +384,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
     quoted: "",
     from_bot: false,
   }
-  let card_cb = Some(fn(_w : World, _ok : Bool) -> Unit {})
+  let card_cb = Some(ForwardDone::Ack(None))
   let ge = GroupLocalEdit::{
     connect_id: "grp-1", cws: "ws1", server: "https://grp.example", key_hex: "abcd",
     space: "sp-1", topic: "top-1", ts: "m-orig", text: "after-replay",
@@ -471,7 +471,7 @@ test "R3: connect.call edit/cardEnded propagate CancelToken to abort immediately
   let cancelled_tok = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_tok)
 
-  let base = "/tmp/sf-r3-cancel-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/sf-r3-cancel-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(base)
   let _ = station_sys::write_file_atomic(
     base + "/config.json",

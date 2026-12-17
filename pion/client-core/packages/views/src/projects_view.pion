@@ -35,6 +35,10 @@ pub fn sql_project_summary() -> String {
   "      GROUP BY c.project"
 }
 
+pub fn sql_tag_counts_station() -> String {
+  "SELECT tag, n FROM chat_tag_counts WHERE station = ?1 AND n > 0"
+}
+
 /// `tagSummary`.
 pub fn sql_tag_summary() -> String {
   "SELECT t.tag, count(*)\n" +
@@ -296,6 +300,8 @@ fn sort_names_by(names : Array[String], by : (String) -> Int64, cmp : (String, S
 pub struct ProjectInfo {
   pub note : Option[String]
   pub refs : Array[String]
+  /// The folder's own icon (`glyph:<name>[:<colour>]` or an emoji), none for the default folder.
+  pub icon : Option[String]
 }
 
 /// `normalizeInfoMap` of `workspace_pref(ws, "choice:projectsInfo")`.
@@ -347,7 +353,14 @@ pub fn projects_info_from(t : String) -> Map[String, ProjectInfo] {
           }
           _ => ()
         }
-        out.set(name, ProjectInfo::{ note, refs })
+        let icon = match base_codec::json_get(entry, "icon") {
+          Some(base_codec::Json::Str(n)) => {
+            let t = js_trim(n)
+            if t.length() > 0 { Some(t) } else { None }
+          }
+          _ => None
+        }
+        out.set(name, ProjectInfo::{ note, refs, icon })
       }
     }
     _ => ()
@@ -655,9 +668,9 @@ pub fn ProjectRows::page(
         continue
       }
     }
-    let has_info = match self.entry(name) {
-      Some(m) => m.note.is_some() || m.refs.length() > 0
-      None => false
+    let (has_info, icon) = match self.entry(name) {
+      Some(m) => (m.note.is_some() || m.refs.length() > 0, m.icon)
+      None => (false, None)
     }
     let item_of = fn(shown : String) -> base_codec::Json {
       let fs : Array[(String, base_codec::Json)] = [
@@ -679,6 +692,7 @@ pub fn ProjectRows::page(
       }
       fs.push(("latestActiveAt", base_codec::json_int64(stats.latest_active_at)))
       fs.push(("hasInfo", base_codec::json_bool(has_info)))
+      match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
       base_codec::json_obj(fs)
     }
     let mut item = item_of(name)
@@ -715,13 +729,36 @@ pub fn ProjectRows::page(
 
 /// `tagSummary` of each station, summed by tag.
 pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Map[String, Int]] {
-  let counts : Map[String, Int] = Map::new()
+  match tag_station_counts(db, stations, owner~) {
+    sql::SqlResult::Ok(each) => {
+      let counts : Map[String, Int] = Map::new()
+      for pair in each { add_tag_counts(counts, pair.1) }
+      sql::SqlResult::Ok(counts)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `counts` with each of `more` added to it.
+pub fn add_tag_counts(counts : Map[String, Int], more : Map[String, Int]) -> Unit {
+  for tag in more.keys() {
+    let n = more.get(tag).unwrap_or(0)
+    counts.set(tag, match counts.get(tag) { Some(c) => c + n; None => n })
+  }
+}
+
+/// `tagSummary` of each station, in their order: what a change asked of some of them alone is shown over (`sync`'s
+/// `cc_tag_writes.pion`).
+pub fn tag_station_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Array[(String, Map[String, Int])]] {
+  let out : Array[(String, Map[String, Int])] = []
   let cache = match begin_summaries(db, stations, owner, true) { Some(c) => Some(c.tags); None => None }
+  let query = if db.verified_tables.contains("chat_tag_counts") { sql_tag_counts_station() } else { sql_tag_summary() }
   for s in 0..<stations.length() {
-    let rows = match summary_rows(db, stations[s], sql_tag_summary(), cache) {
+    let rows = match summary_rows(db, stations[s], query, cache) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
+    let counts : Map[String, Int] = Map::new()
     for i in 0..<rows.length() {
       let tag = sql::col_text(rows[i], 0)
       let count = num_int(rows[i], 1)
@@ -729,8 +766,9 @@ pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsM
         counts.set(tag, match counts.get(tag) { Some(c) => c + count; None => count })
       }
     }
+    out.push((stations[s], counts))
   }
-  sql::SqlResult::Ok(counts)
+  sql::SqlResult::Ok(out)
 }
 
 /// The `tags` topic's value (`tagsView`).
@@ -847,16 +885,19 @@ pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : Pr
 
 // ── `project` ──
 
-/// `infoRevisionOf`: 16 hex digits over `[note, refs]` as JSON (UTF-8 bytes), changing with either.
-fn info_revision_of(note : Option[String], refs : Array[String]) -> String {
+/// `infoRevisionOf`: 16 hex digits over `[note, refs]` (`[note, refs, icon]` where the folder has an icon) as JSON
+/// (UTF-8 bytes), changing with any of them.
+fn info_revision_of(note : Option[String], refs : Array[String], icon : Option[String]) -> String {
   let rs : Array[base_codec::Json] = []
   for i in 0..<refs.length() {
     rs.push(base_codec::json_str(refs[i]))
   }
-  let text = base_codec::json_stringify(base_codec::json_arr([
+  let parts = [
     match note { Some(n) => base_codec::json_str(n); None => base_codec::json_null() },
     base_codec::json_arr(rs),
-  ]))
+  ]
+  match icon { Some(i) => parts.push(base_codec::json_str(i)); None => () }
+  let text = base_codec::json_stringify(base_codec::json_arr(parts))
   let bytes = text.to_bytes()
   let mask = u32_mask_pv()
   let mut h1 : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
@@ -964,12 +1005,12 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
     Some(c) => (c.chat_count, c.running_count, c.waiting_count, c.latest_active_at)
     None => (0, 0, 0, 0L)
   }
-  let (note, refs) = match self.entry(name) {
-    Some(m) => (m.note, m.refs)
-    None => (None, [])
+  let (note, refs, icon) = match self.entry(name) {
+    Some(m) => (m.note, m.refs, m.icon)
+    None => (None, [], None)
   }
   let has_info = note.is_some() || refs.length() > 0
-  let revision = info_revision_of(note, refs)
+  let revision = info_revision_of(note, refs, icon)
   let safe_name = truncate_json_string(name, 512)
   let (in_note, offset) = parse_detail_cursor(cursor)
   let out = fn(note_chunk : Option[String], page : Array[String], next : Option[String]) -> base_codec::Json {
@@ -990,6 +1031,7 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
     }
     fs.push(("latestActiveAt", base_codec::json_int64(latest)))
     fs.push(("hasInfo", base_codec::json_bool(has_info)))
+    match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
     fs.push(("infoRevision", base_codec::json_str(revision)))
     match next {
       Some(c) => fs.push(("nextCursor", base_codec::json_str(c)))

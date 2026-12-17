@@ -152,6 +152,18 @@ fn tb_burst_frame() -> String {
   sb.to_string()
 }
 
+/// Advance `ms` on a healthy Hub in 250 ms turns so keepalive pings are answered with fast-network RTT
+/// instead of being held across one multi-second jump.
+fn tb_advance_healthy(cx : Cx, healthy : Map[Int64, Bool], ms : Int) -> Unit {
+  let mut rem = ms
+  while rem > 0 {
+    let step = if rem > 250 { 250 } else { rem }
+    cx.rt.advance(step)
+    tb_turn(cx, healthy)
+    rem -= step
+  }
+}
+
 fn tb_half_dead_run(seed : Int) -> Option[String] {
   tb_half_dead_run_with(seed, false)
 }
@@ -175,8 +187,7 @@ fn tb_half_dead_run_with(seed : Int, busy : Bool) -> Option[String] {
   let socks = cx.live_socks()
   if socks.length() != 1 { return Some("one healthy socket before its upstream dies, not " + socks.length().to_string()) }
   // Upstream dies at a seeded point of the keepalive's cycle.
-  cx.rt.advance(rng.between(0, HUB_PING_MS))
-  tb_turn(cx, healthy)
+  tb_advance_healthy(cx, healthy, rng.between(0, HUB_PING_MS))
   let bad = cx.live_socks()[0]
   let dead : Map[Int64, Bool] = Map::new()
   dead.set(bad.handle, true)
@@ -229,7 +240,19 @@ fn tb_half_dead_run_with(seed : Int, busy : Bool) -> Option[String] {
       return Some("a write ended " + r.result)
     }
   }
-  // 3. Nothing torn: once all is settled the books of every socket balance, and the pool still serves.
+  // 3. Nothing torn: once all is settled the books of every socket balance, and the pool still serves once its probe's
+  // socket is up (a read asked while that dial is under way goes on the P2P link, never held on it: `route_link`).
+  let mut up = false
+  for _ in 0..<40 {
+    for url in cx.pool.links.keys() {
+      let link = cx.pool.links[url]
+      if !link.closed && link.welcomed && link.pending_rosters == 0 { up = true }
+    }
+    if up { break }
+    tb_turn_with(cx, dead, busy)
+    cx.rt.advance(1000)
+  }
+  if !up { return Some("the probe's socket never came up after the half-dead one: " + cx.dump()) }
   let after = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
   tb_launch(cx, after)
   for _ in 0..<40 {
@@ -315,8 +338,7 @@ fn tb_first_timeout_run(seed : Int) -> Option[String] {
   // Upstream dies at a seeded point of the keepalive's cycle, one read asked a seeded while after (before the keepalive
   // could find it out by itself).
   let healthy : Map[Int64, Bool] = Map::new()
-  cx.rt.advance(rng.between(0, HUB_PING_MS))
-  tb_turn(cx, healthy)
+  tb_advance_healthy(cx, healthy, rng.between(0, HUB_PING_MS))
   let bad = cx.live_socks()[0]
   let dead : Map[Int64, Bool] = Map::new()
   dead.set(bad.handle, true)
@@ -360,8 +382,7 @@ fn tb_slow_run(seed : Int) -> Option[String] {
   let rng = cx.rt.rng
   match tb_warm(cx) { Some(e) => return Some(e); None => () }
   let healthy : Map[Int64, Bool] = Map::new()
-  cx.rt.advance(rng.between(0, HUB_PING_MS))
-  tb_turn(cx, healthy)
+  tb_advance_healthy(cx, healthy, rng.between(0, HUB_PING_MS))
   let sock = cx.live_socks()[0]
   // A read whose station never answers its head on a socket that answers everything else, its probes too.
   let slow = TbReq::{ kind: "read", at: cx.rt.now(), took: -1L, result: "" }

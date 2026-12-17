@@ -370,14 +370,12 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
     Lease::{
       vault: "v", item: "i", cross_ws: "", cross_owner: "", scope_name: if once { "once" } else { "chat" },
       session: sess, mode: "env", hosts: empty_imm_strings(), signer: "alice", device: dev_a, sign_key: key_a,
-      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L,
+      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
     }
   }
   let put_mem = fn(a : VaultActor, id : String, sess : String, exp : Int64, once : Bool, uses : Int) -> Unit {
     let k = held_key("w", id)
-    let entries = a.held.lock()
-    entries.set(k, Held::Granted(mk_lease(sess, once), exp, uses))
-    a.held.unlock()
+    a.held.with_lock(fn(entries) { entries.set(k, Held::Granted(mk_lease(sess, once), exp, uses)) })
     a.index_held_grant(k, sess)
   }
 
@@ -484,9 +482,7 @@ test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_i
   debug_assert(told == ["r_a", "r_z"], "reconciled in sorted order: r_a then r_z")
 
   // Stale box & unsaved entry for r_gone were discarded.
-  let entries = actor.held.lock()
-  let stale_box_kept = entries.contains(held_key("w", "r_gone"))
-  actor.held.unlock()
+  let stale_box_kept = actor.held.with_lock(fn(entries) { entries.contains(held_key("w", "r_gone")) })
   debug_assert(!stale_box_kept, "stale box for decided r_gone discarded")
 
   // Decrypt r_a sealed payload to prove end-to-end sealing worked!
@@ -698,9 +694,7 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   ])
   actor.carry_json(late_carry, lock_fn, 1000L)
   // Staged secret & retry queue MUST still be retained!
-  let staged_check = actor.unsaved.lock()
-  let still_staged = staged_check.contains(unsaved_key("", "r_late"))
-  actor.unsaved.unlock()
+  let still_staged = actor.unsaved.with_lock(fn(staged_check) { staged_check.contains(unsaved_key("", "r_late")) })
   debug_assert(still_staged, "late-written unscoped carried save was NOT prematurely dropped")
 
   // Now write the pending request row and seal via boxed_in_db!
@@ -747,19 +741,16 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   let mut retry_callbacks = 0
   let count_auto = actor2.reconcile_carried_saves_with_retry(db, lock_fn, fn(attempt : Int) -> Unit {
     retry_callbacks += 1
-    let still_in_queue = actor2.handover.carried_saves.lock().contains("r_retry")
-    actor2.handover.carried_saves.unlock()
+    let still_in_queue = actor2.handover.carried_saves.with_lock(fn(entries) { entries.contains("r_retry") })
     debug_assert(still_in_queue, "r_retry retained in carried_saves retry queue after SQL error")
-    let still_box = actor2.held.lock().contains(held_key("w", "r_retry"))
-    actor2.held.unlock()
+    let still_box = actor2.held.with_lock(fn(entries) { entries.contains(held_key("w", "r_retry")) })
     debug_assert(still_box, "Pending box retained after transient SQL error")
     if attempt == 1 {
       let _ = f6_ok(db.exec("DROP TRIGGER f6_transient_fail;"), "drop trigger before retry")
     }
   })
   debug_assert(retry_callbacks == 1 && count_auto == 1, "automatic retry reconciled r_retry on retry 1")
-  let queue_after = actor2.handover.carried_saves.lock().length()
-  actor2.handover.carried_saves.unlock()
+  let queue_after = actor2.handover.carried_saves.with_lock(fn(entries) { entries.length() })
   debug_assert(queue_after == 0, "carried_saves queue drained after automatic retry")
   db.close()
 }
@@ -826,10 +817,9 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
       vault: vault_id, item: item_id, cross_ws: "", cross_owner: "", scope_name: "hour",
       session: "other-sess-" + i.to_string(), mode: "env", hosts: empty_imm_strings(),
       signer: "alice", device: dev_a, sign_key: key_a, filename: "", secret: "x", username: "",
-      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L,
+      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
     }
-    actor.held.lock().set(ok_key, Held::Granted(other_lease, now_sec + 3600L, 0))
-    actor.held.unlock()
+    actor.held.with_lock(fn(entries) { entries.set(ok_key, Held::Granted(other_lease, now_sec + 3600L, 0)) })
     actor.index_held_grant(ok_key, "other-sess-" + i.to_string())
   }
   let listed_raw = f6_ok(list_locked(actor, caller, "w", "", now_sec, lock_state), "list_locked")
@@ -943,9 +933,7 @@ test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_car
     db.set_query_observer(None)
     debug_assert(n == 0, "unwritten late save not reconciled yet")
     debug_assert(!saw_requests_scan, "zero unscoped vault_requests WHERE id= table scan")
-    let staged = actor.unsaved.lock()
-    let kept = staged.contains(unsaved_key("", "r_unwritten_late"))
-    actor.unsaved.unlock()
+    let kept = actor.unsaved.with_lock(fn(staged) { staged.contains(unsaved_key("", "r_unwritten_late")) })
     debug_assert(kept, "unwritten late save retained in memory")
     db.close()
     steps

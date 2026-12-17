@@ -7,6 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { WasmSqlite } from "../web/src/core/wasm-sql.ts";
+import { retryBoot } from "../web/src/app/boot-fetch.ts";
 
 const source = readFileSync(new URL("../web/src/core/sqlite.ts", import.meta.url), "utf8");
 const adapter = stripTypeScriptTypes(source.slice(source.indexOf("export async function loadSqlite"))
@@ -72,6 +73,7 @@ async function load(p: ReturnType<typeof pool>, browser: Browser = {}, asked?: s
   };
   const sqlite: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite()", {
     module: { default: async () => ({ installOpfsSAHPoolVfs: async () => p }) },
+    retryBoot,
     wasmCapiOf: () => undefined,
     navigator,
     performance: { now: () => clock },
@@ -142,10 +144,10 @@ test("openWasmDb puts a database in WAL on SQLite's own build, and one SQLite ke
   const opened = (path: string, journal: "wal" | "truncate") => openWasmDb({
     journal, open: async () => new sqlite3.oo1.DB(path) as never, memory: () => { throw new Error("unused") }, unlink: () => false,
   }, "x");
-  const pragmas = ["locking_mode", "journal_mode", "synchronous", "cache_size", "journal_size_limit", "wal_autocheckpoint"];
+  const pragmas = ["locking_mode", "auto_vacuum", "journal_mode", "synchronous", "cache_size", "journal_size_limit", "wal_autocheckpoint"];
   const wal = await opened("/web-sqlite-journal-wal.sqlite3", "wal");
   wal.exec("CREATE TABLE t(x); INSERT INTO t VALUES (1)");
-  assert.deepEqual(pragmas.map(k => wal.all(`PRAGMA ${k}`)[0]![0]), ["exclusive", "wal", 1, -16384, 4194304, 1000]);
+  assert.deepEqual(pragmas.map(k => wal.all(`PRAGMA ${k}`)[0]![0]), ["exclusive", 2, "wal", 1, -16384, 4194304, 1000]);
   wal.close();
   // Reopened as an older build would, in TRUNCATE alone: what was committed is there, the file back in TRUNCATE.
   const back = await opened("/web-sqlite-journal-wal.sqlite3", "truncate");
@@ -155,5 +157,48 @@ test("openWasmDb puts a database in WAL on SQLite's own build, and one SQLite ke
   const memory = await opened(":memory:", "wal");
   assert.deepEqual([memory.all("PRAGMA journal_mode")[0]![0], memory.all("PRAGMA locking_mode")[0]![0]], ["memory", "exclusive"]);
   memory.close();
-  assert.match(WASM_PRAGMAS.wal, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL;/);
+  assert.match(WASM_PRAGMAS.wal, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;/);
+  assert.match(WASM_PRAGMAS.truncate, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = TRUNCATE;/);
+});
+
+test("pool failure degrades immediately to truncate even if journalFor throws or never resolves, while requirePool=true rethrows install error", async () => {
+  const err = new Error("OPFS unavailable");
+  const throwingNav = { get userAgentData(): never { throw new Error("blocked getter"); } };
+  const degraded: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite(false)", {
+    module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+    retryBoot,
+    wasmCapiOf: () => undefined,
+    navigator: throwingNav,
+    performance: { now: () => 0 },
+    console: { error() {} },
+  });
+  assert.equal(degraded.hasPool, false);
+  assert.equal(degraded.journal, "truncate");
+
+  const hangingNav = {
+    userAgentData: { brands: [{ brand: "Chromium" }] },
+    storage: { getDirectory: () => new Promise(() => {}) },
+  };
+  const immediate: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite(false)", {
+    module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+    retryBoot,
+    wasmCapiOf: () => undefined,
+    navigator: hangingNav,
+    performance: { now: () => 0 },
+    console: { error() {} },
+  });
+  assert.equal(immediate.hasPool, false);
+  assert.equal(immediate.journal, "truncate");
+
+  await assert.rejects(
+    runInNewContext(adapter + "\nloadSqlite(true)", {
+      module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+      retryBoot,
+      wasmCapiOf: () => undefined,
+      navigator: hangingNav,
+      performance: { now: () => 0 },
+      console: { error() {} },
+    }),
+    /OPFS unavailable/,
+  );
 });

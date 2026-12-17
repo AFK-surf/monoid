@@ -38,6 +38,7 @@ extern "C" fn sth_open_thread_count() -> Int
 extern "C" fn sth_build_info(out_len : Ptr) -> Ptr
 extern "C" fn sth_disable_thp() -> Unit
 extern "C" fn sth_malloc_trim() -> Unit
+extern "C" fn sth_malloc_stats(arena : Ptr, used : Ptr, freed : Ptr, mmap : Ptr) -> Int
 extern "C" fn pion_rt_trim() -> Unit
 extern "C" fn sth_free(ptr : Ptr) -> Unit
 
@@ -713,6 +714,30 @@ pub fn wall_ms() -> Int64 {
 
 pub fn rss_bytes() -> Int64 {
   sth_rss_bytes()
+}
+
+/// The C heap as glibc's `mallinfo2` counts it (`sth_malloc_stats`): bytes its arenas span, in use, free in them and
+/// held in mmap'd chunks; `ok` false (all 0) where the running C library does not answer.
+pub struct MallocStats {
+  pub ok : Bool
+  pub arena : Int64
+  pub used : Int64
+  pub free : Int64
+  pub mmap : Int64
+}
+
+pub fn malloc_stats() -> MallocStats {
+  let a = ptr_alloc(8L)
+  let u = ptr_alloc(8L)
+  let f = ptr_alloc(8L)
+  let m = ptr_alloc(8L)
+  let ok = sth_malloc_stats(a, u, f, m) != 0
+  let s = MallocStats::{ ok, arena: ptr_read_i64(a, 0L), used: ptr_read_i64(u, 0L), free: ptr_read_i64(f, 0L), mmap: ptr_read_i64(m, 0L) }
+  sth_free(a)
+  sth_free(u)
+  sth_free(f)
+  sth_free(m)
+  s
 }
 
 pub fn open_fd_count() -> Int {

@@ -1,7 +1,6 @@
 // Use the real OPFS pool on a fresh origin. A signed-out core opens only its two databases.
 // Exercise the account database names directly over the same bsh_ask ABI, without logging in.
-import { dbName } from "../../../client/core-ts/src/data.ts";
-import { run } from "../../../client/core-ts/test/run.ts";
+import { dbName } from "./wasm-old-host.mjs";
 import { CORE_LOCK, loadSqlite } from "../../../web/src/core/sqlite.ts";
 import { syncDatabases } from "./wasm-accounts.mjs";
 import { heavyRead } from "./wasm-budget.mjs";
@@ -26,14 +25,14 @@ export function legacyDatabases(seed, web) {
         memory() { throw new Error("unexpected fallback") },
       }));
       try {
-        await run(broken.openDb(names[0]));
+        await broken.openDb(names[0]);
         throw new Error("opening failure ignored");
       } catch (e) {
         check(attempts === 1 && e.message.includes("injected open failure"), "lost opening failure");
       }
       for (const [i,name] of names.entries()) {
         if (seed && i >= 2) break;
-        const db = await run(host.openDb(name));
+        const db = await host.openDb(name);
         try {
           if (seed) {
             db.exec("CREATE TABLE owned(n INTEGER)");
@@ -45,13 +44,13 @@ export function legacyDatabases(seed, web) {
         } finally { db.close() }
       }
       if (seed) {
-        await run(host.storageSet("device/choice", new TextEncoder().encode('{"probe":17}')));
+        await host.storageSet("device/choice", new TextEncoder().encode('{"probe":17}'));
         return {values, attempts};
       }
-      const db = await run(host.openDb(target));
+      const db = await host.openDb(target);
       try {
         const rebuilt = db.all("SELECT n FROM replacement")[0][0];
-        const choice = JSON.parse(new TextDecoder().decode(await run(host.storageGet("device/choice"))));
+        const choice = JSON.parse(new TextDecoder().decode(await host.storageGet("device/choice")));
         check(rebuilt === 73 && choice.probe === 17 && db.all("PRAGMA integrity_check")[0][0] === "ok", "peer readback");
         return {values, attempts, rebuilt, probe:choice.probe};
       } finally { db.close() }

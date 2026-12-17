@@ -1,7 +1,7 @@
 // This machine's station on Windows for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
-// `apps/mbui/src/host/win_station.c` (same states, files, schtasks acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
+// `host/win_station.c` (same states, files, schtasks acts and installer), answering through the
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Both changed together until the MoonBit app was deleted.
 //
 // As `stillfail_station_apple.m` has it on the Mac and still.fail's desktop app managed it on Windows (station.ts): its data
 // (%USERPROFILE%\.stillfail), whether it runs (run\station.json's pid alive) and by what (the scheduled task the
@@ -22,7 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
-// (mbui's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
+// (Invar's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
 // of its own)
 #define jv_free station_jv_free
 #define jws station_jws
@@ -38,6 +38,7 @@
 #include "station_install.h"     // what the installer is handed
 #include "station_uninstall.h"   // what takes it away
 #include "station_calls_utf8.h"  // the UTF-8 calls handed to the host
+#include "station_snap.h"        // what was last looked at, kept: looked at on a thread of its own
 
 extern int32_t mb_win_launch_url(const wchar_t *url);
 
@@ -64,7 +65,7 @@ static size_t json_put(char *out, size_t o, size_t cap, const WCHAR *s, int n) {
 #pragma comment(lib, "taskschd.lib")
 #pragma comment(lib, "oleaut32.lib")
 
-// (another product's app, its station's own: MBUI_STATION_ID's directory, MBUI_STATION_NAME's task; cloud/src/
+// (another product's app, its station's own: STILLFAIL_STATION_ID's directory, STILLFAIL_STATION_NAME's task; cloud/src/
 // install-windows.ts names them so, monoid's ~\.monoid and 「monoid station」 beside still.fail's; when a monoid app
 // has no ~\.monoid station yet but legacy ~\.stillfail is present, fall back to managing ~\.stillfail and its
 // still.fail station task.)
@@ -152,22 +153,26 @@ static int task_targets_data(IRegisteredTask *t, const WCHAR *data) {
   return matched;
 }
 
-// whether the installer's task `task_name` is there AND targets `data` (the Task Scheduler's own word, asked on the
-// window's thread)
-static ITaskService *task_service;
-static int local_task_for_data(const WCHAR *task_name, const WCHAR *data) {
-  if (!task_name || !*task_name || !data || !*data) return 0;
-  if (!task_service) {
-    if (FAILED(CoCreateInstance(&CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskService, (void **)&task_service)))
+// whether the installer's task `task_name` is there AND targets `data` (the Task Scheduler's own word: an LRPC call
+// to its service, never made on the window's thread). `*svc` is the look's own connection, made at its first ask and
+// let go by the look on the thread it was made on (COM's objects are never handed between threads); with no `svc`
+// nothing is asked and there is none.
+static int local_task_for_data(ITaskService **svc, const WCHAR *task_name, const WCHAR *data) {
+  if (!svc || !task_name || !*task_name || !data || !*data) return 0;
+  if (!*svc) {
+    if (FAILED(CoCreateInstance(&CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskService, (void **)svc)) || !*svc) {
+      *svc = NULL;
       return 0;
+    }
     VARIANT none;
     VariantInit(&none);
-    if (FAILED(task_service->lpVtbl->Connect(task_service, none, none, none, none))) {
-      task_service->lpVtbl->Release(task_service);
-      task_service = NULL;
+    if (FAILED((*svc)->lpVtbl->Connect(*svc, none, none, none, none))) {
+      (*svc)->lpVtbl->Release(*svc);
+      *svc = NULL;
       return 0;
     }
   }
+  ITaskService *task_service = *svc;
   ITaskFolder *root = NULL;
   IRegisteredTask *t = NULL;
   BSTR at = SysAllocString(L"\\"), name = SysAllocString(task_name);
@@ -186,7 +191,7 @@ static int local_task_for_data(const WCHAR *task_name, const WCHAR *data) {
 static int safe_task_name(const char *s);
 static jv local_json(const WCHAR *path);
 
-static int local_dir_has_station(const WCHAR *data, const WCHAR *default_task) {
+static int local_dir_has_station(ITaskService **svc, const WCHAR *data, const WCHAR *default_task) {
   DWORD attrs = GetFileAttributesW(data);
   if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return 1;
   WCHAR path[MAX_PATH * 2];
@@ -207,7 +212,7 @@ static int local_dir_has_station(const WCHAR *data, const WCHAR *default_task) {
     check_task = task_buf;
   }
   jv_free(&kept);
-  return local_task_for_data(check_task, data);
+  return local_task_for_data(svc, check_task, data);
 }
 
 static int safe_task_name(const char *s) {
@@ -219,25 +224,25 @@ static int safe_task_name(const char *s) {
   return 1;
 }
 
-// Resolves %USERPROFILE%\.<id> and the matching scheduled task name once per call.
-static void local_resolve_target(WCHAR *data_out, size_t data_cap, WCHAR *task_out, size_t task_cap) {
+// Resolves %USERPROFILE%\.<id> and the matching scheduled task name once per call (`svc`: local_task_for_data's).
+static void local_resolve_target(ITaskService **svc, WCHAR *data_out, size_t data_cap, WCHAR *task_out, size_t task_cap) {
   const WCHAR *home = _wgetenv(L"USERPROFILE");
   if (!home) home = L"";
   char cid[64], cname[64];
-  station_env8(L"MBUI_STATION_ID", cid, sizeof cid);
-  station_env8(L"MBUI_STATION_NAME", cname, sizeof cname);
+  station_env8(L"STILLFAIL_STATION_ID", cid, sizeof cid);
+  station_env8(L"STILLFAIL_STATION_NAME", cname, sizeof cname);
   int own_present = 0, legacy_present = 0;
   if (strcmp(cid, "monoid") == 0) {
     WCHAR own_dir[MAX_PATH], legacy_dir[MAX_PATH], own_task[128];
     _snwprintf(own_dir, MAX_PATH, L"%ls\\.monoid", home);
     own_dir[MAX_PATH - 1] = 0;
-    _snwprintf(own_task, 128, L"%ls station", station_env(L"MBUI_STATION_NAME", L"monoid"));
+    _snwprintf(own_task, 128, L"%ls station", station_env(L"STILLFAIL_STATION_NAME", L"monoid"));
     own_task[127] = 0;
-    own_present = local_dir_has_station(own_dir, own_task);
+    own_present = local_dir_has_station(svc, own_dir, own_task);
     if (!own_present) {
       _snwprintf(legacy_dir, MAX_PATH, L"%ls\\.stillfail", home);
       legacy_dir[MAX_PATH - 1] = 0;
-      legacy_present = local_dir_has_station(legacy_dir, L"still.fail station");
+      legacy_present = local_dir_has_station(svc, legacy_dir, L"still.fail station");
     }
   }
   station_target t = station_home_resolve(cid, cname, NULL, own_present, legacy_present);
@@ -364,20 +369,35 @@ static void said_put(char *b, size_t *o, size_t cap, const char *fmt, ...) {
   if (*o >= cap) *o = cap - 1;
 }
 
-static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
-  if (_wgetenv(L"MBUI_ISOLATED_STATION")) return;
-  WCHAR data[MAX_PATH], task_name[128], path[MAX_PATH * 2];
-  local_resolve_target(data, MAX_PATH, task_name, 128);
-  int there = GetFileAttributesW(data) != INVALID_FILE_ATTRIBUTES;
-  int task = local_task_for_data(task_name, data);
-  AcquireSRWLockShared(&local_lock);
-  int doing = local_doing[0] != 0, failed = local_failed != NULL;
-  ReleaseSRWLockShared(&local_lock);
-  // none here, and nothing being done or gone wrong about it: ""; one being installed is said before it is there
-  if (!there && !task && !doing && !failed) return;
+// What a look keeps beside what it says: the station's data and task (the acts' own, never resolved again on the
+// window's thread).
+typedef struct {
+  WCHAR data[MAX_PATH];
+  WCHAR task_name[128];
+} local_kept;
+
+// One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
+// task (the Task Scheduler asked over COM, brought up on this thread and let go on it), its run\station.json, release,
+// workspace and Git Bash; what is being done to it is the host's own, said as it is asked (sf_station_said_utf8).
+static void local_probe(station_probe *out) {
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  ITaskService *svc = NULL;
+  local_kept *k = (local_kept *)calloc(1, sizeof *k);
   size_t cap = 8192, o = 0;
   char *b = (char *)malloc(cap);
-  if (!b) return;
+  if (!k || !b) {
+    free(k);
+    free(b);
+    if (SUCCEEDED(co)) CoUninitialize();
+    return;
+  }
+  WCHAR path[MAX_PATH * 2];
+  const WCHAR *data = k->data;
+  local_resolve_target(&svc, k->data, MAX_PATH, k->task_name, 128);
+  int there = GetFileAttributesW(data) != INVALID_FILE_ATTRIBUTES;
+  int task = local_task_for_data(&svc, k->task_name, data);
+  if (svc) svc->lpVtbl->Release(svc);
+  if (SUCCEEDED(co)) CoUninitialize();
   said_put(b, &o, cap, "{");
   if (there || task) {
     said_put(b, &o, cap, "\"data\":\"");
@@ -412,7 +432,7 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"installed\":true");
   if (task) {
     said_put(b, &o, cap, ",\"service\":{\"kind\":\"task\",\"name\":\"");
-    o = json_put(b, o, cap - 8, task_name, (int)wcslen(task_name));
+    o = json_put(b, o, cap - 8, k->task_name, (int)wcslen(k->task_name));
     said_put(b, &o, cap, "\"}");
   }
   // taken away here (stillfail uninstall, or 卸载本机 Station), its data kept: never brought back unasked
@@ -441,18 +461,67 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
     said_put(b, &o, cap, "%s", rig && rig->kind == 'o' ? ",\"rig\":true}" : "}");
   }
   jv_free(&cloud);
+  out->body = b;
+  out->len = o < cap ? o : cap - 1;
+  out->present = there || task;
+  out->extra = k;
+  out->extra_len = sizeof *k;
+}
+
+// The station's data and task as last looked at; where no look ended in time, its data from its files alone (the Task
+// Scheduler never asked on this thread).
+static void local_target_kept(local_kept *k) {
+  char *body = NULL;
+  size_t len = 0;
+  int present = 0;
+  station_snap_read(&body, &len, &present, k, sizeof *k);
+  free(body);
+  if (!k->data[0]) local_resolve_target(NULL, k->data, MAX_PATH, k->task_name, 128);
+}
+
+// `local_station`, on the window's thread: what the last look found (station_snap.h: never looked at here, at most a
+// look begun on its own thread) and what is being done to it now.
+static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
+  if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
+  char *body = NULL;
+  size_t len = 0;
+  int present = 0;
+  int kept = station_snap_read(&body, &len, &present, NULL, 0);
+  // (what is being done read under one hold of the lock: its words measured and written as they are)
   AcquireSRWLockShared(&local_lock);
-  if (local_doing[0]) {
+  int doing = local_doing[0] != 0, failed = local_failed != NULL;
+  // none here, and nothing being done or gone wrong about it: ""; one being installed is said before it is there
+  if (!present && !doing && !failed) {
+    ReleaseSRWLockShared(&local_lock);
+    free(body);
+    return;
+  }
+  // (no look ended yet: what is being done said alone)
+  const char *head = kept ? body : "{\"runner\":\"none\"";
+  size_t head_n = kept ? len : strlen(head);
+  size_t said_n = doing && local_said ? wcslen(local_said) : 0, failed_n = failed ? wcslen(local_failed) : 0;
+  // (a UTF-16 unit is at most 3 bytes of UTF-8, each at most 6 escaped)
+  size_t cap = head_n + 128 + 18 * (said_n + failed_n), o = 0;
+  char *b = (char *)malloc(cap);
+  if (!b) {
+    ReleaseSRWLockShared(&local_lock);
+    free(body);
+    return;
+  }
+  memcpy(b, head, head_n);
+  o = head_n;
+  free(body);
+  if (doing) {
     said_put(b, &o, cap, ",\"doing\":\"%s\"", local_doing);
     if (local_said) {
       said_put(b, &o, cap, ",\"said\":\"");
-      o = json_put(b, o, cap - 8, local_said, (int)wcslen(local_said));
+      o = json_put(b, o, cap - 8, local_said, (int)said_n);
       said_put(b, &o, cap, "\"");
     }
   }
-  if (local_failed) {
+  if (failed) {
     said_put(b, &o, cap, ",\"failed\":\"");
-    o = json_put(b, o, cap - 8, local_failed, (int)wcslen(local_failed));
+    o = json_put(b, o, cap - 8, local_failed, (int)failed_n);
     said_put(b, &o, cap, "\"");
   }
   ReleaseSRWLockShared(&local_lock);
@@ -533,14 +602,67 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
 
 typedef struct {
   char verb[16];
-  WCHAR *command;  // what is run (NULL: the act needs none here)
+  WCHAR *command;  // what is run (NULL: the act needs none here, or local_decide says)
   WCHAR *channel;
   WCHAR *data;
+  int decide;      // start, stop, restart: what is run found on the act's thread (local_decide)
 } local_job;
+
+// start, stop or restart: by the installer's task where it has one (the Task Scheduler asked here, on the act's own
+// thread, never the window's), else a station started by hand only stopped; its command put in `j`, NULL, or why not.
+static WCHAR *local_decide(local_job *j) {
+  int start = !strcmp(j->verb, "start"), stop = !strcmp(j->verb, "stop");
+  WCHAR data[MAX_PATH], task_name[128], path[MAX_PATH * 2];
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  ITaskService *svc = NULL;
+  local_resolve_target(&svc, data, MAX_PATH, task_name, 128);
+  int task = local_task_for_data(&svc, task_name, data);
+  if (svc) svc->lpVtbl->Release(svc);
+  if (SUCCEEDED(co)) CoUninitialize();
+  free(j->data);
+  j->data = _wcsdup(data);
+  if (task) {
+    // for good: stopped, the task is disabled (not run at the next sign-in) and ended, one not running stopped already;
+    // started or restarted, it is enabled again and the station no longer said taken away (schtasks's own, cmd only to
+    // put them in a row)
+    if (!stop) {
+      _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
+      DeleteFileW(path);
+    }
+    j->command = (WCHAR *)calloc(512, sizeof(WCHAR));
+    const WCHAR *t = task_name;
+    if (j->command) {
+      if (stop)
+        _snwprintf(j->command, 512,
+                   L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Disable && (schtasks.exe /End /TN \"%ls\" >nul 2>&1 & exit 0)", t, t);
+      else if (start)
+        _snwprintf(j->command, 512, L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Enable >nul & schtasks.exe /Run /TN \"%ls\"", t, t);
+      else
+        _snwprintf(j->command, 512,
+                   L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Enable >nul & schtasks.exe /End /TN \"%ls\" >nul 2>&1 & schtasks.exe /Run /TN \"%ls\"",
+                   t, t, t);
+    }
+    return NULL;
+  }
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
+  jv run = local_json(path);
+  double pid = jnumber(&run, "pid");
+  jv_free(&run);
+  // started by hand: only stopped from here, it has nothing to start it again
+  if (stop && local_alive(pid)) {
+    j->command = (WCHAR *)calloc(64, sizeof(WCHAR));
+    if (j->command) _snwprintf(j->command, 64, L"taskkill.exe /PID %lu /T /F", (unsigned long)pid);
+    return NULL;
+  }
+  return _wcsdup(local_alive(pid) ? L"byHand" : L"noService");
+}
 
 static DWORD WINAPI local_thread(void *arg) {
   local_job *j = (local_job *)arg;
-  WCHAR *failed = j->command ? local_run(j->command, j->channel, j->data) : NULL;
+  WCHAR *failed = j->decide ? local_decide(j) : NULL;
+  if (!failed && j->command) failed = local_run(j->command, j->channel, j->data);
+  // what it did looked at at once, on this thread, before it is said done (station_snap.h)
+  station_snap_refresh();
   AcquireSRWLockExclusive(&local_lock);
   local_doing[0] = 0;
   local_set(&local_failed, failed);
@@ -555,8 +677,9 @@ static DWORD WINAPI local_thread(void *arg) {
   return 0;
 }
 
-// `verb` begun with `command` on a thread of its own, unless something is being done already ("busy")
-static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data) {
+// `verb` begun with `command` (or one local_decide finds) on a thread of its own, unless something is being done
+// already ("busy")
+static void local_begin_job(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data, int decide) {
   AcquireSRWLockExclusive(&local_lock);
   if (local_doing[0]) {
     local_set(&local_failed, L"busy");
@@ -570,27 +693,42 @@ static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, 
   local_set(&local_said, NULL);
   ReleaseSRWLockExclusive(&local_lock);
   local_job *j = (local_job *)calloc(1, sizeof *j);
-  if (!j) return;
+  if (!j) {
+    free(command);
+    AcquireSRWLockExclusive(&local_lock);
+    local_doing[0] = 0;
+    ReleaseSRWLockExclusive(&local_lock);
+    station_changed();
+    return;
+  }
   lstrcpynA(j->verb, verb, sizeof j->verb);
   j->command = command;
   j->channel = channel ? _wcsdup(channel) : NULL;
   j->data = data ? _wcsdup(data) : NULL;
+  j->decide = decide;
   HANDLE t = CreateThread(NULL, 0, local_thread, j, 0, NULL);
   if (t) CloseHandle(t);
   else local_thread(j);
   station_changed();
 }
 
+static void local_begin(const char *verb, WCHAR *command, const WCHAR *channel, const WCHAR *data) {
+  local_begin_job(verb, command, channel, data, 0);
+}
+
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
-  if (_wgetenv(L"MBUI_ISOLATED_STATION")) return;
+  if (_wgetenv(L"STILLFAIL_ISOLATED_STATION")) return;
   // (borrowed and not NUL-terminated: converted by its length into wide words of this file's own)
   if (arg_len > (size_t)INT_MAX) return;
   int n = arg && arg_len ? MultiByteToWideChar(CP_UTF8, 0, arg, (int)arg_len, NULL, 0) : 0;
   WCHAR *a = (WCHAR *)calloc((size_t)n + 1, sizeof(WCHAR));
   if (!a) return;
   if (n > 0) MultiByteToWideChar(CP_UTF8, 0, arg, (int)arg_len, a, n);
-  WCHAR data[MAX_PATH], task_name[128], path[MAX_PATH * 2];
-  local_resolve_target(data, MAX_PATH, task_name, 128);
+  // (its data as last looked at: the Task Scheduler is never asked on the window's thread)
+  local_kept k;
+  local_target_kept(&k);
+  const WCHAR *data = k.data;
+  WCHAR path[MAX_PATH * 2];
   // `install {…}`, `update {…}`: the station's installer, install.ps1 of the cloud (`origin`), a token or none (with it
   // the workspace lock's hash, if any), the channel the app is on
   if (!wcsncmp(a, L"install ", 8) || !wcsncmp(a, L"update ", 7)) {
@@ -649,55 +787,19 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     free(a);
     return;
   }
-  int start = !wcscmp(a, L"start"), stop = !wcscmp(a, L"stop"), restart = !wcscmp(a, L"restart");
-  if (!start && !stop && !restart) {
+  if (wcscmp(a, L"start") && wcscmp(a, L"stop") && wcscmp(a, L"restart")) {
     free(a);
     return;
   }
-  WCHAR *command = NULL;
-  if (local_task_for_data(task_name, data)) {
-    // for good: stopped, the task is disabled (not run at the next sign-in) and ended, one not running stopped already;
-    // started or restarted, it is enabled again and the station no longer said taken away (schtasks's own, cmd only to
-    // put them in a row)
-    if (!stop) {
-      _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
-      DeleteFileW(path);
-    }
-    command = (WCHAR *)calloc(512, sizeof(WCHAR));
-    const WCHAR *t = task_name;
-    if (command) {
-      if (stop)
-        _snwprintf(command, 512,
-                   L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Disable && (schtasks.exe /End /TN \"%ls\" >nul 2>&1 & exit 0)", t, t);
-      else if (start)
-        _snwprintf(command, 512, L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Enable >nul & schtasks.exe /Run /TN \"%ls\"", t, t);
-      else
-        _snwprintf(command, 512,
-                   L"cmd.exe /c schtasks.exe /Change /TN \"%ls\" /Enable >nul & schtasks.exe /End /TN \"%ls\" >nul 2>&1 & schtasks.exe /Run /TN \"%ls\"",
-                   t, t, t);
-    }
-  } else {
-    _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
-    jv run = local_json(path);
-    double pid = jnumber(&run, "pid");
-    jv_free(&run);
-    // started by hand: only stopped from here, it has nothing to start it again
-    if (stop && local_alive(pid)) {
-      command = (WCHAR *)calloc(64, sizeof(WCHAR));
-      if (command) _snwprintf(command, 64, L"taskkill.exe /PID %lu /T /F", (unsigned long)pid);
-    } else {
-      AcquireSRWLockExclusive(&local_lock);
-      local_set(&local_failed, local_alive(pid) ? L"byHand" : L"noService");
-      ReleaseSRWLockExclusive(&local_lock);
-      station_changed();
-      free(a);
-      return;
-    }
-  }
   char verb[16];
   WideCharToMultiByte(CP_UTF8, 0, a, -1, verb, sizeof verb, NULL, NULL);
-  if (command) local_begin(verb, command, NULL, data);
+  local_begin_job(verb, NULL, NULL, data, 1);
   free(a);
 }
 
-void stillfail_host_station_win_init(void) { sf_app_calls_use(); }
+void stillfail_host_station_win_init(void) {
+  sf_app_calls_use();
+  // (looked at once on a thread of its own as the app starts: kept before its first frame asks)
+  station_snap_use(local_probe, station_changed);
+  if (!_wgetenv(L"STILLFAIL_ISOLATED_STATION")) station_snap_kick();
+}

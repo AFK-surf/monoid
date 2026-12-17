@@ -95,10 +95,17 @@ struct LockReadPart {
   mut moved_carried : Option[MovedCarried]
   mut off_statement : Option[(String, String)]
   mut hand_over_view : Option[HandOverViewMemo]
+  /// Its page's upgrade lists stations with their updates (`upgrade_in_lock_view`): a station's updates told read
+  /// its `lock` again (`cc_station_tally.pion`).
+  mut upgrade_waits : Bool
   mut kept_bodies_memo : Option[(String, Map[String, Bool])]
   mut kept_logs_memo : Option[(String, Map[String, Map[String, Bool]])]
   mut body_hashes_computed : Int
   mut unchanged_hold_hashes : Int
+  // (a return read and not taken yet, tried again as what proves it comes: `WaitingReturn`)
+  mut moved_return : Option[WaitingReturn]
+  // (the reads of a return as they begin, numbered before the cloud is asked: `WaitingReturn.gen`)
+  mut moved_return_gen : Int
 }
 
 /// Whether station `id` answered an ask of the lock (`unreachable`): an answer, or its refusal of this device or of
@@ -127,7 +134,7 @@ fn ClientCore::lock_read_part(self : ClientCore, ws : String) -> LockReadPart {
   match self.lock_writes.reads.get(ws) {
     Some(p) => p
     None => {
-      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0 }
+      let p = LockReadPart::{ reading: false, waiting: [], heads: Map::new(), probes: Map::new(), carried: Map::new(), shown: Map::new(), forks: Map::new(), replayed: Map::new(), replay_of: Map::new(), approved_root: None, unreachable: Map::new(), ends: 0, known: false, stood: Map::new(), read_nos: Map::new(), refusals: Map::new(), refusal_revs: Map::new(), refusal_seq: 0L, moved_carried: None, off_statement: None, hand_over_view: None, upgrade_waits: false, kept_bodies_memo: None, kept_logs_memo: None, body_hashes_computed: 0, unchanged_hold_hashes: 0, moved_return: None, moved_return_gen: 0 }
       self.lock_writes.reads.set(ws, p)
       p
     }
@@ -601,7 +608,7 @@ fn ClientCore::lock_read_ask_k(
         ready = false
       }
     }
-    self.keep_serves(ws, id, ready, serves.contains("rootout"), serves.contains("heads"))
+    self.keep_serves(ws, id, ready, serves.contains("rootout"), serves.contains("heads"), serves.contains("moved-return"))
     // (one keeping pre-registered devices: this device pre-registered there where it may, `preRegBox`)
     self.prereg_serves(ws, id, serves.contains("device-keys"))
     // (an explicit `head: null` or a head whole: never a missing or malformed one taken as either, `classifyLockHead`)

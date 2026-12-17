@@ -98,6 +98,8 @@ export type SessionRow = {
   /// Epoch-ms timestamps of the most recent compactions (bounded to COMPACTION_TIMES_MAX, ascending).
   compactionTimes?: number[];
   runtimeSessionId: string | null; workspace: string; cwd: string | null;
+  /// Its context rotated to go on afresh and no conversation since (`session_read_back`): its next one reads its work back.
+  readBack?: true;
   /// Which of the station's workspaces its chat is in: null is its home workspace (sessions
   /// from before, and those made outside any workspace's request). Not the `workspace` above, its directory.
   ws: string | null;
@@ -241,8 +243,14 @@ export type ThreadRow = {
   projectLocked?: boolean;
   /// Up to 3 short tags (omitted when empty).
   tags?: string[];
+  /// How often its project was written (`threads.project_rev`; omitted when never): a device takes a later word on it
+  /// over an earlier one by it.
+  projectRev?: number;
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
+  /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
+  /// it back in the background. Absent when on the disk.
+  cloudEvicted?: boolean;
 };
 
 /// The name a chat's agent gave it (Store::autoTitle).
@@ -457,7 +465,10 @@ export type StoreChange =
   /// `answered`: a person's message handed to a session in a platform's thread that settled the conversational card
   /// waiting there (store/card-kinds.ts; in a still.fail chat it is settled as it is written).
   /// `proposalResolved`: entry whose inline project proposal outcome was recorded in `proposal_outcomes`.
-  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow }
+  /// `quiet`: its chat let go to the cloud archive (store.ts `cloudEvict`): what it says is unchanged, so its devices are
+  /// not told to read it again (`chat-changed`, which pulled it straight back from the archive); the station's own
+  /// indexes still hear it.
+  | { type: "thread"; id: number; entries: EntryRow[]; closed?: number; answered?: { n: number; author: string; ts: string }; proposalResolved?: EntryRow; quiet?: boolean }
   /// Letters were kept in its own log of them (schema.ts LETTERS; contiguous, in order).
   | { type: "letters"; id: number; letters: EntryRow[] }
   /// It went, with every entry it had; `ws` as its session's.
@@ -480,16 +491,14 @@ export type StoreChange =
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }
   /// The recorded runtime processes changed.
   | { type: "processes" }
-  | { type: "decisionChecks" }
   /// A background job started, started again, ended or said something (its session changes as well).
   | { type: "job"; id: string }
   /// A job that was over was taken off its session's record.
   | { type: "jobRemoved"; id: string; session: string }
   /// What was written of a chat beside what is said in it, as written: a device that makes its sidebar itself puts it
-  /// in place (api/events.ts `chat-mark`). `archive`: the review's suggestion (the version it looked at; null: none
-  /// now) or what it found (`verdict`); `share`: who the chat is shared with now (none: no one); `opened`: a chat an
+  /// in place (api/events.ts `chat-mark`). `share`: who the chat is shared with now (none: no one); `opened`: a chat an
   /// agent opened from it.
-  | { type: "chatMark"; thread: number | null; session: string; archive?: { suggested?: number | null; verdict?: Json }; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
+  | { type: "chatMark"; thread: number | null; session: string; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
   /// Model calls were recorded (store/usage.ts), of these sessions; `from`, when the earliest of them was made (ms):
   /// what a page holding the usage reads again of it, from that day on.
   | { type: "usage"; sessions: string[]; from?: number; statisticsOnly?: boolean }
@@ -658,6 +667,7 @@ export function toSession(r: Json): SessionRow {
     ...(typeof r.compactions === "number" && r.compactions > 0 ? { compactions: r.compactions } : {}),
     ...(compactionTimes.length > 0 ? { compactionTimes } : {}),
     runtimeSessionId: r.runtime_session_id,
+    ...(r.read_back === 1 && r.runtime_session_id === null ? { readBack: true as const } : {}),
     workspace: r.workspace, cwd: r.cwd ?? null, ws: r.ws ?? null, token: r.token, running: r.running === 1, createdAt: r.created_at,
     lastActiveAt: r.last_active_at, archivedAt: r.archived_at, archivedBy: r.archived_by, shownAt: r.shown_at,
     ...(typeof r.came_from === "string" && r.came_from !== "" ? { from: r.came_from } : {}),
@@ -788,7 +798,9 @@ export function toThread(r: Json): ThreadRow {
     ...(typeof r.project === "string" ? { project: r.project } : {}),
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
+    ...(typeof r.project_rev === "number" && r.project_rev > 0 ? { projectRev: r.project_rev } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
+    ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };
 }
 

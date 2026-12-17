@@ -46,7 +46,7 @@ fn station_moving_node(b : view::View, core : settings::Core, here : () -> setti
                 if done {
                   sf::button_node(c, fn() { sf::t("web-pages.stations.retire.remove") }, fn() {
                     station_remove_ask(core, signals::untracked(here), signals::untracked(s))
-                  }, tone=.Primary, loc="src/sfpages/station_retire_node.pion@stillfail")
+                  }, tone=.Primary, busy=fn() { settings::is_doing(core, ["workspace.removeStation"], [("station", settings::text(s(), "id"))]) || station_serverless_deleting(core, here(), settings::text(s(), "id")) }, loc="src/sfpages/station_retire_node.pion@stillfail")
                   |> ignore
                   return
                 }
@@ -201,6 +201,8 @@ pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Op
   let connects = settings::items(p, "connects")
   // (a kind of thing: its name and how many on its line, which under it, as wide as the row)
   let kind = fn(v : view::View, title : String, n : Int, note : String) { retire_kind_node(v, title, count(n), note) }
+  // (kept open, its start turning, while it is asked; shut once its station took it)
+  let starting : signals::Signal[Bool] = signals::signal(false)
   sf::panel_nodes(sf::t("web-pages.stations.retire.title"), from=.Unanchored, form=true, dock_first=true, fn(v, _) {
     station_info_card_node(v, [station_info_from_core(core, address, settings::text(s, "name"), row=fn() { s }, role=sf::t("common.confirmFact.sourceStation"), show=StationInfoShow::compact())], loc="src/sfpages/station_retire_node.pion@stillfail")
     // where they go: the station chosen, or none up to choose
@@ -275,10 +277,13 @@ pub fn station_retire_panel(core : settings::Core, here : settings::Here, s : Op
     sf::button_node(v, fn() { sf::t("common.cancel") }, close, tone=.Ghost, loc="src/sfpages/station_retire_node.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.stations.retire.start") }, fn() {
       let id = to.untracked()
-      guard id != "" else { return }
-      close()
-      settings::act(core, sf::t("web-pages.stations.retire.what"), "copies.retire", settings::obj([("station", settings::str(address)), ("to", settings::str(id))]))
-    }, tone=.DangerSolid, disabled=fn() { to.get() == "" }, loc="src/sfpages/station_retire_node.pion@stillfail")
+      guard id != "" && !starting.untracked() else { return }
+      starting.set(true)
+      settings::act(core, sf::t("web-pages.stations.retire.what"), "copies.retire", settings::obj([("station", settings::str(address)), ("to", settings::str(id))]), then=fn(_) {
+        starting.set(false)
+        close()
+      }, failed=fn() { starting.set(false) })
+    }, tone=.DangerSolid, busy=fn() { starting.get() }, disabled=fn() { to.get() == "" }, loc="src/sfpages/station_retire_node.pion@stillfail")
     |> ignore
   })
 }

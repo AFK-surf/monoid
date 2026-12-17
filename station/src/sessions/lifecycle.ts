@@ -77,6 +77,7 @@ export type NewChat = {
   createdBySub?: string | null;
   /// Explicit project override (`""` or `null` unclassified, non-empty project name); undefined defers to preset preference / agent.
   project?: string | null;
+  autoProject?: boolean;
   /// The key the asking client knows it by until it is made (`clientKey`): the sidebar's rows say it for a while.
   clientKey?: string | null;
   /// The workspace its chat is in (the asker's, or the opening session's); absent: the station's home one.
@@ -153,7 +154,9 @@ export function ensureConversationChat(hub: Hub, session: string, createdBy: str
 }
 
 /// Opens a chat on the station's pages with a session in it. More sessions can join it later (addToThread).
-export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null): ThreadRow {
+/// `lockProject`: the project was named by whoever opened it (`POST /sessions` `project`), kept from agents as a member's
+/// own choice is (`project_locked`).
+export function openChat(hub: Hub, session: string, createdBy: string, title: string | null, initialProject?: string | null, lockProject = false, autoProject = true): ThreadRow {
   if (!hub.internal) throw new Error("still.fail chat is not available");
   const row = hub.store.getSession(session);
   if (!row) throw new Error(`unknown session ${session}`);
@@ -161,7 +164,7 @@ export function openChat(hub: Hub, session: string, createdBy: string, title: st
   const home = hub.store.homeChat(session) !== null ? null : session;
   // Its own chat keeps the name the session was given before it had one.
   const name = title ?? (home !== null ? row.title : null);
-  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject);
+  return hub.store.openChatAtomic(STILLFAIL_SURFACE, INTERNAL_CHANNEL, hub.nextTs(), name, createdBy, home, session, INTERNAL_CONNECT, initialProject, lockProject, autoProject);
 }
 
 function stillfailChat(hub: Hub, thread: number): ThreadRow {
@@ -240,6 +243,7 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
   if (options.project !== undefined) {
     return options.project === null ? null : normalizeProject(options.project);
   }
+  if (options.autoProject === false) return undefined;
   const presetId = preset ?? trimmed(options.presetCopy?.id);
   const sub = trimmed(options.createdBySub);
   if (presetId !== null && sub !== null) {
@@ -263,6 +267,11 @@ function resolveInitialProject(hub: Hub, options: NewChat, preset: string | null
     }
   }
   return undefined;
+}
+
+/// A project the opener named (not a preset's default) is theirs: agents' `chat_configure` cannot move the chat away.
+function lockedByOpener(options: NewChat, project: string | null | undefined): boolean {
+  return typeof options.project === "string" && typeof project === "string" && project !== "";
 }
 
 function registerInitialProjectSoon(hub: Hub, ws: string | null, project: string | null | undefined): void {
@@ -290,7 +299,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     if (client !== null) hub.clientKeysMade.set(key, [client, hub.now()]);
     let thread = hub.store.homeChat(key);
     if (thread === null) {
-      thread = openChat(hub, key, options.createdBy, existing.title, initialProject);
+      thread = openChat(hub, key, options.createdBy, existing.title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
       registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
     } else if (thread.project !== undefined && thread.project !== "") {
       // Strictly idempotent retry: never mutate an already-created thread's classification; only ensure PROJECTS.jsonl registration.
@@ -412,7 +421,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
   if (wantedProfiles?.length !== 1 && billedPerUse(profile) && candidatePool.some((p) => !billedPerUse(p))) {
     hub.noteBilledFallback({ session: key, workspace: options.ws ?? null, runtime, profile });
   }
-  const thread = openChat(hub, key, options.createdBy, title, initialProject);
+  const thread = openChat(hub, key, options.createdBy, title, initialProject, lockedByOpener(options, initialProject), options.autoProject);
   registerInitialProjectSoon(hub, options.ws ?? null, initialProject);
   return [key, thread];
 }
@@ -427,12 +436,12 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
 /// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
 /// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false, by?: string) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
     hub.store.setSessionAfresh(key, afresh);
-    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's" });
+    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's", ...(by ? { by } : {}) });
     if (Object.keys(rest).length === 0) return;
   }
   const { row, runtime, model, effort, profile, profiles, pinned, repick } = hub.accounts.change(key, change, lang);
@@ -489,13 +498,24 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
   if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
-  log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
+  const hadWakeWork = (hub.store.getSession(key)?.running ?? false) || hub.store.hasPending(key);
+  const released = (await hub.onSessionConfigured?.(key)) === true;
+  const current = hub.store.getSession(key);
+  log.info("hub", "session changed", {
+    session: key,
+    profile: current?.profile ?? "",
+    pinned: current?.profilePinned ?? false,
+    model,
+    effort,
+    context: current?.context ?? "",
+    ...(by ? { by } : {}),
+  });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);
   const detail = last?.outcome === "failed" ? (last.detail ?? "") : "";
   const retrying = (detail.startsWith("overloaded") || detail.startsWith("network:")) && last?.declared === "waiting";
-  if (detail.startsWith("rate_limit") || retrying) void hub.actor(hub.store.getSession(key) ?? row).goOn();
+  if (!(released && hadWakeWork) && (detail.startsWith("rate_limit") || retrying)) void hub.actor(hub.store.getSession(key) ?? row).goOn();
 }
 
 /// Where an archived session's transcript copy is.
@@ -1280,14 +1300,13 @@ export const AUTO_ARCHIVE_CONTINUE_MS = 5_000;
 /// auto-archiving off): what is idle but not done by now is not on a clock, so it is looked at again after a while.
 /// A session heard only in Slack goes after slackArchiveMs even when stopped at a block: nobody answers it from here.
 /// The autoArchiveKeep most lately active conversations of each workspace never go this way
-/// (`recentConversations`). With autoArchiveReviewed, the rest goes only once the archive review recommended each of its
-/// chats. Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, as the review looks at them,
-/// however many it joined.
+/// (`recentConversations`). Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, however
+/// many it joined.
 export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: number) => void, prepareBindings?: () => void,
   prepareJobs?: (session: string) => void, prepareMarks?: () => void, prepareLast?: (thread: number) => void,
   look?: ArchiveLook, limit = Infinity): number | null {
   const { store } = hub;
-  const { autoArchiveMs: after, slackArchiveMs, autoArchiveReviewed, autoArchiveKeep, automaticDecisions } = hub.config();
+  const { autoArchiveMs: after, slackArchiveMs, autoArchiveKeep } = hub.config();
   if (after <= 0 && slackArchiveMs <= 0) return null;
   let next: number | null = null;
   const idle = (at: (number | null | undefined)[], wait = after) => {
@@ -1355,8 +1374,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   let marks: ReturnType<typeof store.archiveMarks> | null = null;
   const pinned = (key: string) => (marks ??= store.archiveMarks()).pinned(key);
   const kept = (thread: number) => (marks ??= store.archiveMarks()).kept(thread);
-  // Where only what the archive review recommended goes (`autoArchiveReviewed`): none while the review is off.
-  const recommended = (thread: number) => !autoArchiveReviewed || (automaticDecisions.completion.enabled && store.archiveSuggested(thread));
   // Those the look found idle long enough, with what the reader read of each (null: its index not built yet).
   const lookPassed = new Map<string, { row: SessionRow; convMembers?: string[] }>();
   for (const { row: s, quiet, quietLong, facts: f } of look?.sessions ?? []) {
@@ -1373,7 +1390,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busyNow;
     const lingering = slack && quietLong && !workingNow;
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => f.kept!.includes(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     lookPassed.set(s.key, { row: s, convMembers: f.convMembers });
   }
@@ -1407,7 +1423,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busy(s.key);
     const lingering = slack && quietLong && !working(s.key);
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => kept(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     livePassed.set(s.key, s);
   }
@@ -1438,7 +1453,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
         said ??= store.lastMessageAtForArchive(t.id);
         return said.known ? [t.createdAt, said.at, t.shownAt] : null;
       };
-      if (unread(t, quietSince) || !recommended(t.id)) continue;
+      if (unread(t, quietSince)) continue;
       if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
       if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle chat", { thread: t.id });

@@ -17,6 +17,7 @@ import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
+export { OrgAudit } from "../src/index";
 
 /** Calls to an object that fail as Cloudflare's do when it moved the object, or says it is overloaded. */
 class Losing {
@@ -693,6 +694,9 @@ export class Directory extends ProductionDirectory {
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
+  resetProvisionKeysMigration() {
+    this.ctx.storage.sql.exec("DELETE FROM migrations WHERE name = 'provision_keys_workspace_level'");
+  }
   /** `n` stations more listed in a workspace (none of them a machine), to reach its limit without enrolling each. */
   fillStations(workspace: string, n: number) {
     for (let i = 0; i < n; i++) this.ctx.storage.sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, ?, ?, ?)", workspace, String(i).padStart(64, "f"), `filler ${i}`, nowSeconds(), "test");
@@ -927,8 +931,8 @@ export class Station extends ProductionStation {
   letOpen() {
     this.#late.go();
   }
-  protected override connected(station: string, version: string | null) {
-    return this.#late.through(super.connected(station, version));
+  protected override connected(station: string, version: string | null, caps = "") {
+    return this.#late.through(super.connected(station, version, caps));
   }
   #lateState = new LateOpening();
   /** Its state read as a socket replaces one still open (`state`), held: `holdState`, `stateHeld`, `letState` as above. */

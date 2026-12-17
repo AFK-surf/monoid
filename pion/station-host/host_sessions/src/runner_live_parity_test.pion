@@ -404,7 +404,9 @@ test "parity(runner): end_left_runner_hard fails closed for live socket-less run
 test "parity(runner): silent or close-on-attach legacy runner socket returns cleanly without hanging" {
   if station_sys::os_name() == "win32" { return }
   let data = rl_temp_dir("runner-silent-close")
-  let sock_path = "/tmp/rls-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
+  let tmp = station_sys::tmpdir()
+  let sock_root = if tmp.to_bytes().length() <= 69 { tmp } else { "/tmp" }
+  let sock_path = sock_root + "/rls-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
   let _ = station_sys::unlink(sock_path)
   let ready_path = data + "/ready"
   let release_path = data + "/release"

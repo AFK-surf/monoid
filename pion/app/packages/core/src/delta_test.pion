@@ -651,3 +651,16 @@ test "a string's append onto what is not a string, or an array's onto a string, 
   if each_delta(v, ops).stringify() != v.stringify() { panic("one by one: " + each_delta(v, ops).stringify()) }
   if ref_apply_delta(v, ops).stringify() != v.stringify() { panic("reference") }
 }
+
+test "delta: longJobs drops only the matching station in a nested group and clears the last other group" {
+  check_vector(
+    #|{"old":{"groups":[],"otherGroups":[{"key":"services","jobs":[{"station":"s","id":"a"},{"station":"t","id":"a"}]}],"otherCount":2},
+    #|"ops":[{"path":["otherGroups"],"key":["key"],"patch":"services","ops":[{"path":["jobs"],"key":["station","id"],"drop":["s","a"]}]},{"path":["otherCount"],"set":1}],
+    #|"want":{"groups":[],"otherGroups":[{"key":"services","jobs":[{"station":"t","id":"a"}]}],"otherCount":1}}
+  )
+  check_vector(
+    #|{"old":{"groups":[],"otherGroups":[{"key":"jobs","jobs":[{"station":"t","id":"a"}]}],"otherCount":1,"otherText":"one"},
+    #|"ops":[{"path":["otherGroups"],"remove":true},{"path":["otherCount"],"remove":true},{"path":["otherText"],"remove":true}],
+    #|"want":{"groups":[]}}
+  )
+}

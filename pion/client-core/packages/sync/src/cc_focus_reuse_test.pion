@@ -1,0 +1,110 @@
+import "base_codec"
+import "effect"
+import "protocol"
+
+fn focus_visit_test_core() -> ClientCore {
+  w7_core(effect::Runtime::new(), FileStation::new(), 1)
+}
+
+fn focus_visit_test_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(DL_ST)), ("thread", base_codec::json_int(7))] }
+}
+
+fn focus_visit_show(core : ClientCore) -> Unit {
+  core.history_focus(w7_parse("{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + DL_ST + "\",\"thread\":7}}"))
+  let _ = core.take_focus_chats_touched()
+}
+
+fn focus_visit_reuse(core : ClientCore, value : base_codec::Json) -> Bool {
+  core.reuse_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), value)
+}
+
+fn focus_visit_agent(status : String, turn : String, offline : Bool = false) -> base_codec::Json {
+  w7_parse("{\"thread\":{\"id\":7},\"messages\":[],\"offline\":" + (if offline { "true" } else { "false" }) +
+    ",\"agents\":[{\"session\":{\"key\":\"k\",\"lastTurn\":{\"id\":\"" + turn + "\"}},\"status\":\"" + status + "\"}]}")
+}
+
+test "focus reuse: the first live change compares with the turn seen before focus" {
+  for mode in ["idle", "running", "offline", "catching", "reconnect"] {
+    let core = focus_visit_test_core()
+    let status = if mode == "running" { "running" } else { "idle" }
+    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
+    focus_visit_show(core)
+    if mode == "catching" { core.history_catching_from(DL_ST, false) }
+    w7_must(focus_visit_reuse(core, first), "reuse " + mode)
+    if mode == "catching" { core.history_link(DL_ST).catching = None }
+    if mode == "reconnect" {
+      match core.station_events(DL_ST) { Some(ev) => ev.woke.stream += 1; None => panic("missing stream") }
+    }
+    let next = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("running", "b"))
+    let expected = mode == "idle" || mode == "running"
+    w7_must(b6e1a_att_started_keys(next).contains("k") == expected, mode)
+  }
+}
+
+test "focus reuse: future unread, live messages, making, additional windows and hidden visits need a fresh page" {
+  for mode in ["future", "making", "live", "windows", "hidden", "moved", "alias", "unread"] {
+    let core = focus_visit_test_core()
+    let raw = if mode == "future" || mode == "unread" {
+      b6e1a_att_chat(1, false, [(2, if mode == "future" { 200L } else { 50L }, false)])
+    } else { focus_visit_agent("idle", "a") }
+    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    if mode == "future" { core.rt.advance(200) }
+    if mode == "making" { core.chat_open_sync.making.set(DL_ST + "\u{01}k", true) }
+    if mode == "live" { core.note_live_thread_entries(DL_ST, 7, [2]) }
+    if mode == "windows" { core.history_focus(w7_parse("{\"window\":9,\"visible\":true}")) }
+    if mode == "hidden" { core.history_focus(w7_parse("{\"visible\":false}")) }
+    focus_visit_show(core)
+    let held = if mode == "moved" { b6e1a_att_with(first, "threadMoved", base_codec::json_bool(true)) } else { first }
+    let reused = if mode == "alias" {
+      core.reuse_focus_view((DL_ST, None, Some("k")), focus_visit_test_topic(), held)
+    } else { focus_visit_reuse(core, held) }
+    w7_must(!reused, mode)
+    if mode == "future" {
+      let now = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=300L)
+      w7_must(b6e1a_att_unread_line(first).is_none() && b6e1a_att_unread_line(now) == Some(2), "unread divider appears")
+    }
+  }
+}
+
+test "focus reuse: leaving clears live markers and switches to the current read cursor" {
+  for mode in ["said", "started", "read", "range"] {
+    let core = focus_visit_test_core()
+    focus_visit_show(core)
+    let raw = b6e1a_att_chat(1, false, [(2, 1L, false)])
+    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    let slot = core.chat_open_slot_for(DL_ST, 7)
+    if mode == "said" { slot.said_seqs.set(2, true) }
+    if mode == "started" { slot.started_agents.set("k", true) }
+    if mode == "range" { slot.visit_live_ranges.push((2, 2)) }
+    let shown = core.attend_chat_view(DL_ST, 7, None, raw, known_read=if mode == "read" { 2 } else { 1 }, now_ms=101L)
+    core.history_focus(w7_parse("{\"chat\":null}"))
+    w7_must(!slot.focus_clean && !focus_visit_reuse(core, shown), mode)
+    let left = core.attend_chat_view(DL_ST, 7, None, raw, known_read=2, now_ms=102L)
+    if mode == "said" { w7_must(b6e1a_att_said_seqs(shown) == [2] && b6e1a_att_said_seqs(left) == [], "said removed") }
+    w7_must(b6e1a_att_unread_line(first) == Some(2) && b6e1a_att_unread_line(left).is_none(), "read cursor on leaving")
+  }
+}
+
+test "focus reuse: grouped lists take one immutable set of scopes per drain" {
+  let core = focus_visit_test_core()
+  core.chats_grouped_said_again(OPS_WS)
+  core.chats_grouped_said_again("two")
+  let pick = match core.take_grouped_chats() { Some(f) => f; None => panic("missing group refresh") }
+  core.chats_grouped_said_again("three")
+  let grouped = fn(ws : String) -> protocol::Topic {
+    protocol::Topic::{ name: "chats", params: [("groupBy", base_codec::json_str("project")), ("scope", base_codec::json_str(ws))] }
+  }
+  w7_must(pick(grouped(OPS_WS)) && pick(grouped("two")) && pick(grouped("")) && !pick(grouped("three")) && !pick(w7_list([])), "scopes")
+  core.device_touch("chats")
+  w7_must(core.take_device_touched().contains("chats"), "the full refresh stays")
+}
+
+test "focus reuse: a newly made chat animates its first live agent" {
+  let core = focus_visit_test_core()
+  focus_visit_show(core)
+  core.chat_open_sync.making.set(DL_ST + "\u{01}k", true)
+  let _ = core.attend_chat_view(DL_ST, 7, Some("k"), b6e1a_att_chat(0, false, []))
+  let next = core.attend_chat_view(DL_ST, 7, Some("k"), focus_visit_agent("running", "a"))
+  w7_must(b6e1a_att_started_keys(next).contains("k"), "first turn")
+}

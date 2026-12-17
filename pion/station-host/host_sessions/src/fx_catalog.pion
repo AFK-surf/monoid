@@ -122,7 +122,7 @@ fn fx_catalog(w : World, stop : host_runtime::CancelToken, data : String, profil
   let opts = station_drivers::OpenOptions::{ ..base, route: "model-discovery", os_name: station_sys::os_name(), data_dir: data, station_env: station_environment() }
   let spec = match station_drivers::build_fx_launch(opts) { Ok(s) => s; Err(_) => return None }
   let env : Map[String, String] = Map::new()
-  for kv in fx_env_abs(spec.env) { env.set(kv.0, kv.1) }
+  for kv in fx_env_abs(spec.env.to_array()) { env.set(kv.0, kv.1) }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
   let walk = FxWalk::new()

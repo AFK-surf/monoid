@@ -86,7 +86,7 @@ fn MockEnv::transport(self : MockEnv) -> builders_core::MuxTransport {
     },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { self.now },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
       if self.event_head < self.events.length() {
         let ev = self.events[self.event_head]
@@ -277,6 +277,66 @@ test "forward: listen-fd sends tcp.listen with fd" {
 }
 
 // ── `mesh` mock ShellMux state machine tests ──
+
+test "mesh: openBi and openUni on a connection the shell let go of say the connection is closed" {
+  assert(open_stream_err("no handle 224182") == "the connection is closed")
+  assert(open_stream_err("stream failed") == "stream failed")
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, accept_id) = boot_mesh(env, ended)
+
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  let read1 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected read1")
+  }
+  let reqs = "{\"id\":1,\"op\":\"openBi\",\"conn\":900}\n{\"id\":2,\"op\":\"openUni\",\"conn\":900}\n{\"id\":3,\"op\":\"openBi\",\"conn\":901}\n"
+  env.push_done(read1.id, "{}", bytes=Some(reqs.to_bytes()))
+  drain_mesh(runner)
+  let mut bi : Array[MockCall] = []
+  for c in env.async_calls {
+    if c.op == "conn.openBi" {
+      bi.push(c)
+    }
+  }
+  assert(bi.length() == 2)
+  let uni_call = match env.find_last_op("conn.openUni") {
+    Some(c) => c
+    None => panic("expected conn.openUni")
+  }
+  env.push_done(bi[0].id, "", error="no handle 900")
+  env.push_done(uni_call.id, "", error="no handle 900")
+  env.push_done(bi[1].id, "", error="stream failed")
+  drain_mesh(runner)
+  // Replies go out one write at a time: finish each as it is written.
+  let mut done_writes : Array[Int64] = []
+  for _ in 0..<8 {
+    match env.find_last_op("tcp.write") {
+      Some(w) =>
+      if !done_writes.contains(w.id) {
+        done_writes.push(w.id)
+        env.push_done(w.id, "{}")
+        drain_mesh(runner)
+      }
+      None => ()
+    }
+  }
+  let writes = env.all_writes_text()
+  let mut closed = 0
+  let mut failed = 0
+  for w in writes {
+    assert(!w.contains("no handle"))
+    if w.contains("the connection is closed") {
+      closed = closed + 1
+    }
+    if w.contains("stream failed") {
+      failed = failed + 1
+    }
+  }
+  assert(closed == 2)
+  assert(failed == 1)
+}
 
 fn boot_mesh(env : MockEnv, accept_ended_ref : Array[Bool]) -> (MeshRunner, Int64) {
   let mux = builders_core::ShellMux::new(env.transport(), start_stdin=true)

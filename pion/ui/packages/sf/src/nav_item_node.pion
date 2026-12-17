@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "paint"
@@ -61,7 +62,8 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/nav_item_node.pion@ui")
-  .radius(.Is(comma_control_corner), loc="src/controls/nav_item_node.pion@ui")
+  // (Comma's sidebar item: rounded-xl, a surface's half-point line)
+  .radius(.Is(comma_float_corner), loc="src/controls/nav_item_node.pion@ui")
   .ground(.By(fn() {
     let t = theme()
     let h = hover.shown(v)
@@ -80,7 +82,7 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
       Error => (alpha(t.p.red, if t.dark { 0.45 } else { 0.35 }), t.p.red)
       _ => (t.p.line, over(t.p.line, alpha(t.p.text, if t.dark { 0.5 } else { 0.55 })))
     }
-    (1.0, over(rest, alpha(open, o)))
+    comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { over(rest, alpha(open, o)) })
   }), loc="src/controls/nav_item_node.pion@ui")
   .edge_dashed(.By(fn() { tone() is CardTone::Off }), loc="src/controls/nav_item_node.pion@ui")
   |> ignore
@@ -109,9 +111,10 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         let l = theme().chat_list
         // (a capsule on its last line kept as far in from its foot corner as one of its height is from a corner)
         let item = match (at, foot_capsule) {
-          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() => {
-            let bottom = paint::capsule_in(row_corner, h) - (l.meta_h - h) / 2.0
-            l.item.then(ui::style(pb=room(bottom)))
+          (Side, Some(h)) | (ListAt::Tape, Some(h)) if foot_on() =>
+          match nav_foot_capsule_pb(h, l.meta_h) {
+            Some(bottom) => l.item.then(ui::style(pb=inset_room(bottom)))
+            Option::None => l.item
           }
           _ =>
           if roomy() {
@@ -120,7 +123,9 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
             l.item
           }
         }
-        item.then(list_row_in(at))
+        // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl, list_row_in)
+        let row = item.then(list_row_in(at))
+        if comma_card && foot_capsule is Some(_) && foot_on() { row.then(ui::style(px=room(corner_inset))) } else { row }
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
         Some(ct) if comma_card => comma_card_ground_node(r, on, ct)

@@ -109,15 +109,75 @@ struct StationSayer {
 
 // The post saying entry `(thread, n)` in its platform thread, as `chat_post` would post it there; None where it stays
 // in the store: gone (a write rolled back), not the station's, or in a still.fail chat.
-fn station_said_post(db : sql_db::Db, owner : ConnectPoster, sayer : StationSayer, home_ws : String, thread : Int64, n : Int64, session : String) -> Option[ConnectPostJob] {
-  let entry = match db.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 AND author_kind='station'", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
+fn station_said_post(
+  db : sql_db::Db,
+  owner : ConnectPoster,
+  sayer : StationSayer,
+  home_ws : String,
+  thread : Int64,
+  n : Int64,
+  session : String,
+  words~ : Option[host_upkeep::Words] = None,
+  now_ms~ : Int64 = 0L,
+) -> Option[ConnectPostJob] {
+  let entry = match db.first("SELECT text, notice FROM entries WHERE thread=?1 AND n=?2 AND author_kind='station'", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
     Ok(Some(r)) => r
     _ => return None
   }
-  let text = text_column(entry, "text")
+  let mut text = text_column(entry, "text")
   if text.trim() == "" { return None }
+  let notice_key : Option[String] = match base_codec::json_parse(text_column(entry, "notice")) {
+    Ok(j) => station_ops::notice_key(j)
+    _ => None
+  }
   match thread_post_place(db, thread, session) {
-    Some(p) => station_post_job(owner, sayer, home_ws, p.surface, p.connect_id, p.channel, p.thread_ts, p.workspace, p.session, thread, text)
+    Some(p) => {
+      let is_feishu = p.surface.starts_with("feishu:")
+      let is_slack = p.surface.starts_with("slack:")
+      let mut cap_card_raw : Option[String] = None
+      if cap_action_code(notice_key) && (is_feishu || is_slack) {
+        let is_choice = cap_choice_code(notice_key)
+        let turn_id = match db.first(
+          "SELECT id FROM turns WHERE session_key=?1 AND about_thread=?2 AND about_n=?3 ORDER BY rowid DESC LIMIT 1",
+          [base_codec::json_str(p.session), sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
+        ) {
+          Ok(Some(r)) => text_column(r, "id")
+          _ => ""
+        }
+        if is_choice {
+          let w_i18n = match words {
+            Some(wd) => wd
+            None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+          }
+          let label = w_i18n.tr("station.slack.viewSession", [])
+          let own_key = p.connect_id + ":" + p.channel + ":" + p.thread_ts
+          let page_opt = if p.session == own_key {
+            session_page_for(owner.data, db, p.session, (now_ms / 1000L).to_double())
+          } else {
+            None
+          }
+          let hint = match page_opt {
+            Some(page) if page != "" => if is_feishu { "[" + label + "](" + page + ")" } else { "<" + page + "|" + label + ">" }
+            _ => label
+          }
+          text = text + "\n" + hint
+        }
+        cap_card_raw = Some(base_codec::json_stringify(base_codec::json_obj([
+          ("type", base_codec::json_str("capChoice")),
+          ("session", base_codec::json_str(p.session)),
+          ("turn", base_codec::json_str(turn_id)),
+          ("switch", base_codec::json_bool(is_choice)),
+        ])))
+      }
+      match station_post_job(owner, sayer, home_ws, p.surface, p.connect_id, p.channel, p.thread_ts, p.workspace, p.session, thread, text) {
+        Some(job) => Some(ConnectPostJob::{
+          ..job,
+          card_raw: cap_card_raw,
+          slack_card_raw: if is_slack { cap_card_raw } else { None },
+        })
+        None => None
+      }
+    }
     None => None
   }
 }
@@ -186,14 +246,18 @@ fn say_station_only(w : World, actor : TurnOwner, sayer : StationSayer, said : S
   }
 }
 
-// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log.
+// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log. Each thread written
+// to is told to members' streams first, once (store.ts `addEntries`' thread change): its devices read the new rows.
 fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : StationSayer, said : Array[(Int64, Int64, String)]) -> Unit {
   if said.length() == 0 { return }
+  told_rows(actor, station_said_rows(said))
   let owner = actor.poster()
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
+  let words = Some(host_upkeep::config_lang(w, owner.data))
+  let now_ms = clock_now_ms(w)
   for item in said {
     let (thread, n, session) = item
-    match station_said_post(db, owner, sayer, home_ws, thread, n, session) {
+    match station_said_post(db, owner, sayer, home_ws, thread, n, session, words~, now_ms~) {
       Some(job) => submit_station_post(w, sayer, job)
       None => ()
     }
@@ -209,10 +273,16 @@ fn run_station_says_out(w : World, job : ConnectPostJob) -> Unit {
   }
 }
 
+// Where a session failure is never said: WeChat's and Telegram's cursors are held for the message to be taken again.
+// (an edit's kind is `slack-edit` by the time it gets here, so the surface says its transport too)
+fn session_failed_unsaid(kind : String, surface : String, channel : String) -> Bool {
+  kind == "weixin" || kind == "telegram" || kind == "telegram-edit" || surface.starts_with("telegram:") || surface.starts_with("weixin:") || channel == ""
+}
+
 // A message no chat could be begun for, as hub.ts says it in its thread (`station.slack.sessionFailed`): only where the
-// thread has no chat that answers it. WeChat's is not said: its cursor is held for the message to be taken again.
+// thread has no chat that answers it. WeChat's and Telegram's are not said: their cursors are held for the message to be taken again.
 fn say_session_failed(w : World, db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, error : String) -> Unit {
-  if ev.kind == "weixin" || ev.channel == "" { return }
+  if session_failed_unsaid(ev.kind, ev.surface, ev.channel) { return }
   match db.first(
     "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread = t.id AND m.left_at IS NULL WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 LIMIT 1",
     [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
@@ -242,4 +312,17 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, desc : ba
       None => ()
     }
   }
+}
+
+// One `thread` change for each thread the station's words were written to, in the order first written.
+fn station_said_rows(said : Array[(Int64, Int64, String)]) -> Array[base_codec::Json] {
+  let seen : Map[Int64, Bool] = Map::new()
+  let rows : Array[base_codec::Json] = []
+  for item in said {
+    let (thread, _, _) = item
+    if thread == 0L || seen.contains(thread) { continue }
+    seen.set(thread, true)
+    rows.push(comma_thread_row(sql_db::int64_to_json(thread)))
+  }
+  rows
 }

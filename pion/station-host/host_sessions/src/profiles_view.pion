@@ -13,7 +13,6 @@ import "station_sys"
 // jobs are still decided for each viewer. Only the displayed email of each
 // unchanged account file can be reused on the next publish.
 struct OverviewBatch {
-  decisions : OverviewDecisions
   cfg : base_codec::Json
   cloud : base_codec::Json
   machines : Array[base_codec::Json]
@@ -31,7 +30,7 @@ fn profile_share_state(w : World, data : String) -> base_codec::Json {
 fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
   match viewer {
     None => "local"
-    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + "\u{0}" + v.workspace
+    Some(v) => (if v.home { "home\u{0}" } else { "joined\u{0}" }) + v.role + (if v.managed_by_org { "\u{0}org" } else { "" }) + "\u{0}" + v.workspace
   }
 }
 
@@ -264,8 +263,15 @@ fn profile_view_with(
   let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
   let ultra_h = station_drivers::ultra_plan_of(runtime, kind, field(access, "plan"))
-  let email = if subscription && runtime == "claude" {
+  // (a subscription's address: a copy's as its host told it, else its login's: accounts/index.ts `email`)
+  let email = if subscription && is_borrowed(p) {
+    str_or_null(field(prop(p,"share"),"email"))
+  } else if subscription && runtime == "claude" {
     read_profile_email(emails, dir + "/.claude.json", true, read_json_fn)
+  } else if subscription && runtime == "codex" {
+    read_profile_said(emails, dir + "/auth.json", dir + "/auth.json", read_json_fn, fn(doc : base_codec::Json) -> String {
+      station_drivers::codex_auth_email_of(doc).unwrap_or("")
+    })
   } else if kind == "opencode-go" && prop(access,"login") is Bool(true) {
     read_profile_email(emails, dir + "/opencode-console.json", false, read_json_fn)
   } else if ultra_h is Some(h) {
@@ -291,6 +297,15 @@ fn profile_view_with(
   let out : Array[(String,base_codec::Json)] = [
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
     ("runtimes",runtimes),("email",email),
+  ]
+  // (the account a Codex login is signed in to, apart from its address: accounts/index.ts `profileAccountMark`)
+  if subscription && runtime == "codex" {
+    match read_profile_account(emails, dir + "/auth.json", read_json_fn) {
+      Str(mark) if mark != "" => out.push(("account",base_codec::json_str(mark)))
+      _ => ()
+    }
+  }
+  for kv in [
     ("access",base_codec::json_obj([
       ("kind",base_codec::json_str(if kind == "api-provider" { "env" } else { kind })),("key",base_codec::json_str(station_tools::mask_value(field(access,"key").trim()))),
       ("provider",str_or_null(field(access,"provider"))),("endpoint",str_or_null(field(access,"endpoint"))),("protocol",str_or_null(field(access,"protocol"))),
@@ -298,7 +313,7 @@ fn profile_view_with(
     ])),
     ("home",base_codec::json_str(dir)),("homeExists",base_codec::json_bool(exists_fn(dir))),("model",str_or_null(eff_model)),
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
-  ]
+  ] { out.push(kv) }
   if prop(prop(p,"share"),"policyUpgrade") is Bool(true) { out.push(("sharePolicyUpgrade",base_codec::json_bool(true))) }
   if field(p,"modelPolicy") == "allowlist" {
     out.push(("modelPolicy",base_codec::json_str("allowlist")))
@@ -356,17 +371,21 @@ fn profile_view_with(
   base_codec::json_obj(out)
 }
 
-// Every profile's check and allowance as kept, by profile.
+// Every profile's check and allowance as kept, by profile, the first 1000 rows (none where the read failed): the
+// table as `profile_status_load_rows` keeps it, shared with every snapshot taken on the connection.
 fn statuses_kept(db : sql_db::Db) -> Map[String,(base_codec::Json,base_codec::Json)] {
   let out : Map[String,(base_codec::Json,base_codec::Json)] = Map::new()
-  let parsed = fn(r : Map[String,base_codec::Json], k : String) -> base_codec::Json {
-    match base_codec::json_parse(text_column(r,k)) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
+  let parsed = fn(text : String) -> base_codec::Json {
+    match base_codec::json_parse(text) { Ok(Obj(f)) => base_codec::json_obj(f); _ => base_codec::json_null() }
   }
-  match db.all("SELECT profile,check_json,quota_json FROM profile_status LIMIT 1000",[]) {
-    Ok(rows) => { for r in rows { out.set(text_column(r,"profile"),(parsed(r,"check_json"),parsed(r,"quota_json"))) } }
-    Err(_) => ()
+  match profile_status_load_rows(db) {
+    Ok(rows) => {
+      let n = if rows.length() > 1000 { 1000 } else { rows.length() }
+      for i in 0..<n { out.set(rows[i].0,(parsed(rows[i].1),parsed(rows[i].2))) }
+      out
+    }
+    Err(_) => Map::new()
   }
-  out
 }
 
 // What the overview says of a profile's sharing (share/index.ts `profileView`; null: not shared).
@@ -395,7 +414,7 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
       }
     } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
     out.push(("reachable",base_codec::json_bool(true)))
-    if !off { out.push(("pausable",base_codec::json_bool(true))) }
+    if off { out.push(("hostOff",base_codec::json_bool(true))) } else { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
   }
   let users : Array[base_codec::Json] = []

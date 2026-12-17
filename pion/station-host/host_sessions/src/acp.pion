@@ -500,7 +500,20 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         if !(spec.runtime is Acp) || !o.loading { o.session = optional(field(res,"sessionId")).unwrap_or(o.session) }
         if !run.session_valid(o.session) { finish_chunk(idx,acked); return Err("invalid ACP session id") }
         // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
-        for ask in run.opened(o.session,res)? { o.asks.push(ask) }
+        let opened_asks = match run.opened(o.session,res) {
+          Ok(asks) => asks
+          Err(e) => {
+            if spec.runtime is Agy && e == AGY_NO_CATALOG_ERR {
+              match acp_agy_unopened(w, run) {
+                Some(msg) => { finish_chunk(idx,acked); return Err(msg) }
+                None => ()
+              }
+            }
+            finish_chunk(idx,acked)
+            return Err(e)
+          }
+        }
+        for ask in opened_asks { o.asks.push(ask) }
         p.opened_on(res)
         if spec.runtime is Acp {
           if o.loading { take_generic_transcript(kept,p.generic_id,o.session)? }
@@ -695,21 +708,29 @@ fn acp_sync_terminal_notice(spec : station_drivers::DriverLaunchSpec, p : AcpPro
 // An Antigravity CLI process whose opening ended (its silence's deadline, its exit) before it opened: the errors its
 // `--log-file` ended on logged, and where they say a dial to its backend failed, its failure the network's, so its start
 // waits on its model service as such a turn does (agy.ts `AgyUnreached`, `#tellUnopened`; net_retry.pion).
-fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
+fn acp_agy_unopened_with(run : AcpRun, log_line : (String) -> Unit) -> Option[String] {
   let path = match run.agy_log { Some(p) => p; None => return None }
   // (its end, as agy.ts `#startupLog` reads it: a log of any length still read)
   let size = match file_size(path) { Some(s) => s; None => return None }
   let from = if size > AGY_STARTUP_LOG_MAX { size - AGY_STARTUP_LOG_MAX } else { 0L }
   let text = match station_sys::read_range(path, from, size - from) { Some(b) => b.to_string(); None => return None }
   let lines = station_drivers::agy_unopened_lines(text)
-  match w {
-    Some(world) if lines.length() > 0 => io_eprintln(world, "agy: a process ended before it opened; its log's last errors: " + lines.join(" | "))
-    _ => ()
+  if lines.length() > 0 {
+    log_line("agy: a process ended before it opened; its log's last errors: " + lines.join(" | "))
   }
   match station_drivers::agy_unreached(text) {
     Some(said) => Some(AGY_UNREACHED_ERR + " (" + said + ")")
     None => None
   }
+}
+
+fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
+  acp_agy_unopened_with(run, fn(msg : String) -> Unit {
+    match w {
+      Some(world) => io_eprintln(world, msg)
+      None => ()
+    }
+  })
 }
 
 fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[TurnFailKind], on_exit~ : Bool = false) -> Option[String] {

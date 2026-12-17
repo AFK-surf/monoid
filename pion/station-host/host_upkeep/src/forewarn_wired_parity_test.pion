@@ -7,7 +7,7 @@ import "host_shim"
 import "station_sys"
 
 test "parity(forewarn): production forewarn_patrol_tick emits relay conflict once per episode with structured fields" {
-  let dir = "/tmp/sf-forewarn-wired-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-forewarn-wired-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_mode(dir, 448)
   let forewarn = Forewarn::new()
   let mut conflict = false

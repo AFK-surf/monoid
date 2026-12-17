@@ -404,12 +404,18 @@ test "words with a mark leave the field as they stand: the same inks from the fr
     out
   }
   let typed = inks()
-  if !(typed.length() == 3) { panic("assert_eq failed at chat_refs_wbtest.mbt:394") }
+  // (the field's `@` drawn as its chat's mark in the title's accent, as the message's will be: no lighter `@` glyph)
+  let at = sfbase::ref_mention_at_color(sf::theme().p.accent)
+  if !(typed.length() == 2 && !typed.contains(at)) { panic("the field's inks: \{typed.length()}") }
+  if t.ime().1 != "@首页 吧" { panic("the field's words under its marks: \{t.ime().1}") }
+  let marks = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 && i[1] > 700.0 && i[0] > 390.0 && i[0] < 420.0 })
+  if marks.is_empty() { panic("the field drew no mark in place of its @") }
   tap_send(t)
   t.draw()
+  // (the message's mark of its chat drawn in the title's accent in its place, as the field drew it)
   if !(inks() == typed) { panic("assert_eq failed at chat_refs_wbtest.mbt:397") }
   // (what was sent as it stands in the list: its mark and words, the page made as nodes flying none of the old one's)
-  if !(t.find("@首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
+  if !(t.find("首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
   t.draw()
   if !(t.run_rects("吧").length() == 1) { panic("assertion failed at chat_refs_wbtest.mbt:401: expected true") }
 }
@@ -755,4 +761,235 @@ test "`@` just wide enough for one line, a title longer than its row and a stati
     let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
     if !(added == []) { panic("\{at}: layout audit added faults with the @ menu open: " + added.join(" | ")) }
   }
+}
+
+///|
+fn station_ref_tester(calls : Array[Made], why : String, owner~ : Bool = true) -> ui::Tester {
+  fake_core(calls, over=fn(name, topic) {
+    match name {
+      "chatRow" if owner => {
+        let chat = sffixture::row("c1", "整理发布清单", "ws1/st1", "", collections::ordered_map_from_array([("mayMove", codec::Json::True)]))
+        sfbase::Topic::{ ..topic, value: Some(chat) }
+      }
+      "stationMove" => {
+        let target = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("why", codec::Json::String(why))]))
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("targets", codec::Json::Array([target]))]))) }
+      }
+      _ => topic
+    }
+  })
+}
+
+///|
+test "station mention by name inserts an atomic link without moving the chat" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("移交给 #map")
+  t.run_for(ui::move_most_ms)
+  if t.find("迁移到此设备") is None { panic("missing move action") }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "移交给 #Maple " { panic("unexpected station mention " + t.ime().1) }
+  if !named(calls, "move.start").is_empty() || !named(calls, "chat.send").is_empty() { panic("Enter must only insert") }
+  tap_send(t)
+  let text = settings::text(Some(named(calls, "chat.send")[0].params), "text")
+  if !text.contains("[Maple](") || !text.contains("/w/ws1/s/st2)") { panic("missing station link in " + text) }
+}
+
+///|
+test "station mention offers a separate move action for an eligible target" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if t.find("当前设备") is None || t.find("Maple") is None { panic("expected current and target stations") }
+  t.tap_text("迁移到此设备")
+  t.draw()
+  let moves = named(calls, "move.start")
+  if moves.length() != 1 || !named(calls, "chat.send").is_empty() { panic("expected exactly one move") }
+  let p = Some(moves[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || !settings::flag(p, "withNeeds") { panic("wrong chat or target") }
+}
+
+///|
+test "station mention remains available without move permission or when the target is blocked" {
+  for owner in [true, false] {
+    let calls : Array[Made] = []
+    let t = station_ref_tester(calls, "设备离线", owner~)
+    t.tap_text("发消息")
+    t.type_text("#")
+    t.run_for(ui::move_most_ms)
+    if t.find("迁移到此设备") is Some(_) || t.find("设备离线").is_some() != owner { panic("incorrect eligibility") }
+    t.tap_text("Maple")
+    t.draw()
+    if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("station selection should only insert") }
+    t.backspace()
+    t.backspace()
+    if t.ime().1 != "" { panic("backspace must remove the whole station") }
+  }
+}
+
+///|
+test "station mention only lists stations for bare # and chats for bare @" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is None || t.find("Station") is Some(_) || t.find("迁移到此设备") is Some(_) { panic("expected chat menu only") }
+  t.get(.Option, label="登录页在 Safari 上没反应") |> ignore
+  t.backspace()
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is Some(_) || t.find("Station") is None || t.find("迁移到此设备") is None { panic("expected stations only") }
+  let (x, y, w, h) = t.get(.Option, label="Maple").rect
+  t.tap(x + w / 3.0, y + h / 2.0)
+  t.draw()
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected a station mention from bare #") }
+}
+
+///|
+test "station mention supports Escape, arrow keys and Tab without moving" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.type_text("Map")
+  t.run_for(ui::move_most_ms)
+  if t.find("Station") is Some(_) || t.ime().1 != "#Map" { panic("Escape should keep the query as plain text") }
+  for _ in 0..<4 { t.backspace() }
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_down)
+  t.key(ui::key_tab)
+  t.draw()
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected the second station") }
+}
+
+///|
+test "station mention leaves headings and unmatched issue numbers as text" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  for part in ["# ", "标题 ", "##", " #12860"] {
+    t.type_text(part)
+    t.run_for(ui::move_most_ms)
+    if t.find("Station") is Some(_) || t.find("引用对话") is Some(_) { panic("unexpected menu for " + part) }
+  }
+  if t.ime().1 != "# 标题 ## #12860" { panic("changed ordinary text") }
+}
+
+///|
+test "station mention search leaves @station available as a chat title query" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name != "chatSearch" { return topic }
+    let chat = sffixture::row("station-docs", "Station docs", "ws1/st1", "", collections::ordered_map_new())
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([chat]))]))) }
+  })
+  t.tap_text("发消息")
+  t.type_text("@station")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@Station docs " { panic("station must be a normal search term") }
+}
+
+///|
+test "station mention draws its station icon inline at the prefix through edits and draft restore" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("发给 #map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let check = fn(at : Int) {
+    t.run_for(ui::move_most_ms)
+    let marks = sfbase::refs_inlines_by(key)(field.text())
+    if marks.length() != 1 || marks[0].from != at || marks[0].to != at + 1 || marks[0].runs.length() != 1 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") {
+      panic("expected Maple's inline laptop drawing at offset " + at.to_string())
+    }
+  }
+  check(3)
+  let saved = sfbase::refs_serialized(key, field)
+  field.pick(0, 0)
+  t.compose("han")
+  check(3)
+  t.compose("")
+  t.type_text("🌙\n")
+  check(6)
+  sfbase::refs_put(key, field, "")
+  t.draw()
+  sfbase::refs_put(key, field, saved)
+  check(3)
+  if t.ime().1 != "发给 #Maple " { panic("the icon changed the draft") }
+  t.backspace()
+  t.backspace()
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "发给 " || !sfbase::refs_station_spans(key, field).is_empty() { panic("station not removed as one mention") }
+}
+
+///|
+test "station mention and chat mention in one draft keep separate links" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#Map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.type_text("@首页")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "#Maple @首页的列表改成按天分组 " { panic("wrong mixed draft " + t.ime().1) }
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let marks = sfbase::refs_inlines_by(key)(field.text())
+  let stations = sfbase::refs_station_spans(key, field)
+  if marks.length() != 2 || marks[0].from != 0 || marks[0].runs[0].drawing != sf::station_glyph_drawing("laptop") || marks[1].from != 7 || stations.length() != 1 || stations[0].1 != 0 {
+    panic("expected Maple's station icon at # and chat marks at @")
+  }
+  let saved = sfbase::refs_serialized(key, field)
+  if !saved.starts_with("[Maple](") || !saved.contains("/w/ws1/s/st2) [首页的列表改成按天分组](") || !saved.contains("/chats/") {
+    panic("wrong mixed links " + saved)
+  }
+  if !named(calls, "move.start").is_empty() { panic("picking a mention moved the chat") }
+}
+
+///|
+test "words with a mark sent, the core not answering yet: the row on its way leads its reference with its chat's makers' marks from its first frame, never the still.fail mark" {
+  new_run()
+  sfbase::refs_reset()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name != "ref.words" && name != "chat.send" {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/chat_refs_wbtest.mbt:335:11-335:100@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  // (a chat of three makers and more: its row's, as the field reads it)
+  t.paste("[迁移数据库的演练](https://app.still.fail/w/ws1/s/st2/chats/s-c9)")
+  t.type_text(" 吧")
+  t.draw()
+  tap_send(t)
+  t.draw()
+  if sfbase::sending_of("ws1/st1\u{1}s-c1").length() != 1 { panic("not on its way") }
+  let (_, words, _, _) = t.ime()
+  if words != "" { panic("the field not emptied: " + words) }
+  // (its row on its way, as drawn the frame it was sent: three marks before its title, on its line)
+  let title = t.run_rects("迁移数据库的演练")
+  if title.length() == 0 { panic("its title not drawn") }
+  let (x, y, _, h) = title[0]
+  let marks = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 && i[0] < x && i[0] > x - 70.0 && i[1] + i[3] / 2.0 > y && i[1] + i[3] / 2.0 < y + h })
+  if marks.length() != 3 { panic("its makers' marks the frame it is sent: \{marks.length()} title \{x},\{y},\{h} " + collections::arr_map(marks, fn(i) { "(\{i[0]},\{i[1]},\{i[2]},\{i[3]})" }).join(" ")) }
+  sfbase::refs_reset()
 }

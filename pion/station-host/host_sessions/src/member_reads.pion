@@ -23,19 +23,20 @@ import "sql_db"
 let ACTIVE_READ_CANCEL : Mutex[Array[host_runtime::CancelToken]] = Mutex::new([])
 
 pub fn set_active_read_cancel(tok : Option[host_runtime::CancelToken]) -> Unit {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  cur.clear()
-  match tok {
-    Some(t) => cur.push(t)
-    None => ()
-  }
-  ACTIVE_READ_CANCEL.unlock()
+  ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    cur.clear()
+    match tok {
+      Some(t) => cur.push(t)
+      None => ()
+    }
+  })
 }
 
 fn active_read_cancel() -> host_runtime::CancelToken {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
-  ACTIVE_READ_CANCEL.unlock()
+  let out = ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
+    out
+  })
   out
 }
 
@@ -630,17 +631,14 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_workspace_up_jobs(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_workspace_activity(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_recover_waits(db) { Err(e) => return Err(e.message); Ok(_) => () }
-  match station_store::install_decision_check_indexes(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_job_name_first(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_widget_sources(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
-  match station_store::install_archive_policy_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_latest_thread_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   // O(1) DDL-only startup: never block hot handover on unbounded backfill loops; ReadIndexBuilder/bring_on fills on demand.
   if !made(db,"job_ends_meta") { enqueue_job_ends() }
   if !made(db,"workspace_activity_meta") { enqueue_workspace_activity() }
   if !made(db,"session_recover_wait_meta") || !made(db,"session_awake_wait_meta") { enqueue_awake_waits() }
-  if (match station_store::archive_policy_index_needs_work(db) { Ok(true) => true; _ => false }) { enqueue_archive_policy() }
   let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }
@@ -736,7 +734,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
   }
   while !host_runtime::cancelled(token) {
     let db = match sql_db::Db::attach(db_path) {
-      Ok(d) => d
+      Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
       Err(e) => {
         failures = failures + 1
         io_eprintln(w, "usage cache: the store did not open; trying again: " + e.message)
@@ -783,7 +781,7 @@ pub fn run_usage_cache_fill(w : World, db_path : String, token : host_runtime::C
 /// Keeps startup `read_indexes` O(1) while converging old v13 stores in bounded 32-row transactions.
 pub fn run_remote_runs_backfill(w : World, db_path : String, token : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(db_path) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
     Err(e) => {
       io_eprintln(w, "usage: remote runs backfill open failed: " + e.message)
       return

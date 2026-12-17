@@ -173,6 +173,8 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
 
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
+  saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number>) =>
+    post(sub, id ? `/v1/admin/orgs/${at(id)}` : "/v1/admin/orgs", input, (a) => text(a.id)),
   me: (sub: string) => call<{ email: string }>(sub, "GET", "/v1/admin/me"),
   /** With `beta`, whoever redeems it is let into the test channel too; each with its sign-up link on the web app. */
   createCode: (sub: string, note: string, days: number, beta = false) =>

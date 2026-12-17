@@ -42,6 +42,7 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.find("458 kB") is Some(_)) { panic("assertion failed at fonts_test.mbt:27: expected true") }
   if !(t.query(.Button, label="思源黑体") is Option::None) { panic("assertion failed at fonts_test.mbt:28: expected true") }
   if !(t.query(.Button, label="JetBrains Mono") is Option::None) { panic("assertion failed at fonts_test.mbt:29: expected true") }
+  if t.query(.Button, label="Geist Mono") is Some(_) { panic("Geist Mono in the Latin interface picker") }
   // each shown in itself: its preview given to a face of its own
   if !(ui::face_given(sfbase::preview_faces_from)) { panic("assertion failed at fonts_test.mbt:31: expected true") }
   // close popover by tapping outside, then open 界面中文 slot popover: strictly CJK curated faces
@@ -52,6 +53,7 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.query(.Button, label="思源黑体") is Some(_)) { panic("assertion failed at fonts_test.mbt:37: expected true") }
   if !(t.find("11 MB") is Some(_)) { panic("assertion failed at fonts_test.mbt:38: expected true") }
   if !(t.query(.Button, label="Inter") is Option::None) { panic("assertion failed at fonts_test.mbt:39: expected true") }
+  if t.query(.Button, label="Geist Mono") is Some(_) { panic("Geist Mono in the CJK interface picker") }
   // code's: close popover and open 代码等宽 slot -> code faces, 默认 in the app's own (JetBrains Mono)
   t.tap(8.0, 8.0)
   t.run_for(ui::move_most_ms)
@@ -62,6 +64,20 @@ test "外观's 字体 row: the faces at a glance, opening the page: the places, 
   if !(t.find("91 kB") is Some(_)) { panic("assertion failed at fonts_test.mbt:47: expected true") }
   if !(t.query(.Button, label="思源黑体") is Option::None) { panic("assertion failed at fonts_test.mbt:48: expected true") }
   if !(ui::face_given(sfbase::own_code_face)) { panic("assertion failed at fonts_test.mbt:49: expected true") }
+}
+
+///|
+test "selecting Geist Mono downloads and verifies the code face" {
+  let t = wide_fonts_tester()
+  tap_matrix_slot(t, 2, false)
+  t.run_for(ui::move_most_ms)
+  if sfbase::face_here("geist-mono") { panic("Geist Mono already loaded") }
+  tap_picker_row(t, "Geist Mono")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::face_here("geist-mono") { panic("Geist Mono download failed") }
+  if sfbase::faces_in[hostapi::face_code] != "geist-mono" || !ui::face_given(hostapi::face_code) {
+    panic("Geist Mono missing from the host code slot")
+  }
 }
 
 ///|
@@ -1689,4 +1705,41 @@ test "text's CJK size follows the interface's as it is chosen, before the core h
   settings::set_typography(core, codec::Json::Object(collections::ordered_map_from_array([("lineHeight", codec::to_json("compact"))])))
   older(Err(codec::Json::String("no")))
   if !(settings::text(now(), "lineHeight") == "compact") { panic("an older choice refused took the newer away") }
+}
+
+///|
+test "winTextPolish loads cached Noto in the first batch without fonts.file" {
+  for cached in [false, true] {
+    sfapp::new_run()
+    let base = sffixture::fixture("home")
+    let flags = codec::Json::Object(collections::ordered_map_from_array([("winTextPolish", codec::Json::True)]))
+    (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", flags)])), fn(_) { })
+    let prefs = base.topic("prefs", collections::ordered_map_new()).get().value
+    if cached {
+      guard settings::field(prefs, "faces") is Some(codec::Json::Object(faces)) else { panic("missing faces") }
+      faces.set("cjkPaths", codec::Json::Object(collections::ordered_map_from_array([(sffixture::fixture_face_sha, codec::Json::String("/fonts/noto.ttf"))])))
+    }
+    let pending : Array[() -> Unit] = []
+    let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+      if name == "fonts.file" {
+        pending.push(fn() {
+          done(Ok((codec::Json::Object(collections::ordered_map_from_array([("zipped", codec::Json::False), ("verified", codec::Json::True)])), "verified-noto".to_bytes())))
+        })
+      } else {
+        (base.read_bytes)(name, params, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=3, loc="fonts_test.pion")
+    t.draw()
+    if pending.length() != (if cached { 0 } else { 1 }) { panic("unexpected fonts.file count: " + pending.length().to_string()) }
+    if ui::face_given(hostapi::face_ui_cjk) != cached { panic("unexpected first-frame CJK face") }
+    let before = ui::words_forgotten_count()
+    for reply in pending {
+      reply()
+    }
+    sfbase::faces(src, false)
+    if !ui::face_given(hostapi::face_ui_cjk) { panic("Noto missing after sync") }
+    let extra = ui::words_forgotten_count() - before
+    if extra != (if cached { 0 } else { 1 }) { panic("unexpected extra resets: " + extra.to_string()) }
+  }
 }

@@ -1540,7 +1540,7 @@ fn narrow_tool_node(row : view::View, r : Reading, icon : String, label : String
     style_node(b, fn() { narrow_tool_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
     b
     .width(.By(fn() { Some(w()) }), loc="src/controls/reader_node.pion@ui")
-    .radius(.By(fn() { paint::concentric(ui::tree_theme().corner(.Xl3), narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
+    .radius(.By(fn() { paint::concentric(if comma_look_now() { comma_card_corner } else { ui::tree_theme().corner(.Xl3) }, narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
     .ground(.By(fn() { if r.panel.get() == panel { alpha(paper().ink, narrow_tool_on) } else { no_ground } }), loc="src/controls/reader_node.pion@ui")
     |> ignore
     reader_lit_over(b, s, on=fn() { r.panel.get() != panel })
@@ -1573,6 +1573,7 @@ fn reader_sheets(parent : view::View, r : Reading, paper : () -> ReaderPaper, lo
       dock_first: false,
       focus: panel == .Find,
       ruled: false,
+      even_foot: false,
       fade_out_together: false,
       form: false,
       popover: false,
@@ -1621,6 +1622,10 @@ fn reader_sheets(parent : view::View, r : Reading, paper : () -> ReaderPaper, lo
         most: Option::None,
         flush: false,
         head_end: Option::None,
+        title_one_line: false,
+        solid_ground: Option::None,
+        compact_head: false,
+        close_on_words: false,
       },
     }
   }
@@ -1650,14 +1655,14 @@ fn reader_sheet_note(r : Reading) -> String {
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating top bar and search-hit capsules,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_pill_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_bar_pill_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)), sharing=true, adaptive=true)
 }
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating bottom control panel,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_panel_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_panel_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)))
 }

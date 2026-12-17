@@ -11,7 +11,8 @@ import type { Env } from "./env";
 import { apnsKeys, apnsPushAny } from "./apns";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
-import { line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
+import { chatTag, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
+import type { ActivePresence } from "./account";
 import { cloudLogToTelemetry, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
 
@@ -20,6 +21,10 @@ const MAX_BYTES = 256 * 1024;
 const MAX_NOTICES = 50;
 const MAX_TO = 20;
 const MAX_PUSHES = 200;
+/** Chats a station may say were read on another device in one request (`dismiss`). */
+const MAX_DISMISS = 50;
+/** How long a notify waits for each person's devices in use (`activePresence`) before pushing as if none were. */
+const PRESENCE_WAIT_MS = 800;
 
 function vapid(env: Env): Vapid | null {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return null;
@@ -115,7 +120,63 @@ function notice(value: unknown): Notice | null {
   return { to, ...(audience ? { audience } : {}), kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, at, seq };
 }
 
-/** POST /v1/stations/notify `{ notices, workspace? }`: a station's notices, pushed to the members they name → `{ sent }`. */
+/** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
+interface Dismiss {
+  to: string[];
+  session: string;
+  at: number;
+}
+
+function dismissal(value: unknown): Dismiss | null {
+  if (!value || typeof value !== "object") return null;
+  const d = value as Record<string, unknown>;
+  const to = Array.isArray(d.to) ? d.to.filter((e): e is string => typeof e === "string" && e.includes("@") && e.length <= 320).slice(0, MAX_TO) : [];
+  if (!to.length || typeof d.session !== "string" || !d.session || d.session.length > 512) return null;
+  const at = typeof d.at === "number" && Number.isFinite(d.at) ? Math.floor(d.at) : clock.now();
+  return { to, session: d.session, at };
+}
+
+/**
+ * Whether a push to `device` waits because its person is at another of their devices (`active`, what each account's
+ * `Account` says of its desktop and web apps in front): in the chat it is about, every kind; anywhere else in the app,
+ * all but `approve` (a safe-mode request still reaches the phone). A device's own presence never quiets it, and a
+ * device that turned it off (`suppressWhenActive: false`) always hears.
+ */
+export function quieted(shows: Shows | null, kind: string, chat: string, active: readonly ActivePresence[] | undefined, own: string | undefined): boolean {
+  if (shows && shows.suppressWhenActive === false) return false;
+  if (!active?.length) return false;
+  for (const a of active) {
+    if (a.sid === own || (a.app !== "desktop" && a.app !== "web")) continue;
+    if (a.chat === chat) return true;
+    if (kind !== "approve") return true;
+  }
+  return false;
+}
+
+/** Whether `shows` asks for nothing pushed now (临时免打扰). */
+export function resting(shows: Shows | null, now: number): boolean {
+  return !!shows && shows.dndUntil > 0 && now < shows.dndUntil;
+}
+
+/** Each of `subs`' devices in use, asked of their accounts at once; one not answering within PRESENCE_WAIT_MS, or failing, as none (fail-open). */
+async function presenceOf(env: Env, subs: Iterable<string>): Promise<Map<string, ActivePresence[]>> {
+  const out = new Map<string, ActivePresence[]>();
+  const asked = [...new Set(subs)].slice(0, MAX_TO * MAX_NOTICES);
+  if (!asked.length) return out;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // timer: a deadline, so an account object slow to answer never holds a notification back
+  const deadline = new Promise<void>((done) => (timer = setTimeout(done, PRESENCE_WAIT_MS)));
+  const each = asked.map((sub) =>
+    Promise.resolve()
+      .then(() => env.ACCOUNTS.getByName(sub).activePresence())
+      .then((list) => void out.set(sub, list as ActivePresence[]), () => undefined),
+  );
+  await Promise.race([Promise.all(each), deadline]);
+  if (timer !== undefined) clearTimeout(timer);
+  return new Map(out);
+}
+
+/** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
 export async function stationNotify(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
@@ -127,11 +188,14 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   const station = await stationSender(request, env, body, "station-notify-v1");
   if (!station) return reply({ error: "invalid_signature" }, 401);
   let notices: Notice[];
+  let dismiss: Dismiss[] = [];
   let workspace: string | null = null;
   try {
-    const value = JSON.parse(body) as { notices?: unknown; workspace?: unknown };
+    const value = JSON.parse(body) as { notices?: unknown; workspace?: unknown; dismiss?: unknown };
     if (!Array.isArray(value.notices)) throw new Error("shape");
     notices = value.notices.slice(0, MAX_NOTICES).map(notice).filter((n): n is Notice => n !== null);
+    // (apart from `notices`, so a cloud or Comma from before reads none of it as a notice to show)
+    if (Array.isArray(value.dismiss)) dismiss = value.dismiss.slice(0, MAX_DISMISS).map(dismissal).filter((d): d is Dismiss => d !== null);
     // The workspace whose chats they are (a station in several says; its home if it says none).
     if (value.workspace !== undefined && value.workspace !== null) {
       if (typeof value.workspace !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value.workspace)) throw new Error("shape");
@@ -142,12 +206,22 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
   }
   const dir = env.DIRECTORY.getByName("primary");
   const includeManagers = notices.some((n) => n.audience === "managers");
-  const targets = await dir.pushTargets(station, notices.flatMap((n) => n.to), workspace, includeManagers);
+  const targets = await dir.pushTargets(station, [...notices.flatMap((n) => n.to), ...dismiss.flatMap((d) => d.to)], workspace, includeManagers);
   // Enrolled (stationSender says so), but not in the workspace it named.
   if (!targets) return workspace ? reply({ error: "not_in_workspace" }, 403) : reply({ error: "invalid_signature" }, 401);
   const sends: Send[] = [];
+  const now = clock.now();
+  // The people pushed to who may be at a desktop or the web now: asked only where a push might wait for it.
+  const asking = new Set<string>();
+  for (const n of notices) {
+    // (as `quieted` is asked below: never of a managers' notice nor of one opening the accounts, a bill's)
+    if (n.audience === "managers" || n.kind === "billed") continue;
+    for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
+  }
+  const presence = asking.size ? await presenceOf(env, asking) : new Map<string, ActivePresence[]>();
   for (const n of notices) {
     const base = `${targets.workspace}/${station}`;
+    const groupTag = `${base}/${n.session}`;
     // In each device's language, saying what was said only where it shows that.
     const opensProfiles = n.kind === "billed" || (n.audience === "managers" && n.session.startsWith("profile:"));
     const payload = (lang: Lang, shows: Shows | null): Record<string, string> =>
@@ -168,7 +242,8 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
             kind: n.kind,
             title: line(n.title),
             body: noticeBodyFor(shows, n.kind, n.text, n.by, lang),
-            tag: `${base}/${n.session}`,
+            tag: chatTag(groupTag, n.kind),
+            groupTag,
             url: `/o/${base}/${encodeURIComponent(n.session)}${n.seq === undefined ? "" : `?message=${n.seq}`}`,
             workspace: targets.workspace,
             station,
@@ -187,15 +262,34 @@ export async function stationNotify(request: Request, env: Env): Promise<Respons
     for (const device of devices.values()) {
       // (a kind it does not show, or of a workspace it turned off, is not sent)
       if (!shown(device.shows, n.kind, targets.workspace)) continue;
+      // (临时免打扰: nothing pushed till it ends; the station and the apps keep the notice all the same)
+      if (resting(device.shows, now)) continue;
+      // (the person is at a desktop or the web: heard there, not on this device too)
+      if (!opensProfiles && n.audience !== "managers" && quieted(device.shows, n.kind, groupTag, device.sub ? presence.get(device.sub) : undefined, device.sid)) continue;
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
       sends.push({ device, said: () => payload(device.lang, device.shows) });
+    }
+  }
+  // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
+  // browser's, whose pushes must each show something (`userVisibleOnly`).
+  for (const d of dismiss) {
+    const groupTag = `${targets.workspace}/${station}/${d.session}`;
+    const seen = new Set<string>();
+    for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
+      if (device.kind === "web" || seen.has(device.token)) continue;
+      seen.add(device.token);
+      sends.push({
+        device,
+        silent: true,
+        said: () => ({ type: "dismiss", tag: groupTag, urgentTag: chatTag(groupTag, "wait"), workspace: targets.workspace, station, session: d.session, seq: "dismiss", at: String(d.at) }),
+      });
     }
   }
   return reply({ sent: await deliver(env, dir, sends) });
 }
 
-/** A device to push to and what it is told, made as it is pushed (in its language). */
-type Send = { device: PushRegistration; said: () => Record<string, string> };
+/** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
+type Send = { device: PushRegistration; said: () => Record<string, string>; silent?: boolean };
 
 /**
  * Pushes each of `sends` (a device and what it is told, made in its language), MAX_PUSHES at most: the services'
@@ -215,14 +309,15 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
     if (was) was.count++;
     else failures.set(key, { provider, failure, count: 1 });
   };
-  for (const { device, said: make } of sends) {
+  for (const { device, said: make, silent } of sends) {
     if (pushes.length >= MAX_PUSHES) break;
     const said = make();
+    if (silent && device.kind === "web") continue;
     // (an app's push: by whichever of its product's credentials takes its token, the one that took it last first)
     const push: Promise<{ outcome: Outcome; app?: string }> | null =
       device.kind === "web" ? (keys ? webPush(keys, device, JSON.stringify(said), said.tag!, undefined, failedBy("webpush")).then((outcome) => ({ outcome })) : null)
-      : device.kind === "apns" ? (apns.length ? apnsPushAny(apns, device.token, device.sandbox, device.app, said, failedBy("apns")) : null)
-      : fcm.length ? fcmPushAny(fcm, device.token, device.app, said, failedBy("fcm")) : null;
+      : device.kind === "apns" ? (apns.length ? apnsPushAny(apns, device.token, device.sandbox, device.app, said, failedBy("apns"), silent) : null)
+      : fcm.length ? fcmPushAny(fcm, device.token, device.app, said, failedBy("fcm"), silent) : null;
     if (!push) continue;
     pushes.push(push.then(({ outcome, app }) => ({ device, outcome, app }), (error) => {
       console.warn(`push: ${error}`);

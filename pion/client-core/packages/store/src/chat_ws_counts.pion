@@ -1,0 +1,61 @@
+// Each workspace bucket sums the station buckets with the same project and viewer flags.
+// The fill cursor follows the full primary key so a page can end inside a station.
+import "sql"
+
+fn workspace_count_defs(filling : Bool) -> Array[(String, String)] {
+  if filling {
+    [
+      ("chat_ws_counts_fill", CHAT_WS_CURSOR),
+      ("chat_ws_counts_fill_put", CHAT_WS_COUNTS_FILL_PUT),
+      ("chat_ws_counts_fill_set", CHAT_WS_COUNTS_FILL_SET),
+      ("chat_ws_counts_fill_drop", CHAT_WS_COUNTS_FILL_DROP),
+    ]
+  } else {
+    [
+      ("chat_ws_counts", CHAT_WS_TABLE),
+      ("chat_ws_counts_put", CHAT_WS_COUNTS_PUT),
+      ("chat_ws_counts_set", CHAT_WS_COUNTS_SET),
+      ("chat_ws_counts_drop", CHAT_WS_COUNTS_DROP),
+    ]
+  }
+}
+
+fn workspace_counts_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -> sql::SqlResult[Unit] {
+  counted_open(db, defs, writable, workspace_count_defs(false), workspace_count_defs(true), "SELECT 1 FROM chat_counts WHERE station >= '' LIMIT 1")
+}
+
+pub fn maint_workspace_counts(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_counts(db, b, n, CountSource::Workspace)
+}
+
+// The authorized stations are distinct members of one workspace. All counts are nonnegative.
+// Equality with the filtered list count proves that no omitted station contributed a row.
+pub fn workspace_groups(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, total : Int) -> Option[Array[ChatGroupSum]] {
+  if q.stations.length() < 2 || f.tag.is_some() || has_apart(q) || !db.verified_tables.contains("chat_counts") ||
+  !db.verified_tables.contains("chat_ws_counts") || db.indexes_later.contains("chat_ws_group") { return None }
+  let slash = q.stations[0].index_of("/")
+  if slash <= 0 { return None }
+  let prefix = q.stations[0].slice(0, slash + 1)
+  let seen : Map[String, Bool] = Map::new()
+  for st in q.stations {
+    if !st.starts_with(prefix) || st.length() <= prefix.length() || seen.contains(st) { return None }
+    seen.set(st, true)
+  }
+  let args = bucket_params(q, f, Some(prefix.slice(0, slash)))
+  let mut count = 0L
+  let sums : Array[ChatGroupSum] = []
+  let rows = db.query_each(CHAT_WS_GROUPS, args, fn(r : sql::SqlRow) -> Bool {
+    let project = r.col_text(0)
+    count += r.col_int64(1)
+    append_group(sums, ChatGroupSum::{
+      unclassified: project == "", project, chat_count: r.col_int(1), running: r.col_int(2),
+      asking: r.col_int(3), unread: r.col_int(4), latest: r.col_int64(5),
+      alert: r.col_int(6), active: r.col_int(7),
+    })
+    true
+  })
+  match rows {
+    sql::SqlResult::Ok(_) if count == total.to_int64() => Some(sums)
+    _ => None
+  }
+}

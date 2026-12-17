@@ -41,10 +41,8 @@ pub enum Route {
   ProfileAccount(String)
   VaultItems
   VaultItem(String, String)
-  AutoDecisions
+  VaultGrants
   Progress
-  AutoCompletion
-  AutoPolicy(String)
   BarSettings
   KeptFiles
   KeptChat(String, Int)
@@ -104,10 +102,8 @@ pub fn Route::name(self : Route) -> String {
     Route::ProfileAccount(_) => "ProfileAccount"
     Route::VaultItems => "VaultItems"
     Route::VaultItem(_, _) => "VaultItem"
-    Route::AutoDecisions => "AutoDecisions"
+    Route::VaultGrants => "VaultGrants"
     Route::Progress => "Progress"
-    Route::AutoCompletion => "AutoCompletion"
-    Route::AutoPolicy(_) => "AutoPolicy"
     Route::BarSettings => "BarSettings"
     Route::KeptFiles => "KeptFiles"
     Route::KeptChat(_, _) => "KeptChat"
@@ -179,10 +175,8 @@ pub fn Route::title(self : Route) -> String {
     Route::ProfileAccount(_) => "Account across stations"
     Route::VaultItems => "Vault items"
     Route::VaultItem(_, _) => "Vault item"
-    Route::AutoDecisions => "Automatic decisions"
+    Route::VaultGrants => "Current grants"
     Route::Progress => "Progress reminders"
-    Route::AutoCompletion => "Automatic completion"
-    Route::AutoPolicy(_) => "Archive policy"
     Route::BarSettings => "Graphical navigation bars"
     Route::KeptFiles => "Files on this device"
     Route::KeptChat(_, _) => "Kept chat"
@@ -208,17 +202,17 @@ pub fn Route::title(self : Route) -> String {
 fn Route::prototype(self : Route) -> SettingsPrototype {
   match self {
     Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Workspace |
-    Route::SecurityOpen | Route::NewProfile(_) | Route::Progress | Route::AutoPolicy(_) |
-    Route::AutoCompletion | Route::Shortcuts | Route::Notifications |
+    Route::SecurityOpen | Route::NewProfile(_) | Route::Progress |
+    Route::Shortcuts | Route::Notifications |
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => SettingsPrototype::Doc
     Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
-    Route::ProfileAccount(_) | Route::VaultItems | Route::VaultItem(_, _) | Route::AutoDecisions |
+    Route::ProfileAccount(_) | Route::VaultItems | Route::VaultItem(_, _) |
     Route::KeptFiles | Route::LocalStation | Route::Network | Route::Archiving | Route::Backup |
     Route::UsagePrices(_) | Route::Jobs | Route::Presets => SettingsPrototype::List
   }
@@ -271,8 +265,6 @@ fn Route::flow(self : Route, ctx : SettingsContext) -> Option[(String, String, S
   match self {
     Route::NewProfile(station) => Some(("profileFlow", "profile.flow.", "submit", fallback_station(station, ctx)))
     Route::Connect(station, "") => Some(("connectFlow", "connect.flow.", "create", fallback_station(station, ctx)))
-    Route::AutoCompletion if ctx.station != "" => Some(("decisionForm", "automaticDecisions.form.", "save", ctx.station))
-    Route::AutoPolicy(station) => Some(("policyForm", "automaticDecisions.policy.", "save", fallback_station(station, ctx)))
     _ => None
   }
 }
@@ -328,10 +320,8 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Jobs => [topic("longJobs", [("scope", str(ws)), ("every", yes(true))])]
     Route::Presets => [area_topic("newChat", ws)]
     Route::Plugins | Route::Plugin(_) => [workspace_topic("passwords", ws)]
-    Route::AutoDecisions => [area_topic("settings", ws), area_topic("stations", ws)]
     Route::Progress => [area_topic("settings", ws)]
-    Route::AutoCompletion => if st == "" { [area_topic("stations", ws)] } else { [station_part(ctx, st, "automaticDecisions")] }
-    Route::AutoPolicy(_) | Route::NewProfile(_) => []
+    Route::NewProfile(_) => []
     Route::KeptFiles => [topic("downloads", [])]
     Route::KeptChat(station, thread) => [topic("chat", [("station", str(station)), ("thread", num(thread))])]
     Route::Changelog | Route::About => [topic("changelog", [("limit", num(80))])]
@@ -346,7 +336,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => []
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => []
   }
 }
 
@@ -701,6 +691,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Projects" => Some(Route::Projects)
     "Project" => Some(Route::Project(field(params, "name")))
     "Fonts" => Some(Route::Fonts)
+    "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)
     "Security" => Some(Route::Security)
     "SecurityOpen" => Some(Route::SecurityOpen)
@@ -730,10 +721,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "ProfileAccount" => Some(Route::ProfileAccount(id))
     "VaultItems" => Some(Route::VaultItems)
     "VaultItem" => Some(Route::VaultItem(field(params, "vault"), field(params, "item")))
-    "AutoDecisions" => Some(Route::AutoDecisions)
     "Progress" => Some(Route::Progress)
-    "AutoCompletion" => Some(Route::AutoCompletion)
-    "AutoPolicy" => Some(Route::AutoPolicy(station))
     "BarSettings" => Some(Route::BarSettings)
     "KeptFiles" => Some(Route::KeptFiles)
     "KeptChat" => Some(Route::KeptChat(station, integer(get(params, "thread"), 0)))

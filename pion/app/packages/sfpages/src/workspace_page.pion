@@ -207,7 +207,15 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
         })
       }) |> ignore
-    })
+      g.box(fn(row) {
+        sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
+          ws_provision_keys_panel(core, signals::untracked(here), .Node(row))
+        }, value=fn() {
+          let n = settings::items(view(), "provision_keys").length()
+          if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
+        }, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_page.pion@stillfail")
     "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     // leaving or deleting it, in red at the foot, asked first
@@ -220,7 +228,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         settings::confirm(sf::t("android-settings.workspace.leaveTitle"), sf::t("android-settings.workspace.leaveText"), sf::t("android-settings.workspace.leave"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
           ws_gone(core, ws, sf::t("android-settings.workspace.leaveWhat"), "workspace.removeMember", settings::obj([("workspace", settings::str(ws)), ("member", settings::str(sub)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.left"))
         })
-      }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.removeMember"], [("workspace", ws()), ("member", here().sub)]) }, loc="src/sfpages/workspace_page.pion@stillfail")
       g.show(fn() { role() == "owner" }, fn(o) {
         sf::link_row_node(o, fn() { sf::t("android-settings.workspace.delete") }, fn() {
           let v = signals::untracked(view)
@@ -230,7 +238,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           settings::confirm(sf::t("android-settings.workspace.deleteTitle"), sf::t("android-settings.workspace.deleteText", args=[("n", settings::items(v, "stations").length().to_string()), ("app", sf::product())]), sf::t("android-settings.workspace.delete"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
             ws_gone(core, ws, sf::t("android-settings.workspace.deleteWhat"), "workspace.delete", settings::obj([("workspace", settings::str(ws)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.deleted"))
           })
-        }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.delete"], [("workspace", settings::text(view(), "id"))]) }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
   }
@@ -648,6 +656,8 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     }
     let busy = fn() { settings::is_doing(core, ["workspace.setWay"], [("workspace", ws())]) }
     let setting = fn() { settings::is_doing(core, ["workspace.setRelays"], [("workspace", ws())]) }
+    // (what the relays' write on its way was asked by: `+` adding one, else the relay taken out; that one turns)
+    let relay_asked : signals::Signal[String] = signals::signal("")
     let id = fn(w : codec::Json) { settings::text(Some(w), "id") }
     let host = fn(url : String) { utf16::replace_first(utf16::replace_first(url, old="https://", new=""), old="http://", new="") }
     // (who added each, as its stations keep it: an agent's chat, a person)
@@ -665,6 +675,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       guard signals::untracked(can_add) else { return }
       let line = signals::untracked(fn() { utf16::trim(new_relay.text(), chars=" \t\n") })
       new_relay.set("")
+      relay_asked.set("+")
       let next = signals::untracked(relays).copy()
       next.push(line)
       settings::act(core, sf::t("android-settings.relays.add"), "workspace.setRelays", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("relays", codec::Json::Array(collections::arr_map(next, settings::str))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.relays.added"))
@@ -680,7 +691,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
           |> ignore
         }, loc="src/sfpages/workspace_page.pion@stillfail")
         |> ignore
-        sf::button_node(row, fn() { sf::t("android-settings.relays.addAction") }, add_relay, tone=.Primary, busy=setting, disabled=fn() { !can_add() }, loc="src/sfpages/workspace_page.pion@stillfail")
+        sf::button_node(row, fn() { sf::t("android-settings.relays.addAction") }, add_relay, tone=.Primary, busy=fn() { setting() && relay_asked.get() == "+" }, disabled=fn() { !can_add() }, loc="src/sfpages/workspace_page.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/workspace_page.pion@stillfail")
       // its own relays: each removed right in the panel (one not wanted is taken away, not turned off)
@@ -690,9 +701,10 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
             e.show(manager, fn(k) {
               sf::button_node(k, fn() { sf::t("android-settings.members.remove") }, fn() {
                 let url = signals::untracked(fn() { url.get() })
+                relay_asked.set(url)
                 let all = signals::untracked(relays)
                 settings::act(core, sf::t("android-settings.relays.removeWhat"), "workspace.setRelays", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("relays", codec::Json::Array(collections::arr_map(collections::arr_filter(all, fn(r) { r != url }), settings::str))), ("account", settings::str(here.sub))]), done=sf::t("android-settings.relays.removed"))
-              }, tone=.Plain, disabled=setting, loc="src/sfpages/workspace_page.pion@stillfail")
+              }, tone=.Plain, busy=fn() { setting() && relay_asked.get() == url.get() }, disabled=setting, loc="src/sfpages/workspace_page.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/workspace_page.pion@stillfail")
           })

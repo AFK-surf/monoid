@@ -86,15 +86,8 @@ pub struct StationTransport {
 /// Station `/events` stream opener that delivers response headers (`stillfail-resumed`, `stillfail-head`, …)
 /// to `StationEvents` before the first SSE chunk (`link.ts` `RESUMED`).
 pub struct StationEventStream {
-  // Calls on_live once this stream is watched by the Hub socket instead of station SSE pings.
-  pub open_live_k : Option[(
-    String,
-    Array[(String, String)],
-    (Array[(String, String)]) -> Unit,
-    (Bytes) -> Unit,
-    () -> Unit,
-    (effect::Exit[Unit]) -> Unit,
-  ) -> Unit]
+  // Calls on_live on Hub watch and on_fallback on pre-head Hub->P2P fallback.
+  pub open_live_k : Option[(String, Array[(String, String)], (Array[(String, String)]) -> Unit, (Bytes) -> Unit, () -> Unit, () -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
   pub open_k : (
     String,
     Array[(String, String)],
@@ -274,10 +267,10 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
     exprs.push(col.1)
     updates.push(col.0 + " = excluded." + col.0)
   }
-  updates.push("made = CASE WHEN chat.made = 5 THEN -5 ELSE 5 END")
+  updates.push("made = CASE WHEN chat.made = 7 THEN -7 ELSE 7 END")
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
   "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, " +
-  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, 5, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, 7, " +
   exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched, ? AS waiting) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
@@ -627,6 +620,7 @@ pub struct StationEvents {
   mut marks_pending : Bool
   mut marks_retry : Option[effect::Fiber[Unit]]
   mut shared_list_read : Bool
+  mut shared_list_read_gen : Int64
   mut shared_refetch : Bool
   mut shared_epoch : Int64
   mut next_marks_read : Int64
@@ -676,25 +670,25 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
-  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)]) -> Unit
+  mut last_entry_write_stmts : Int
+  mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
-  // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
-  mut on_rows_untracked : (String, Option[(Int64, Int64)]) -> Unit
+  mut on_rows_untracked : (String, Option[(Int64, Int64)], Option[UnreadTold], Option[(Int64, Int64)]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
-  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, ArchivedTold, (Int64, Int64)) -> Unit
   mut count_read : Option[(String) -> views::CountRead]
   mut rows_told_counts : Option[views::CountRead]
   mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
-  // where each row is among them, by its id
   rows_told_at : Map[String, Int]
-  mut rows_told_untracked : Bool
-  mut rows_told_archived_touched : Bool
+  mut rows_told_untracked : Int
+  mut rows_told_unread : Option[Map[Int, Bool]]
+  rows_told_archived : ArchivedTold
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
   mut rows_told_db_gen : Int64
@@ -715,8 +709,9 @@ pub struct StationEvents {
   mut overview_reads_begun : Int
   mut overview_read_done : Int
   mut move_read_after : Option[Int]
-  mut needs_move_read : (String, Int) -> Bool
+  mut needs_overview_confirmation : (String, Int) -> Bool
   mut on_overview_read : (String, Int) -> Unit
+  mut on_overview_failed : (String, Int) -> Unit
   /// Its readings held over its overview kept, and the overview kept as last written or read (`overview_readings.pion`).
   rd : StationReadings
   /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
@@ -813,7 +808,8 @@ pub fn StationEvents::new(
 ) -> StationEvents {
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
-    on_entry_numbers: fn(_, _, _) -> Unit {},
+    last_entry_write_stmts: -1,
+    on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
     log_indices: None,
@@ -831,7 +827,7 @@ pub fn StationEvents::new(
     shared_viewer: None,
     marks_pending: false,
     marks_retry: None,
-    shared_list_read: false,
+    shared_list_read: false, shared_list_read_gen: 0L,
     shared_refetch: false,
     shared_epoch: 0L,
     next_marks_read: 0L,
@@ -878,16 +874,17 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
-    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit {},
+    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
-    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit {},
     count_read: None,
     rows_told_counts: None,
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
-    rows_told_untracked: false,
-    rows_told_archived_touched: false,
+    rows_told_untracked: 0,
+    rows_told_unread: None,
+    rows_told_archived: ArchivedTold::{ touched: false, keys: [], all: false },
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,
     rows_told_db_gen: -1L,
@@ -904,8 +901,9 @@ pub fn StationEvents::new(
     overview_reads_begun: 0,
     overview_read_done: 0,
     move_read_after: None,
-    needs_move_read: fn(_st : String, _seq : Int) -> Bool { false },
+    needs_overview_confirmation: fn(_st : String, _seq : Int) -> Bool { false },
     on_overview_read: fn(_st : String, _seq : Int) -> Unit {},
+    on_overview_failed: fn(_st : String, _seq : Int) -> Unit {},
     rd: StationReadings::new(),
     overview_refused: None,
     stream_epoch: 1L,
@@ -1034,7 +1032,7 @@ pub fn StationEvents::set_on_rows_changed(self : StationEvents, cb : (String, Ar
 /// The events of what a station holds in memory alone, taken by `on_memory_event` (`station/sync.ts` `#event`).
 fn is_memory_event(name : String) -> Bool {
   name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars" || name == "presetProjects" ||
-  name == "progress" || name == "boardDrafts" || name == "move" ||
+  name == "progress" || name == "inboxState" || name == "sidebarOrder" || name == "boardDrafts" || name == "wsRecords" || name == "move" ||
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
@@ -1171,7 +1169,7 @@ fn StationEvents::sync_authoritative_job_live(
   open : Bool,
   payload_opt : Option[base_codec::Json],
 ) -> Unit {
-  if !self.authoritative_jobs_loaded || jid.length() == 0 {
+  if jid.length() == 0 {
     return
   }
   if open {
@@ -1218,9 +1216,11 @@ pub fn StationEvents::is_paused_for_admission(self : StationEvents) -> Bool {
 pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.paused_for_admission = true
+  self.clear_overview_fetch()
   self.clear_handover()
   self.drop_wait()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {
@@ -1250,6 +1250,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_connected = fn() -> Unit { }
+  self.handoff.on_link_recovered = fn() -> Unit { }
   self.on_contact = fn() -> Unit { }
   self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
   self.on_lock_apply = None
@@ -1264,7 +1265,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
-  self.on_entry_numbers = fn(_, _, _) -> Unit {}
+  self.on_entry_numbers = fn(_, _, _, _) -> Unit {}
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }

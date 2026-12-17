@@ -48,7 +48,9 @@ fn tag_repair_case(name : String, tag : String, hidden : Int, damage : String, b
         // the final row check drops a whose JSON never named y.
         let window = if limit == 1 && want == "ab" { "a" } else { want }
         let shown = if tag == "x" && window == "a" { "" } else if tag == "x" { "b" } else { window }
-        let expected = shown + "/" + want.length().to_string() + "/" + (if grouped && shown != "" { want.length() } else { 0 }).to_string()
+        // (grouped, a folder's chats in its order: by thread, then id, last first; none put by hand)
+        let placed = if grouped && shown == "ab" { "ba" } else { shown }
+        let expected = placed + "/" + want.length().to_string() + "/" + (if grouped && shown != "" { want.length() } else { 0 }).to_string()
         ts_must(describe(cold, grouped) == expected, name + " cold " + describe(cold, grouped) + " expected " + expected)
         if !base_codec::json_eq(hot, cold) { diff.push(describe(hot, grouped) + " vs " + expected) }
       }

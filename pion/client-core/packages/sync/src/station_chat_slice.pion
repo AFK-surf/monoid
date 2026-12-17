@@ -1,0 +1,250 @@
+// A coordinating chat's `opened` (hundreds of sub-chats, most of a `chat-shared` event's text) read and written again
+// only as it moves: each `chat-shared` of a big record is read with its `opened` value's text set beside the text that
+// value was last read of (`OpenedTexts`, by chat), and one told in the very same text is taken as the value read then,
+// its text not parsed again; the record written of it (`chat.json`) puts in that value's text as `json_stringify` made
+// it once, never walked again. Nothing here is of the database: what is held is only what a text parses to and what a
+// value is written as, so whatever writes the tables, nothing held is ever old. Text this reads otherwise (no object,
+// `opened` told twice or under an escaped key, nested past what parsing takes, anything after the record) is parsed
+// whole, as it would be with none held.
+
+import "base_codec"
+
+/// A record's text at least this long is read for its `opened` apart; a shorter one is parsed whole.
+pub let OPENED_TEXT_MIN : Int = 4096
+
+/// An `opened` of at least this many items is held (`OpenedTexts`); fewer cost too little to hold.
+pub let OPENED_ITEMS_MIN : Int = 16
+
+/// At most this many chats' `opened` held a station (the first held let go of first).
+pub let OPENED_TEXTS_MAX : Int = 4
+
+/// A chat's `opened` as last read or written: the text it was read of (`wire`, "" where it was not read of one), the
+/// value, and that value's text as `json_stringify` writes it (made once, as it is first written).
+struct OpenedText {
+  wire : String
+  parsed : base_codec::Json
+  mut canon : Option[String]
+}
+
+/// The `opened` held of a station's chats, by chat id.
+struct OpenedTexts {
+  by_id : Map[String, OpenedText]
+  order : Array[String]
+}
+
+fn OpenedTexts::new() -> OpenedTexts {
+  OpenedTexts::{ by_id: Map::new(), order: [] }
+}
+
+fn OpenedTexts::put(self : OpenedTexts, id : String, t : OpenedText) -> Unit {
+  if !self.by_id.contains(id) {
+    if self.order.length() >= OPENED_TEXTS_MAX {
+      let _ = self.by_id.remove(self.order[0])
+      let left : Array[String] = []
+      for i in 1..<self.order.length() { left.push(self.order[i]) }
+      self.order.clear()
+      for k in left { self.order.push(k) }
+    }
+    self.order.push(id)
+  }
+  self.by_id.set(id, t)
+}
+
+fn ocs_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn ocs_skip(t : String, i : Int) -> Int {
+  let mut j = i
+  while j < t.length() && ocs_space(t.code_unit_at(j)) { j += 1 }
+  j
+}
+
+/// Where the string at `t[i]` (`"`) ends: just past its closing quote; -1 where it does not close.
+fn ocs_string_end(t : String, i : Int) -> Int {
+  let n = t.length()
+  let mut j = i + 1
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 92 {
+      j += 2
+      continue
+    }
+    if c == 34 { return j + 1 }
+    j += 1
+  }
+  -1
+}
+
+/// Where the value at `t[i]` ends and how deep its containers nest (0 for none); -1 where it does not end. Only where
+/// the text is JSON is the place right: what is taken of it is parsed after (`chat_shared_read`), never trusted.
+fn ocs_value_end(t : String, i : Int) -> (Int, Int) {
+  let n = t.length()
+  if i >= n { return (-1, 0) }
+  let c0 = t.code_unit_at(i)
+  if c0 == 34 { return (ocs_string_end(t, i), 0) }
+  if c0 == 123 || c0 == 91 {
+    let mut depth = 0
+    let mut most = 0
+    let mut j = i
+    while j < n {
+      let c = t.code_unit_at(j)
+      if c == 34 {
+        j = ocs_string_end(t, j)
+        if j < 0 { return (-1, 0) }
+        continue
+      }
+      if c == 123 || c == 91 {
+        depth += 1
+        if depth > most { most = depth }
+      } else if c == 125 || c == 93 {
+        depth -= 1
+        if depth == 0 { return (j + 1, most) }
+      }
+      j += 1
+    }
+    return (-1, 0)
+  }
+  let mut j = i
+  while j < n {
+    let c = t.code_unit_at(j)
+    if c == 44 || c == 125 || c == 93 || ocs_space(c) { return (if j > i { j } else { -1 }, 0) }
+    j += 1
+  }
+  (-1, 0)
+}
+
+/// Where the value of the record's one top-level `opened` key stands in `t`, an array: none where `t` is not an object
+/// read so to its end, a top-level key is escaped, `opened` is told twice or not as an array, or it nests as deep as
+/// parsing it apart would take but parsing it in its record would not.
+fn opened_span(t : String) -> Option[(Int, Int)] {
+  let n = t.length()
+  let mut i = ocs_skip(t, 0)
+  if i >= n || t.code_unit_at(i) != 123 { return None }
+  i = ocs_skip(t, i + 1)
+  let mut found : Option[(Int, Int)] = None
+  if i < n && t.code_unit_at(i) == 125 { return None }
+  while i < n {
+    if t.code_unit_at(i) != 34 { return None }
+    let key_end = ocs_string_end(t, i)
+    if key_end < 0 { return None }
+    for k in (i + 1)..<(key_end - 1) {
+      if t.code_unit_at(k) == 92 { return None }
+    }
+    let is_opened = key_end - i == 8 && t.view(i + 1, key_end - 1).eq_str("opened")
+    i = ocs_skip(t, key_end)
+    if i >= n || t.code_unit_at(i) != 58 { return None }
+    i = ocs_skip(t, i + 1)
+    let (end, most) = ocs_value_end(t, i)
+    if end < 0 { return None }
+    if is_opened {
+      if found.is_some() || t.code_unit_at(i) != 91 || most + 1 >= base_codec::JSON_PARSE_MAX_DEPTH { return None }
+      found = Some((i, end))
+    }
+    i = ocs_skip(t, end)
+    if i >= n { return None }
+    let c = t.code_unit_at(i)
+    if c == 125 {
+      if ocs_skip(t, i + 1) != n { return None }
+      return found
+    }
+    if c != 44 { return None }
+    i = ocs_skip(t, i + 1)
+  }
+  None
+}
+
+/// A `chat-shared` event's record (`t`) as `json_parse` reads it, its `opened` taken as held where told in the text
+/// held of it (`texts`) and parsed apart where not (then held, where it is big enough); none where `t` is not read so
+/// (`opened_span`), and it is parsed whole. What is read is the same value `json_parse(t)` makes: the text around
+/// `opened` parsed with `null` in its place, and `opened`'s own text parsed alone or the very text a value was parsed of.
+fn chat_shared_read(texts : OpenedTexts, t : String) -> Option[base_codec::Json] {
+  if t.length() < OPENED_TEXT_MIN { return None }
+  let (from, to) = match opened_span(t) { Some(span) => span; None => return None }
+  let sb = StringBuilder::with_capacity(t.length() - (to - from) + 4)
+  sb.write_substring(t, 0, from)
+  sb.write_string("null")
+  sb.write_substring(t, to, t.length())
+  let fields = match base_codec::json_parse(sb.to_string()) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let mut at = -1
+  for i in 0..<fields.length() {
+    if fields[i].0 == "opened" {
+      if !(fields[i].1 is base_codec::Json::Null) { return None }
+      at = i
+    }
+  }
+  if at < 0 { return None }
+  let id = match base_codec::json_obj_get(fields, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let held = if id == "" { None } else { texts.by_id.get(id) }
+  let value = match held {
+    Some(h) if h.wire.length() == to - from && t.view(from, to).eq_str(h.wire) => h.parsed
+    _ => {
+      let wire = t.slice(from, to)
+      match base_codec::json_parse(wire) {
+        base_codec::JsonParseResult::Ok(v) => {
+          match v {
+            base_codec::Json::Arr(xs) if id != "" && xs.length() >= OPENED_ITEMS_MIN => texts.put(id, OpenedText::{ wire, parsed: v, canon: None })
+            _ => ()
+          }
+          v
+        }
+        base_codec::JsonParseResult::Err(_) => return None
+      }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fields.length())
+  for i in 0..<fields.length() {
+    out.push(if i == at { ("opened", value) } else { fields[i] })
+  }
+  Some(base_codec::Json::Obj(out))
+}
+
+/// `json_stringify(clean)` of chat `id`'s record: its `opened`, where it is the value held of it, written as the text
+/// held of that value (made once); a big one held of none is held as it is written. The very text `json_stringify`
+/// writes, as it writes an object's fields one after another.
+fn chat_record_text(texts : OpenedTexts, id : String, clean : base_codec::Json) -> String {
+  let fields = match clean {
+    base_codec::Json::Obj(fs) => fs
+    _ => return base_codec::json_stringify(clean)
+  }
+  let mut at = -1
+  for i in 0..<fields.length() {
+    if fields[i].0 == "opened" {
+      at = match fields[i].1 { base_codec::Json::Arr(xs) if xs.length() >= OPENED_ITEMS_MIN => i; _ => -1 }
+    }
+  }
+  if at < 0 || id == "" { return base_codec::json_stringify(clean) }
+  let value = fields[at].1
+  let canon = match texts.by_id.get(id) {
+    Some(h) if physical_equal(h.parsed, value) => match h.canon {
+      Some(c) => c
+      None => {
+        let c = base_codec::json_stringify(value)
+        // (the station's text of it, where it is the same, held once)
+        let kept = if c == h.wire { h.wire } else { c }
+        h.canon = Some(kept)
+        kept
+      }
+    }
+    Some(_) => base_codec::json_stringify(value)
+    None => {
+      let c = base_codec::json_stringify(value)
+      texts.put(id, OpenedText::{ wire: "", parsed: value, canon: Some(c) })
+      c
+    }
+  }
+  let sb = StringBuilder::with_capacity(canon.length() + 1024)
+  sb.write_byte(123 as Byte)
+  for i in 0..<fields.length() {
+    if i > 0 { sb.write_byte(44 as Byte) }
+    let (k, v) = fields[i]
+    sb.write_string(base_codec::json_stringify(base_codec::Json::Str(k)))
+    sb.write_byte(58 as Byte)
+    sb.write_string(if i == at { canon } else { base_codec::json_stringify(v) })
+  }
+  sb.write_byte(125 as Byte)
+  sb.to_string()
+}

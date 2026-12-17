@@ -689,13 +689,13 @@ fn devin_seed_usage(run : AcpRun, p : AcpProcess, kept : KeptTranscript) -> Resu
 // unlinked before the old process exits).
 fn agy_spec_for_attempt(spec : station_drivers::DriverLaunchSpec, data : String, key : String, attempt : Int, next_id : () -> String, sep~ : String = "") -> station_drivers::DriverLaunchSpec {
   if attempt <= 0 || !(spec.runtime is Agy) { return spec }
-  if station_drivers::env_get(spec.env,"STILLFAIL_AGY_STATE_DIR").is_none() { return spec }
+  if spec.env_var("STILLFAIL_AGY_STATE_DIR").is_none() { return spec }
   let run_id = next_id()
   if run_id == "" { return spec }
   let s = if sep != "" { sep } else if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let state_dir = station_drivers::agy_state_dir(data,key,run_id,s)
   let log_file = station_drivers::agy_log_file(state_dir,s)
-  let env = station_drivers::env_set(spec.env,"STILLFAIL_AGY_STATE_DIR",state_dir)
+  let env = station_drivers::env_set(spec.env.to_array(),"STILLFAIL_AGY_STATE_DIR",state_dir)
   let args : Array[String] = []
   let mut i = 0
   while i < spec.args.length() {
@@ -708,5 +708,5 @@ fn agy_spec_for_attempt(spec : station_drivers::DriverLaunchSpec, data : String,
       i = i + 1
     }
   }
-  station_drivers::DriverLaunchSpec::{..spec,args:args,env:env}
+  station_drivers::DriverLaunchSpec::{..spec,args:args.to_imm(),env:env.to_imm()}
 }

@@ -11,7 +11,7 @@
 // handed to the push, never to the app, and answered as failed where the core stops first. `mb_core_pushed`: nothing
 // before the device's first unlock (the core's files closed), the core told how long the app was away
 // (`client.wake`), then `notice.bring`; `finish` called exactly once, on the main thread, after the core it started
-// was stopped (off the main thread: its thread joined), `PUSH_BRING_NS` at most.
+// was stopped off the main thread, unless a busy core stays available for the app until idle.
 //
 // Built for iOS (and, with `STILLFAIL_HOST_PUSHED_TEST`, on a Mac for `stillfail_host_pushed_apple_test.m`).
 #import <Foundation/Foundation.h>
@@ -35,6 +35,11 @@ extern void mb_core_start(const char *data_dir, const char *cloud_origin, int be
                           void *ctx);
 extern void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern void mb_core_stop(void);
+extern int mb_core_stop_if_idle(void);
+extern void mb_core_register_watch(void (*start)(void));
+extern void stillfail_core_watch_start(void);
+extern uint64_t mb_core_watch_ticket(void);
+extern void mb_post(const char *, const char *, size_t, const uint8_t *, size_t);
 /* invar's ios_app.m: the performance record's line (a weak no-op on a Mac: apple_render.m). */
 extern void mb_perf_note(const char *text);
 /* `stillfail_host_apple.m`: the core's files. */
@@ -125,14 +130,46 @@ static void pushed_set_app(stillfail_core_message_fn fn, void *ctx) {
   atomic_store_explicit(&g_app, fn, memory_order_release);
 }
 
-// (under g_alone_lock) `core_stop_now`: its thread joined, nothing reaches the app after, what a push asked failed.
-static void pushed_stop_now_locked(void) {
-  if (!g_running) return;
-  mb_core_stop();
+// A push can stall before a UI exists. Serialize replay with the probe's
+// show/hide so a delayed replay cannot overwrite a recovery. Never hold a
+// lifecycle lock here. mb_post only queues a message.
+static pthread_mutex_t g_hint_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_hint_ticket;
+
+void stillfail_core_watch_hint(uint64_t ticket) {
+  pthread_mutex_lock(&g_hint_lock);
+  if (!ticket || ticket == mb_core_watch_ticket()) {
+    g_hint_ticket = ticket;
+    mb_post("core_stalled", ticket ? "true" : "false", ticket ? 4 : 5, NULL, 0);
+  }
+  pthread_mutex_unlock(&g_hint_lock);
+}
+
+static void pushed_replay_hint(void) {
+  pthread_mutex_lock(&g_hint_lock);
+  if (g_hint_ticket && g_hint_ticket == mb_core_watch_ticket()) {
+    mb_post("core_stalled", "true", 4, NULL, 0);
+  }
+  pthread_mutex_unlock(&g_hint_lock);
+}
+
+// A push that finishes while the worker is busy defers its stop.
+static atomic_int g_stop_when_idle;
+
+// Under g_alone_lock, after the worker joined. No more messages can reach the app.
+
+static void pushed_stopped_locked(void) {
+  atomic_store(&g_stop_when_idle, 0);
   pushed_set_app(NULL, NULL);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
   g_running = 0;
   pushed_asks_failed();
+}
+
+static void pushed_stop_now_locked(void) {
+  if (!g_running) return;
+  mb_core_stop();
+  pushed_stopped_locked();
 }
 
 // (under g_alone_lock, none running) `core_start_now`: one that could not start, or said `fatal` before it returned,
@@ -141,6 +178,7 @@ static void pushed_start_now_locked(const char *dir, const char *origin, int bet
                                     void *ctx) {
   pushed_set_app(on_message, ctx);
   atomic_store_explicit(&g_dead, 0, memory_order_release);
+  mb_core_register_watch(stillfail_core_watch_start);
   mb_core_start(dir, origin, beta, pushed_core_said, NULL);
   g_running = 1;
   if (atomic_load_explicit(&g_dead, memory_order_acquire)) pushed_stop_now_locked();
@@ -155,12 +193,14 @@ void stillfail_host_ios_core_start(const char *data_dir, const char *cloud_origi
     if (atomic_load_explicit(&g_dead, memory_order_acquire)) {
       pushed_stop_now_locked();
     } else {
+      atomic_store(&g_stop_when_idle, 0);
       pushed_set_app(on_message, ctx);
       g_alone = 0;
       // (the push-started core may already have said its `{ id: 0, auth }` while nobody took it: said again now)
       static const char sync_auth[] = "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}";
       mb_core_send(sync_auth, sizeof sync_auth - 1, NULL, 0);
       pthread_mutex_unlock(&g_alone_lock);
+      pushed_replay_hint();
       return;
     }
   }
@@ -220,20 +260,46 @@ static int pushed_bring_begin(const char *data_dir, const char *cloud_origin, in
   return running;
 }
 
-// A push done: the core started for pushes stopped where none is counted any more, unless the app has taken it.
+// Called under g_alone_lock. The worker can leave idle between the probe
+// and this block, so check again when claiming its stop.
+static void pushed_stop_if_idle_locked(void) {
+  if (mb_core_stop_if_idle()) {
+    pushed_stopped_locked();
+    g_alone = 0;
+  } else {
+    atomic_store(&g_stop_when_idle, 1);
+    stillfail_core_watch_start();
+  }
+}
+
+static void pushed_idle_stop(void) {
+  pthread_mutex_lock(&g_alone_lock);
+  if (atomic_exchange(&g_stop_when_idle, 0) && g_running && g_alone && g_pushes_bringing == 0) {
+    pushed_stop_if_idle_locked();
+  }
+  pthread_mutex_unlock(&g_alone_lock);
+}
+
+// The watchdog must not wait for a join or for g_alone_lock.
+void stillfail_push_core_idle(void) {
+  if (atomic_load(&g_stop_when_idle)) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pushed_idle_stop(); });
+  }
+}
+
 static void pushed_bring_end(void) {
   pthread_mutex_lock(&g_alone_lock);
   if (g_pushes_bringing > 0) g_pushes_bringing--;
-  if (g_pushes_bringing == 0) {
-    if (g_running && g_alone) pushed_stop_now_locked();
-    g_alone = 0;
+  if (g_pushes_bringing == 0 && g_running && g_alone) {
+    // Even a successful answer may precede a long drain on the worker.
+    pushed_stop_if_idle_locked();
   }
   pthread_mutex_unlock(&g_alone_lock);
 }
 
 // `call` asked of the core with `params` (JSON) on the UI's client under an id of a push's; `done(1)` when it answered
 // well, `done(0)` when it failed or the core stopped first.
-void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
+static double pushed_ask(const char *call, const char *params, void (^done)(int)) {
   double id;
   pthread_mutex_lock(&g_asks_lock);
   id = g_next_ask;
@@ -247,6 +313,11 @@ void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
   if (running) mb_core_send(json.UTF8String, strlen(json.UTF8String), NULL, 0);
   pthread_mutex_unlock(&g_alone_lock);
   if (!running) pushed_asks_failed();
+  return id;
+}
+
+void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
+  pushed_ask(call, params, done);
 }
 
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
@@ -271,55 +342,119 @@ static NSString *pushed_json_of(NSDictionary *value) {
   return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
 }
 
+
+// ── a chat read on another device (cloud/src/push.ts `dismiss`; apns.ts: a background push, `seq` "dismiss") ──
+// Its notifications taken off Notification Center without starting a core. A chat has two slots (`<workspace>/<station>/<session>` for its done and messages, the same
+// with `#urgent` for what asks something: cloud/src/noticeText.ts `chatTag`); an alert APNs showed is known by its
+// collapse id (apns.ts `collapseId`: the first 24 bytes of the tag's SHA-256 in lowercase hex), one the app showed
+// itself by its tag: all four go.
+#import <CommonCrypto/CommonDigest.h>
+
+/// Whether a background push is a dismissal (its `seq` "dismiss"), not a notice to bring.
+static inline BOOL stillfail_push_is_dismiss(NSString *seq) { return [seq isEqualToString:@"dismiss"]; }
+
+/// apns.ts `collapseId`: 48 lowercase hex digits of the tag's SHA-256.
+static inline NSString *stillfail_push_collapse_id(NSString *tag) {
+  NSData *bytes = [tag dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char h[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, h);
+  NSMutableString *out = [NSMutableString stringWithCapacity:48];
+  for (int i = 0; i < 24; i++) [out appendFormat:@"%02x", h[i]];
+  return out;
+}
+
+/// The four identifiers a chat's notifications may be shown under: both slots' collapse ids and tags.
+static inline NSArray<NSString *> *stillfail_push_dismiss_ids(NSString *workspace, NSString *station, NSString *session) {
+  NSString *tag = [NSString stringWithFormat:@"%@/%@/%@", workspace ?: @"", station ?: @"", session ?: @""];
+  NSString *urgent = [tag stringByAppendingString:@"#urgent"];
+  return @[ stillfail_push_collapse_id(tag), stillfail_push_collapse_id(urgent), tag, urgent ];
+}
+
+#ifdef STILLFAIL_HOST_PUSHED_TEST
+/// (the test's stand-in for Notification Center: what was taken off)
+static NSArray<NSString *> *stillfail_push_dismissed_last;
+static int stillfail_push_dismissed_count;
+static inline void stillfail_push_remove_delivered(NSArray<NSString *> *ids) {
+  stillfail_push_dismissed_last = ids;
+  stillfail_push_dismissed_count++;
+}
+#else
+#import <UserNotifications/UserNotifications.h>
+static inline void stillfail_push_remove_delivered(NSArray<NSString *> *ids) {
+  [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:ids];
+}
+#endif
+
+/// Takes the chat's notifications off and calls `finish(YES)` at once, on the main thread: no core started.
+static inline void stillfail_push_dismiss(NSString *workspace, NSString *station, NSString *session, void (^finish)(BOOL)) {
+  stillfail_push_remove_delivered(stillfail_push_dismiss_ids(workspace, station, session));
+  if (NSThread.isMainThread) finish(YES);
+  else dispatch_async(dispatch_get_main_queue(), ^{ finish(YES); });
+}
+
+
 // What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
 // away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one.
 void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+  // (a chat read on another device: its notifications taken off, no core started)
+  if (stillfail_push_is_dismiss(seq)) {
+    stillfail_push_dismiss(workspace, station, session, finish);
+    return;
+  }
   const char *dir = stillfail_host_apple_data_dir();
   if (!pushed_files_open(dir)) {
     mb_perf_note("push: bring skipped, files closed");
     finish(NO);
     return;
   }
-  const char *cloud = getenv("MBUI_CLOUD");
+  const char *cloud = getenv("STILLFAIL_APP_CLOUD");
   if (!cloud || !*cloud) {
-    id env = NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"];
-    id val = [env isKindOfClass:NSDictionary.class] ? env[@"MBUI_CLOUD"] : nil;
+    id env = NSBundle.mainBundle.infoDictionary[@"StillfailEnvironment"];
+    id val = [env isKindOfClass:NSDictionary.class] ? env[@"STILLFAIL_APP_CLOUD"] : nil;
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
-  const char *beta = getenv("MBUI_BETA");
+  const char *beta = getenv("STILLFAIL_APP_BETA");
   if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
     return;
   }
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+  // Only the main queue advances this push. Retire just its current ask on expiry,
+  // including when the app owns the core and it will never be stopped for this push.
+  __block double pending = 0;
   __block BOOL ended = NO;
-  void (^end)(BOOL, const char *) = ^(BOOL brought, const char *how) {
+  void (^end)(BOOL, BOOL) = ^(BOOL brought, BOOL expired) {
     if (ended) return;
     ended = YES;
+    pthread_mutex_lock(&g_asks_lock);
+    [g_asks removeObjectForKey:@(pending)];
+    pthread_mutex_unlock(&g_asks_lock);
+    const char *how = expired ? "timed out" : brought ? "done" : "failed";
     char line[80];
     snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
     mb_perf_note(line);
-    // (stopping waits for the core's thread: off the main thread, the handler called once its files are let go)
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       pushed_bring_end();
       dispatch_async(dispatch_get_main_queue(), ^{ finish(brought); });
     });
   };
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, STILLFAIL_PUSH_BRING_NS), dispatch_get_main_queue(), ^{ end(NO, "timed out"); });
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, STILLFAIL_PUSH_BRING_NS), dispatch_get_main_queue(), ^{ end(NO, YES); });
   NSMutableDictionary *bring = [@{@"station" : [NSString stringWithFormat:@"%@/%@", workspace, station], @"session" : session} mutableCopy];
   NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
   if (seq.length && [seq rangeOfCharacterFromSet:notDigits].location == NSNotFound) bring[@"seq"] = @(seq.longLongValue);
   NSString *params = pushed_json_of(bring);
   void (^ask_bring)(void) = ^{
-    mb_core_ask("notice.bring", params.UTF8String, ^(int ok) {
-      dispatch_async(dispatch_get_main_queue(), ^{ end(ok != 0, ok ? "done" : "failed"); });
+    // The wake reply may already have left g_asks and queued this block before expiry.
+    if (ended) return;
+    pending = pushed_ask("notice.bring", params.UTF8String, ^(int ok) {
+      dispatch_async(dispatch_get_main_queue(), ^{ end(ok != 0, NO); });
     });
   };
   if (away < 0) {
     ask_bring();
     return;
   }
-  mb_core_ask("client.wake", pushed_json_of(@{@"away" : @(away), @"station" : bring[@"station"]}).UTF8String, ^(int ok) {
+  pending = pushed_ask("client.wake", pushed_json_of(@{@"away" : @(away), @"station" : bring[@"station"]}).UTF8String, ^(int ok) {
     (void)ok;
     dispatch_async(dispatch_get_main_queue(), ask_bring);
   });

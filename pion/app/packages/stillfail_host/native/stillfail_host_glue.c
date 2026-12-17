@@ -7,7 +7,7 @@
  *     Hermes): `pion/client-core` (`core_runtime` + `core_pion.c` + `shell_pion.c` + Rust `libstillfail_shell`),
  *     `pion_mbc_attach_pion_core`.
  *   - `invar/packages/host` (`mb_post`, `mb_post_drop`, and routed media/auth hooks).
- *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as `apps/mbui`).
+ *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as the MoonBit app had none).
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -32,6 +32,8 @@
 #endif
 
 #include "pion_core_engine.h"
+/* (the environment's old names carried to their new ones as the host starts) */
+#include "../../../../client-core/packages/core_runtime/native/env_renamed.h"
 
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
@@ -127,6 +129,8 @@ extern int64_t pion_sf_android_tell(
     int64_t b_len,
     int64_t n,
     int64_t m);
+/* (its last start's Pion panic, the native crash's detail for Cloud Trace: `host_detail`) */
+extern char *pion_sf_android_detail(const void *what, int64_t what_len);
 #endif
 
 #if defined(__APPLE__)
@@ -205,8 +209,8 @@ static void host_mkdir_p(const char *path) {
     free(buf);
 }
 
-/* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
- * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
+/* Linux and other POSIX desktops: where `host/linux_core.c` keeps the TypeScript core's files
+ * (`$STILLFAIL_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
  * databases and keyring items the app kept. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
@@ -245,14 +249,14 @@ static void host_posix_init_env(void) {
         }
         tag[n] = '\0';
         if (n > 0) {
-            (void)setenv("MBUI_LOCALE", tag, 0);
+            (void)setenv("STILLFAIL_LOCALE", tag, 0);
         }
     }
     char host[256];
     if (gethostname(host, sizeof(host)) == 0) {
         host[sizeof(host) - 1] = '\0';
         if (host[0] != '\0') {
-            (void)setenv("MBUI_DEVICE_NAME", host, 0);
+            (void)setenv("STILLFAIL_DEVICE_NAME", host, 0);
         }
     }
 }
@@ -262,7 +266,7 @@ static void host_posix_init_env(void) {
 #include <shlobj.h>
 #include "stillfail_host_win_dir.h"
 
-/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA MBUI_ENV
+/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA INVAR_ENV
  * over the process's), as the Hermes core's `win_core.c` read them. */
 extern const wchar_t *mb_win_app_id(void);
 extern const wchar_t *mb_win_app_name(void);
@@ -309,8 +313,8 @@ static const char *host_win_data_dir(void) {
     if (cached != NULL) {
         return cached;
     }
-    char *core_data = host_win_utf8(_wgetenv(L"MBUI_CORE_DATA"));
-    char *own = host_win_utf8(mb_win_env(L"MBUI_OWN"));
+    char *core_data = host_win_utf8(_wgetenv(L"STILLFAIL_CORE_DATA"));
+    char *own = host_win_utf8(mb_win_env(L"INVAR_OWN"));
     char *name = host_win_utf8(mb_win_app_name());
     char *id = host_win_utf8(mb_win_app_id());
     char *roaming = host_win_known_folder(&host_win_roaming);
@@ -348,9 +352,9 @@ static const char *host_win_data_dir(void) {
 static void host_win_init_env(void) {
     WCHAR name[256];
     DWORD n = 256;
-    if (!_wgetenv(L"MBUI_DEVICE_NAME") &&
+    if (!_wgetenv(L"STILLFAIL_DEVICE_NAME") &&
         GetComputerNameExW(ComputerNamePhysicalDnsHostname, name, &n) && n > 0) {
-        (void)_wputenv_s(L"MBUI_DEVICE_NAME", name);
+        (void)_wputenv_s(L"STILLFAIL_DEVICE_NAME", name);
     }
 }
 #endif
@@ -369,10 +373,12 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
- * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
+ * `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
+ * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `INVAR_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
+    pion_env_renamed_carry();
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
 #elif defined(_WIN32)
@@ -388,7 +394,17 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 }
 #endif
 
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+/* The voice input's calls (stillfail_speech_{apple.m,android.c}, speech_calls_utf8.h's SF_SPEECH_CALLS_ALONE): handed
+ * to the host from here, which also keeps their object in a statically linked app (nothing else names it there, and
+ * an archive member is taken only for a name still wanted). */
+extern void stillfail_speech_calls_use(void);
+#endif
+
 void pion_stillfail_host_attach(void) {
+#if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+    stillfail_speech_calls_use();
+#endif
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Prompt to move into /Applications before starting the core, or opening the window. */
     stillfail_host_mac_maybe_move_to_applications();
@@ -396,6 +412,7 @@ void pion_stillfail_host_attach(void) {
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before the core is started. */
 #if defined(_WIN32)
+    pion_env_renamed_carry();
     host_win_init_env();
 #endif
 #endif
@@ -450,6 +467,7 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_station_win_init();
 #elif defined(__ANDROID__)
     pion_stillfail_set_tell_fn(pion_sf_android_tell);
+    pion_stillfail_set_detail_fn(pion_sf_android_detail);
 #endif
 
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)

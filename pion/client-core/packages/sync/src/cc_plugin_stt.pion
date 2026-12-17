@@ -189,7 +189,8 @@ fn stt_topic_key(t : protocol::Topic) -> Option[String] {
   let ws = topic_text(t, "workspace")
   let st = topic_text(t, "station")
   let session = topic_text(t, "id")
-  if ws.length() == 0 || st.length() == 0 || st.index_of("/") >= 0 || session.length() == 0 {
+  // (`station` "" for a session run on this device: cc_plugin_stt_device.pion)
+  if ws.length() == 0 || st.index_of("/") >= 0 || session.length() == 0 {
     None
   } else {
     Some(stt_key(ws + "/" + st, session))

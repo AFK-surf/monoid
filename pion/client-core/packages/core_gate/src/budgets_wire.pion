@@ -1,0 +1,378 @@
+// Wire limits cover the complete UTF-8 frame. The shared account grows throughout
+// the outline, changelog, live and chat scenarios.
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+import "wire"
+
+fn ba_outline(d : BudgetDb,seqs : Array[base_codec::Json]) -> Result[base_codec::Json,String] {
+  d.call(21,"chat.outline.rows",jobj([("station", js(BA_ST)), ("thread", ji(2002)), ("seqs", jarr(seqs))]))
+}
+
+/// four weeks of chat outline rows fit the first-frame bar, including the heaviest hundred
+fn budget_outline_rows(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,2002,1,1600,?)",[js(BA_ST),js(encoded(jobj([("id", ji(2002)), ("last", ji(1600)), ("title", js("迁移演练")), ("sessions", jarr([jobj([("session", js(BA_AGENT))])])), ("surface", js("ember"))])))])? // non-ui: search and wire fixture
+  d.exec("INSERT INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"name\":\"Example\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}],\"members\":[]}'); INSERT INTO account_doc(name,json) VALUES ('me','{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\"}]}'); BEGIN")?
+  let people : Array[base_codec::Json] = []
+  for n in 1..<1601 {
+    let person = n%3 == 0
+    let author = if person { BA_EMAIL } else { BA_AGENT }
+    let kind = if person { "person" } else { "agent" }
+    let text = if person { repeat_str("本次的计划，example iteration 1。第 " + n.to_string() + " 次验证。",4) } else { repeat_str("迁移演练的完整记录导出新实例",2) + "逻辑复制" + repeat_str("追平增量延迟稳定切换停写校验",10) } // non-ui: search and wire fixture
+    if person { people.push(ji(n)) }
+    let at = BA_NOW - (1600-n).to_int64()*1500000L
+    let msg = jobj([("thread", ji(2002)), ("n", ji(n)), ("kind", js("message")), ("ts", js("2002."+n.to_string())), ("authorKind", js(kind)), ("author", js(author)), ("text", js(text)), ("at", ji64(at))])
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,2002,?,?)",[js(BA_ST),ji(n),js(encoded(msg))])?
+  }
+  d.exec("COMMIT")?
+  d.restart()?
+  let all : Array[base_codec::Json] = []
+  let mut start = 0
+  while start < people.length() {
+    let stop = if start+100 < people.length() { start+100 } else { people.length() }
+    let frame = ba_outline(d,ba_slice(people,start,stop))?
+    for row in ba_arr(ba_get(frame,"ok"),"rows") { all.push(row) }
+    start = stop
+  }
+  ensure_eq_int(all.length(),533,"people")?
+  let newest = ba_outline(d,ba_slice(people,people.length()-100,people.length()))?
+  ensure_eq_int(ba_arr(ba_get(newest,"ok"),"rows").length(),100,"newest")?
+  ba_bar(g,world,"outline.newest100",newest,32768)?
+  let sizes : Array[Int] = []
+  for i in 0..<all.length() {
+    let row = all[i]
+    let size = wire_size(row)
+    sizes.push(size)
+    let mut k = i
+    while k > 0 && sizes[k-1] < size { all[k] = all[k-1]; sizes[k] = sizes[k-1]; k -= 1 }
+    all[k] = row
+    sizes[k] = size
+  }
+  let heavy = jobj([("rows", jarr(ba_slice(all,0,100)))])
+  ba_bar(g,world,"outline.heaviest100",patch(newest,[("ok",heavy)]),32768)?
+  Ok(())
+}
+
+/// outline search returns the newest fifty and counts every omitted hit
+fn budget_outline_search(g : Budgets, world : World) -> Result[Unit, String] {
+  for query in ["的","，","。","e","a","i","1","逻辑复制"] { // non-ui: search and wire fixture
+    let frame = g.shared.call(21,"chat.outline.find",jobj([("station", js(BA_ST)), ("thread", ji(2002)), ("query", js(query))]))?
+    let v = ba_get(frame,"ok")
+    let items = ba_items(v)
+    ensure(j_i(v,"total") > 50 && items.length() == 50 && j_i(v,"more") == j_i(v,"total")-50,query)?
+    if query == "逻辑复制" { // non-ui: search and wire fixture
+      for row in items { ensure(j_b(row,"agent") && j_s(row,"author") == BA_AGENT && j_s(row,"snippet").ends_with("…"),query)? }
+    }
+    ba_bar(g,world,"outline.find " + query,frame,32768)?
+  }
+  Ok(())
+}
+
+fn ba_indexes(gs : GateSql,want : Array[String]) -> Result[Unit,String] {
+  let rows = gs.all("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('log_use_evicted','said_at','said_station_at','session_active_list','station_kind_address','chat_session_order') ORDER BY name",[])?
+  let got : Array[String] = []
+  for row in rows { got.push(as_text(as_arr(row)[0])) }
+  ba_eq(ba_ids(got),ba_ids(want),"indexes")
+}
+fn ba_init(gs : GateSql) -> Result[(Bool,GateCount),String] {
+  gs.measure("open account")
+  let result = store::open_account_db(gate_shell(effect::Runtime::new(),gs),"real",slack_read=Some(sync::slack_read_item))
+  let count = gs.measured()
+  match result { sql::SqlResult::Ok(h) => { h.db.close(); Ok((h.read_only,count)) }; sql::SqlResult::Err(e) => Err(e.to_string()) }
+}
+/// a parent-revision account upgrades all five indexes and the next cold open writes nothing
+fn budget_parent_upgrade(g : Budgets, world : World) -> Result[Unit, String] {
+  let path = g.dir + "/parent.sqlite"
+  let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-parent.sqlite.gz")?
+  fs_write_bytes(world,path,data)?
+  let indexes = ["log_use_evicted","said_at","said_station_at","session_active_list","station_kind_address"]
+  let old = GateSql::open(path)?
+  ba_indexes(old,[])?
+  old.exec("PRAGMA query_only=ON")?
+  match ba_init(old) { Err(e) => ensure(e.contains("readonly database"),e)?; Ok(_) => return Err("upgraded readonly database") }
+  ba_indexes(old,[])?
+  old.exec("PRAGMA query_only=OFF")?
+  let (ro,upgraded) = ba_init(old)?
+  ensure(!ro && upgraded.writes > 0,"upgrade")?
+  ba_indexes(old,indexes)?
+  old.close()
+  let gs = GateSql::open(path)?
+  let (_,warm) = ba_init(gs)?
+  ensure(warm.writes == 0 && warm.transactions == 0,"warm")?
+  ba_eq(jarr(gs.all("SELECT json FROM account_doc WHERE name='migration-test'",[])?),jarr([jarr([js("{\"kept\":true}")])]),"kept")?
+  gs.exec("CREATE INDEX chat_session_order ON chat(station, session, archived, ord, id)")?
+  let (_,dropped) = ba_init(gs)?
+  ensure(dropped.writes > 0,"drop")?
+  ba_indexes(gs,indexes)?
+  let (_,after) = ba_init(gs)?
+  ensure(after.writes == 0 && after.transactions == 0,"after drop")?
+  gs.exec("DROP INDEX said_at; PRAGMA user_version=1000; PRAGMA query_only=ON")?
+  let (future,c) = ba_init(gs)?
+  ensure(future && c.writes == 0,"future read only")?
+  ba_indexes(gs,["log_use_evicted","said_station_at","session_active_list","station_kind_address"])?
+  gs.close()
+  Ok(())
+}
+
+fn ba_changes(v : base_codec::Json) -> Int {
+  for tab in ba_arr(v,"tabs") {
+    let days = ba_arr(tab,"days")
+    if days.length() > 0 {
+      let mut n = 0
+      for day in days { n += ba_arr(day,"entries").length() }
+      return n
+    }
+  }
+  0
+}
+/// a second changelog page appends thirty entries by key within 32 KiB
+fn budget_changelog_page(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  let entries : Array[base_codec::Json] = []
+  let hex = "0123456789abcdef"
+  for i in 0..<180 {
+    let a = (i+1)/16
+    let b = (i+1)%16
+    let commit = repeat_str("0",38) + hex.slice(a,a+1) + hex.slice(b,b+1)
+    entries.push(jobj([("version", ji(2000-i)), ("at", ji(1795460000-5400*i)), ("parts", jarr([js("web")])), ("commit", js(commit)), ("fixes", jarr([])), ("text", jarr([js("改进：工作区打开聊天时，保留已经显示的消息和阅读位置。"+i.to_string())]))])) // non-ui: search and wire fixture
+  }
+  let record = encoded(jobj([("device", jobj([("app", js("web")), ("build", ji(1990))])), ("seen", ji(1980)), ("feed", jobj([("entries", jarr(entries)), ("released", jobj([("web", ji(2000))]))]))])).to_bytes()
+  ba_changelog(d,record)
+  let first = d.value(41,jobj([("topic", js("changelog")), ("limit", ji(30))]),keyed=true)?
+  let more = d.ask(jobj([("id", ji(42)), ("subscribe", jobj([("topic", js("changelog")), ("limit", ji(60))])), ("keyed", jb(true)), ("from", ji(41))]))?
+  ensure(j_i(more,"from") == 41,"changelog base")?
+  let ops = ba_arr(more,"delta")
+  for op in ops {
+    let path = get_arr(op,"path")
+    ensure(!has(op,"set") || path.length() == 0 || as_text(path[0]) != "tabs","replaced tabs")?
+  }
+  let applied = protocol::apply_keyed(first,ops)
+  ensure(ba_changes(first) == 30 && ba_changes(applied) == 60,"changelog count")?
+  ba_eq(applied,d.value(43,jobj([("topic", js("changelog")), ("limit", ji(60))]),keyed=true)?,"changelog")?
+  ba_bar(g,world,"changelog.pageMore",more,32768)?
+  Ok(())
+}
+
+fn ba_live(d : BudgetDb,event : base_codec::Json) -> Unit {
+  d.core.transcript_live_told(BA_ST,patch(event,[("key",js("k1"))]))
+  let _ = d.db.flush_soon()
+}
+fn ba_fresh(d : BudgetDb,topic : base_codec::Json) -> Result[base_codec::Json,String] {
+  let frame = d.sub(52,topic,keyed=true)?
+  d.unsub(52)?
+  Ok(frame)
+}
+/// a working agent emits one delta per changed activity line across a twenty-event turn
+fn budget_agent_deltas(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  let topic = jobj([("topic", js("live")), ("station", js(BA_ST)), ("key", js("k1"))])
+  let _ = d.sub(51,topic,keyed=true)?
+  let timeline : Array[base_codec::Json] = []
+  for i in 0..<160 {
+    let at = iso_of(BA_NOW-(160-i).to_int64()*60000L)
+    let kind = if i%2 == 1 { "thinking" } else { "assistant" }
+    timeline.push(jobj([("at", js(at)), ("kind", js(kind)), ("text", js(repeat_str("检查目标工作区的同步状态。",10)+i.to_string()))])) // non-ui: search and wire fixture
+  }
+  ba_live(d,jobj([("type", js("timeline")), ("start", ji(0)), ("entries", jarr(timeline)), ("usage", jobj([("modelCalls", ji(40)), ("outputTokens", ji(16000))]))]))
+  ba_live(d,jobj([("type", js("steps")), ("steps", jarr([])), ("phase", jobj([("phase", js("working")), ("elapsedMs", ji(40000))]))]))
+  ba_live(d,jobj([("type", js("work")), ("tasks", jarr([])), ("plan", jarr([]))]))
+  let _ = d.core.refresh_topic_wire("live")
+  let mut whole = ba_fresh(d,topic)?
+  ba_bar(g,world,"live.snapshot",whole,32768)?
+  let mut changed = 0
+  let turn = ba_turn()
+  for i in 0..<turn.length() {
+    ba_live(d,turn[i])
+    let frames : Array[base_codec::Json] = []
+    for item in d.core.refresh_topic_wire("live") {
+      let f = decoded(item.0)?
+      if j_i(f,"id") == 51 { frames.push(f) }
+    }
+    let fresh = ba_fresh(d,topic)?
+    if encoded(j_get(j_get(whole,"value"),"activity")) == encoded(j_get(j_get(fresh,"value"),"activity")) {
+      ensure(frames.length() == 0,"unchanged activity")?
+    } else {
+      changed += 1
+      ensure(frames.length() == 1,"one changed activity")?
+      ba_bar(g,world,"live.event."+i.to_string(),frames[0],4096)?
+    }
+    whole = fresh
+  }
+  ensure(changed >= 8,"changed activity lines")?
+  Ok(())
+}
+
+fn ba_turn() -> Array[base_codec::Json] {
+  [
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s2")), ("step", js("text")), ("input", js(""))]))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(41))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(44))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("end")), ("id", js("s2"))]))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(0))]),
+    jobj([("type", js("timeline")), ("start", ji(160)), ("entries", jarr([jobj([("at", js("2026-11-23T18:53:20.000Z")), ("kind", js("assistant")), ("text", js("先检查，再测量。"))])]))]), // non-ui: search and wire fixture
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s3")), ("step", js("tool")), ("input", js("")), ("tool", js("Bash"))]))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s3")), ("step", js("tool")), ("input", js("{\"command\":\"pnpm exec tsgo --noE\"}")), ("tool", js("Bash"))]))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s3")), ("step", js("tool")), ("input", js("{\"command\":\"pnpm exec tsgo --noEmit && node --test test/topic-\"}")), ("tool", js("Bash"))]))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s3")), ("step", js("tool")), ("input", js("{\"command\":\"pnpm exec tsgo --noEmit && node --test test/topic-bytes.test.ts\"}")), ("tool", js("Bash"))]))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("end")), ("id", js("s3"))]))]),
+    jobj([("type", js("timeline")), ("start", ji(161)), ("entries", jarr([jobj([("at", js("2026-11-23T18:53:23.000Z")), ("kind", js("tool_call")), ("tool", js("Bash")), ("callId", js("turn")), ("text", js("{\"command\":\"pnpm exec tsgo --noEmit && node --test test/topic-bytes.test.ts\"}"))])]))]),
+    jobj([("type", js("work")), ("tasks", jarr([])), ("plan", jarr([]))]),
+    jobj([("type", js("timeline")), ("start", ji(162)), ("entries", jarr([jobj([("at", js("2026-11-23T18:53:26.000Z")), ("kind", js("tool_result")), ("tool", js("Bash")), ("callId", js("turn")), ("ok", jb(true)), ("text", js("9 tests passed"))])]))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("start")), ("id", js("s4")), ("step", js("thinking")), ("input", js(""))]))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(52))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(55))]),
+    jobj([("type", js("step")), ("event", jobj([("kind", js("end")), ("id", js("s4"))]))]),
+    jobj([("type", js("rate")), ("tokensPerSecond", ji(0))]),
+    jobj([("type", js("timeline")), ("start", ji(163)), ("entries", jarr([jobj([("at", js("2026-11-23T18:53:29.000Z")), ("kind", js("thinking")), ("text", js("已核对字节。"))])]))]), // non-ui: search and wire fixture
+  ]
+}
+
+fn ba_changelog(d : BudgetDb,record : Bytes) -> Unit {
+  d.core.set_asks_host(sync::AsksHost::{
+    kept: sync::KeptHost::{
+      get_k: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(if key == sync::CHANGELOG_KEY { Some(record) } else { None })) },
+      set_k: fn(_key : String, _bytes : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+      delete_k: fn(_key : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+      saved_read_k: None,
+      random: fn(n : Int) -> Bytes { Bytes::new(n) },
+    },
+    fetch_k: fn(_method : String, _url : String, _headers : Array[(String, String)], _body : Option[Bytes], k : (Result[sync::AskReply, String]) -> Unit) -> Unit {
+      k(Ok(sync::AskReply::{ status: 304, headers: [], body: Bytes::new(0) }))
+    },
+    now_ms: fn() -> Int64 { BA_NOW },
+    beta: false,
+    picture_via: None,
+  })
+  d.core.changelog_cloud_opened()
+  d.rt.run_ready()
+  let _ = d.db.flush_soon()
+}
+/// Measure a real station update through the row cache and the subscriber's keyed diff.
+fn budget_view_work(args : base_codec::Json, sess : BudgetDb) -> Result[Array[base_codec::Json],String] {
+  let core = sess.core
+  let topic = match protocol::parse_topic(j_get(args, "topic")) { Some(t) => t; None => return Err("invalid topic") }
+  let own = core.own_topic_host()
+  let host = sync::TopicHost::{ now_ms: j_i64(args, "now"), utc_offset_min: 0, lang: own.lang, viewer_email: own.viewer_email, is_online: own.is_online }
+  let project = fn(keys : Option[Array[(String, String)]]) -> base_codec::Json {
+    match core.answer_chats_topic(1L, topic, host, changed_keys=keys) {
+      Some(protocol::CoreEvent::Value(_, value, _)) => value
+      _ => base_codec::Json::Null
+    }
+  }
+  let old = project(None)
+  let _ = core.outbox.take()
+  let samples : Array[base_codec::Json] = []
+  let spec = protocol::spec_for_topic("chats")
+  let diff = protocol::DiffWork::new()
+  let mut held = protocol::SharedValue::{ source: old, value: old }
+  for row in get_arr(args, "rows") {
+    let result = if j_b(args, "shared") {
+      core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
+    } else {
+      core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([row]))]))
+    }
+    match result { sql::SqlResult::Err(e) => return Err(e.to_string()); _ => () }
+    let keys : Array[(String, String)] = []
+    for ev in core.outbox.take() {
+      match ev {
+        sync::CoreEvent::ChatsChanged(st, ids) | sync::CoreEvent::RowsCommitted(st, ids, _) => { for id in ids { keys.push((st, id)) } }
+        _ => ()
+      }
+    }
+    core.rows_memo.reset_counters()
+    let next = project(Some(keys))
+    let sharing = protocol::ShareWork::new()
+    let previous = held.value
+    held = held.next(next, spec, sharing)
+    let ops = diff.changes(previous, held.value, spec)
+    if !protocol::json_equal(protocol::apply_keyed(previous, ops), next) { return Err("delta lost rows") }
+    samples.push(base_codec::json_obj([
+      ("keys", base_codec::json_int(keys.length())), ("ops", base_codec::json_arr(ops)),
+      ("made", base_codec::json_int(core.rows_memo.rows_made)), ("reused", base_codec::json_int(core.rows_memo.rows_reused)),
+      ("read", base_codec::json_int(core.rows_memo.json_reads)), ("same", base_codec::json_int(sharing.same)),
+      ("shared", base_codec::json_int(sharing.shared)), ("diffed", base_codec::json_int(diff.diffed)),
+      ("indexed", base_codec::json_int(diff.indexed)),
+    ]))
+  }
+  Ok(samples)
+}
+
+/// SQLite chat pages, the chat list, and chat search send populated authenticated frames within budget
+fn budget_authenticated_pages(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  d.exec("BEGIN")?
+  for i in 0..<300 {
+    let id = "budget-row-"+i.to_string()
+    let session = if i == 0 { BA_AGENT } else { id }
+    let title = "迁移演练 "+i.to_string() // non-ui: search and wire fixture
+    let last = BA_NOW-i.to_int64()*60000L
+    let row = jobj([("id", js(id)), ("session", js(session)), ("thread", ji(2002+i)), ("title", js(title)), ("lastActiveAt", ji64(last)), ("mine", jb(true)), ("agents", jarr([jobj([("key", js(session)), ("process", js("running"))])]))])
+    d.put("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,title,json) VALUES (?,?,0,?,?,?,?,?,?)",[js(BA_ST),js(id),ji(i),ji(2002+i),js(session),ji64(last),js(title),js(encoded(row))])?
+  }
+  d.exec("COMMIT")?
+  let _ = d.call(60,"chats.window",jobj([("scope", js("ws")), ("rows", ji(30))]))?
+  let list = d.sub(61,pc_topic("chats"),keyed=true)?
+  let search = d.sub(62,jobj([("topic", js("chatSearch")), ("scope", js("ws")), ("query", js("迁移")), ("limit", ji(8)), ("station", js(BA_ST))]),keyed=true)? // non-ui: search and wire fixture
+  let chat = d.sub(63,jobj([("topic", js("chat")), ("station", js(BA_ST)), ("thread", ji(2002))]),keyed=true)?
+  for frame in [list,search,chat] {
+    for key in ["conn","authGen"] {
+      match ba_get(frame,key) { base_codec::Json::Num(n,_) => ensure(n.to_int64().to_double() == n,key)?; _ => return Err(key) }
+    }
+  }
+  ensure(ba_items(ba_get(list,"value")).length() == 30,"list")?
+  ensure(ba_arr(ba_get(search,"value"),"items").length() == 8,"search")?
+  ensure(ba_arr(ba_get(chat,"value"),"messages").length() >= 20,"chat")?
+  ba_bar(g,world,"native.chats",list,32768)?
+  ba_bar(g,world,"native.chatSearch",search,32768)?
+  ba_bar(g,world,"native.chat",chat,56*1024)?
+  Ok(())
+}
+
+/// a station shared delta and a renamed chat rebuild one visible row at three workspace and window sizes
+fn budget_visible_row(g : Budgets, world : World) -> Result[Unit, String] {
+  let d = g.shared
+  for config in [(300,30,false),(900,30,false),(300,90,false),(300,30,true)] {
+    let (total,shown,two) = config
+    let work : Array[base_codec::Json] = []
+    for shared in [false,true] {
+      d.restart()?
+      d.core.note_station_link(BA_ST,sync::ConnectionState::Connected)
+      d.exec("DELETE FROM chat; INSERT OR IGNORE INTO list(station,list) VALUES ('ws/maple','chats'); BEGIN")?
+      let targets : Array[base_codec::Json] = []
+      for i in 0..<total {
+        let id = js("row-"+i.to_string())
+        let last = BA_NOW-i.to_int64()*60000L-(if two && i >= shown/2 { 86400000L } else { 0L })
+        let row = jobj([("id", id), ("session", id), ("thread", ji(i+1)), ("title", js("Chat "+i.to_string())), ("lastActiveAt", ji64(last)), ("agents", jarr([]))])
+        d.put("INSERT INTO chat(station,archived,id,ord,thread,session,last_active,title,json) VALUES (?,0,?,?,?,?,?,?,?)",[js(BA_ST),id,ji(i),ji(i+1),id,ji64(last),j_get(row,"title"),js(encoded(row))])?
+        if i == 4 || (two && i == shown/2+4) { targets.push(row) }
+      }
+      d.exec("COMMIT")?
+      let _ = d.call(89,"chats.window",jobj([("rows", ji(shown)), ("scope", js("ws"))]))?
+      let rows : Array[base_codec::Json] = []
+      let expected = if two { [2+shown/2,shown/2,0,0] } else { [1+shown] }
+      for i in 0..<expected.length() { rows.push(patch(targets[i%targets.length()],[("title",js("Changed title "+i.to_string()))])) }
+      let samples = budget_view_work(jobj([("topic", pc_topic("chats")), ("rows", jarr(rows)), ("shared", jb(shared)), ("now", ji64(BA_NOW))]),d)?
+      let _ = d.db.flush_soon()
+      ensure(samples.length() == expected.length(),"samples")?
+      for i in 0..<samples.length() {
+        let out = samples[i]
+        if g.print {
+          let via = if shared { "sharedDelta" } else { "rename" }
+          let detail = patch(out,[("total",ji(total)),("shown",ji(shown)),("via",js(via))])
+          io_println(world,encoded(jobj([("viewWork",detail)])))
+        }
+        ensure(ba_int(ba_get(out,"indexed")) == expected[i] && j_i(out,"keys") == 1 && j_i(out,"made") == 1 && ba_int(ba_get(out,"read")) == 0 && j_i(out,"reused") == shown-1,"row work")?
+        ensure(ba_int(ba_get(out,"shared")) <= (if two { 20 } else { 16 }) && ba_int(ba_get(out,"diffed")) <= 4,"sharing")?
+        let change = jobj([("path", jarr([js("days")])), ("key", jarr([js("daysAgo")])), ("patch", ji(i%2)), ("ops", jarr([jobj([("path", jarr([js("items")])), ("key", jarr([js("station"), js("id")])), ("patch", jarr([js(BA_ST), j_get(rows[i],"id")])), ("ops", jarr([jobj([("path", jarr([js("title")])), ("set", j_get(rows[i],"title"))])]))])]))])
+        ba_eq(j_get(out,"ops"),jarr([change]),"row patch")?
+      }
+      work.push(samples[0])
+    }
+    for k in ["read","made","shared","diffed"] { ensure(j_i(work[1],k) <= j_i(work[0],k),k)? }
+  }
+  Ok(())
+}

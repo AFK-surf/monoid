@@ -132,7 +132,7 @@ test "real SQLite: overview patches read the profile_row key and station_fit rea
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = owf_core(rt, sh, "owf-aux")
   owf_whole(core, owf_fields(owf_profiles(50, -1), "Station A", 1))
-  let key = "pion/1/en/accounts-v5"
+  let key = "pion/1/en/accounts-v6"
   let _ = views::rewrite_kept_profiles(core.db, OR_ST, key, "en", present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") })
   owf_must(owf_profile_rows(core) != "", "the profile rows kept")
   owf_running(core, 2)
@@ -244,9 +244,9 @@ test "overview text made of its fields is json_stringify's byte for byte" {
     base.push(("f" + i.to_string(), owf_value(i)))
   }
   base.push(("ключ \"q\"", base_codec::json_str("значение")))
-  let (text0, fields0, index0) = serialize_overview_fields(base, None, None)
+  let (text0, fields0, index0, profiles0) = serialize_overview_fields(base, None, None)
   owf_must(text0 == base_codec::json_stringify(base_codec::json_obj(base)), "made whole")
-  let kept = OverviewJsonKept::{ db_id: 0, gen: 0L, fields: fields0, index: index0 }
+  let kept = OverviewJsonKept::{ db_id: 0, gen: 0L, fields: fields0, index: index0, profiles: profiles0 }
   // (a changed key, one added, one taken off, one moved in order, a number's text alone moved)
   let next : Array[(String, base_codec::Json)] = []
   for f in base {
@@ -268,7 +268,7 @@ test "overview text made of its fields is json_stringify's byte for byte" {
   reordered.push(next[0])
   for edited in [None, Some(owf_edits("f2", owf_value(20)))] {
     for order in [next, reordered] {
-      let (text, fields, _) = serialize_overview_fields(order, Some(kept), edited)
+      let (text, fields, _, _) = serialize_overview_fields(order, Some(kept), edited)
       owf_must(text == base_codec::json_stringify(base_codec::json_obj(order)), "made of what was kept, byte for byte")
       owf_must(fields.length() == order.length(), "every field kept")
     }
@@ -278,7 +278,7 @@ test "overview text made of its fields is json_stringify's byte for byte" {
   for f in base {
     patched.push(if f.0 == "f0" { (f.0, owf_value(30)) } else { f })
   }
-  let (ptext, pfields, _) = serialize_overview_fields(patched, Some(kept), Some(owf_edits("f0", owf_value(30))))
+  let (ptext, pfields, _, _) = serialize_overview_fields(patched, Some(kept), Some(owf_edits("f0", owf_value(30))))
   owf_must(ptext == base_codec::json_stringify(base_codec::json_obj(patched)), "a patch's text byte for byte")
   owf_must(physical_equal(pfields[0].text, fields0[0].text), "an unmoved field's text taken as it was")
   owf_must(!physical_equal(pfields[1].text, fields0[1].text), "a moved field's text made again")

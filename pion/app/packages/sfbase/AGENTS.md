@@ -1,17 +1,26 @@
 # Working in `pion/app/packages/sfbase` (for agents)
 
-- A workspace plugin's view runs only at the `views.sidebar_applet` API this app speaks (`plugin_view_api`, through
-  `plugin_proto`'s `check_surface_api`; its alpha only while 实验性功能's `plugins` is on), checked before its module is
-  audited or compiled: one of another version stops in place with its words, no memory held, and its module is not
-  asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of the view's major this app
-  speaks) and `capabilities`, fields a view built before may ignore.
-- The `.mbui` vocabulary a view is promised is `viz_mbui_contract.pion`'s, frozen by `plugin_view_api_test.pion`, and
+- A workspace plugin's view runs only at the `views.sidebar_applet` or `views.main_page` API this app speaks
+  (`plugin_view_api`, through `plugin_proto`'s `check_surface_api`; its alpha only while 实验性功能's `plugins` is on),
+  checked before its module is audited or compiled: one of another version stops in place with its words, no memory
+  held, and its module is not asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of
+  the view's major this app speaks) and `capabilities`, fields a view built before may ignore.
+- The `.mbui` vocabulary a view is promised is `viz_widget_contract.pion`'s, frozen by `plugin_view_api_test.pion`, and
   `viz_render_node` dispatches by it (each arm a type's first name): a type or key it draws is never taken away or
   redrawn otherwise while its API version is spoken; one added is added to the vocabulary in the same change. A node this app cannot draw as asked (`minApi`, `requires`, an unknown
   `type`) goes to its `fallback` or nothing, never failing the tree around it; a node asking none of these is drawn as
   before.
-- A speech-to-text provider run on this device (`plugin_stt_host.pion`) is checked as a view is (its module hashed,
-  its manifest cut to its grants, `provider.stt` held to what this app speaks, its alpha only with `plugins` on, the
-  module audited) before it compiles, and reaches the network only through `SttNet`, every effect through
-  `plugin_proto`'s `check_effect_with` with the person's own `NetOpts::local` ports: never a loopback or private address
-  they did not name, never a secret in the clear, and nothing of the app's own blocking on an answer.
+- `views.main_page` views may emit `Effect::UiEmbed` (`service` or `file`), validated in `plugin_view_host.pion` against
+  the view's `effective_manifest` (`capabilities.uiServices` / `capabilities.uiFiles`) before storing `PluginViewEmbed`.
+  The host (`sfpages::plugin_embed_node`) resolves stations strictly within the current workspace (`<ws>/<stationId>`),
+  resolves `uiFiles.root` against the station's configured drive roots, and never exposes raw file bytes or network
+  handles back to the Wasm guest.
+- Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a
+  speech-to-text provider the app carries built in, or a workspace's speech-to-text plugin's own page): no microphone is
+  offered before, and its settings live there alone, never
+  in 通用. It is one at a time, heard as the prefs' `speechMode` says: the system's dictation
+  or the microphone's 16 kHz PCM through the native host's `speech.*` calls and `speech` channel, a plugin's session
+  through the core alone (`plugin.stt.*` on a station, `plugin.stt.device.*` on this device, a built-in provider's with
+  `station: "builtin"`: never a provider run or a request made here, nor a provider's name or endpoint known here beyond
+  its id). What it hears goes into the draft as an input method's words and is put in only as it ends with a
+  commit, never sent; nothing of the audio is kept once handed on.

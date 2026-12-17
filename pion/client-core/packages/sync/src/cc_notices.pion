@@ -152,7 +152,7 @@ fn ClientCore::notices_save_ws(self : ClientCore, ws : String) -> Unit {
   for n in items {
     arr.push(nc_item_to_json(n))
   }
-  let _ = store::put_workspace_pref(self.db, ws, "noticesHistory", base_codec::json_stringify(base_codec::json_arr(arr)))
+  let _ = self.put_workspace_pref_soon(ws, "noticesHistory", base_codec::json_stringify(base_codec::json_arr(arr)))
 }
 
 fn ClientCore::notices_save_ws_soon(self : ClientCore, ws : String) -> Unit {
@@ -315,6 +315,16 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   let changes : Array[present::NoticeRow] = []
   for r in rows {
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
+    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off by its base tag)
+    if !first && notice_row_withdrawn(r.before, r.after) {
+      match r.after {
+        Some(a) => match base_codec::json_get(a, "id") {
+          Some(base_codec::Json::Str(sess)) => self.notify_withdrew(station + "/" + sess)
+          _ => ()
+        }
+        None => ()
+      }
+    }
   }
   let slack_users : Array[String] = []
   for u in present::cj_arr(self.chat_overview_warm(station).unwrap_or(base_codec::Json::Null), "slackUsers") {
@@ -335,6 +345,9 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   if added.length() == 0 {
     return
   }
+  // (whatever handles them after, here or elsewhere, finds their chats in 待处理: kept as they are heard, before any
+  // pop-up is decided, so one in front or rested here too)
+  self.inbox_keep_heard(added)
   let sid = match station.index_of("/") {
     i if i >= 0 => station.slice(i + 1, station.length())
     _ => station
@@ -364,6 +377,10 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
     return false
   }
   if self.push_pushing && !self.attend_visible {
+    return false
+  }
+  // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
+  if self.notify_resting() {
     return false
   }
   let now = self.choose_now()

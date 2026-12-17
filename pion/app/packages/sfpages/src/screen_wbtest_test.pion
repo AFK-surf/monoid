@@ -1434,7 +1434,7 @@ test "a login field in focus while driving a tab: 用 1Password 填入; its logi
   if !(r.t.find("1Password 里没有 example.org 的登录") is Some(_)) { panic("assertion failed at screen_wbtest.mbt:1464: expected true") }
   screen_done(r.t)
   // (the host's 1Password let go of once the run is done: taken away before, the page lost its offer between two
-  // frames with nothing said, a frame painted from the last build showing it still, MBUI_TEST_FPS=24)
+  // frames with nothing said, a frame painted from the last build showing it still, INVAR_TEST_FPS=24)
   ui::fake_op.v = Option::None
 }
 
@@ -2442,7 +2442,7 @@ fn mic_said(r : ScreenRig, active : Bool, control? : Bool) -> Unit {
 
 ///|
 test "麦克风 on the bar only while something on the screen records it or this device's is shared: pressed, shared and told the core; opened again, told again" {
-  // (a browser's: its microphone taken, web/src/mbui/screen-peripherals.ts)
+  // (a browser's: its microphone taken, web/src/app/screen-peripherals.ts)
   let r = screen_rig(platform=4)
   r.live(others=[])
   let asked = tr("web-pages.screen.micAsked")

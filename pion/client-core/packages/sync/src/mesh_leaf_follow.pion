@@ -347,10 +347,10 @@ fn LeafLinks::link_left(self : LeafLinks, slot : LeafSlot, endpoint : base_codec
   )
 }
 
-/// The ingress's policy stream (`#follow`): its first config within `FOLLOW_INIT_TIMEOUT_MS` (else stalled), then
+/// The ingress's policy stream (`#follow`): its first config within its RTT budget (else stalled), then
 /// each as it comes; failed as it ends, breaks or says what does not read.
 fn LeafLinks::follow_k(self : LeafLinks, slot : LeafSlot, state : LeafState, on_config : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  let init_deadline = self.sh.rt.now() + FOLLOW_INIT_TIMEOUT_MS.to_int64()
+  let init_deadline = self.sh.rt.now() + leaf_follow_init_ms(self.effective_state_rtt_ms(slot, state)).to_int64()
   let held : Array[Option[mesh::Reply]] = [None]
   let done = fn(ex : effect::Exit[Unit]) -> Unit {
     match held[0] {
@@ -533,7 +533,7 @@ fn LeafLinks::apply_config_k(self : LeafLinks, slot : LeafSlot, state : LeafStat
     fn(ex : effect::Exit[Option[Array[(String, PostJob)]]]) -> Unit {
       match ex {
         effect::Exit::Succeeded(Some(plan)) => {
-          let deadline = self.sh.rt.now() + ATTACH_TIMEOUT_MS.to_int64()
+          let deadline = self.sh.rt.now() + leaf_attach_timeout_ms(self.effective_state_rtt_ms(slot, state)).to_int64()
           let posts : Array[((effect::Exit[PostEnd]) -> Unit) -> Unit] = []
           for p in plan {
             let (target, job) = p

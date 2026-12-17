@@ -166,6 +166,7 @@ pub fn live_topic_value(
   stations : Array[(String, String)],
   lang : String,
   activity_base : Option[ActivityTimeline] = None,
+  include_activity : Bool = true,
   offset_min : Int = 0,
 ) -> base_codec::Json {
   let told = match view { Some(v) => v.told.unwrap_or(0); None => 0 }
@@ -227,12 +228,14 @@ pub fn live_topic_value(
         Some(p) => put("plan", p)
         None => ()
       }
-      let live_obj = base_codec::json_obj(fields)
-      let act = match activity_base {
-        Some(base) => history_activity_with(live_obj, base, lang, offset_min=offset_min)
-        None => history_activity(live_obj, stations, lang, offset_min=offset_min)
+      if include_activity {
+        let live_obj = base_codec::json_obj(fields)
+        let act = match activity_base {
+          Some(base) => history_activity_with(live_obj, base, lang, offset_min=offset_min)
+          None => history_activity(live_obj, stations, lang, offset_min=offset_min)
+        }
+        put("activity", act)
       }
-      put("activity", act)
     }
     None => ()
   }
@@ -263,4 +266,21 @@ pub fn live_phase(message : base_codec::Json, now : Double) -> base_codec::Json 
       base_codec::json_obj([("phase", ph), ("since", base_codec::json_num(lv_round(now - elapsed)))])
     }
   }
+}
+
+/// Only the activity field crosses the Live wire. Its timeline is already in the log's activity base.
+pub fn live_activity_value(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
+  let unread = end == 0 && view.told.unwrap_or(0) > 0
+  let steps : Array[base_codec::Json] = []
+  if !unread {
+    for s in view.steps {
+      if step_shown(s, end) { steps.push(s) }
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("steps", base_codec::json_arr(steps)),
+    ("phase", if unread { base_codec::Json::Null } else { view.phase }),
+  ]
+  match view.rate { Some(r) => fields.push(("rate", base_codec::json_num(r))); None => () }
+  history_activity_with(base_codec::json_obj(fields), activity_base, lang, offset_min=offset_min)
 }

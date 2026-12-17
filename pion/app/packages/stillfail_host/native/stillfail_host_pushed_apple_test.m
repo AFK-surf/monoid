@@ -18,7 +18,16 @@
 // cc -Wall -Wextra -Werror -fobjc-arc -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC \
 //   stillfail_host_pushed_apple_test.m -framework Foundation \
 //   [-fsanitize=address,undefined | -fsanitize=thread]
+#import <Foundation/Foundation.h>
+static BOOL intercept;
+static dispatch_block_t expiry;
+static void schedule(dispatch_time_t when, dispatch_queue_t queue, dispatch_block_t block) {
+  if (intercept) expiry = block;
+  else dispatch_after(when, queue, block);
+}
+#define dispatch_after schedule
 #include "stillfail_host_pushed_apple.m"
+#undef dispatch_after
 
 #include <stdio.h>
 #include <sys/stat.h>
@@ -108,6 +117,24 @@ void mb_core_stop(void) {
   core_up = 0;
 }
 
+static int busy, armed, hints;
+static uint64_t ticket;
+uint64_t mb_core_watch_ticket(void) { return ticket; }
+void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  CHECK(!strcmp(channel, "core_stalled") && !bytes && !blen, "only the UI hint");
+  if (len == 4 && !memcmp(json, "true", 4)) hints++;
+  else CHECK(len == 5 && !memcmp(json, "false", 5), "withdraw the hint");
+}
+void stillfail_core_watch_start(void) { armed++; }
+void mb_core_register_watch(void (*start)(void)) {
+  CHECK(start == stillfail_core_watch_start, "watch installed");
+}
+int mb_core_stop_if_idle(void) {
+  if (busy) return 0;
+  mb_core_stop();
+  return 1;
+}
+
 void mb_perf_note(const char *text) { (void)text; }
 
 static char data_dir[256];
@@ -167,6 +194,21 @@ int main(void) {
     __block BOOL brought = YES;
     mb_core_pushed(@"ws", @"st", @"s1", @"7", 5000, ^(BOOL b) { finished++, brought = b; });
     CHECK(finished == 1 && !brought && core_starts == 0, "no files: not brought, no core (%d %d %d)", finished, brought, core_starts);
+
+    // a dismissal (a chat read on another device): its four ids taken off at once, files closed or not, no core
+    reset();
+    finished = 0;
+    brought = NO;
+    mb_core_pushed(@"ws", @"st", @"chat:c-1/x y", @"dismiss", 5000, ^(BOOL b) { finished++, brought = b; });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && brought && core_starts == 0, "dismissed: finished YES once, no core (%d %d %d)", finished, brought, core_starts);
+    NSArray<NSString *> *ids = stillfail_push_dismissed_last;
+    CHECK(stillfail_push_dismissed_count == 1 && ids.count == 4, "four ids taken off once");
+    // (apns.ts `collapseId` of "ws/st/chat:c-1/x y" and of its `#urgent`, as cloud/test/push.test.ts hashes them)
+    CHECK([ids[0] isEqualToString:stillfail_push_collapse_id(@"ws/st/chat:c-1/x y")] && ids[0].length == 48, "the chat's collapse id");
+    CHECK([ids[1] isEqualToString:stillfail_push_collapse_id(@"ws/st/chat:c-1/x y#urgent")], "the urgent slot's collapse id");
+    CHECK([ids[2] isEqualToString:@"ws/st/chat:c-1/x y"] && [ids[3] isEqualToString:@"ws/st/chat:c-1/x y#urgent"], "both raw tags");
+    CHECK([stillfail_push_collapse_id(@"abc") isEqualToString:@"ba7816bf8f01cfea414140de5dae2223b00361a396177a9c"], "SHA-256 of abc, 24 bytes in hex");
     FILE *f = fopen(kept, "w");
     fputs("[]", f);
     fclose(f);
@@ -208,6 +250,73 @@ int main(void) {
     mb_core_pushed(@"ws", @"st", @"s4", @"2", 10, ^(BOOL x) { (void)x, b++; });
     run_until(^BOOL { return a > 0 && b > 0; });
     CHECK(a == 1 && b == 1 && core_starts == 1 && core_stops == 1, "two pushes, one core: %d %d %d %d", a, b, core_starts, core_stops);
+
+    // Time out with a wake still outstanding, and with its continuation already on the main queue.
+    reset();
+    core_quiet = 1;
+    stillfail_host_ios_core_start(data_dir, "https://app.still.fail", 0, app_said, NULL);
+    intercept = YES;
+    finished = 0;
+    for (int i = 0; i < 2; i++) {
+      double ask = g_next_ask;
+      mb_core_pushed(@"ws", @"st", @"slow", @"1", 10, ^(BOOL x) { (void)x, finished++; });
+      NSString *reply = [NSString stringWithFormat:@"{\"id\":%.0f,\"ok\":true}", ask];
+      if (i) pushed_from_core(reply.UTF8String, reply.length);
+      expiry();
+      expiry = nil;
+      CHECK(!g_asks[@(ask)], "timeout releases the outstanding push callback");
+      if (!i) pushed_from_core(reply.UTF8String, reply.length);
+    }
+    intercept = NO;
+    __block BOOL drained = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+    run_until(^BOOL { return drained && finished == 2; });
+    CHECK(drained && finished == 2 && !sent(@"notice.bring"), "no expired bring on the app's core");
+
+    // A hint posted before the app had a consumer is replayed on
+    // takeover, but not after a new turn has already started.
+    for (int progressed = 0; progressed < 2; progressed++) {
+      reset();
+      CHECK(mb_core_start_alone(data_dir, "", 0), "push-only start");
+      ticket = 1;
+      hints = 0;
+      stillfail_core_watch_hint(ticket);
+      if (progressed) ticket = 3;
+      stillfail_host_ios_core_start(data_dir, "", 0, app_said, NULL);
+      CHECK(hints == (progressed ? 1 : 2), "replay only a current stall");
+      stillfail_core_watch_hint(0);
+      ticket = 0;
+    }
+
+    // Even a successful reply can arrive before the worker finishes its drain.
+    reset();
+    CHECK(pushed_bring_begin(data_dir, "", 0), "push owns worker");
+    busy = 1;
+    pushed_bring_end();
+    CHECK(core_up && !core_stops, "no join during drain");
+    busy = 0;
+    pushed_idle_stop();
+    CHECK(!core_up && core_stops == 1, "idle after drain releases worker");
+
+    // A push-only worker held in a callback must not be joined on expiry.
+    // A delayed idle notification must respect a takeover or a new push.
+    for (int scenario = 0; scenario < 3; scenario++) {
+      reset();
+      core_quiet = busy = intercept = 1;
+      armed = finished = 0;
+      mb_core_pushed(@"ws", @"st", @"held", @"1", -1, ^(BOOL x) { finished++; brought = x; });
+      expiry();
+      expiry = nil;
+      intercept = NO;
+      run_until(^BOOL { return finished > 0; });
+      CHECK(finished == 1 && !brought && core_up && !core_stops && armed, "expiry returns before join");
+      if (scenario == 1) stillfail_host_ios_core_start(data_dir, "", 0, app_said, NULL);
+      if (scenario == 2) CHECK(pushed_bring_begin(data_dir, "", 0), "a new push took the worker");
+      busy = 0;
+      pushed_idle_stop();
+      CHECK(core_up == (scenario != 0) && core_stops == (scenario == 0), "idle respects ownership");
+      if (scenario == 2) pushed_bring_end();
+    }
 
     // a core that never answers: finished NO once at the time limit, stopped
     reset();

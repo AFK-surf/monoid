@@ -1,0 +1,70 @@
+// Reference daily-board `main_page` plugin demonstrating capability-scoped host-mediated embeds
+// (`ui_embed_file` and `ui_embed_service`). Customize `STATION`, `ROOT`, `FILE_PATH`, or `JOB_NAME`
+// together with `manifest.json` (`capabilities.uiFiles` / `capabilities.uiServices`) to pin your own
+// station dashboard to the sidebar rail.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let STATION : String = "winbox"
+pub let ROOT : String = "workspace"
+pub let FILE_PATH : String = "boards/daily.html"
+pub let JOB_NAME : String = "daily-board"
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
+  let mode = proto::jstr_or(state, "mode", "file")
+  let fx = sdk::effects()
+  if mode == "service" {
+    fx.ui_embed_service(STATION, JOB_NAME)
+  } else {
+    fx.ui_embed_file(STATION, ROOT, FILE_PATH)
+  }
+  fx.ui_patch(proto::obj([("mode", proto::js(mode))]))
+  fx.finish()
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let id = proto::jstr_or(ev, "id", "")
+  let fx = sdk::effects()
+  if id == "mode_service" {
+    fx.ui_embed_service(STATION, JOB_NAME)
+    fx.ui_patch(proto::obj([("mode", proto::js("service"))]))
+    return fx.finish()
+  }
+  if id == "mode_file" {
+    fx.ui_embed_file(STATION, ROOT, FILE_PATH)
+    fx.ui_patch(proto::obj([("mode", proto::js("file"))]))
+    return fx.finish()
+  }
+  sdk::fail("unknown_event", "no event `" + id + "`")
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this board uses host-mediated embeds")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(results)
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

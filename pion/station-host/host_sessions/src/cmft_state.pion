@@ -75,9 +75,7 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
   for spec in specs {
     match had.get(spec.name) {
       Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url && !old.failed && !old.conn.is_dead() => {
-        let _ = old.conn.headers.lock()
-        old.conn.headers.set(spec.headers)
-        old.conn.headers.unlock()
+        old.conn.headers.update(fn(_) { spec.headers })
         match old.conn.sse { Some(s) => s.update_headers(spec.headers); None => () }
         if !old.settled { waits = true }
         next.set(spec.name, old)

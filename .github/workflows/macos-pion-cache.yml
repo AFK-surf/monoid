@@ -33,7 +33,10 @@ permissions:
 
 jobs:
   check:
-    if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')
+    if: >-
+      github.repository_owner == 'AFK-surf' &&
+      ((github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.MINI1 != 'off')) ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
@@ -41,6 +44,29 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &station-host-paths |
+            .github/actions
+            scripts
+            shared
+            station
+            libs
+            vendor
+            client/shell
+            client/iroh-wasm
+            client/i18n
+            pion/client-core/packages/core_abi/native
+            pion/station-host
+            pion/station
+            pion/station-main
+            pion/station-test-harness
+            pion/cli
+            pion/sched
+            pion/rules
+            pion/base
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - id: keys
         env:
           TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -113,7 +139,7 @@ jobs:
             const sharedMiss = process.env.HIT_GIT !== "true" || process.env.HIT_TC !== "true";
             const out = [];
             if (process.env.HIT_MACOS !== "true") {
-              out.push({ name: "macos", slot: "pipeline-station-host-macos", seed: "" });
+              out.push({ name: "macos", slot: "pipeline-station-host-macos", seed: "pipeline-station-host-macos-build" });
             }
             if (process.env.HIT_SESSIONS !== "true") {
               out.push({ name: "macos-sessions", slot: "pipeline-station-host-macos-sessions", seed: "pipeline-station-host-macos" });
@@ -122,7 +148,7 @@ jobs:
               out.push({ name: "macos-build", slot: "pipeline-station-host-macos-build", seed: "pipeline-station-host-macos" });
             }
             if (sharedMiss && out.length === 0) {
-              out.push({ name: "macos", slot: "pipeline-station-host-macos", seed: "" });
+              out.push({ name: "macos", slot: "pipeline-station-host-macos", seed: "pipeline-station-host-macos-build" });
             }
             console.log(JSON.stringify(out));
           ')
@@ -146,6 +172,8 @@ jobs:
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *station-host-paths
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -173,11 +201,6 @@ jobs:
           fi
           echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          if [ "${{ matrix.name }}" = "macos" ]; then
-            command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd
-            node scripts/native.ts ensure runner:darwin-arm64
-            echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
-          fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - id: warm
         name: Warm hosted macOS Pion CAS (${{ matrix.name }})
@@ -210,24 +233,44 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          warm_package() {
+            pionc test --json --package "$1" --filter "$2" pion/station-host |
+              node -e '
+                const out = require("fs").readFileSync(0, "utf8");
+                process.stdout.write(out);
+                const line = out.trim().split("\n").reverse().find((l) => l.startsWith("{"));
+                if (!line) { console.error("missing json summary"); process.exit(1); }
+                const r = JSON.parse(line);
+                if (!r.ok || r.passed !== 1) { console.error("expected one passed warm test:", r); process.exit(1); }
+              '
+          }
           case "${{ matrix.name }}" in
             macos)
-              pionc test --json --exclude host_sessions pion/station-host
+              # Compile and link every non-host_sessions test binary into ~/.cache/pion/cas (obj/sig/testbin/testmeta)
+              # in dependency order while executing one pure-memory test (<1 ms) per package.
+              # A filter must match exactly one test to link the full package test binary; pipeline.yml runs the full suite.
+              warm_package host_runtime "stream bounds output and keeps high-water backpressure until drain"
+              warm_package host_native "a native call that gave no answer says how it ended"
+              warm_package host_http "replay retains contiguous IDs across rollover and handover"
+              warm_package host_vault "workspace components exclude paths"
+              warm_package host_passwords "the password needs-lock code takes main's words only"
+              warm_package host_mesh "sched.policy keeps the stations level by itself: it takes the syncs' own exchanges, never a person's"
+              warm_package host_upkeep "bootstrap: parse_bootstrap_request"
+              warm_package host_devices "parity(adb-door): adb_failure_frame formats ADB FAIL with 4-hex byte length"
+              warm_package host_connects "parity(farview): farview_size_for"
+              warm_package host_plugins "hooks: a turn's end gives the chat's state"
+              warm_package host_main "strip_trailing_nl trims at most one trailing newline"
               ;;
             macos-sessions)
               # Compile and link the full host_sessions test binary into ~/.cache/pion/cas (obj/sig/testbin/testmeta)
               # while executing only a single pure-string test (<1 ms) instead of the 2,100+ live test suite.
-              out=$(pionc test --json --package host_sessions --filter "Claude OAuth code checks ignore URL fragments" pion/station-host)
-              printf '%s\n' "$out"
-              node -e '
-                const line = process.argv[1].trim().split("\n").reverse().find((l) => l.startsWith("{"));
-                if (!line) { console.error("missing json summary"); process.exit(1); }
-                const r = JSON.parse(line);
-                if (!r.ok || r.passed < 1) { console.error("expected >= 1 passed warm test:", r); process.exit(1); }
-              ' "$out"
+              warm_package host_sessions "Claude OAuth code checks ignore URL fragments"
               ;;
             macos-build)
               # Phase 1 build only (release host_main + 6 debug contract/integration binaries); skips Phase 2 test execution.
+              # Build host_connects/tests first to warm shared debug CAS crates without lock contention,
+              # then finish the remaining 5 debug binaries across 2 parallel lanes while build.sh
+              # compiles the separate --release CAS stream.
               binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
               rt_bin="$RUNNER_TEMP/station-host-runtime-darwin-arm64"
               st_bin="$RUNNER_TEMP/station-host-streams-darwin-arm64"
@@ -240,11 +283,21 @@ jobs:
               (
                 set -euo pipefail
                 pionc build pion/station-host/host_connects/tests -o "$hc_bin"
-                pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
-                pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-                pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
-                pionc build pion/station-host/tests/runtime -o "$rt_bin"
-                pionc build pion/station-host/tests/streams -o "$st_bin"
+                (
+                  set -euo pipefail
+                  pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+                  pionc build pion/station-host/tests/runtime -o "$rt_bin"
+                  pionc build pion/station-host/tests/streams -o "$st_bin"
+                ) & pa=$!
+                (
+                  set -euo pipefail
+                  pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+                  pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+                ) & pb=$!
+                drc=0
+                wait "$pa" || drc=1
+                wait "$pb" || drc=1
+                exit "$drc"
               ) & p_dbg=$!
               brc=0
               wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
@@ -260,7 +313,17 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-      - if: steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
+      # The shared action only writes on main. Actions scopes this identical key to the dispatched branch.
+      - name: Save release branch Pion CAS
+        if: >-
+          github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/') &&
+          steps.warm.outcome == 'success' && steps.pion-cas.outputs.hit != 'true' && steps.pion-cas.outputs.key != ''
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/pion/cas
+          key: ${{ steps.pion-cas.outputs.key }}
+      - if: github.ref == 'refs/heads/main' && steps.install.outputs.ready == 'true' && steps.warm.outcome == 'success'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with:

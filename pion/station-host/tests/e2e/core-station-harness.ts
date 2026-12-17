@@ -41,7 +41,7 @@ export function buildCore(): string {
   const extra = mac && fs.existsSync(libs) ? fs.readFileSync(libs, "utf8").trim().split(/\s+/).filter(Boolean) : [];
   const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: REPO, stdio: "pipe" });
   const staticLib = path.join(out, "libpion_core_runtime.a");
-  run(PIONC, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"]);
+  run(PIONC, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"]);
   const host = [`-I${path.join(REPO, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(REPO, "pion/app/native")}`];
   const strict = ["-Wall", "-Wextra", "-Werror"];
   const objs: string[] = [];
@@ -80,7 +80,7 @@ export function buildCore(): string {
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
-  cc(path.join(RT, "pion_rt.c"), [`-I${RT}`]);
+  cc(path.join(RT, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${RT}`]);
   const bin = path.join(out, "core_runtime_stdio");
   // (a Linux shell is a shared library: found by the path the binary carries, as the live contract finds it)
   const rpath = mac ? [] : [`-Wl,-rpath,${shellDir}`];
@@ -98,7 +98,7 @@ export class Core {
   /// Why the core ended, once it did: every wait is told at once, never left to the test's deadline.
   ended: Error | null = null;
   constructor(bin: string, dataDir: string, origin: string, env: Record<string, string> = {}) {
-    this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, MBUI_KEYS_IN_FILES: "1", ...env } });
+    this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, STILLFAIL_KEYS_IN_FILES: "1", ...env } });
     children.push(this.proc);
     // (decoded as a stream: a character split across two reads is kept whole)
     this.proc.stdout!.setEncoding("utf8");

@@ -1118,6 +1118,14 @@ export class Remote {
     return load === null ? { unavailable: `not measured within ${LOAD_WAIT_MS / 1000} s` } : "ok" in load ? load.ok : { unavailable: load.error.message };
   }
 
+  /// How busy this station is as measured now (LOAD_WAIT_MS at most), for a rig to say it to the stations it tells of
+  /// itself (`rig.describe`, `rig.hello`, `rig.changed`: rig/module.ts): none where it is not measured or not in time.
+  async measured(): Promise<Json | null> {
+    if (this.load === null) return null;
+    const load = await this.measuredLoad();
+    return load !== null && typeof load === "object" && !Array.isArray(load) && load.unavailable === undefined ? load : null;
+  }
+
   /// `describe`'s answer: what this station takes, and how busy it is (`load`, LOAD_WAIT_MS at most).
   private async describe(peer = "", workspace = ""): Promise<Json> {
     const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, caps: ["modelPolicy"], sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
