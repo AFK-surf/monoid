@@ -25,7 +25,21 @@ process.env.STILLFAIL_STRICT_CODES = "1";
 
 // Each run its own temporary directory, named to every test file's process (they inherit it from the runner, which
 // makes it) and removed when the run ends: leftover files in a shared directory slow tests that list its parent. Short,
-// under /tmp, for the sockets made in it (104 bytes on macOS).
+// for the sockets made in it (104 bytes on macOS). On Linux ci-node-tmp.sh provides a short, executable tmpfs
+// directory for SQLite. Give each run its own child there, leaving the parent for the job to remove.
+function makeTestTmp() {
+  if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
+  const base = process.env.TMPDIR;
+  if (process.platform === "linux" && base?.startsWith("/") && Buffer.byteLength(base) <= 32) {
+    try {
+      return mkdtempSync(join(base, "sft-"));
+    } catch {
+      // A stale or unwritable TMPDIR must not keep the tests from starting.
+    }
+  }
+  return mkdtempSync("/tmp/sft-");
+}
+
 function makeWritableTree(p) {
   let st;
   try { st = lstatSync(p); } catch { return; }
@@ -41,7 +55,7 @@ function makeWritableTree(p) {
 }
 
 if (!process.env.STILLFAIL_TEST_TMP) {
-  const own = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "sft-") : "/tmp/sft-");
+  const own = makeTestTmp();
   process.env.STILLFAIL_TEST_TMP = own;
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
   process.on("exit", () => {
