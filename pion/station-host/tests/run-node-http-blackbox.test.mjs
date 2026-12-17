@@ -1,6 +1,7 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -193,6 +194,44 @@ test("buildBlackboxChildEnv defaults STILLFAIL_PION_READER to stationBin unless 
     { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
   );
   assert.equal(withExplicit.STILLFAIL_PION_READER, "/custom/stillfail-pion");
+});
+
+test("each Linux blackbox runner uses a private directory under a short TMPDIR and removes it on exit", {
+  skip: process.platform !== "linux",
+}, () => {
+  const root = mkdtempSync("/tmp/bb-");
+  const setup = new URL("../../../station/test/setup-env.mjs", import.meta.url);
+  const run = (base) => {
+    const env = buildBlackboxChildEnv(
+      { TMPDIR: base, STILLFAIL_TEST_TMP: root },
+      { stationBin: "/station", meshNative: "/mesh.node", runnerBin: "/runner" },
+    );
+    const script = `
+      const { STILLFAIL_TEST_TMP: own, TMPDIR, TMP, TEMP } = process.env;
+      if (![TMPDIR, TMP, TEMP].every((dir) => dir === own)) throw Error("inconsistent temp directory");
+      require("node:fs").writeFileSync(own + "/file", "test");
+      console.log(own);
+    `;
+    const dir = execFileSync(process.execPath, ["--import", setup.href, "-e", script], { env, encoding: "utf8" }).split("\n")[0];
+    assert.match(basename(dir), /^sft-.{6}$/);
+    assert.equal(existsSync(dir), false);
+    return dir;
+  };
+  try {
+    const first = run(root);
+    const second = run(root);
+    assert.equal(dirname(first), root);
+    assert.equal(dirname(second), root);
+    assert.notEqual(first, second);
+    assert.equal(dirname(run(join(root, "missing"))), "/tmp");
+    assert.equal(dirname(run(undefined)), "/tmp");
+    assert.deepEqual(readdirSync(root), []);
+    const long = join(root, "界".repeat(7));
+    mkdirSync(long);
+    assert.equal(dirname(run(long)), "/tmp");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("selectBlackboxShard partitions suites disjointly with LPT weight balance and descending execution order", () => {
