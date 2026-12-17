@@ -50,7 +50,25 @@ pub let CARD_POST_NEXT_SQL : String = "SELECT n FROM card_posts WHERE thread=? A
 
 pub let CARD_POST_SAMPLE_SQL : String = "SELECT n FROM card_posts WHERE thread=? ORDER BY n LIMIT 65"
 
-pub let SESSION_ACTIVITY_SQL : String = "SELECT s.key, ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +\n         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending, l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at FROM sessions s\n     LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+// What a session's pending count and last turn are read by. The probes in `g` are read once a statement: with no
+// delivery or letter waiting (as most of the time) no session seeks its pending index. The last turn is sought by
+// rowid, so `t2` reads `turns_by_session` alone and `l` its row by the integer key, not `id`'s index twice.
+// (Neither `t2` nor the letters' probe names its index: a store from before may have none.)
+pub let SESSION_PENDING_PROBES_SQL : String = "EXISTS (SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL) AS has_del,\n    EXISTS (SELECT 1 FROM letter_deliveries WHERE delivered_at IS NULL) AS has_ldel"
+
+pub let SESSION_PENDING_SQL : String = "(CASE WHEN g.has_del THEN (SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) ELSE 0 END +\n         CASE WHEN g.has_ldel THEN (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL) ELSE 0 END) AS pending"
+
+pub let SESSION_LAST_TURN_FIELDS_SQL : String = "l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at"
+
+pub let SESSION_LAST_TURN_JOIN_SQL : String = "\n     LEFT JOIN turns l ON l.rowid = (SELECT t2.rowid FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+
+let SESSION_ACTIVITY_HEAD_SQL : String = "WITH g AS MATERIALIZED (SELECT " + SESSION_PENDING_PROBES_SQL + ")\nSELECT s.key, " + SESSION_PENDING_SQL + ", " + SESSION_LAST_TURN_FIELDS_SQL
+
+/// Every session's activity (store.ts SESSION_ACTIVITY).
+pub let SESSION_ACTIVITY_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN sessions s" + SESSION_LAST_TURN_JOIN_SQL
+
+/// SESSION_ACTIVITY of the sessions `readops_core::key_set_json` lists (?1), driven from json_each.
+pub let SESSION_ACTIVITY_OF_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + SESSION_LAST_TURN_JOIN_SQL
 
 // Takes `readops_core::key_set_json`'s list. RUNNING_OF_SQL keeps its IN list: driven from json_each it reads
 // `jobs_state` once a key on a database with no statistics.

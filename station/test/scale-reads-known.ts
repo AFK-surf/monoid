@@ -58,9 +58,9 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | 0f83153854b4c54a | steps": 2011,
   "chatMarks | station | 0f83153854b4c54a | stepsMax": 2011,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
+  "chats archived | station | 1f089d97efdaa32b | fullscan": 4999,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 4999,
   "chats archived | station | ade3d86c9f7aedc3 | fullscan": 4999,
-  "chats archived | station | d1f64df17eff7e82 | fullscan": 4999,
   "chats archived | station | dbab52dbdc3b393a | fullscan": 4999,
   "chats archived | station | f90ee8e090bb0438 | fullscan": 4999,
   "chats archived | station | fe4b6c3c4472e53d | fullscan": 4999,
@@ -94,9 +94,9 @@ export const FULLSCAN: Record<string, number> = {
   "changed threads | station | 425fea07371f64a0 | fullscan": 1499,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 149,
   "chats archived | station | 040e5703f35418a2 | fullscan": 1499,
+  "chats archived | station | 1f089d97efdaa32b | fullscan": 1499,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 1499,
   "chats archived | station | ade3d86c9f7aedc3 | fullscan": 1499,
-  "chats archived | station | d1f64df17eff7e82 | fullscan": 1499,
   "chats archived | station | dbab52dbdc3b393a | fullscan": 1499,
   "chats archived | station | f90ee8e090bb0438 | fullscan": 1499,
   "chats archived | station | fe4b6c3c4472e53d | fullscan": 1499,
@@ -152,8 +152,8 @@ export const WHY: Record<string, string> = {
     "searchChatList's session titles, read whole once to match a search of every chat (sessions): two scans joined in memory cost less than a lookup of each member. Mender: the database performance line, with an index of the words searched.",
   "3b4b61bd4ea98ad7":
     "searchChatList's members of every chat, read whole once to match a search of every chat (thread_sessions), never a correlated subquery a chat. Mender: the database performance line, with an index of the words searched.",
-  "d1f64df17eff7e82":
-    "Reads deliveries, letter_deliveries whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
+  "1f089d97efdaa32b":
+    "Reads sessions whole (a full scan) for each one's activity (readops_core SESSION_ACTIVITY_SQL), deliveries and letter_deliveries sought only where one waits. In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "dbab52dbdc3b393a":
     "Reads thread_sessions whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "f90ee8e090bb0438":
