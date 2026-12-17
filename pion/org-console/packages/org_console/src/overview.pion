@@ -22,10 +22,18 @@ fn steps_done(a : App) -> Array[(String,Bool)] {
   [("stepPeople",a.teams.length()>0 && used_of(a,"seats")>1.0),("stepSpace",used_of(a,"workspaces")>0.0),("stepStation",used_of(a,"stations")>0.0)]
 }
 
-// (a new organization: some step not yet taken, seen by those who can take it)
+// (whether the caller may take a step: its people, a workspace, an agent station, each by its own permission)
+fn step_allowed(a : App,key : String) -> Bool {
+  match key {
+    "stepPeople" => can_any(a,"people.manage")
+    "stepSpace" => can_any(a,"workspaces.manage")
+    _ => enrolls_agents(a)
+  }
+}
+
+// (a new organization: some step not yet taken that the caller may take)
 fn setup_open(a : App) -> Bool {
-  if !writer(a) {return false}
-  for s in steps_done(a) {if !s.1 {return true}}
+  for s in steps_done(a) {if !s.1 && step_allowed(a,s.0) {return true}}
   false
 }
 
@@ -67,15 +75,15 @@ fn setup(n : view::View,a : App) -> Unit {
             match s.0 {
               "stepPeople" => {
                 // (the tree first, then its people: the department leads until there is one)
-                let tree=a.teams.length()==0
-                if !a.narrow || tree {command(act,a,tr(a,"teamNew"),fn(){ if !a.busy {go(a,"teams");open_dialog(a,"teamNew",json("{}"))} },primary=first && tree)}
-                if !a.narrow || !tree {command(act,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=first && !tree)}
+                let tree=a.teams.length()==0 && has_org_perm(a,"people.manage")
+                if (!a.narrow || tree) && has_org_perm(a,"people.manage") {command(act,a,tr(a,"teamNew"),fn(){ if !a.busy {go(a,"teams");open_dialog(a,"teamNew",json("{}"))} },primary=first && tree)}
+                if (!a.narrow || !tree) && can_any(a,"people.manage") {command(act,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=first && !tree)}
               }
-              "stepSpace" => {
+              "stepSpace" => if can_any(a,"workspaces.manage") {
                 if !a.narrow {command(act,a,tr(a,"adoptShort"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })}
                 command(act,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=first)
               }
-              _ => command(act,a,tr(a,"enroll"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent"))])))} },primary=first)
+              _ => if enrolls_agents(a) {command(act,a,tr(a,"enroll"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent"))])))} },primary=first)}
             }
           })
         }
@@ -85,7 +93,7 @@ fn setup(n : view::View,a : App) -> Unit {
 }
 
 fn first_open(a : App) -> String {
-  for s in steps_done(a) {if !s.1 {return s.0}}
+  for s in steps_done(a) {if !s.1 && step_allowed(a,s.0) {return s.0}}
   ""
 }
 

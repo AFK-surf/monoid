@@ -27,7 +27,8 @@ fn title_of(a : App,kind : String,item : codec::Json) -> String {
     let name=tr(a,key)
     return if name==key {str(item,"action")}else{name}
   }
-  if kind=="grants" {return principal_words(a,item)}
+  if kind=="bindings" {return principal_words(a,item)}
+  if kind=="roles" {return role_name(a,str(item,"id"))}
   // (a member by their name, their email until they have one)
   if kind=="members" && str(item,"name")!="" {return str(item,"name")}
   let name=str(item,if kind=="members" {"email"}else{"name"})
@@ -63,16 +64,6 @@ fn status_ink(a : App, state : String) -> Int64 {
   }
 }
 
-// A control-plane grant's role as a person says it: a team's admin apart from the organization's.
-fn grant_role(a : App,x : codec::Json) -> String {
-  let role=str(x,"role")
-  tr(a,if role=="admin" && str(x,"scope_type")=="team" {"role.teamAdmin"} else {"role."+role})
-}
-
-fn grant_scope(a : App,x : codec::Json) -> String {
-  if str(x,"scope_type")=="team" {team_name(a,str(x,"scope_id"))} else {tr(a,"wholeOrg")}
-}
-
 // Where a key or an enrollment puts a station, in words.
 fn target_words(a : App,x : codec::Json) -> String {
   if str(x,"mode")=="compute" {target_of(a,"mode.compute",str(pool(a,str(x,"pool_id")),"name"))}
@@ -100,8 +91,11 @@ fn value_of(a : App,x : codec::Json,k : String) -> String {
     "served"=>rows(x,"workspaces").length().to_string()
     "workspace"=>if section(a)=="agents" {if str(x,"workspace_id")=="" {tr(a,"unassigned")} else {space_name(a,str(x,"workspace_id"))}} else {title_of(a,section(a),x)}
     "isolation"=>tr(a,"iso."+str(x,"isolation_mode"))
-    "role"=>grant_role(a,x)
-    "scope"=>grant_scope(a,x)
+    "role"=>role_name(a,str(x,"role_id"))
+    "scope"=>scope_words(a,x)
+    "kinds"=>kinds_words(a,x)
+    "perms"=>perms_words(a,x)
+    "bound"=>bound_count(a,str(x,"id")).to_string()
     "target"=>if section(a)=="keys" {target_words(a,x)} else {str(x,"target_label")}
     "status"=>tr(a,if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)}else{member_status(x)})
     "expires"=>if str(x,"expires_at")=="" {tr(a,"never")}else{timestamp(x,"expires_at")}
@@ -109,7 +103,7 @@ fn value_of(a : App,x : codec::Json,k : String) -> String {
     "activity"=>timestamp(x,"last_seen")
     "time"=>timestamp(x,"created_at")
     "actor"=>str(x,"actor_email")
-    "name"|"email"|"action"|"station"|"pool"|"principal"=>title_of(a,section(a),x)
+    "name"|"email"|"action"|"station"|"pool"|"principal"|"role_name"=>title_of(a,section(a),x)
     _=>str(x,k)
   }
 }
@@ -120,10 +114,12 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
   match kind {
     "workspaces"=>if manages_space(a,x) {["open","delete"]} else {["open"]}
     "pools"=>if manages_pool(a,x) {["open","poolDelete"]} else {["open"]}
-    "members"=>if !org_admin(a) {[]} else {match member_status(x) {"pending"=>["withdraw"],"suspended"=>["restore","offboard"],_=>["suspend","offboard"]}}
+    "members"=>if !has_org_perm(a,"people.manage") {[]} else {match member_status(x) {"pending"=>["withdraw"],"suspended"=>["restore","offboard"],_=>["suspend","offboard"]}}
     "agents"=>if manages_station(a,x) {["stationWorkspace","release"]} else {[]}
     "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" && manages_key(a,x) {["revoke"]}else{[]}
-    "grants"=>if may_grant(a,x) {["grantRemove"]} else {[]}
+    "bindings"=>if may_unbind(a,x) {["bindingRemove"]} else {[]}
+    // (a role of the organization's own, by who holds `roles.manage`; a built-in one is code)
+    "roles"=>if !has_org_perm(a,"roles.manage") || str(x,"kind")=="workspace" {[]} else if str(x,"builtin")!="true" {["roleCopy","roleEdit","roleDelete"]} else {["roleCopy"]}
     _=>[]
   }
 }
@@ -132,10 +128,10 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
 fn manages_key(a : App,x : codec::Json) -> Bool {
   if str(x,"pool_id")!="" {manages_pool(a,pool(a,str(x,"pool_id")))}
   else if str(x,"workspace_id")!="" {manages_space(a,space(a,str(x,"workspace_id")))}
-  else {org_admin(a)}
+  else {inventory(a)}
 }
 
-fn danger(key : String) -> Bool {has(["delete","offboard","withdraw","release","revoke","suspend","grantRemove","poolDelete","teamDelete","accessRemove","unbind","agentRelease"],key)}
+fn danger(key : String) -> Bool {has(["delete","offboard","withdraw","release","revoke","suspend","bindingRemove","roleDelete","poolDelete","teamDelete","accessRemove","unbind","agentRelease"],key)}
 
 fn inspect(a : App,x : codec::Json) -> Unit {
   if a.writing {return}
@@ -187,7 +183,7 @@ fn team_moves(a : App,x : codec::Json) -> Array[(String,codec::Json)] {
   if !writer(a) || sub=="" {return out}
   if member_status(x)=="active" && joinable(a,x) {out.push(("teamJoin",x))}
   let t=a.team_filter
-  if t!="" && has(words_of(x,"teams"),t) && manages_team(a,t) {
+  if t!="" && has(words_of(x,"teams"),t) && can_team(a,"people.manage",t) {
     out.push(("teamLeaveHere",json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))))
   }
   out
@@ -202,18 +198,22 @@ fn columns(a : App) -> Array[Col] {
       "pools"=>return [col("pool",grow=2.0),col("nodes",width=72.0,end=true),col("served",width=88.0,end=true)]
       "agents"=>return [col("station",grow=1.6),col("workspace",grow=1.4),col("activity",width=148.0)]
       "events"=>return [col("action",grow=1.4),col("actor",grow=1.2),col("time",width=132.0)]
-      "grants"=>return [col("principal",grow=1.6),col("role",width=120.0),col("scope",grow=1.0)]
+      "bindings"=>return [col("principal",grow=1.6),col("role",width=136.0),col("scope",grow=1.0)]
+      "roles"=>return [col("role_name",grow=2.0),col("perms",grow=1.4),col("bound",width=64.0,end=true)]
       _=>()
     }
   }
   match section(a) {
     "workspaces"=>[col("workspace",grow=2.0),col("team",grow=1.4),col("members",width=72.0,end=true),col("agent",grow=1.2),col("pools",width=80.0,end=true)]
     // (the drawer shows a member's workspaces itself: their count gives its room to the names beside it)
-    "members"=>if a.detail!="" {[col("email",grow=2.3),col("teams",grow=1.25),col("status",width=96.0)]} else {[col("email",grow=2.3),col("teams",grow=1.25),col("spaces",width=80.0,end=true),col("status",width=96.0)]}
+    // (a member's control roles beside their teams, where the roles are read)
+    // (with the drawer open its roles are in it: the narrower table keeps its names whole)
+    "members"=>if a.detail!="" {[col("email",grow=2.3),col("teams",grow=1.25),col("status",width=96.0)]} else if a.roles.length()>0 {[col("email",grow=2.1),col("teams",grow=1.15),col("held",grow=1.15),col("spaces",width=72.0,end=true),col("status",width=96.0)]} else {[col("email",grow=2.3),col("teams",grow=1.25),col("spaces",width=80.0,end=true),col("status",width=96.0)]}
     "pools"=>[col("pool",grow=2.0),col("team",grow=1.2),col("nodes",width=72.0,end=true),col("served",width=88.0,end=true)]
     "agents"=>[col("station",grow=1.6),col("workspace",grow=1.4),col("ver",width=92.0),col("activity",width=148.0)]
     "keys"=>[col("name",grow=1.6),col("target",grow=1.6),col("expires",width=136.0),col("status",width=88.0)]
-    "grants"=>[col("principal",grow=1.6),col("role",width=136.0),col("scope",grow=1.0),col("time",width=132.0)]
+    "bindings"=>[col("principal",grow=1.5),col("role",width=156.0),col("scope",grow=1.2),col("expires",width=136.0)]
+    "roles"=>[col("role_name",grow=2.2),col("kinds",width=112.0),col("perms",grow=1.6),col("bound",width=64.0,end=true)]
     _=>[col("action",grow=1.4),col("actor",grow=1.2),col("target",grow=1.2),col("time",width=132.0)]
   }
 }
@@ -266,7 +266,30 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
             if ids.length()>1 {single(cell,"+"+(ids.length()-1).to_string(),c.text_tertiary,small=true)}
           }
         }
-        "role" => { comma_ui::badge_node(cell,fn(){grant_role(a,x)},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
+        // (their first control role and how many more; nothing at all for one who holds none)
+        "held" => {
+          let held=roles_held(a,x)
+          if held.length()>0 {
+            cell.box(fn(t){t.min_width(0.0).shrink(1.0);comma_ui::badge_node(t,fn(){role_name(a,str(held[0],"role_id"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+            if held.length()>1 {single(cell,"+"+(held.length()-1).to_string(),c.text_tertiary,small=true)}
+          }
+        }
+        "role" => { cell.box(fn(t){t.min_width(0.0).shrink(1.0);comma_ui::badge_node(t,fn(){role_name(a,str(x,"role_id"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore}) }
+        // (a role's name, and what it is for beside it while the drawer leaves room)
+        "role_name" => {
+          single(cell,title_of(a,"roles",x),c.text_primary,strong=true)
+          if !a.tight && a.detail=="" {single(cell,role_hint(a,x),c.text_tertiary,small=true)}
+        }
+        "kinds" => { comma_ui::badge_node(cell,fn(){kinds_words(a,x)},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
+        // (its first permission and how many more, as a member's teams are shown)
+        "perms" => {
+          let ps=words_of(x,"permissions")
+          if str(x,"kind")=="workspace" || ps.length()==0 || ps.length()==org_perms.length() {single(cell,perms_words(a,x),c.text_secondary)}
+          else {
+            cell.box(fn(t){t.min_width(0.0).shrink(1.0);comma_ui::badge_node(t,fn(){perm_name(a,ps[0])},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+            if ps.length()>1 {single(cell,"+"+(ps.length()-1).to_string(),c.text_tertiary,small=true)}
+          }
+        }
         "status" => {
           let state=if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)} else {member_status(x)}
           dot(cell,status_ink(a,state))
@@ -368,7 +391,7 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
               })
               compact(stack,fn(meta){
                 meta.gap(12.0)
-                let pair=match kind {"members"=>("teams","status"),"agents"=>("workspace","ver"),"workspaces"=>("team","agent"),"pools"=>("isolation","team"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("target","status"),"grants"=>("role","scope"),_=>("id","name")}
+                let pair=match kind {"members"=>("teams","status"),"agents"=>("workspace","ver"),"workspaces"=>("team","agent"),"pools"=>("isolation","team"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("target","status"),"bindings"=>("role","scope"),"roles"=>("kinds","perms"),_=>("id","name")}
                 let right=value_of(a,x,pair.1)
                 let left=value_of(a,x,pair.0)
                 if left!="" {single(meta,left,c.text_tertiary,small=true)}
@@ -387,7 +410,7 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json
         if !a.narrow && !chevron {
           r.box(fn(end){
             end.width(tail).center().rigid()
-            if actions_for(a,kind,x).length()>0 || kind=="members" || kind=="keys" || kind=="agents" || kind=="grants" {row_menu(end,a,layer,x,name)}
+            if actions_for(a,kind,x).length()>0 || kind=="members" || kind=="keys" || kind=="agents" || kind=="bindings" {row_menu(end,a,layer,x,name)}
           })
         }
       })
@@ -474,17 +497,18 @@ fn inspector(panel : view::View,a : App) -> Unit {
     compact(column,fn(h){
       h.height(52.0).pad_xy(20.0,0.0)
       if a.narrow {comma_ui::icon_button_node(h,comma_icons::outlined_arrow_left,fn(){tr(a,"back")},back,size=comma_ui::Size::Lg) |> ignore}
-      heading(h,tr(a,if kind=="members" {"memberDetail"} else if kind=="events" {"eventDetail"} else {"details"}))
+      heading(h,tr(a,if kind=="members" {"memberDetail"} else if kind=="events" {"eventDetail"} else if kind=="roles" {"roleDetail"} else {"details"}))
       gap(h)
       if !a.narrow {comma_ui::close_button_node(h,fn(){tr(a,"close")},back) |> ignore}
     })
     comma_ui::divider_node(column)
-    column.pick(fn(){let _=a.redraw.get();(a.record.stringify(),a.members.length(),a.spaces.length())},fn(content,_){
+    column.pick(fn(){let _=a.redraw.get();(a.record.stringify(),a.members.length(),a.spaces.length(),a.bindings.length())},fn(content,_){
       let x=a.record
       content.fill().min_height(0.0)
       match kind {
         "members" => member_drawer(content,a,x)
         "events" => event_drawer(content,a,x)
+        "roles" => role_drawer(content,a,x)
         _ => record_drawer(content,a,x)
       }
     })
@@ -504,7 +528,7 @@ fn record_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
         comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs}) |> ignore
       })
     }
-    let fields=match kind {"keys"=>["prefix","target","status","expires"],"agents"=>["workspace","ver","activity"],"grants"=>["role","scope","time"],_=>[]}
+    let fields=match kind {"keys"=>["prefix","target","status","expires"],"agents"=>["workspace","ver","activity"],"bindings"=>["role","scope","expires","time"],_=>[]}
     for key in fields {prop(p,tr(a,"col."+key),value_of(a,x,key))}
     for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
   })

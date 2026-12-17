@@ -115,6 +115,13 @@ fn valid_days(value : String) -> Bool {
 
 fn team_or_null(id : String) -> String { if id == "" { "null" } else { q(id) } }
 
+// A binding of a workspace role (`ws_member`, `ws_admin`) over workspace `ws` (`expires` its end in seconds, or "null").
+fn ws_binding(kind : String, id : String, ws : String, role : String, expires~ : String = "null", reason~ : String = "") -> String {
+  let pairs = [("principal_type", q(kind)), ("principal_id", q(id)), ("role_id", q(if role == "admin" { "ws_admin" } else { "ws_member" })), ("scope_type", q("workspace")), ("scope_id", q(ws)), ("expires_at", expires)]
+  if reason != "" { pairs.push(("reason", q(reason))) }
+  obj(pairs)
+}
+
 fn emails(a : App) -> Array[String] {
   let out : Array[String] = []
   for part in a.fields[0].text().replace("\n", ",").split(",") {
@@ -162,19 +169,23 @@ fn allowed(a : App) -> Bool {
   if !writer(a) { return false }
   let named = a.fields[0].text().trim() != ""
   match a.dialog {
-    // (an admin of teams alone puts what it makes under a team it manages, never under none)
-    "create" | "teamNew" | "poolNew" => named && (org_admin(a) || a.option != "")
+    // (who holds a dialog's permission over teams alone puts what it makes under one of them, never under none)
+    "create" | "teamNew" | "poolNew" => named && (has_org_perm(a, dialog_perm(a.dialog)) || a.option != "")
     "teamEdit" => named
-    "adopt" => (a.option != "" || named) && (org_admin(a) || a.reach != "")
-    "add" => emails(a).length() > 0 && (org_admin(a) || a.selected.length() > 0)
-    "teamMove" => a.option != str(a.item, "parent_id") && (org_admin(a) || a.option != "" && a.option != "root")
-    "accessAdd" | "grantAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != "" && (a.dialog != "grantAdd" || a.reach != "")
-    "stationWorkspace" | "spaceTeam" => a.option != str(a.item, if a.dialog == "spaceTeam" { "team_id" } else { "workspace_id" }) && (org_admin(a) || a.option != "")
+    "adopt" => (a.option != "" || named) && (has_org_perm(a, "workspaces.manage") || a.reach != "")
+    "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0)
+    "teamMove" => a.option != str(a.item, "parent_id") && (has_org_perm(a, "people.manage") || a.option != "" && a.option != "root")
+    "accessAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
+    "bindingAdd" => a.option != "" && a.role != "" && a.reach != ""
+    "roleNew" | "roleEdit" => named && a.selected.length() > 0
+    "stationWorkspace" => a.option != str(a.item, "workspace_id") && (inventory(a) || a.option != "")
+    "spaceTeam" => a.option != str(a.item, "team_id") && (has_org_perm(a, "workspaces.manage") || a.option != "")
     "intervene" => intervene_ok(a)
     "teamAddMembers" => a.selected.length() > 0
-    "enroll" => named && (a.mode == "agent" && org_admin(a) || a.option != "")
-    "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && org_admin(a) || a.option != "")
-    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "grantRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
+    "enroll" => named && (a.mode == "agent" && inventory(a) || a.option != "")
+    "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && inventory(a) || a.option != "")
+    "roleDelete" => a.checked && bound_count(a, str(a.item, "id")) == 0
+    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "bindingRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
     _ => named
   }
 }
@@ -222,15 +233,21 @@ fn submit(a : App) -> Unit {
       write_chain(a, steps)
     }
     "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
-    "accessAdd" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role", q(a.role)), ("expires_at", expiry(a))]))
-    "intervene" => write(a, "POST", "/workspaces/" + id + "/access", obj([("principal_type", q("user")), ("principal_id", q(str(a.me, "sub"))), ("role", q(a.role)), ("expires_at", expiry(a)), ("reason", q(value))]))
-    "accessRemove" => write(a, "DELETE", "/workspaces/" + ws + "/access/" + id, "")
-    "grantAdd" => {
-      let pairs = [("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role", q(a.role))]
-      if a.role == "admin" && a.reach != "org" { pairs.push(("scope_type", q("team"))); pairs.push(("scope_id", q(a.reach))) } else { pairs.push(("scope_type", q("org"))) }
-      write(a, "POST", "/grants", obj(pairs))
+    // (a workspace's access is a binding of one of its two roles over it, as every other: RFD v4.1 §1.2)
+    "accessAdd" => write(a, "POST", "/bindings", ws_binding(a.mode, a.option, id, a.role, expires=expiry(a)))
+    "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=value))
+    "accessRemove" | "bindingRemove" => write(a, "DELETE", "/bindings/" + id, "")
+    "bindingAdd" => {
+      let org = a.reach == "org"
+      write(a, "POST", "/bindings", obj([("principal_type", q(a.mode)), ("principal_id", q(a.option)), ("role_id", q(a.role)), ("scope_type", q(if org { "org" } else { "team" })), ("scope_id", q(if org { a.org } else { a.reach })), ("expires_at", if a.role == "owner" { "null" } else { expiry(a) })]))
     }
-    "grantRemove" => write(a, "DELETE", "/grants/" + id, "")
+    "roleNew" | "roleEdit" => {
+      let perms : Array[String] = []
+      for p in org_perms { if has(a.selected, p) { perms.push(q(p)) } }
+      let body = obj([("name", q(value)), ("description", q(a.fields[1].text().trim())), ("permissions", list_of(perms)), ("scope_kinds", scope_kinds_of(if org_scoped(a.selected) { "org" } else { a.reach }))])
+      if a.dialog == "roleNew" { write(a, "POST", "/roles", body) } else { write(a, "PATCH", "/roles/" + id, body) }
+    }
+    "roleDelete" => write(a, "DELETE", "/roles/" + id, "")
     // (a workspace's one agent station handed over: the one it had let go first)
     "agentPick" => {
       let steps : Array[(String, String, String)] = []
@@ -274,7 +291,7 @@ fn target_pairs(a : App, pairs : Array[(String, String)]) -> Array[(String, Stri
 
 // Inline writes, each the server's to say: a guardrail, a team's member, a pool's vault for a workspace.
 fn set_policy(a : App, key : String, value : String) -> Unit {
-  if a.busy || !is_owner(a) || str(a.info, key) == value { return }
+  if a.busy || !has_org_perm(a, "org.settings.write") || str(a.info, key) == value { return }
   write(a, "PATCH", "", obj([(key, if value == "true" || value == "false" { value } else { q(value) })]))
 }
 

@@ -8,7 +8,7 @@ let quota_keys : Array[String] = ["seats", "workspaces", "stations", "rigs"]
 
 fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let c=page_colors()
-  let owner=is_owner(a)
+  let owner=has_org_perm(a,"org.settings.write")
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
     col.gap(32.0)
@@ -46,7 +46,7 @@ fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       let data=shown(a)
       if data.length()==0 {
         if a.busy {loading_line(sec,a)}
-        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if writer(a) {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",json(obj([("mode",q("agent"))])))} },primary=true)}})}
+        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if makes_keys(a) {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",json(obj([("mode",q(if enrolls_agents(a) {"agent"} else {"compute"}))])))} },primary=true)}})}
       } else {table(sec,a,layer,data)}
     })
   })

@@ -24,11 +24,11 @@ fn infra_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       if a.busy {loading_line(col,a)}
       else if infra_tab(a)=="pools" {
         empty_state(col,a,comma_icons::outlined_3d_box_top,tr(a,"noPools"),tr(a,"noPoolsHint"),fn(r){
-          if can_place(a) {command(r,a,tr(a,"poolNew"),fn(){ if !a.busy {open_dialog(a,"poolNew",a.info)} },primary=true)}
+          if can_any(a,"infra.manage") {command(r,a,tr(a,"poolNew"),fn(){ if !a.busy {open_dialog(a,"poolNew",a.info)} },primary=true)}
         })
       } else {
         empty_state(col,a,comma_icons::outlined_devices,tr(a,"noAgents"),tr(a,"noAgentsHint"),fn(r){
-          if writer(a) {command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent"))])))} },primary=true)}
+          if enrolls_agents(a) {command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent"))])))} },primary=true)}
         })
       }
     } else {table(col,a,layer,data)}

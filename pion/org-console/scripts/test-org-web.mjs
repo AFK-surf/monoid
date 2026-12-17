@@ -141,7 +141,7 @@ const store=new Map();
 const storage={getItem:key=>store.get(key),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
 storage.setItem("org.account",JSON.stringify({access_token:"fixture-access",refresh_token:"fixture-refresh"}));
 const paths=[];
-const org={name:"Acme Robotics",id:"org_demo",status:"active",roles:["owner"]};
+const org={name:"Acme Robotics",id:"org_demo",status:"active",roles:["owner"],my_permissions:{owner:true,org:["org.settings.write","audit.read","roles.manage","bindings.manage","people.manage","workspaces.manage","infra.manage"],teams:{}}};
 const sockets=[];
 class Socket {
   constructor(url,protocols) { this.url=url; this.protocols=protocols; sockets.push(this); }
@@ -166,7 +166,8 @@ const page={
       "/v1/orgs/org_demo/members":{members:[]},
       "/v1/orgs/org_demo/stations":{stations:[]},
       "/v1/orgs/org_demo/teams":{teams:[]},
-      "/v1/orgs/org_demo/grants":{grants:[]},
+      "/v1/orgs/org_demo/roles":{roles:[]},
+      "/v1/orgs/org_demo/bindings":{bindings:[]},
       "/v1/orgs/org_demo/pools":{pools:[]},
       "/v1/orgs/org_demo/provision-keys":{keys:[]},
     };

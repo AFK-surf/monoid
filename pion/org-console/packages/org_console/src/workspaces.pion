@@ -23,7 +23,7 @@ fn spaces_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       else if searched(a)!="" || a.team_filter!="" {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";draw(a)})})}
       else {
         empty_state(col,a,comma_icons::outlined_folder_1,tr(a,"noSpaces"),tr(a,"noSpacesHint"),fn(r){
-          if can_place(a) {
+          if can_any(a,"workspaces.manage") {
             command(r,a,tr(a,"adopt"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })
             command(r,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=true)
           }
@@ -149,11 +149,6 @@ fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
   best
 }
 
-// (`expires` the rule's end in seconds, or "null" for always)
-fn rule_body(kind : String,id : String,role : String,expires~ : String = "null") -> String {
-  obj([("principal_type",q(kind)),("principal_id",q(id)),("role",q(role)),("expires_at",expires)])
-}
-
 // Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
 // rule asks before it goes (its people's credentials go with it).
 fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
@@ -163,7 +158,7 @@ fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
     Some(r) => open_dialog(a,"accessRemove",r)
     None => {
       let role=if inherited_from(a,id) is Some(_) {"admin"} else {"member"}
-      write(a,"POST","/workspaces/"+ws+"/access",rule_body("team",id,role))
+      write(a,"POST","/bindings",ws_binding("team",id,ws,role))
     }
   }
 }
@@ -173,7 +168,7 @@ fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
 fn switch_role(a : App,ws : String,r : codec::Json,role : String) -> Unit {
   if a.busy || str(r,"role")==role {return}
   let ends=str(r,"expires_at")
-  write_chain(a,[("POST","/workspaces/"+ws+"/access",rule_body(str(r,"principal_type"),str(r,"principal_id"),role,expires=if ends=="" {"null"} else {ends})),("DELETE","/workspaces/"+ws+"/access/"+str(r,"id"),"")])
+  write_chain(a,[("POST","/bindings",ws_binding(str(r,"principal_type"),str(r,"principal_id"),ws,role,expires=if ends=="" {"null"} else {ends})),("DELETE","/bindings/"+str(r,"id"),"")])
 }
 
 fn space_access(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
@@ -419,7 +414,7 @@ fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) 
     sec.rigid().gap(12.0)
     section_head(sec,a,tr(a,"agentStation"),tr(a,"agentHint"),fn(k){
       if manages_space(a,ws) && agent=="" {
-        if org_admin(a) && free_agents(a).length()>0 {command(k,a,tr(a,"agentPick"),fn(){ if !a.busy {open_dialog(a,"agentPick",ws)} })}
+        if inventory(a) && free_agents(a).length()>0 {command(k,a,tr(a,"agentPick"),fn(){ if !a.busy {open_dialog(a,"agentPick",ws)} })}
         command(k,a,tr(a,"enrollAgent"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent")),("workspace",q(str(ws,"id")))])))} },primary=true,leading?=plus(a))
       }
     })
@@ -435,11 +430,12 @@ fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) 
         compact(box,fn(r){
           r.pad_xy(16.0,8.0).min_height(if a.narrow {56.0} else {48.0}).gap(12.0)
           station_line(r,a,s)
-          if org_admin(a) {
+          // (a station let go returns to the inventory: who keeps it, as handing over another from it)
+          if manages_space(a,ws) && inventory(a) {
             let open=signals::signal(false)
             let b=comma_ui::icon_button_node(r,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},disabled=fn(){a.busy})
             comma_ui::menu_node(layer,b,open,fn(){
-              [comma_ui::menu_item(tr(a,"agentSwap"),fn(){open_dialog(a,"agentPick",ws)},disabled=free_agents(a).length()==0),
+              [comma_ui::menu_item(tr(a,"agentSwap"),fn(){open_dialog(a,"agentPick",ws)},disabled=!inventory(a) || free_agents(a).length()==0),
                 comma_ui::menu_item(tr(a,"agentRelease"),fn(){open_dialog(a,"agentRelease",s)},danger=true,divided=true)]
             },along=view::Along::End,width=200.0)
           }

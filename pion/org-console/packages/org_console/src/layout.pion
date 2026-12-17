@@ -110,22 +110,23 @@ fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : B
   }
 }
 
-fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : () -> Unit) -> Unit {
+fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : () -> Unit, hint~ : String = "", off~ : Bool = false) -> Unit {
   let checked = signals::signal(on())
   let busy = signals::signal(a.busy)
   n.reacts(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); (on(), a.busy) }, fn(state) {
     checked.set(state.0)
     busy.set(state.1)
   }, at_start=false)
-  let v = comma_ui::check_node(n, fn() { checked.get() }, fn(_) { if !a.busy { press() } },
-    fn() { label }, show_label=true, disabled=fn() { busy.get() },
+  let v = comma_ui::check_node(n, fn() { checked.get() }, fn(_) { if !a.busy && !off { press() } },
+    fn() { label }, show_label=true, hint=hint, disabled=fn() { busy.get() || off },
     // (checked in the neutral ink of the view's one primary action, never the brand's blue)
     checked_ground=fn() { ink_of(a.dark, false) }, checked_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() })
   v.min_height(if a.narrow { 44.0 } else { comma_tokens::space_3xl })
   // (its box on the label's first line, however many the label takes: 2pt down to the middle of a 20pt line)
   v.lines_up(view::Along::Start).pad_xy(0.0, 8.0)
+  // (with a hint beneath it the box is set down by Comma's own padding)
   let kids = v.kids()
-  if kids.length() > 0 { kids[0].margin((0.0, 2.0, 0.0, 0.0)) }
+  if kids.length() > 0 && hint == "" { kids[0].margin((0.0, 2.0, 0.0, 0.0)) }
 }
 
 fn caution(n : view::View, s : String) -> Unit {

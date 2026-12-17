@@ -106,7 +106,9 @@ struct App {
   // The organization's lists, each as its own `GET` last said.
   mut teams : Array[codec::Json]
   mut members : Array[codec::Json]
-  mut grants : Array[codec::Json]
+  // `GET /roles` and `GET /bindings` (RFD v4.1): the organization's roles and who holds which, over what.
+  mut roles : Array[codec::Json]
+  mut bindings : Array[codec::Json]
   mut spaces : Array[codec::Json]
   mut pools : Array[codec::Json]
   mut stations : Array[codec::Json]
@@ -147,13 +149,14 @@ struct App {
   // The members' state filter, the team the roster and the workspaces are narrowed to, and the audit's time preset.
   mut status_filter : String
   mut team_filter : String
+  mut collapsed_teams : Array[String]
   mut range : String
   // A page's inline edit (an organization, workspace or pool name).
   mut edit : ui::Field
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], grants: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", range: "", edit: ui::Field::new()}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], range: "", edit: ui::Field::new()}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -162,116 +165,244 @@ fn inputs() -> Array[ui::Field] {
 
 fn tr(a : App, key : String) -> String { word(a.lang, key) }
 
-// ---- who the caller is in this organization (RFD v3.1 §3.1) ----
+// ---- who the caller is in this organization: what it may do (`my_permissions`, RFD v4.1 §1.1) ----
 
 fn has_role(a : App, role : String) -> Bool {
   for r in words_of(a.info, "roles") { if r == role { return true } }
   false
 }
 
-fn is_owner(a : App) -> Bool { has_role(a, "owner") }
+// The seven control-plane permissions, in the cloud's order (directory/org-iam.ts `PERM_SCOPES`), the first three over
+// the whole organization alone.
+let org_perms : Array[String] = ["org.settings.write", "audit.read", "roles.manage", "bindings.manage", "people.manage", "workspaces.manage", "infra.manage"]
+let org_only_perms : Array[String] = ["org.settings.write", "audit.read", "roles.manage"]
+// The built-in roles (code in the cloud, never rows), the control plane's first.
+let builtin_roles : Array[String] = ["owner", "org_admin", "people_admin", "infra_admin", "team_admin", "auditor", "ws_admin", "ws_member"]
 
-// (an owner or an admin, org-wide or of teams: the console's writes are theirs, the server saying where)
-fn writer(a : App) -> Bool { is_owner(a) || has_role(a, "admin") }
+fn my_perms(a : App) -> codec::Json { get(a.info, "my_permissions") }
 
-// The grants that hold for the caller: their own, and those of a team they are of or under.
-fn my_grants(a : App) -> Array[codec::Json] {
-  let sub = str(a.me, "sub")
-  let out : Array[codec::Json] = []
-  if sub == "" { return out }
-  let mine : Array[String] = []
-  for m in a.members { if str(m, "sub") == sub { for t in words_of(m, "teams") { mine.push(team_path(a, t)) } } }
-  for g in a.grants {
-    if str(g, "principal_type") == "user" {
-      if str(g, "principal_id") == sub { out.push(g) }
-    } else {
-      let from = team_path(a, str(g, "principal_id"))
-      for p in mine { if from != "" && p.starts_with(from) { out.push(g); break } }
+// (a cloud from before RFD v4 says roles alone: an owner is still one)
+fn is_owner(a : App) -> Bool {
+  match get(my_perms(a), "owner") {
+    codec::Json::True => true
+    codec::Json::False => false
+    _ => has_role(a, "owner")
+  }
+}
+
+fn has_org_perm(a : App, perm : String) -> Bool {
+  if is_owner(a) { return true }
+  for p in words_of(my_perms(a), "org") { if p == perm { return true } }
+  false
+}
+
+// The teams a binding of the caller's names, each with the permissions it holds over that team's subtree.
+fn team_perms(a : App) -> Array[(String, Array[String])] {
+  let out : Array[(String, Array[String])] = []
+  for pair in pairs(get(my_perms(a), "teams")) {
+    let list : Array[String] = []
+    match pair.1 {
+      codec::Json::Array(items) => { for x in items { match x { codec::Json::String(p) => list.push(p), _ => () } } }
+      _ => ()
     }
+    out.push((pair.0, list))
   }
   out
 }
 
-// (an org-wide admin or an owner: what belongs to no team is theirs)
-fn org_admin(a : App) -> Bool {
-  if is_owner(a) { return true }
-  for g in my_grants(a) { if str(g, "role") == "admin" && str(g, "scope_type") == "org" { return true } }
-  // (grants not yet read: the server decides, the console offers)
-  a.grants.length() == 0 && has_role(a, "admin")
-}
-
-// Reads the whole organization and its audit: an owner, an org-wide admin or an auditor.
-fn reader(a : App) -> Bool { org_admin(a) || has_role(a, "auditor") }
-
-// ---- what the caller manages (directory/orgs.ts `#manages`, `#managesStation`, `#mayGrant`) ----
-
-// Whether the caller manages what belongs to the team of `path` ("" for no team: org-wide admins alone).
-fn manages_path(a : App, path : String) -> Bool {
-  if org_admin(a) { return true }
-  if path == "" || !has_role(a, "admin") { return false }
-  for g in my_grants(a) {
-    if str(g, "role") == "admin" && str(g, "scope_type") == "team" {
-      let from = team_path(a, str(g, "scope_id"))
-      if from != "" && path.starts_with(from) { return true }
-    }
+// Whether the caller holds `perm` over what belongs to the team of `path` ("" for no team: the organization's alone).
+fn has_perm(a : App, perm : String, path : String) -> Bool {
+  if has_org_perm(a, perm) { return true }
+  if path == "" { return false }
+  for pair in team_perms(a) {
+    if !has(pair.1, perm) { continue }
+    let from = team_path(a, pair.0)
+    if from != "" && path.starts_with(from) { return true }
   }
   false
 }
 
-fn manages_team(a : App, id : String) -> Bool { if id == "" { org_admin(a) } else { manages_path(a, team_path(a, id)) } }
+fn can_team(a : App, perm : String, id : String) -> Bool {
+  if id == "" { has_org_perm(a, perm) } else { has_perm(a, perm, team_path(a, id)) }
+}
 
-fn manages_space(a : App, ws : codec::Json) -> Bool { manages_team(a, str(ws, "team_id")) }
+// Whether the caller holds `perm` anywhere: over the organization or over some team.
+fn can_any(a : App, perm : String) -> Bool {
+  if has_org_perm(a, perm) { return true }
+  for pair in team_perms(a) { if has(pair.1, perm) { return true } }
+  false
+}
 
-fn manages_pool(a : App, p : codec::Json) -> Bool { manages_team(a, str(p, "team_id")) }
+// The teams the caller holds `perm` over (every one for who holds it over the organization), in the tree's order.
+fn managed_teams_for(a : App, perm : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for t in a.teams { if can_team(a, perm, str(t, "id")) { out.push(t) } }
+  out
+}
 
-// (an agent station by the workspace it serves, none an org-wide admin's; a compute node by its pool)
+// (any permission of the control plane's that writes, anywhere: the console's writes are theirs, the server saying
+// where; reading the audit log writes nothing)
+fn writer(a : App) -> Bool {
+  if is_owner(a) { return true }
+  for p in words_of(my_perms(a), "org") { if p != "audit.read" { return true } }
+  for pair in team_perms(a) { for p in pair.1 { if p != "audit.read" { return true } } }
+  false
+}
+
+// Reads the audit log and who is let in where: `audit.read`.
+fn reader(a : App) -> Bool { has_org_perm(a, "audit.read") }
+
+// ---- what the caller manages (directory/orgs.ts `#need` with each permission) ----
+
+fn manages_space(a : App, ws : codec::Json) -> Bool { can_team(a, "workspaces.manage", str(ws, "team_id")) }
+
+fn manages_pool(a : App, p : codec::Json) -> Bool { can_team(a, "infra.manage", str(p, "team_id")) }
+
+// (the organization's own inventory, agent stations no workspace has yet: who runs its machines or its workspaces)
+fn inventory(a : App) -> Bool { has_org_perm(a, "infra.manage") || has_org_perm(a, "workspaces.manage") }
+
+// (an agent station by the workspace it serves, the inventory's by who keeps it; a compute node by its pool)
 fn manages_station(a : App, s : codec::Json) -> Bool {
   if str(s, "mode") == "compute" { return manages_pool(a, pool(a, str(s, "pool_id"))) }
   let ws = str(s, "workspace_id")
-  if ws == "" { org_admin(a) } else { manages_space(a, space(a, ws)) }
+  if ws == "" { inventory(a) } else { manages_space(a, space(a, ws)) }
 }
 
-// Whether the caller may give or take grant `g`: an owner any; others an admin's, org-wide by an org-wide admin, of a
-// team by who manages that team.
-fn may_grant(a : App, g : codec::Json) -> Bool {
-  if is_owner(a) { return true }
-  if str(g, "role") != "admin" { return false }
-  if str(g, "scope_type") == "team" { manages_team(a, str(g, "scope_id")) } else { org_admin(a) }
-}
-
-// Whether the caller can put something under a team (invite people, make a workspace or a pool): an org-wide admin,
-// or one who manages some team.
-fn can_place(a : App) -> Bool { writer(a) && (org_admin(a) || managed_teams(a).length() > 0) }
-
-// Whether the caller reads a workspace's access: who manages it, or who reads the whole organization.
+// Whether the caller reads a workspace's access: who manages it, or who reads the audit log.
 fn sees_access(a : App, ws : codec::Json) -> Bool { reader(a) || manages_space(a, ws) }
 
-// The teams the caller manages (all of them for an org-wide admin), in the tree's order.
-fn managed_teams(a : App) -> Array[codec::Json] {
+// ---- roles and their bindings (RFD v4.1 §2, §4.2) ----
+
+fn role_of(a : App, id : String) -> codec::Json {
+  match find(a.roles, "id", id) { Some(r) => r, None => json("{}") }
+}
+
+fn builtin(id : String) -> Bool { has(builtin_roles, id) }
+
+// A role's name as people read it: a built-in one's in the console's words, the organization's own as it named it.
+fn role_name(a : App, id : String) -> String {
+  if builtin(id) { return tr(a, "rbac.role." + id) }
+  let n = str(role_of(a, id), "name")
+  if n == "" { id } else { n }
+}
+
+fn role_hint(a : App, r : codec::Json) -> String {
+  let id = str(r, "id")
+  if builtin(id) { tr(a, "rbac.role." + id + ".hint") } else { str(r, "description") }
+}
+
+fn perm_name(a : App, p : String) -> String { tr(a, "perm." + p) }
+
+// The control plane's roles (the built-in ones first), workspace roles left to each workspace's own page.
+fn control_roles(a : App) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
-  for t in a.teams { if manages_team(a, str(t, "id")) { out.push(t) } }
+  for r in a.roles { if str(r, "kind") != "workspace" { out.push(r) } }
   out
 }
 
-// The teams an admin of teams alone manages (for the sidebar's line of who they are).
-fn scope_names(a : App) -> Array[String] {
+fn custom_roles(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for r in a.roles { if str(r, "builtin") != "true" { out.push(r) } }
+  out
+}
+
+fn builtin_list(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  // (the two workspace roles are given on each workspace's own page: a line beneath the table leads there)
+  for r in a.roles { if str(r, "builtin") == "true" && str(r, "kind") != "workspace" { out.push(r) } }
+  out
+}
+
+// The control plane's bindings (who holds which role over the organization or a team's subtree).
+fn control_bindings(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for b in a.bindings { if str(b, "scope_type") != "workspace" { out.push(b) } }
+  out
+}
+
+fn bound_count(a : App, role : String) -> Int {
+  let mut n = 0
+  for b in a.bindings { if str(b, "role_id") == role { n += 1 } }
+  n
+}
+
+// Whether the caller holds `perm` over a binding's scope.
+fn holds_over(a : App, perm : String, scope_type : String, scope_id : String) -> Bool {
+  if scope_type == "team" { can_team(a, perm, scope_id) } else { has_org_perm(a, perm) }
+}
+
+// Whether the caller may give (or take back) role `r` over a scope (directory/orgs.ts `#mayBind`): an owner's role by
+// an owner alone; any other control-plane role by who holds `bindings.manage` and each of its permissions there.
+fn may_bind(a : App, r : codec::Json, scope_type : String, scope_id : String) -> Bool {
+  let id = str(r, "id")
+  if id == "" || str(r, "kind") == "workspace" { return false }
+  if !has(words_of(r, "scope_kinds"), scope_type) { return false }
+  if id == "owner" { return is_owner(a) && scope_type == "org" }
+  if !holds_over(a, "bindings.manage", scope_type, scope_id) { return false }
+  for p in words_of(r, "permissions") { if !holds_over(a, p, scope_type, scope_id) { return false } }
+  true
+}
+
+fn may_unbind(a : App, b : codec::Json) -> Bool {
+  may_bind(a, role_of(a, str(b, "role_id")), str(b, "scope_type"), str(b, "scope_id"))
+}
+
+// The roles the caller may give someone somewhere, and where: the organization, or the teams it may give them over.
+fn bind_scopes(a : App, r : codec::Json) -> Array[String] {
   let out : Array[String] = []
-  if org_admin(a) { return out }
-  for g in my_grants(a) {
-    if str(g, "role") == "admin" && str(g, "scope_type") == "team" { out.push(team_name(a, str(g, "scope_id"))) }
+  if may_bind(a, r, "org", a.org) { out.push("org") }
+  for t in a.teams { if may_bind(a, r, "team", str(t, "id")) { out.push(str(t, "id")) } }
+  out
+}
+
+fn bindable_roles(a : App, principal : String) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for r in control_roles(a) {
+    // (an owner is a person, never a team)
+    if str(r, "id") == "owner" && principal != "user" { continue }
+    if bind_scopes(a, r).length() > 0 { out.push(r) }
   }
   out
 }
 
-// The caller's role in words: the highest they hold, a team admin's teams beside it.
-fn role_words(a : App) -> String {
-  if is_owner(a) { return tr(a, "role.owner") }
-  if has_role(a, "admin") {
-    let teams = scope_names(a)
-    if teams.length() > 0 { return tr(a, "role.teamAdmin") + " " + teams.join(", ") }
-    return tr(a, "role.admin")
+// Whether a binding holds for a member: theirs, or a team's they are of or under.
+fn binds(a : App, b : codec::Json, m : codec::Json) -> Bool {
+  if str(b, "principal_type") == "user" { return str(b, "principal_id") == str(m, "sub") && str(m, "sub") != "" }
+  let from = team_path(a, str(b, "principal_id"))
+  if from == "" { return false }
+  for t in words_of(m, "teams") { if team_path(a, t).starts_with(from) { return true } }
+  false
+}
+
+// A member's control-plane roles: their own bindings first, then those their teams hold.
+fn roles_held(a : App, m : codec::Json) -> Array[codec::Json] {
+  let own : Array[codec::Json] = []
+  // (one suspended or not signed in yet holds nothing: directory/org-iam.ts `controlOf`)
+  if str(m, "sub") == "" || str(m, "status") == "suspended" || str(m, "status") == "pending" { return own }
+  let via : Array[codec::Json] = []
+  for b in control_bindings(a) {
+    if !binds(a, b, m) { continue }
+    if str(b, "principal_type") == "user" { own.push(b) } else { via.push(b) }
   }
-  if has_role(a, "auditor") { tr(a, "role.auditor") } else { "" }
+  for b in via { own.push(b) }
+  own
+}
+
+fn scope_words(a : App, b : codec::Json) -> String {
+  if str(b, "scope_type") == "team" { lineage_of(a, str(b, "scope_id")) } else { tr(a, "wholeOrg") }
+}
+
+// The caller's role in words: an owner's alone, else each role it holds (a team's beside it), the broadest first.
+fn role_words(a : App) -> String {
+  if is_owner(a) { return role_name(a, "owner") }
+  let me = person(a, str(a.me, "sub"))
+  let said : Array[String] = []
+  for b in roles_held(a, if str(me, "sub") == "" { a.me } else { me }) {
+    let words = if str(b, "scope_type") == "team" { tr(a, "roleAt").replace("{r}", role_name(a, str(b, "role_id"))).replace("{t}", team_name(a, str(b, "scope_id"))) } else { role_name(a, str(b, "role_id")) }
+    if !has(said, words) { said.push(words) }
+  }
+  if said.length() > 0 { return said.join(", ") }
+  if has_role(a, "admin") { tr(a, "rbac.role.org_admin") } else if has_role(a, "auditor") { tr(a, "rbac.role.auditor") } else { "" }
 }
 
 // ---- the team tree ----
@@ -367,6 +498,8 @@ fn close(a : App) -> Unit {
 }
 
 fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
+  // (a role copied is a new one made from it: its name marked a copy, its words, permissions and scopes)
+  if kind == "roleCopy" { open_dialog(a, "roleNew", item); return }
   close(a)
   a.animate = true
   a.dialog = kind
@@ -379,9 +512,38 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "accessAdd" => { a.mode = "user"; a.span = "" }
     "intervene" => { a.role = "admin"; a.span = "3600" }
     // (an admin of teams delegates within the teams it manages, none chosen for it)
-    "grantAdd" => { a.mode = "user"; a.role = "admin"; a.reach = if org_admin(a) { "org" } else { "" } }
+    // (a role given to a person or a team: the person chosen beforehand where the drawer of one asks)
+    // (each way in chooses what it is about: a member's drawer the member, a team's menu the team and where, a role's
+    // drawer the role and the broadest scope it may be given over)
+    "bindingAdd" => {
+      a.span = ""
+      a.mode = if str(item, "team") != "" { "team" } else { "user" }
+      a.option = if a.mode == "team" { str(item, "team") } else { str(item, "sub") }
+      a.role = str(item, "role")
+      let scopes = if a.role == "" { [] } else { bind_scopes(a, role_of(a, a.role)) }
+      a.reach = if a.mode == "team" && has(scopes, a.option) { a.option } else if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
+    }
+    "roleNew" => {
+      a.reach = "both"
+      a.selected = []
+      if str(item, "id") != "" {
+        a.fields[0].set(tr(a, "copyOf").replace("{n}", role_name(a, str(item, "id"))))
+        a.fields[1].set(role_hint(a, item))
+        // (what the caller holds over the organization alone: a role is never made of more)
+        for p in words_of(item, "permissions") { if has_org_perm(a, p) { a.selected.push(p) } }
+        a.reach = scope_choice(words_of(item, "scope_kinds"))
+      }
+    }
+    "roleEdit" => {
+      a.fields[0].set(str(item, "name"))
+      a.fields[1].set(str(item, "description"))
+      a.selected = words_of(item, "permissions")
+      a.reach = scope_choice(words_of(item, "scope_kinds"))
+    }
     "enroll" | "newKey" => {
-      a.mode = if str(item, "mode") == "compute" { "compute" } else { "agent" }
+      // (the mode asked, unless the caller may enroll only the other: agent stations, or compute nodes)
+      let asked = if str(item, "mode") == "compute" { "compute" } else { "agent" }
+      a.mode = if asked == "agent" && !enrolls_agents(a) { "compute" } else if asked == "compute" && !can_any(a, "infra.manage") { "agent" } else { asked }
       a.option = if a.mode == "compute" { str(item, "pool") } else { str(item, "workspace") }
     }
     "teamNew" => a.option = str(item, "parent")
@@ -389,7 +551,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "teamMove" => a.option = str(item, "parent_id")
     "create" => a.option = a.team_filter
     // (an invitation from a department's roster goes into it, where the caller manages it)
-    "add" => if a.team_filter != "" && manages_team(a, a.team_filter) { a.selected = [a.team_filter] }
+    "add" => if a.team_filter != "" && can_team(a, "people.manage", a.team_filter) { a.selected = [a.team_filter] }
     "poolNew" => a.mode = "sandboxed"
     "agentPick" => a.option = ""
     "stationMove" => a.option = str(item, "pool_id")
@@ -409,7 +571,8 @@ fn clear_org(a : App) -> Unit {
   a.info = json("{}")
   a.teams = []
   a.members = []
-  a.grants = []
+  a.roles = []
+  a.bindings = []
   a.spaces = []
   a.pools = []
   a.stations = []
@@ -426,6 +589,7 @@ fn clear_org(a : App) -> Unit {
   leave_detail(a)
   a.status_filter = ""
   a.team_filter = ""
+  a.collapsed_teams = []
   a.range = ""
   close(a)
 }
@@ -528,10 +692,10 @@ fn refusal(a : App, status : String, code : String) -> String {
 fn watched(a : App) -> Array[String] {
   match a.page {
     "overview" => ["overview", "teams", "members", "workspaces", "stations", "pools"]
-    "teams" => ["teams", "members", "workspaces", "access"]
+    "teams" => ["teams", "members", "workspaces", "pools", "access", "bindings", "roles"]
     "workspaces" => if a.subview == "ws" { ["workspaces", "access", "stations", "pools", "members", "teams"] } else { ["workspaces", "teams"] }
     "infra" => ["pools", "stations", "workspaces"]
-    "policies" => ["grants", "overview", "teams", "members"]
+    "policies" => ["roles", "bindings", "overview", "teams", "members"]
     "settings" => ["overview", "stations", "pools", "workspaces"]
     p => [p]
   }
@@ -579,7 +743,8 @@ fn read_members(a : App) -> (String, (codec::Json) -> Unit) { ("/members", fn(v)
 fn read_spaces(a : App) -> (String, (codec::Json) -> Unit) { ("/workspaces", fn(v) { a.spaces = rows(v, "workspaces") }) }
 fn read_pools(a : App) -> (String, (codec::Json) -> Unit) { ("/pools", fn(v) { a.pools = rows(v, "pools") }) }
 fn read_stations(a : App) -> (String, (codec::Json) -> Unit) { ("/stations", fn(v) { a.stations = rows(v, "stations") }) }
-fn read_grants(a : App) -> (String, (codec::Json) -> Unit) { ("/grants", fn(v) { a.grants = rows(v, "grants") }) }
+fn read_roles(a : App) -> (String, (codec::Json) -> Unit) { ("/roles", fn(v) { a.roles = rows(v, "roles"); refresh_record(a, "roles") }) }
+fn read_bindings(a : App) -> (String, (codec::Json) -> Unit) { ("/bindings", fn(v) { a.bindings = rows(v, "bindings"); refresh_record(a, "bindings") }) }
 fn read_info(a : App) -> (String, (codec::Json) -> Unit) { ("", fn(v) { a.info = v }) }
 
 fn filtered(a : App) -> Bool {
@@ -671,7 +836,7 @@ fn load_page(a : App) -> Unit {
   route(a)
   match a.page {
     "overview" => reads(a, [read_info(a), read_teams(a), read_spaces(a)], fn() { overview_reads(a, a.org) })
-    "teams" => reads(a, [read_teams(a), read_members(a), read_spaces(a)], fn() { () })
+    "teams" => reads(a, [read_teams(a), read_members(a), read_spaces(a), read_pools(a), read_roles(a), read_bindings(a)], fn() { () })
     "workspaces" => {
       let steps = [read_spaces(a), read_teams(a)]
       if a.subview == "ws" {
@@ -696,7 +861,7 @@ fn load_page(a : App) -> Unit {
     "infra" => reads(a, [read_pools(a), read_stations(a), read_spaces(a), read_teams(a)], fn() {
       if a.subview == "pool" && find(a.pools, "id", a.sub_id) is None { leave_detail(a) }
     })
-    "policies" => reads(a, [read_info(a), read_grants(a), read_teams(a), read_members(a)], fn() { () })
+    "policies" => reads(a, [read_info(a), read_roles(a), read_bindings(a), read_teams(a), read_members(a)], fn() { () })
     "audit" => audit(a, false, "")
     "settings" => reads(a, [read_info(a), read_spaces(a), read_pools(a), ("/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })], fn() { () })
     _ => ()
@@ -723,8 +888,8 @@ fn choose(a : App, id : String, tab : String) -> Unit {
   a.org = id
   a.page = "overview"
   for p in pages { if tab == p { a.page = tab } }
-  // (who the caller is here: their roles, the grants and teams that say where an admin of teams reaches)
-  reads(a, [read_info(a), read_grants(a), read_teams(a), read_members(a)], fn() {
+  // (who the caller is here: what it may do and where, the roles and bindings its line in the sidebar names)
+  reads(a, [read_info(a), read_roles(a), read_bindings(a), read_teams(a), read_members(a)], fn() {
     if a.page == "audit" && !reader(a) { a.page = "overview" }
     if a.page == "settings" { a.edit.set(str(a.info, "name")) }
     load_page(a)
