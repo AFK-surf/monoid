@@ -3,10 +3,9 @@
 // counted file by file and held in scripts/test-sleeps.allow.json, whose counts only fall: a file waiting more, or a
 // file not in the list waiting at all, fails; one waiting less fails too until the list says so (`--write`, which only
 // lowers and drops). Given the commit the change starts from (`--base <ref>`: the commit before for a commit, the
-// range's start for a push or a full check), the list itself may not hold more than it held there, nor a file it did
-// not: a change raising a file's waits and its allowance together fails. Where the list is not there yet, no base is
-// given (`check.sh all`), or the change is to how waits are counted (this file, scripts/lex.ts), the counts are held to
-// the list alone.
+// range's start for a push or a full check), each file the change touched is counted as the base had it, by this very
+// counter, and may not wait more now: raising a file's waits and its allowance together fails, and so does a change to
+// the counter (or scripts/lex.ts) beside a wait it adds. With no base (`check.sh all`) the counts are held to the list.
 // A call counted: setTimeout, setInterval, usleep, nanosleep, waitFor, until (a method of those names too), and a
 // sleep, sleep_ms or sleep_us that is not a method (Rust's thread::sleep and tokio's time::sleep among them; Effect's
 // sleep is its clock's). The code is read as code: TypeScript and JavaScript by TypeScript's parser, Rust, Pion and C
@@ -75,26 +74,37 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
 }
 
 export type Off = { file: string; now: number; allowed: number | undefined };
-export type Raised = { file: string; allowed: number; was: number | undefined };
+export type Raised = { file: string; now: number; was: number };
 
-/// The files whose count is not what the list holds, the list as it would be lowered, and, against the list as the
-/// base held it (where there was one), each allowance it raised or added.
+/// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then.
+export function baseCounts(files: readonly string[], read: (file: string) => string | undefined): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const f of files) {
+    const text = read(f);
+    out.set(f, text === undefined ? 0 : waits(text, f));
+  }
+  return out;
+}
+
+/// The files whose count is not what the list holds, the list as it would be lowered, and, against what the files the
+/// change touched held at its base (`base`, counted by this counter), each that waits more now.
 export function judge(
   counts: ReadonlyMap<string, number>,
   allow: Readonly<Record<string, number>>,
-  base?: Readonly<Record<string, number>>,
+  base?: ReadonlyMap<string, number>,
 ): { off: Off[]; lowered: Record<string, number>; raised: Raised[] } {
   const off: Off[] = [];
   const lowered: Record<string, number> = {};
   const raised: Raised[] = [];
-  const files = new Set([...counts.keys(), ...Object.keys(allow)]);
+  const files = new Set([...counts.keys(), ...Object.keys(allow), ...(base?.keys() ?? [])]);
   for (const file of [...files].sort()) {
     const now = counts.get(file) ?? 0;
     const allowed = allow[file];
     if (now !== (allowed ?? 0)) off.push({ file, now, allowed });
     const kept = Math.min(now, allowed ?? 0);
     if (kept > 0) lowered[file] = kept;
-    if (base && allowed !== undefined && allowed > (base[file] ?? 0)) raised.push({ file, allowed, was: base[file] });
+    const was = base?.get(file);
+    if (was !== undefined && now > was) raised.push({ file, now, was });
   }
   return { off, lowered, raised };
 }
@@ -113,19 +123,18 @@ if (import.meta.main) {
   const allow = JSON.parse(readFileSync(listFile, "utf8")) as Record<string, number>;
   const at = process.argv.indexOf("--base");
   const baseRef = at >= 0 ? process.argv[at + 1] : undefined;
-  let base: Record<string, number> | undefined;
+  let base: Map<string, number> | undefined;
   if (baseRef) {
-    try {
-      base = JSON.parse(execFileSync("git", ["show", `${baseRef}:scripts/test-sleeps.allow.json`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) as Record<string, number>;
-    } catch {
-      base = undefined; // (the list is not there yet at the base: this change brings it)
-    }
-    // A change to how waits are counted counts them again: what it finds anew was there before it.
-    const recount = execFileSync("git", ["diff", "--name-only", baseRef, "--", "scripts/test-sleeps.ts", "scripts/lex.ts"], { cwd: root, encoding: "utf8" }).trim();
-    if (base && recount !== "") {
-      console.log(`(${recount.split("\n").join(", ")} changed since ${baseRef}: the list is held to the counts alone)`);
-      base = undefined;
-    }
+    // The files in scope the change touched, each counted again as the base had it, by this counter.
+    const touched = execFileSync("git", ["diff", "--name-only", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" }).split("\0")
+      .filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f));
+    base = baseCounts(touched, (f) => {
+      try {
+        return execFileSync("git", ["show", `${baseRef}:${f}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
+      } catch {
+        return undefined;
+      }
+    });
   }
   const { off, lowered, raised } = judge(counts, allow, base);
   if (process.argv.includes("--write")) {
@@ -138,6 +147,6 @@ if (import.meta.main) {
     if (o.now > (o.allowed ?? 0)) console.log(`${o.file}: ${o.now} real waits in the tests, ${o.allowed ?? "none"} allowed: wait on a test clock or an event (the root AGENTS.md), never the wall`);
     else console.log(`${o.file}: ${o.now} real waits, ${o.allowed} listed: lower the list (node scripts/test-sleeps.ts --write)`);
   }
-  for (const r of raised) console.log(`${r.file}: the list allows ${r.allowed}, ${r.was ?? "none"} at ${baseRef}: it only falls`);
+  for (const r of raised) console.log(`${r.file}: ${r.now} real waits, ${r.was} at ${baseRef} (counted alike): wait on a test clock or an event (the root AGENTS.md), never the wall`);
   process.exit(off.length + raised.length > 0 ? 1 : 0);
 }

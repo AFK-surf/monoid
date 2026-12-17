@@ -1,7 +1,7 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SCOPE, judge, sideFiles, waits } from "../scripts/test-sleeps.ts";
+import { SCOPE, baseCounts, judge, sideFiles, waits } from "../scripts/test-sleeps.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -47,16 +47,19 @@ test("read as code: a call in a string or a comment is none, a space before the 
   assert.equal(waits('printf("usleep(1)"); /* usleep(1) */ usleep (1000);', "pion/x/tests/a.c"), 1);
 });
 
-test("against the list the base held: an allowance raised or a file added fails, one lowered or kept passes", () => {
+test("against the base, each changed file counted again by this counter: a wait added fails, whatever else changed", () => {
   const counts = new Map([["a.ts", 2], ["b.ts", 1], ["c.ts", 1]]);
   const allow = { "a.ts": 2, "b.ts": 1, "c.ts": 1 };
-  // a change that raised a.ts's waits and its allowance together, and added c.ts with one
-  assert.deepEqual(judge(counts, allow, { "a.ts": 1, "b.ts": 1 }).raised, [
-    { file: "a.ts", allowed: 2, was: 1 },
-    { file: "c.ts", allowed: 1, was: undefined },
+  // a change (the counter or the lexer among it) that added a wait to a.ts and raised its allowance with it, and a
+  // new file c.ts with one; b.ts lost none
+  const base = new Map([["a.ts", 1], ["b.ts", 1], ["c.ts", 0]]);
+  assert.deepEqual(judge(counts, allow, base).raised, [
+    { file: "a.ts", now: 2, was: 1 },
+    { file: "c.ts", now: 1, was: 0 },
   ]);
-  assert.deepEqual(judge(counts, allow, { "a.ts": 2, "b.ts": 3, "c.ts": 1 }).raised, []);
-  // no base (the list not there yet, or `check.sh all`): the counts against the list alone
+  assert.deepEqual(judge(counts, allow, new Map([["a.ts", 3], ["b.ts", 1], ["c.ts", 1]])).raised, []);
+  // no base (`check.sh all`): the counts against the list alone
   assert.deepEqual(judge(counts, allow).raised, []);
-  assert.deepEqual(judge(counts, allow).off, []);
+  // the base's text counted by this counter: a wait the base had in a string is none there either
+  assert.deepEqual(baseCounts(["t.ts", "new.ts"], (f) => (f === "t.ts" ? 'const s = "sleep(1)";\nawait sleep(1);' : undefined)), new Map([["t.ts", 1], ["new.ts", 0]]));
 });
