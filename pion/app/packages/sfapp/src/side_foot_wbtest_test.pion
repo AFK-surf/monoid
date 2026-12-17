@@ -211,8 +211,8 @@ test "wide: with the foot's band under the sidebar's lists, their last row scrol
 
       t.wheel(170.0, 260.0, 5000.0)
       t.run_for(ui::move_most_ms * 2.0)
-      // (the band's top: the trouble's row 32 high round its words' middle, the band's 8 over it)
-      let band_top = mc - 16.0 - 8.0
+      // (the band's top: the trouble's row 32 high round its words' middle, the band's 16 over it)
+      let band_top = mc - 16.0 - 16.0
       // (each row whole over it: its ground, where it is pressed)
 
       let under = collections::arr_map(collections::arr_filter(t
@@ -494,6 +494,25 @@ test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt
       sf::set_comma_look(false)
       panic("comma=\{comma}: squeeze faults beside trouble")
     }
+    // The foot scrim's smoothstep top fade must finish strictly above the 32pt pills (at least 4pt of solid sidebar
+    // ground above the chip top) so scrolled chat rows never bleed through the semi-transparent 运行中 pill.
+    let assert_fade_clear = fn(tester : ui::Tester, target : (Double, Double, Double, Double), tag : String) {
+      let scrims = collections::arr_filter(tester.drawn_instances(), fn(a) {
+        a[5] == 0.0 && a[53] < 0.0 && a[0] < 100.0 && a[1] > 200.0 && a[2] > 150.0
+      })
+      if scrims.length() != 1 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{tag}: expected 1 foot fade scrim, got \{scrims.length()}")
+      }
+      let scrim_top = scrims[0][1]
+      let fade_h = -scrims[0][53]
+      let solid_above_chip = target.1 - (scrim_top + fade_h)
+      if solid_above_chip < 3.9 {
+        sf::set_comma_look(false)
+        panic("comma=\{comma} \{tag}: foot fade (\{dmath::format_double_shortest(scrim_top)} + \{dmath::format_double_shortest(fade_h)}) leaves only \{dmath::format_double_shortest(solid_above_chip)}pt solid ground above chip top \{dmath::format_double_shortest(target.1)}, want >= 4pt")
+      }
+    }
+    assert_fade_clear(t, chip, "with-trouble")
     // Without trouble the chip leads the foot band on the left, keeping 32pt height and 8pt bottom margin.
     let t_alone = foot_jobs_tester(foot_long(true), true, false, comma=comma)
     let side_alone = match side_panel(t_alone) {
@@ -515,6 +534,7 @@ test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt
       sf::set_comma_look(false)
       panic("comma=\{comma}: chip alone h=\{dmath::format_double_shortest(chip_alone.3)} bottom=\{dmath::format_double_shortest(bottom_alone)}, want h=32 bottom=8")
     }
+    assert_fade_clear(t_alone, chip_alone, "chip-alone")
     sf::set_comma_look(false)
   }
 }
