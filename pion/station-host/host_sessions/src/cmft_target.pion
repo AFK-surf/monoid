@@ -115,9 +115,19 @@ fn cmft_read_target_sig(meta_json : String) -> Option[String] {
 }
 
 /// `mergeSessionMetaJson`: what Cue said of the session now over what it said before (empty values left out), and the
-/// target applied where one is given.
-fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None) -> String {
-  let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) { Ok(Obj(fs)) => fs; _ => [] }
+/// target applied where one is given. `clear_auto_tier` strips any stale `_auto_tier` (used when a persistent Router
+/// converges off legacy `bind.auto`).
+fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, clear_auto_tier : Bool = false) -> String {
+  let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) {
+    Ok(Obj(fs)) => {
+      if clear_auto_tier {
+        let kept : Array[(String, base_codec::Json)] = []
+        for it__ in fs { if it__.0 != CMFT_AUTO_TIER_KEY { kept.push(it__) } }
+        kept
+      } else { fs }
+    }
+    _ => []
+  }
   match incoming {
     Obj(fs) => { for it__ in fs { let (k, v) = it__;
       if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || v is Null || v is Str("") { continue }
@@ -169,6 +179,72 @@ fn cmft_accounts(w : World, data : String, cfg : base_codec::Json, ws : Option[S
 fn cmft_serves(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : String, a : CmftAccount, runtime : String, model : Option[String]) -> Bool {
   if !a.runtimes.contains(runtime) { return false }
   match parse_profile_config(cfg, data, a.id, runtime) { Ok(p) => station_drivers::profile_serves_model(snap.live_catalog(p), model); Err(_) => false }
+}
+
+/// Whether any enabled account in `accounts` (restricted to `t.profiles` when non-empty) serves `t.runtime` + `t.model`.
+fn cmft_target_served(snap : ProfileStatusSnapshot, cfg : base_codec::Json, data : String, accounts : Array[CmftAccount], t : CmftTarget) -> Bool {
+  if !station_drivers_known(t.runtime) { return false }
+  let bound_ids = match t.profiles { Some(ps) if ps.length() > 0 => Some(ps); _ => None }
+  for a in accounts {
+    match bound_ids {
+      Some(ps) if !ps.contains(a.id) => continue
+      _ => ()
+    }
+    if cmft_serves(snap, cfg, data, a, t.runtime, t.model) { return true }
+  }
+  false
+}
+
+/// Monotonic fallback for an `auto` tier target whose explicit `model` is not served by any enabled workspace account.
+/// Never drops `model` to `None` (which in runtimes like `agy` silently inverts a light tier to the heaviest default
+/// model) while a served `medium` tier or explicit `bind` model is available.
+/// Returns `(effective_target, Some((fallback_kind, unserved_model)))` when fallback occurred, else `(requested, None)`.
+fn cmft_resolve_auto_target(
+  snap : ProfileStatusSnapshot,
+  cfg : base_codec::Json,
+  data : String,
+  accounts : Array[CmftAccount],
+  requested : CmftTarget,
+  medium : Option[CmftTarget],
+  bind_fallbacks : Array[CmftTarget],
+) -> (CmftTarget, Option[(String, String)]) {
+  let unserved = match requested.model {
+    Some(m) => m
+    None => return (requested, None)
+  }
+  if cmft_target_served(snap, cfg, data, accounts, requested) {
+    return (requested, None)
+  }
+  match medium {
+    Some(med) if med.model.is_some() && cmft_target_served(snap, cfg, data, accounts, med) =>
+    return (med, Some(("medium", unserved)))
+    _ => ()
+  }
+  for b in bind_fallbacks {
+    if b.model.is_some() && cmft_target_served(snap, cfg, data, accounts, b) {
+      return (b, Some(("bind", unserved)))
+    }
+  }
+  (requested, Some(("runtime_default", unserved)))
+}
+
+/// Explicit bind fallback targets for a connect (`workerBind` first when present, then `bind`), for monotonic
+/// auto-tier fallback when a tier's configured model is unserved.
+fn cmft_bind_fallbacks(cfg : base_codec::Json, cid : String, infer : (String, String) -> String) -> Array[CmftTarget] {
+  let out : Array[CmftTarget] = []
+  match cmft_connect_bind(cfg, cid, true) {
+    Some(wb) => out.push(cmft_resolve_target("", "", "", Some(wb), infer))
+    None => ()
+  }
+  match cmft_connect_bind(cfg, cid, false) {
+    Some(rb) => {
+      let t = cmft_resolve_target("", "", "", Some(rb), infer)
+      let dup = out.length() > 0 && cmft_target_signature(out[0]) == cmft_target_signature(t)
+      if !dup { out.push(t) }
+    }
+    None => ()
+  }
+  out
 }
 
 /// `inferRuntimeForModel`: `preferred` where an account runs `model` on it, else the first runtime of the first account

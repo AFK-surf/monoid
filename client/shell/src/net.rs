@@ -293,6 +293,8 @@ pub(crate) fn http_client(tls: &rustls::ClientConfig, follow: bool) -> reqwest::
 
 fn http_builder(tls: &rustls::ClientConfig, follow: bool) -> reqwest::ClientBuilder {
     use std::time::Duration;
+    // Note: reqwest 0.13 delegates TCP dialing to hyper-util's HttpConnector, which enables
+    // RFC 8305 Happy Eyeballs by default (300 ms stagger) and does not expose a ClientBuilder setter.
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls.clone())
         .connect_timeout(Duration::from_secs(15))
@@ -408,10 +410,54 @@ fn port_of(a: &Value) -> Result<u16, String> {
     Ok(p as u16)
 }
 
-/// Per-address connect timeout when DNS resolves to multiple addresses (aligned with
-/// `station/src/main.ts` `setDefaultAutoSelectFamilyAttemptTimeout(2_000)`), preventing a single
-/// blackholed IPv6 address from consuming the entire connection budget before IPv4 is tried.
-const TCP_MULTI_ADDR_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Per-address connect deadline during multi-address RFC 8305 Happy Eyeballs concurrent racing:
+/// short enough to fail fast when all addresses are blackholed (vs OS ~75 s SYN timeout), yet
+/// generous enough (10 s) not to abort slow 2–5 s links once 250 ms staggered racing already
+/// prevents blackholed IPv6 from blocking IPv4.
+const TCP_HAPPY_EYEBALLS_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// RFC 8305 Happy Eyeballs v2 connection attempt stagger delay.
+pub(crate) const HAPPY_EYEBALLS_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// RFC 8305 §4 address interleaving: alternate IPv6 and IPv4 starting with the family of the first DNS result.
+pub(crate) fn interleave_happy_eyeballs(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    let Some(first) = addrs.first().copied() else {
+        return Vec::new();
+    };
+    let prefer_v6 = first.is_ipv6();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    for addr in addrs {
+        if addr.is_ipv6() == prefer_v6 {
+            primary.push(addr);
+        } else {
+            secondary.push(addr);
+        }
+    }
+    let mut out = Vec::with_capacity(primary.len() + secondary.len());
+    let mut p = primary.into_iter();
+    let mut s = secondary.into_iter();
+    loop {
+        match (p.next(), s.next()) {
+            (Some(a), Some(b)) => {
+                out.push(a);
+                out.push(b);
+            }
+            (Some(a), None) => {
+                out.push(a);
+                out.extend(p);
+                break;
+            }
+            (None, Some(b)) => {
+                out.push(b);
+                out.extend(s);
+                break;
+            }
+            (None, None) => break,
+        }
+    }
+    out
+}
 
 /// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE` (first probe after 30 s idle) and `TCP_NODELAY`.
 pub(crate) async fn tcp_connect_keepalive(host: &str, port: u16) -> Result<tokio::net::TcpStream, String> {
@@ -465,40 +511,122 @@ fn set_tcp_dscp(socket: &tokio::net::TcpSocket, dscp: u8, ipv4: bool) -> Result<
     }
 }
 
-/// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE`, `TCP_NODELAY`, and optional pre-connect DSCP mark.
+pub(crate) async fn dial_tcp_keepalive_dscp(
+    addr: std::net::SocketAddr,
+    dscp: Option<u8>,
+    attempt_timeout: Option<std::time::Duration>,
+) -> Result<tokio::net::TcpStream, String> {
+    let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }.map_err(err)?;
+    if let Some(d) = dscp {
+        set_tcp_dscp(&socket, d, addr.is_ipv4())?;
+    }
+    socket.set_keepalive(true).map_err(err)?;
+    keep_idle(&socket);
+    let stream = match attempt_timeout {
+        Some(limit) => {
+            // timer: per-address connect deadline when racing multiple addresses, avoiding blackhole IPv6 exhaustion
+            tokio::time::timeout(limit, socket.connect(addr))
+                .await
+                .map_err(|_| format!("connect {addr} timed out within {} ms", limit.as_millis()))?
+                .map_err(err)?
+        }
+        None => socket.connect(addr).await.map_err(err)?,
+    };
+    stream.set_nodelay(true).map_err(err)?;
+    Ok(stream)
+}
+
+/// RFC 8305 Happy Eyeballs staggered concurrent racer: interleaves address families, launches attempts
+/// `stagger` apart (or immediately when an in-flight attempt fails fast), cancels all losers as soon as
+/// the first attempt succeeds, and returns the last error if all attempts fail.
+pub(crate) async fn race_happy_eyeballs<T, F, Fut>(
+    addrs: Vec<std::net::SocketAddr>,
+    stagger: std::time::Duration,
+    empty_err: &str,
+    mut dial: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnMut(std::net::SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+{
+    let ordered = interleave_happy_eyeballs(addrs);
+    if ordered.is_empty() {
+        return Err(empty_err.to_string());
+    }
+    if ordered.len() == 1 {
+        return dial(ordered[0]).await;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    let mut next_idx = 0usize;
+    let mut last_err: Option<String> = None;
+
+    set.spawn(dial(ordered[next_idx]));
+    next_idx += 1;
+
+    while !set.is_empty() || next_idx < ordered.len() {
+        if next_idx < ordered.len() {
+            // timer: RFC 8305 Happy Eyeballs stagger delay before starting the next address-family attempt
+            let delay = tokio::time::sleep(stagger);
+            tokio::pin!(delay);
+            tokio::select! {
+                res = set.join_next() => {
+                    match res {
+                        Some(Ok(Ok(val))) => {
+                            drop(set);
+                            return Ok(val);
+                        }
+                        Some(Ok(Err(e))) => {
+                            last_err = Some(e);
+                            if next_idx < ordered.len() {
+                                set.spawn(dial(ordered[next_idx]));
+                                next_idx += 1;
+                            }
+                        }
+                        Some(Err(join_err)) => {
+                            last_err = Some(join_err.to_string());
+                            if next_idx < ordered.len() {
+                                set.spawn(dial(ordered[next_idx]));
+                                next_idx += 1;
+                            }
+                        }
+                        None => {
+                            set.spawn(dial(ordered[next_idx]));
+                            next_idx += 1;
+                        }
+                    }
+                }
+                _ = &mut delay => {
+                    set.spawn(dial(ordered[next_idx]));
+                    next_idx += 1;
+                }
+            }
+        } else {
+            match set.join_next().await {
+                Some(Ok(Ok(val))) => {
+                    drop(set);
+                    return Ok(val);
+                }
+                Some(Ok(Err(e))) => last_err = Some(e),
+                Some(Err(join_err)) => last_err = Some(join_err.to_string()),
+                None => break,
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| empty_err.to_string()))
+}
+
+/// Dial a TCP connection to `(host, port)` with `SO_KEEPALIVE`, `TCP_NODELAY`, optional pre-connect DSCP mark,
+/// and RFC 8305 Happy Eyeballs address-family interleaving + 250 ms staggered racing.
 pub(crate) async fn tcp_connect_keepalive_dscp(host: &str, port: u16, dscp: Option<u8>) -> Result<tokio::net::TcpStream, String> {
     let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await.map_err(err)?.collect();
-    let mut failed: Option<String> = None;
-    for (idx, addr) in addrs.iter().copied().enumerate() {
-        let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }.map_err(err)?;
-        if let Some(d) = dscp {
-            set_tcp_dscp(&socket, d, addr.is_ipv4())?;
-        }
-        socket.set_keepalive(true).map_err(err)?;
-        keep_idle(&socket);
-        let is_last = idx + 1 == addrs.len();
-        let connected = if !is_last {
-            // timer: per-address connect deadline when multiple addresses exist, avoiding blackhole IPv6 exhaustion
-            match tokio::time::timeout(TCP_MULTI_ADDR_ATTEMPT_TIMEOUT, socket.connect(addr)).await {
-                Ok(res) => res.map_err(err),
-                Err(_) => Err(format!("connect {addr} timed out within {} ms", TCP_MULTI_ADDR_ATTEMPT_TIMEOUT.as_millis())),
-            }
-        } else {
-            socket.connect(addr).await.map_err(err)
-        };
-        match connected {
-            Ok(stream) => {
-                stream.set_nodelay(true).map_err(err)?;
-                return Ok(stream);
-            }
-            Err(e) => failed = Some(e),
-        }
-    }
-    Err(match failed {
-        Some(e) => e,
-        None => format!("{host} has no address"),
+    let timeout = (addrs.len() > 1).then_some(TCP_HAPPY_EYEBALLS_ATTEMPT_TIMEOUT);
+    let empty_err = format!("{host} has no address");
+    race_happy_eyeballs(addrs, HAPPY_EYEBALLS_DELAY, &empty_err, move |addr| {
+        dial_tcp_keepalive_dscp(addr, dscp, timeout)
     })
+    .await
 }
 
 fn http_error(error: reqwest::Error) -> String {

@@ -753,7 +753,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates); tracker.leave(w, "memory_governor") })
       scope(w, fn(s : Scope) -> Unit {
         // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive
-        // (2 s drain grace fits inside the 20 s total shutdown watchdog ahead of plane.stop(3 s) and sessions stop).
+        // (budget: agents <= 5.5 s + plane.stop <= 3 s + sessions stop <= 10 s = 18.5 s < STOP_MOST_MS (20 s) < OWNERS_STOP_MOST_MS (22 s)).
         let agents_token = host_runtime::CancelToken::new()
         let agents_done : Channel[Bool] = Channel::new(2)
         let agents_doors = if mcp_unix_box.is_some() { 2 } else { 1 }
@@ -815,7 +815,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
             let door_tok = if i == 0 { agents_token } else { token }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_ms=if i == 0 { 2000L } else { 0L })
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_ms=if i == 0 { 5000L } else { 0L })
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -827,7 +827,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let uroutes = host_http::Routes::new()
             host_sessions::register_mcp(uroutes, sessions)
-            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_ms=2000L)
+            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_ms=5000L)
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             ubox.stop()
             let _ = agents_done.send(true)
@@ -845,10 +845,15 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           }
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
           host_runtime::cancel(shutdown_started)
-          // Drain AgentsDoor (2 s grace) while sessions is still alive so in-flight MCP calls finish cleanly.
+          // Drain AgentsDoor (5 s grace, shared 5.5 s total deadline across TCP+Unix doors; budget:
+          // agents <= 5.5 s + plane.stop <= 3 s + sessions stop <= 10 s = 18.5 s < STOP_MOST_MS (20 s) < OWNERS_STOP_MOST_MS (22 s)).
           let served_until = clock_monotonic_us()
+          let drain_deadline = served_until + 5500_000L
           host_runtime::cancel(agents_token)
-          for _ in 0..<agents_doors { let _ = agents_done.recv_timeout(2500L) }
+          for _ in 0..<agents_doors {
+            let rem = (drain_deadline - clock_monotonic_us()) / 1000L
+            if rem > 0L { let _ = agents_done.recv_timeout(rem) }
+          }
           let drained = host_upkeep::stop_step(w, "agents", served_until)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(3000L)

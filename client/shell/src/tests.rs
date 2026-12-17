@@ -5269,3 +5269,135 @@ fn ws_open_max_frames_takes_a_burst_beyond_the_default_bound() {
         }
     });
 }
+
+#[test]
+fn happy_eyeballs_interleaves_address_families_per_rfc_8305() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+    let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+    let v6_3 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 3)), 443);
+    let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+    let v4_2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)), 443);
+
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![]), vec![]);
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2, v6_3, v4_1, v4_2]),
+        vec![v6_1, v4_1, v6_2, v4_2, v6_3]
+    );
+    assert_eq!(
+        crate::net::interleave_happy_eyeballs(vec![v4_1, v4_2, v6_1]),
+        vec![v4_1, v6_1, v4_2]
+    );
+    assert_eq!(crate::net::interleave_happy_eyeballs(vec![v6_1, v6_2]), vec![v6_1, v6_2]);
+}
+
+#[test]
+fn happy_eyeballs_virtual_clock_stagger_fast_fail_and_cancellation() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+    rt.block_on(async {
+        let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+        let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2)), 443);
+        let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_for_dial = cancelled.clone();
+
+        // 1. Two blackholed AAAA records before one reachable IPv4:
+        // interleaving puts v4_1 second, so virtual clock advances exactly 250 ms and cancels v6_1.
+        let started = tokio::time::Instant::now();
+        let winner = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let flag = cancelled_for_dial.clone();
+                async move {
+                    if addr.is_ipv6() {
+                        let _guard = DropFlag(flag);
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("should select v4_1 at exact 250 ms virtual stagger");
+        assert_eq!(winner, v4_1);
+        assert_eq!(started.elapsed(), crate::net::HAPPY_EYEBALLS_DELAY, "exact 250 ms virtual stagger");
+        tokio::task::yield_now().await;
+        assert!(cancelled.load(Ordering::Acquire), "blackholed loser must be cancelled immediately");
+
+        // 2. Fast-fail on first address immediately advances to second at 0 ms virtual time.
+        let fast_started = tokio::time::Instant::now();
+        let winner2 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    Ok(addr)
+                }
+            },
+        )
+        .await
+        .expect("fast-fail should advance immediately");
+        assert_eq!(winner2, v4_1);
+        assert_eq!(fast_started.elapsed(), Duration::ZERO, "fast-fail must not wait for 250 ms stagger");
+
+        // 3. All failures propagate the error cleanly.
+        let err = crate::net::race_happy_eyeballs::<SocketAddr, _, _>(
+            vec![v6_1, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move { Err(format!("failed {addr}")) },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("failed"), "unexpected error: {err}");
+    });
+}
+
+#[test]
+fn happy_eyeballs_connects_real_loopback_with_nodelay() {
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use std::time::Duration;
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v4_ok = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap() });
+        let v6_refused = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), v4_ok.port());
+
+        let stream = crate::net::race_happy_eyeballs(
+            vec![v6_refused, v4_ok],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            |addr| async move {
+                if addr.is_ipv6() {
+                    Err("connection refused".to_string())
+                } else {
+                    crate::net::dial_tcp_keepalive_dscp(addr, None, Some(Duration::from_secs(10))).await
+                }
+            },
+        )
+        .await
+        .expect("should connect to real IPv4 loopback listener");
+        assert_eq!(stream.peer_addr().unwrap(), v4_ok);
+        assert!(stream.nodelay().unwrap(), "TCP_NODELAY preserved");
+        let _ = accept.await.unwrap();
+    });
+}

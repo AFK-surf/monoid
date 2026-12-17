@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_runtime"
+import "host_upkeep"
 import "js_json"
 import "sql_db"
 import "station_drivers"
@@ -508,12 +509,31 @@ fn tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) 
   let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
   let ws = optional(text_column(row, "ws"))
   if d.kind == "cmft" {
-    let target = match cmft_target_of(prop(match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }, d.tier)) { Some(t) => t; None => return }
+    let parsed_targets = match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    let requested = match cmft_target_of(prop(parsed_targets, d.tier)) { Some(t) => t; None => return }
+    let med = cmft_target_of(prop(parsed_targets, "medium"))
+    let cid = match cmft_session_row(db, d.key) { Some(r) => text_column(r, "connect_id"); None => "" }
     let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
-    // (its tier kept only where its run is now that tier's, read back as a dispatch reads it: a model no account serves
-    // leaves it where it was, and the next dispatch puts it right, never a tier it does not run)
-    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, target, owner.wall_ms(w))
-    if !cmft_tier_landed(db, d.key, target) { return }
+    let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
+    let snap = ProfileStatusSnapshot::load(db)
+    let (effective, fb) = cmft_resolve_auto_target(snap, cfg, owner.data, accounts, requested, med, cmft_bind_fallbacks(cfg, cid, infer))
+    match fb {
+      Some((kind, unserved)) => {
+        host_upkeep::station_log_warn(w, "cmft", "auto tier model unserved, falling back", [
+          ("connect_id", base_codec::json_str(cid)),
+          ("tier", base_codec::json_str(d.tier)),
+          ("runtime", base_codec::json_str(requested.runtime)),
+          ("model", base_codec::json_str(unserved)),
+          ("fallback", base_codec::json_str(kind)),
+          ("fallback_runtime", base_codec::json_str(effective.runtime)),
+          ("fallback_model", opt_json(effective.model)),
+        ])
+      }
+      None => ()
+    }
+    // Fallback never writes `_auto_tier` for the unserved tier so `_auto_tier` stays on the tier that actually landed.
+    let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, effective, owner.wall_ms(w))
+    if !cmft_tier_landed(db, d.key, requested) { return }
     let _ = db.run("UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1) WHERE chat_key=?2", [base_codec::json_str(d.tier), k])
     return
   }
@@ -590,6 +610,17 @@ fn cmft_auto_signature(targets : Map[String, CmftTarget]) -> String {
     match targets.get(t) { Some(x) => parts.push(base_codec::json_str(cmft_target_signature(x))); None => () }
   }
   base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+/// Signature when an automatic tier fell back to `effective` (`cmftAutoFallbackSignature`):
+/// stable while in the same fallback state (so manual model switches and `takeAcross` are never overwritten),
+/// and flips back to `auto_sig` automatically once the requested model becomes served again.
+fn cmft_auto_fallback_signature(auto_sig : String, effective : CmftTarget) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str("auto_fb"),
+    base_codec::json_str(auto_sig),
+    base_codec::json_str(cmft_target_signature(effective)),
+  ]))
 }
 
 /// The tier kept for a CMFT session (`_auto_tier`).
