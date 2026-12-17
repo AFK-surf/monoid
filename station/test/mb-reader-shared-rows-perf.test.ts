@@ -442,14 +442,24 @@ test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnost
   }
 });
 
-test("OPENERS_OF_SQL and OPENED_OF_SQL seek opened_chats by index", () => {
+test("OPENERS_OF_SQL, OPENED_OF_SQL, SHARES_OF_SQL and WAITING_LED_OF_SQL seek by index with no list subquery", () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-plan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   try {
     const openersPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("openers_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
       .map((r) => r.detail).join("\n");
     assert.match(openersPlan, /SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 \(child_station=\? AND child=\?\)/);
-    assert.doesNotMatch(openersPlan, /\bSCAN o\b/);
+    assert.doesNotMatch(openersPlan, /\bSCAN o\b|LIST SUBQUERY|USE TEMP B-TREE/);
+
+    const sharesPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("shares_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
+      .map((r) => r.detail).join("\n");
+    assert.match(sharesPlan, /SEARCH s USING INDEX sqlite_autoindex_chat_shares_1 \(session=\?\)/);
+    assert.doesNotMatch(sharesPlan, /\bSCAN s\b|LIST SUBQUERY|USE TEMP B-TREE/);
+
+    const ledPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("waiting_led_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
+      .map((r) => r.detail).join("\n");
+    assert.match(ledPlan, /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/);
+    assert.doesNotMatch(ledPlan, /\bSCAN o\b|LIST SUBQUERY|USE TEMP B-TREE/);
 
     const openedPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("opened_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
       .map((r) => r.detail).join("\n");

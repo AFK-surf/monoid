@@ -722,7 +722,10 @@ fn shares_of(
   now : Double,
 ) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
-  let rows = match db.all(readops_core::SHARES_OF_SQL, [readops_core::ids_json(str_array_to_json(ids))]) {
+  if ids.length() == 0 {
+    return out
+  }
+  let rows = match db.all(readops_core::SHARES_OF_SQL, [readops_core::key_set_json(ids)]) {
     Ok(rs) => rs
     Err(_) => return out
   }

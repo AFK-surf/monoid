@@ -1436,6 +1436,7 @@ pub fn shared_rows(
       }
     }
     Some(_) => {
+      // (a map's keys: each once, as WAITING_LED_OF_SQL takes them)
       let all_keys = all.keys()
       if all_keys.length() > 0 {
         let js : Array[base_codec::Json] = []
