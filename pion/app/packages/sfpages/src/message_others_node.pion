@@ -74,7 +74,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
         }
         if sf::comma_look_now() && !sf::more_held() {
           head.box(fn(tw) {
-            tw.alpha(.By(fn() { if !sf::comma_look() || sf::hovered_item_node(row) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
+            tw.alpha(.By(fn() { if sf::hovered_item_node(row) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
             message_time_node(tw, here.tips, time)
           }, loc="src/sfpages/message_others_node.pion@stillfail")
           |> ignore
