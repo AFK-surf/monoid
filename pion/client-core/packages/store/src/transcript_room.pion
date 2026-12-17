@@ -141,10 +141,20 @@ fn log_tables_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS log_bytes_done (tbl TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (tbl, station)) WITHOUT ROWID;"
 }
 
-// Cursor cleanup needs trigger names. Only definitions we compare need to cross the SQL bridge.
+// Cursor cleanup needs trigger names. Only definitions we compare need to cross the SQL bridge: SQLite compares each
+// with the statement this core makes (`log_trigger_match_defs`, each naming its own trigger) and answers 'match' for one
+// kept as made, else its statement, compared `room_spaced` as before (an older core's spacing kept as it made it).
 fn sql_log_trigger_inventory() -> String {
-  "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*' OR name GLOB 'entry_preview_*') THEN sql END " +
+  "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*' OR name GLOB 'entry_preview_*') THEN CASE WHEN sql IN (" +
+  sql_marks(log_trigger_match_defs().length()) + ") THEN 'match' ELSE sql END END " +
   "FROM sqlite_master WHERE (type = 'trigger' AND tbl_name IN ('entry', 'entry_preview', 'transcript', 'md_kept')) OR (type = 'table' AND name = 'md_kept')"
+}
+
+/// What `sql_log_trigger_inventory` binds, in order: the logs' triggers and the trees', by name.
+fn log_trigger_match_defs() -> Array[(String, String)] {
+  let out = log_triggers()
+  for t in md_kept_triggers() { out.push(t) }
+  out
 }
 
 /// Install the log tables and triggers where missing. Adding the originals alone keeps existing counts.
@@ -157,12 +167,19 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
   // (the logs' triggers and the trees', and whether the trees are kept at all, in one read: an open's statements are few)
   let had : Map[String, String] = Map::new()
   let mut md = false
-  for r in room_rows(db, sql_log_trigger_inventory(), []) {
+  let match_defs = log_trigger_match_defs()
+  let params : Array[base_codec::Json] = []
+  for pair in match_defs { params.push(base_codec::json_str(pair.1)) }
+  for r in room_rows(db, sql_log_trigger_inventory(), params) {
     if sql::col_text(r, 0) == "table" {
       md = true
     } else {
       had.set(sql::col_text(r, 1), sql::col_text(r, 2))
     }
+  }
+  // ('match': the statement this core makes, read as it is kept)
+  for pair in match_defs {
+    if had.get(pair.0) == Some("match") { had.set(pair.0, pair.1) }
   }
   let checked : Array[(String, String)] = []
   for t in triggers { checked.push(t) }

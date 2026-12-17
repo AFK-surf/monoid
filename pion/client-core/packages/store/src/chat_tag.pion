@@ -861,9 +861,34 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   for n in chat_indexes_legacy() {
     names.push(n)
   }
-  // Read definitions only for indexes checked below. For the others only presence matters.
-  "SELECT name, CASE WHEN type <> 'index' OR name IN ('chat_listed','chat_group','chat_project_active','chat_tag_active','chat_unmade','chat_named_id','chat_session','chat_thread','chat_archive','chat_tag_archive') THEN sql END FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
+  // Read definitions only for indexes checked below. For the others only presence matters. One kept as this core makes
+  // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
+  "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
+  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
   names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
+}
+
+/// The indexes whose statements `ensure_chat_tag` reads.
+let CHAT_INDEXES_READ : Array[String] = ["chat_listed", "chat_group", "chat_project_active", "chat_tag_active", "chat_unmade", "chat_named_id", "chat_session", "chat_thread", "chat_archive", "chat_tag_archive"]
+
+/// What `sql_chat_schema_had` binds, in order: each object whose statement it reads, by name, as SQLite keeps the one
+/// this core makes (`IF NOT EXISTS` and the closing `;` aside): `triggers`, `CHAT_INDEXES_READ` and `chat_counts`.
+fn chat_schema_match_defs(triggers : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for t in triggers { out.push((t.0, sqlite_kept_ddl(t.1))) }
+  for name in CHAT_INDEXES_READ {
+    for idx in chat_indexes() {
+      if idx.0 == name { out.push((name, sqlite_kept_ddl(idx.2))) }
+    }
+  }
+  out.push(("chat_counts", sqlite_kept_ddl(CHAT_COUNTS_TABLE)))
+  out
+}
+
+/// A statement as `sqlite_master` keeps what it made: without `IF NOT EXISTS` or a closing `;`.
+fn sqlite_kept_ddl(stmt : String) -> String {
+  let s = stmt.replace(" IF NOT EXISTS", "")
+  if s.ends_with(";") { s.slice(0, s.length() - 1) } else { s }
 }
 
 /// Whether a `chat_listed` index's statement is the one the list's counts read (schema.ts `ensureChatColumns`): `led`,
@@ -959,13 +984,20 @@ pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false, chat_made_meta~ : O
   }
   let had : Map[String, String] = Map::new()
   let triggers = chat_tag_triggers()
-  match db.all(sql_chat_schema_had(triggers)) {
+  let match_defs = chat_schema_match_defs(triggers)
+  let params : Array[base_codec::Json] = []
+  for pair in match_defs { params.push(base_codec::json_str(pair.1)) }
+  match db.all(sql_chat_schema_had(triggers), params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for i in 0..<rows.length() {
         had.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
       }
     }
+  }
+  // ('match': the statement this core makes, read as it is kept)
+  for pair in match_defs {
+    if had.get(pair.0) == Some("match") { had.set(pair.0, pair.1) }
   }
   let wanted = chat_added_columns()
   let missing : Array[String] = []
