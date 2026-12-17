@@ -46,6 +46,7 @@ import {
   ScreenRegistry,
   StationConfig,
   Store,
+  DarkWake,
   Up,
 } from "../src/services.ts";
 import { OwnReader } from "../src/sessions/live.ts";
@@ -483,7 +484,7 @@ test("MeshLive + Served: serves with the station's reader, an explicit mbReader,
       Layer.succeed(Store)(store),
       Layer.succeed(AdminApi)({ readers, claimSay: () => Promise.resolve(null), saidElsewhere: () => {} } as never),
       Layer.succeed(Events)({ tell: () => {} } as never),
-      Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))),
+      DarkWake.layer, Layer.succeed(Up)(Effect.runSync(SubscriptionRef.make(true))),
       Layer.succeed(ScreenRegistry)(null!),
       RigSide.layer,
     );

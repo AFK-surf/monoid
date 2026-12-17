@@ -95,7 +95,7 @@ export class ControlPlane extends Context.Service<ControlPlane, ControlPlaneShap
         );
         // (the platform's, not process.platform: test/platform.test.ts)
         const traceResource: [string, string][] = [["service.version", stationVersion(app) ?? ""], ["os.type", platform.buildOs ?? platform.os], ["host.arch", process.arch], ["process.runtime.name", "nodejs"]];
-        const plane = makeControlPlane({ state, changes, key, up, provider, traceResource });
+        const plane = makeControlPlane({ state, changes, key, up, paused: yield* DarkWake, provider, traceResource });
         // (LIFO: flushes and detaches stationLog before state.close() closes CloudTransport)
         // (handing over, the next process waits on this to take its clients' event streams: HANDOVER_FLUSH_MS)
         yield* Effect.addFinalizer(() => Effect.promise(() => stationLog.flushAndDetach(plane, plane.handedOver() ? HANDOVER_FLUSH_MS : undefined)));
@@ -113,6 +113,11 @@ export class Key extends Context.Service<Key, StationKey>()("stillfail/Key") {
       return loadKey((yield* Paths).data);
     }),
   );
+}
+
+/// macOS may wake the CPU for maintenance without waking the user session.
+export class DarkWake extends Context.Service<DarkWake, SubscriptionRef.SubscriptionRef<boolean>>()("stillfail/DarkWake") {
+  static readonly layer = Layer.effect(DarkWake, SubscriptionRef.make(false));
 }
 
 /// Whether the station answers now: its parts started, not stopping or handing over.

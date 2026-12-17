@@ -1461,7 +1461,9 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
     return
   }
   let cmd = argv[1]
-  if cmd == "--version" {
+  if cmd == "--watch-power" {
+    host_shim::exit_process(host_shim::power_watch_run_stdio())
+  } else if cmd == "--version" {
     run_version(world)
   } else if cmd == "--smoke-stdio" {
     run_smoke_stdio()

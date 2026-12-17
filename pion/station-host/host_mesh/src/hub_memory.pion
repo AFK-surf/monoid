@@ -269,7 +269,7 @@ pub fn HubPlaneDriver::new(id : String, ws : String, data : String) -> HubPlaneD
     net: net, front: Some(fl), forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
     inbox: PlaneInbox::new(),
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed, id }),
-    version: "test", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L,
+    version: "test", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L,
     queued: station_common::FifoQueue::new(), next: 0L, last: "", said: [], watchers: [], roster_latches: [], said_watchers: [],
     synced_person_roots: Map::new(), person_lock_retries: station_cloud::PersonLockRetries::new(),
     lock_sync: LockSyncState::new(), ways: station_mesh::WaysStore::new("", []), ways_sync: WaysSyncState::new(),
