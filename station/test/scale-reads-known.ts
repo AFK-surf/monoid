@@ -13,26 +13,20 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 99c89f91e99f910d | stepsMax": 7061,
   "chatMarks | station | e3224a784fd044e0 | steps": 4514,
   "chatMarks | station | e3224a784fd044e0 | stepsMax": 4514,
-  "chatMarks | station | e9f68638db6ffd85 | steps": 7369,
-  "chatMarks | station | e9f68638db6ffd85 | stepsMax": 7369,
-  "chatMarks | station | 89ceec01536fdfff | steps": 2569,
-  "chatMarks | station | 89ceec01536fdfff | stepsMax": 2569,
+  "chatMarks | station | 274c7af9a1db57ce | steps": 3312,
+  "chatMarks | station | 274c7af9a1db57ce | stepsMax": 3312,
+  "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 1361,
+  "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 1361,
   "chatMarks | station | bcd665e4c6c27e6b | steps": 763,
   "chatMarks | station | bcd665e4c6c27e6b | stepsMax": 763,
   "chatMarks | station | 3151ed7eb1245907 | steps": 5708,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
-  "chatMarks | station | 4daf2f34ced0d5c5 | steps": 775,
-  "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 775,
   "chatMarks | station | 089084fe559c3206 | steps": 764,
   "chatMarks | station | 089084fe559c3206 | stepsMax": 764,
   "chatMarks | station | 0f83153854b4c54a | steps": 611,
   "chatMarks | station | 0f83153854b4c54a | stepsMax": 611,
-  "chatMarks | station | 9d40629f0f79431b | steps": 776,
-  "chatMarks | station | 9d40629f0f79431b | stepsMax": 776,
-  "chatMarks | station | d7e18ac7d395aa3c | steps": 1367,
-  "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 1367,
-  "chatMarks | station | f674a9fce8e713e4 | steps": 3318,
-  "chatMarks | station | f674a9fce8e713e4 | stepsMax": 3318,
+  "chatMarks | station | 2a5678563478d0fd | steps": 460,
+  "chatMarks | station | 2a5678563478d0fd | stepsMax": 460,
   "searchChatList | station | * | pages": 703,
   "searchChatList | station | 867cc0924f3ede2c | steps": 199516,
   "searchChatList | station | 867cc0924f3ede2c | stepsMax": 199516,
@@ -58,32 +52,26 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | 99c89f91e99f910d | stepsMax": 23511,
   "chatMarks | station | e3224a784fd044e0 | steps": 15014,
   "chatMarks | station | e3224a784fd044e0 | stepsMax": 15014,
-  "chatMarks | station | e9f68638db6ffd85 | steps": 24519,
-  "chatMarks | station | e9f68638db6ffd85 | stepsMax": 24519,
+  "chatMarks | station | 274c7af9a1db57ce | steps": 11012,
+  "chatMarks | station | 274c7af9a1db57ce | stepsMax": 11012,
   "archiveLook | station | 5a4596b2c11cecbd | fullscan": 499,
   "archiveLook | station | 948d8e0e2e76ca23 | fullscan": 2,
   "changed chats | station | 3151ed7eb1245907 | fullscan": 499,
   "changed sharedChats | station | 3151ed7eb1245907 | fullscan": 499,
   "changed threads | station | 425fea07371f64a0 | fullscan": 4999,
-  "chatMarks | station | 89ceec01536fdfff | steps": 8519,
-  "chatMarks | station | 89ceec01536fdfff | stepsMax": 8519,
+  "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 4511,
+  "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 4511,
   "chatMarks | station | bcd665e4c6c27e6b | steps": 2513,
   "chatMarks | station | bcd665e4c6c27e6b | stepsMax": 2513,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 499,
   "chatMarks | station | 3151ed7eb1245907 | steps": 19008,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 19008,
-  "chatMarks | station | 4daf2f34ced0d5c5 | steps": 2525,
-  "chatMarks | station | 4daf2f34ced0d5c5 | stepsMax": 2525,
   "chatMarks | station | 089084fe559c3206 | steps": 2514,
   "chatMarks | station | 089084fe559c3206 | stepsMax": 2514,
   "chatMarks | station | 0f83153854b4c54a | steps": 2011,
   "chatMarks | station | 0f83153854b4c54a | stepsMax": 2011,
-  "chatMarks | station | 9d40629f0f79431b | steps": 2526,
-  "chatMarks | station | 9d40629f0f79431b | stepsMax": 2526,
-  "chatMarks | station | d7e18ac7d395aa3c | steps": 4517,
-  "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 4517,
-  "chatMarks | station | f674a9fce8e713e4 | steps": 11018,
-  "chatMarks | station | f674a9fce8e713e4 | stepsMax": 11018,
+  "chatMarks | station | 2a5678563478d0fd | steps": 1510,
+  "chatMarks | station | 2a5678563478d0fd | stepsMax": 1510,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 4999,
   "chats archived | station | ade3d86c9f7aedc3 | fullscan": 4999,
@@ -146,8 +134,8 @@ export const FULLSCAN: Record<string, number> = {
 export const WHY: Record<string, string> = {
   "*":
     "The read's statements or steps for each item it answers grow with the station. Mender: the database performance line.",
-  "89ceec01536fdfff":
-    "Its steps a run grow with the station (thread_sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "51e85ddbdbc6b9e4":
+    "The threads the listed sessions take part in, at once by their keys (readops_chats THREADS_OF_SESSIONS_SQL, driven from json_each): its steps follow the sessions listed. Mender: the database performance line, paging chatMarks with its list.",
   "01de48eaed2349b3":
     "Its steps a run grow with the station (turn_workload_ended, sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "040e5703f35418a2":
@@ -160,8 +148,6 @@ export const WHY: Record<string, string> = {
     "Reads sessions whole (a full scan); its steps a run grow with the station (sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "35ccfaa0daad98c2":
     "Reads sessions, json_each whole (a full scan); its steps a run grow with the station (sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "4daf2f34ced0d5c5":
-    "Its steps a run grow with the station (muted_chats, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "089084fe559c3206":
     "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
@@ -174,16 +160,14 @@ export const WHY: Record<string, string> = {
     "Reads threads, reads whole (a full scan): threadList by design (a device keeps the list whole). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "948d8e0e2e76ca23":
     "Reads archive_mark_meta whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "9d40629f0f79431b":
-    "Its steps a run grow with the station (reads, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "0ba2565fcc2c987c":
     "The latest turn of each listed session of the chats with no card, read at once by their keys (readops_chats last_turns_batch): its steps follow the chats listed, as chatMarks answers of each. Mender: the database performance line, paging chatMarks with its list.",
   "99c89f91e99f910d":
     "Each listed chat's waiting system card and first card and options, read at once by the chats' ids (chatmarks.pion CARDS_AT_ONCE_SQL): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "e3224a784fd044e0":
     "The viewer's keeps and dismissals of the listed chats, by their ids (chatmarks.pion DISMISSED_KEPT_SQL), never the viewer's whole history: its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
-  "e9f68638db6ffd85":
-    "The listed chats' threads and who is in each, at once by their ids (chatmarks.pion MARKS_THREADS_SQL): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
+  "274c7af9a1db57ce":
+    "The listed chats' threads and who is in each, at once by their ids (chatmarks.pion MARKS_THREADS_SQL, driven from json_each): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "a5616f5e4815ea8e":
     "Reads entries, page whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ade3d86c9f7aedc3":
@@ -196,12 +180,10 @@ export const WHY: Record<string, string> = {
     "searchChatList's members of every chat, read whole once to match a search of every chat (thread_sessions), never a correlated subquery a chat. Mender: the database performance line, with an index of the words searched.",
   "d1f64df17eff7e82":
     "Reads deliveries, letter_deliveries whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "d7e18ac7d395aa3c":
-    "Its steps a run grow with the station (pending_cards, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "2a5678563478d0fd":
+    "The pending cards kept of the listed chats, at once by their ids (chatmarks.pion PENDING_CARDS_OF_SQL, driven from json_each): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "dbab52dbdc3b393a":
     "Reads thread_sessions whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "f674a9fce8e713e4":
-    "Its steps a run grow with the station (threads, json_each, hidden_chats, shown_chats). Mender: the database performance line, ordering it by what core.held shows in use.",
   "f90ee8e090bb0438":
     "Reads thread_people whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "fe4b6c3c4472e53d":
