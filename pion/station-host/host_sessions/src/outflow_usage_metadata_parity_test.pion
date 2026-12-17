@@ -10,6 +10,7 @@ import "readops_core"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn oum_run(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
   match db.run(sql, args) {
@@ -29,7 +30,8 @@ fn oum_open_db(path : String) -> sql_db::Db {
 
 // ── outflow-usage-metadata.test.ts ──────────────────────────────────────────
 
-test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page" {
+test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads across 4 and 40 chats while matching usage_page" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-usage-metadata")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   for count in [4, 40] {
@@ -172,7 +174,8 @@ test "parity(outflow-usage-metadata): outflow_usage skips SELECT * FROM threads 
 
 // ── outflow-index-reader.test.ts ────────────────────────────────────────────
 
-test "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections" {
+test "parity(outflow-index-reader): on-demand outflow_install + outflow_step settles new messages and pins snapshot across connections" (w : World) {
+  host_shim::set_world(w)
   let dir = lrm_tmp_dir("outflow-index-reader")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let path = dir + "/stillfail.db"

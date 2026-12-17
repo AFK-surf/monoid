@@ -107,7 +107,8 @@ test "DiskLowGate::for_path maps missing path probe failure to Ok matching Node 
   debug_assert(!gate.is_paused(), "past TTL missing path maps statvfs failure to Ok matching Node remote.ts:473")
 }
 
-test "open_remoting_opt persists low-disk pause across restart, holds in Soft, and clears on Ok" {
+test "open_remoting_opt persists low-disk pause across restart, holds in Soft, and clears on Ok" (w : World) {
+  host_shim::set_world(w)
   let data = ds_tmp("remote-disk-low-persist")
   let clock : Array[Int64] = [host_shim::wall_ms()]
   let prep_req = base_codec::json_obj([

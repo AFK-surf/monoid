@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use crate::fs_ops::{own_file, read_up_to};
+use crate::storage::{own_file, read_up_to};
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 use crate::tar;
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of};

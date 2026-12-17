@@ -8,6 +8,7 @@ import "nodepath"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 test "parity(native-extras): local links are read as pulldown-cmark reads them (raw HTML and indented code ignored, unreadable refused)" {
   let sep = peer_path_sep()
@@ -235,7 +236,8 @@ test "parity(native-extras): chat_post rewrites local links and copies attachmen
   let _ = db.close()
 }
 
-test "inline preview in staged and direct chat posts reaches thread events and pages only" {
+test "inline preview in staged and direct chat posts reaches thread events and pages only" (w : World) {
+  host_shim::set_world(w)
   let root = scratch("inline-preview")
   let sep = peer_path_sep()
   let dir = nodepath::join(sep, [root, "sessions", "s1", "workspace"])

@@ -262,7 +262,8 @@ fn jp_jobs_pump_until(jobs : station_jobs::JobManager, pred : () -> Bool, deadli
   pred()
 }
 
-test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" {
+test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and loopback /jobs/screen" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = scratch("jobs-screen-fifo")
   let work = dir + "/work"

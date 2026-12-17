@@ -11,6 +11,7 @@ import "builders_replica"
 import "host_native"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 fn rw29a_cli(data : String) -> String {
   data + "/homes/p1/agy/.gemini/antigravity-cli"
@@ -49,7 +50,8 @@ fn rw29a_look(exp : builders_replica::Exporter, key : String) -> Int {
   exp.looks() - before
 }
 
-test "w29 builders-replica: a look at the sessions told lists no AGY directory, its looks the same beside 500 other runs' files" {
+test "w29 builders-replica: a look at the sessions told lists no AGY directory, its looks the same beside 500 other runs' files" (w : World) {
+  host_shim::set_world(w)
   let mut looked : Array[Int] = []
   for others in [0, 500] {
     let (_parent, data) = rw3_tmp("w29-agy-list")
@@ -82,7 +84,8 @@ test "w29 builders-replica: a look at the sessions told lists no AGY directory, 
   debug_assert(looked[0] <= 12, "a handful: " + looked[0].to_string())
 }
 
-test "w29 builders-replica: each AGY file looked at by itself: a file packed, anything else or nothing not, one not to be looked at kept" {
+test "w29 builders-replica: each AGY file looked at by itself: a file packed, anything else or nothing not, one not to be looked at kept" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w29-agy-lstat")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

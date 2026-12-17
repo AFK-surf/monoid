@@ -7,8 +7,8 @@
 // 2. Real SQLite zero-write cold chat open + close/reopen persistence + `MdStore::flush_turn`
 //    `last_opened` persistence across DB restarts.
 // 3. Real optimistic outbox persistence (`ClientCore::send_message`) across DB close/reopen.
-// 4. Real Tokio async IO round-trips (`fs.write` -> `fs.read` -> `fs.hash`, `storage.set` ->
-//    `storage.get`, `zstd.compress` -> `zstd.unpack`, and sync `crypto.random`).
+// 4. Real Tokio async IO round-trips (`storage.set` -> `storage.get`, `zstd.compress` -> `zstd.unpack`, and
+//    sync `crypto.random`).
 // 5. Shell restarts reopening the EXCLUSIVE account database.
 // 6. Typed statements and rows read where they stand (`run_typed`, `query_each`), budgets (`within_step`,
 //    `all_within`), and what is measured (`sql::meter`, `sql::turn_top`, `sql::total`, `sql::statements`).
@@ -16,7 +16,6 @@
 // The app links the same sf_sqlite3_* exports through sql_native.
 
 import "base_codec"
-import "crypto"
 import "effect"
 import "shell"
 import "shell_native"
@@ -283,55 +282,7 @@ fn main(world : World) -> Unit {
   acct4.db.close()
   io_println(world, "[live_shell_smoke] PASS 3: optimistic outbox persisted to real SQLite across close/reopen")
 
-  // ── Test 4: Real Tokio async IO (`fs.write`/`fs.read`/`fs.hash`, `storage.set`/`storage.get`, `zstd`, `crypto.random`) ──
-  let test_path = base_dir + "/async_roundtrip.txt"
-  let test_content = "Pion + Rust stillfail-shell live Tokio async IO round-trip!"
-  let expected_sha = crypto::sha256_hex(test_content.to_bytes())
-
-  let w_ans = run_async_call(
-    sh,
-    "fs.write",
-    base_codec::json_obj([
-      ("path", base_codec::json_str(test_path)),
-      ("text", base_codec::json_str(test_content)),
-    ]),
-  )
-  let w_sha = match base_codec::json_get(w_ans.json, "sha256") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => panic("fs.write missing sha256")
-  }
-  if w_sha != expected_sha {
-    panic("fs.write sha256 mismatch: " + w_sha + " vs " + expected_sha)
-  }
-
-  let r_ans = run_async_call(
-    sh,
-    "fs.read",
-    base_codec::json_obj([("path", base_codec::json_str(test_path))]),
-  )
-  match r_ans.json {
-    base_codec::Json::Str(s) => {
-      if s != test_content {
-        panic("fs.read content mismatch")
-      }
-    }
-    _ => panic("fs.read expected string")
-  }
-
-  let h_ans = run_async_call(
-    sh,
-    "fs.hash",
-    base_codec::json_obj([("path", base_codec::json_str(test_path))]),
-  )
-  match h_ans.json {
-    base_codec::Json::Str(s) => {
-      if s != expected_sha {
-        panic("fs.hash mismatch: " + s + " vs " + expected_sha)
-      }
-    }
-    _ => panic("fs.hash expected string")
-  }
-
+  // ── Test 4: Real Tokio async IO (`storage.set`/`storage.get`, `zstd`, `crypto.random`) ──
   // Async storage.set -> storage.get binary round-trip on the Rust disk thread
   let bin_payload = "BIN\x01\x02\x03LIVE".to_bytes()
   let _ = run_async_call(
@@ -411,12 +362,7 @@ fn main(world : World) -> Unit {
     panic("bsh_random returned invalid bytes")
   }
 
-  io_println(
-    world,
-    "[live_shell_smoke] PASS 4: Tokio async fs.write/fs.read/fs.hash (sha256=" +
-    expected_sha +
-    ") + storage.set/get + zstd.compress/unpack + crypto.random",
-  )
+  io_println(world, "[live_shell_smoke] PASS 4: Tokio async storage.set/get + zstd.compress/unpack + crypto.random")
 
   direct_checks(world, sh)
 

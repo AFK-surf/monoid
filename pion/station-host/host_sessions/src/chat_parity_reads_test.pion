@@ -4,6 +4,7 @@ import "builders_requested"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 test "parity(chat-list-recent-bounded & index-reader): recentChatList workspace rules, ordering, prepared index agreement, and Turkish case-folding search" {
   let db = conv_db()
@@ -124,7 +125,8 @@ test "parity(chat-list-search-bounded): searchChatList limits results across 250
   db.close()
 }
 
-test "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order" {
+test "parity(chat-list-unread-bounded): threadList skips unread count while preserving lastMessage, people, and conversation order" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','the-chat','The chat',1),(2,'slack:T','C','1.0',NULL,2)", []).is_ok(), "threads")
@@ -177,7 +179,8 @@ test "parity(chat-list-unread-bounded): threadList skips unread count while pres
   db.close()
 }
 
-test "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows" {
+test "parity(chat-row-scope-read): scoped chatRows, chatMarks, and openJobs isolate to requested sessions/threads across 200 unrelated rows" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "k", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','1.1','Target',1,'k')", []).is_ok(), "t1")

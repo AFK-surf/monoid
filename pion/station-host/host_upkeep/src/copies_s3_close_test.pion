@@ -7,6 +7,7 @@ import "js_json"
 import "sql_db"
 import "station_replica"
 import "station_store"
+import "host_shim"
 
 test "S3 deletion shutdown hands the completed deletion head to the backup worker" {
   s3_close_completed(false)
@@ -367,35 +368,42 @@ fn s3_close_ledger_case(order : String, finish : String) -> Unit {
   ca_cleanup(rig.root)
 }
 
-test "S3 deletion shutdown finishes a late ledger and publishes under the new fence" {
+test "S3 deletion shutdown finishes a late ledger and publishes under the new fence" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued", "wait")
   s3_close_ledger_case("in-flight", "wait")
   s3_close_ledger_case("completed", "early")
 }
 
-test "S3 deletion shutdown leaves retirement pending on a failed handoff or a changed watermark" {
+test "S3 deletion shutdown leaves retirement pending on a failed handoff or a changed watermark" (w : World) {
+  host_shim::set_world(w)
   for finish in ["failed","timeout","raced-stop","watermark","export-watermark"] { s3_close_ledger_case("queued", finish) }
 }
 
-test "S3 deletion shutdown skips a failed retry, an empty queue and a disabled target" {
+test "S3 deletion shutdown skips a failed retry, an empty queue and a disabled target" (w : World) {
+  host_shim::set_world(w)
   for finish in ["retry","empty","no-target"] { s3_close_ledger_case("queued", finish) }
 }
 
-test "S3 deletion shutdown wakes only after both same-group row writes and waits through a failed write" {
+test "S3 deletion shutdown wakes only after both same-group row writes and waits through a failed write" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","pair")
   s3_close_ledger_case("queued","row-write")
 }
 
-test "S3 deletion shutdown follows the scoped queue when the first row vanishes after registration" {
+test "S3 deletion shutdown follows the scoped queue when the first row vanishes after registration" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("completed","registered")
 }
 
-test "S3 deletion shutdown follows multiple same-scope batches and stops on a durable failure" {
+test "S3 deletion shutdown follows multiple same-scope batches and stops on a durable failure" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","multi-batch")
   s3_close_ledger_case("queued","batch-failed")
 }
 
-test "S3 deletion shutdown does not let an independent queue head or its failure stall a healthy scope" {
+test "S3 deletion shutdown does not let an independent queue head or its failure stall a healthy scope" (w : World) {
+  host_shim::set_world(w)
   s3_close_ledger_case("queued","other-first")
   s3_close_ledger_case("queued","failed-sibling")
 }

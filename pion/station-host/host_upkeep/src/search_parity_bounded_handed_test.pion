@@ -19,6 +19,7 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 import "upkeep_routes_wire"
+import "host_shim"
 
 fn spbh_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -453,7 +454,8 @@ test "parity(search-scope-lifecycle): 600-thread merge tie-order parity, two-con
   spbh_cleanup(dir)
 }
 
-test "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk" {
+test "parity(search): message runtime preservation after switch, edited/archived threadDocs, archive-only search, and local file walk" (w : World) {
+  host_shim::set_world(w)
   let dir = spbh_tmp("core")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()

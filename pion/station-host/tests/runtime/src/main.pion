@@ -1,6 +1,7 @@
 import "host_runtime"
 import "net"
 import "os"
+import "host_shim"
 
 fn contract(w : World) -> Result[Unit,String] {
   worker_pool_contract(w)
@@ -190,5 +191,6 @@ fn allocator_trim_contract(w : World) -> Result[Unit, String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   match contract(w) { Ok(_) => 0; Err(e) => { io_eprintln(w,e); 1 } }
 }

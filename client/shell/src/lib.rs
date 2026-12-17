@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 mod adb;
 mod crypto;
 mod ffi;
-mod fs_ops;
 mod handles;
 #[cfg(feature = "station")]
 mod image_thumb;
@@ -37,6 +36,7 @@ mod net;
 mod screen_dgram;
 mod screen_tap;
 mod sqlite_ffi;
+mod storage;
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod tar;
 mod tls;
@@ -55,7 +55,6 @@ pub use ffi::{
 pub use ffi::sf_shell_init_android;
 
 use ffi::Ctx;
-use fs_ops::TextReader;
 use iroh_ops::Kept;
 use istream::Halves;
 use net::{HttpResponse, Listener, SocketClose, SocketRead, SocketWrite, WsBounds, WsCloseGuard, WsFrame, WsWrite, http_client};
@@ -182,8 +181,6 @@ pub(crate) struct Inner {
     pub(crate) fetches: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     pub(crate) handles: Mutex<handles::Handles>,
     pub(crate) next: AtomicU64,
-    /// Files being read a part at a time (`text.open`), by id.
-    pub(crate) texts: Mutex<HashMap<u64, TextReader>>,
     /// Where a message for the app goes straight from here (`sf_shell_set_say`): none, nothing is tapped.
     pub(crate) say: Mutex<Option<(Say, Ctx)>>,
     /// Where a tapped view's records are offered first (`sf_shell_set_media`): none, all are said.
@@ -386,7 +383,7 @@ impl Inner {
             | "tar.pack"
             | "tar.unpack"
             | "tar.file" => self.run_zstd(op, &a, bytes).await,
-            "fs.put" | "storage.get" | "storage.set" | "storage.delete" => self.run_fs_async(op, &a, bytes).await,
+            "storage.get" | "storage.set" | "storage.delete" => self.run_storage(op, &a, bytes).await,
             #[cfg(feature = "station")]
             "image.thumb" => image_thumb::run(a, bytes).await,
             #[cfg(feature = "station")]
@@ -446,13 +443,6 @@ impl Inner {
             | "istream.reset"
             | "istream.pipe"
             | "istream.hand" => self.run_istream(op, &a, bytes).await,
-            // The filesystem's and a program's run, asked without waiting (`shell`, not `shell_sync`): done off the caller's
-            // thread, so a program that serves many (station/mb's sessions) is not held by a big file or a slow `git`.
-            op if op.starts_with("fs.") || op == "proc.run" => {
-                let (inner, op, a) = (self.clone(), op.to_string(), a);
-                let value = tokio::task::spawn_blocking(move || inner.run_sync(&op, &a)).await.map_err(err)??;
-                Ok(Answer::json(value))
-            }
             other => Err(format!("no operation {other}")),
         }
     }
@@ -475,8 +465,8 @@ impl Inner {
             let pending = self.fetches.lock().unwrap().remove(&id_of(a)?);
             return Ok(json!(pending.is_some_and(|cancel| cancel.send(()).is_ok())));
         }
-        if let Some(value) = self.run_fs_sync(op, a)? {
-            return Ok(value);
+        if op == "storage.path" {
+            return self.storage_path_of(a);
         }
         if let Some(value) = crypto::run_sync(op, a)? {
             return Ok(value);
@@ -538,7 +528,6 @@ impl Shell {
             fetches: Mutex::default(),
             handles: Mutex::default(),
             next: AtomicU64::new(1),
-            texts: Mutex::default(),
             say: Mutex::default(),
             media: Mutex::default(),
             #[cfg(any(target_os = "android", feature = "station"))]

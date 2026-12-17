@@ -14,6 +14,7 @@ import "locate"
 import "sql_db"
 import "station_common"
 import "station_sys"
+import "host_shim"
 
 fn ch_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cold-hub-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
@@ -94,7 +95,8 @@ test "parity(cold-hub): workspace.retiring busy-removal defers with backoff and 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" {
+test "parity(cold-hub): pack_left_session packs old left transcripts and deletes carried-on subagent prefixes (plain & packed)" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let root = ch_tmp("left")
   let data = root + "/data"

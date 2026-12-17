@@ -1,3 +1,4 @@
+import "host_shim"
 // The export's `--ipc-reuse-files` over a real store (builders_replica `Exporter::pass`): what it keeps of the files it
 // said is always what the runner was last given. A pass answering no heads (no places) keeps none, so the workspaces
 // back are said whole; a pass that fails after its commit (here the station's emptiness unreadable) keeps none, so the
@@ -73,7 +74,8 @@ fn w24x_home(ans : js_json::JValue) -> (String, Bool) {
   (files, same)
 }
 
-test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none" {
+test "W24 export --ipc-reuse-files: a pass with no places keeps no files said; one failing after its commit keeps none" (w : World) {
+  host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/sf-w24x-" + clock_monotonic_us().to_string()
   let data = root + "/data"
   let uploads = data + "/sessions/chat/chat:a/workspace/uploads"

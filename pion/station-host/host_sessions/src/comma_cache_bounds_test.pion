@@ -2,6 +2,7 @@ import "base_codec"
 import "host_runtime"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 // The index keeper's answers to other stations (comma_chats_cache.pion, comma_usage_cache.pion) bounded by their bytes
 // as well as their count, what no ask can be answered by again let go at once, and what they keep told to
@@ -162,7 +163,8 @@ test "comma-cache-bounds: usage past its bytes lets the least used go, one past 
   debug_assert(c.kept.length() == OUTFLOW_USAGE_CACHE_CAP && c.bytes == OUTFLOW_USAGE_CACHE_CAP, "the count still bounds")
 }
 
-test "comma-cache-bounds: usage read with other people files or config let go as the next is asked" {
+test "comma-cache-bounds: usage read with other people files or config let go as the next is asked" (w : World) {
+  host_shim::set_world(w)
   let dir = oc_dir("bounds-aux")
   let writer = oc_store(dir, true)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }

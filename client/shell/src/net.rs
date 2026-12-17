@@ -1897,7 +1897,7 @@ impl Inner {
                 #[cfg(unix)]
                 {
                     let path = str_of(a, "path")?;
-                    let mode = crate::fs_ops::optional_mode(a)?;
+                    let mode = crate::storage::optional_mode(a)?;
                     let listener = listen_unix(path, UNIX_LISTEN_BACKLOG, mode)?;
                     Ok(Answer::json(json!({ "id": self.keep(Handle::Listener { listener: Arc::new(Listener::Unix(listener)), close: SocketClose::new() }) })))
                 }

@@ -11,6 +11,7 @@ import "sqlite_ffi"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn w3_meter_total_calls(meter_json : String) -> Int {
   let doc = match base_codec::json_parse(meter_json) {
@@ -31,7 +32,8 @@ fn w3_meter_total_calls(meter_json : String) -> Int {
   total
 }
 
-test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQL calls" {
+test "readops_chats archive page (50) and chatMarks own=1 (50) run in bounded SQL calls" (w : World) {
+  host_shim::set_world(w)
   let db = mb_c_db()
   let data = mb_c_tmp_dir("w3-sql-bound")
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -284,7 +286,8 @@ test "parity(skills-list): Pion skill_fs_cached hits cache on repeat collect_ski
   debug_assert(found_updated, "expected updated description after edit")
 }
 
-test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, and invalidates immediately" {
+test "memory_cached deduplicates cloud/state reads, hits cache with 0 fs.read, and invalidates immediately" (w : World) {
+  host_shim::set_world(w)
   let data = mb_c_tmp_dir("w3-mem-cache")
   debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
   debug_assert(station_sys::mkdir_p(data + "/share/memory/blobs"), "mkdir blobs")

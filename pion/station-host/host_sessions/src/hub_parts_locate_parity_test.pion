@@ -9,6 +9,7 @@ import "host_native"
 import "locate"
 import "station_ops"
 import "station_sys"
+import "host_shim"
 
 fn lp_sources(rt : String, ids : Array[String]) -> Array[locate::Source] {
   let out : Array[locate::Source] = []
@@ -16,7 +17,8 @@ fn lp_sources(rt : String, ids : Array[String]) -> Array[locate::Source] {
   out
 }
 
-test "parity(hub-parts): locate shared place vs profile homes, Claude anywhere=false, Codex day-scan cache, .jsonl.zst, linked dir, and no-stat on unrelated files" {
+test "parity(hub-parts): locate shared place vs profile homes, Claude anywhere=false, Codex day-scan cache, .jsonl.zst, linked dir, and no-stat on unrelated files" (w : World) {
+  host_shim::set_world(w)
   let root = station_sys::tmpdir() + "/sf-locate-parity-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
   let data = root + "/data"
   let shared_cc = data + "/transcripts/claude"

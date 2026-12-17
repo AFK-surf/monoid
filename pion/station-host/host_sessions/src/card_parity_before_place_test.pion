@@ -11,6 +11,7 @@ import "host_upkeep"
 import "host_vault"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cbp_tmp_path(name : String) -> String {
   station_sys::tmpdir() + "/pion_card_bp_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
@@ -232,7 +233,8 @@ test "parity(card-before-answered-bounded): unprepared card/options order, EXPLA
   let _ = station_sys::unlink(spath + "-shm")
 }
 
-test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page" {
+test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page" (w : World) {
+  host_shim::set_world(w)
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
   // 1. Existing v13 DB without card_outcomes: yields under external write lock, installs on actor_card_tick
   //    without scanning entries columns (only SELECT 1 FROM entries LIMIT 1), marks card_outcomes_incomplete,

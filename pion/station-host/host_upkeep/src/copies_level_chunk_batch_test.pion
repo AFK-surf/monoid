@@ -10,6 +10,7 @@ import "host_native"
 import "js_json"
 import "station_replica"
 import "station_sys"
+import "host_shim"
 
 fn clb_make(root : String, files_n : Int) -> (String, String, Array[String]) {
   let sub = root + "/src"
@@ -125,7 +126,8 @@ fn clb_bounded(r : ClbRun) -> Unit {
 
 fn clb_holds(r : ClbRun, c : String) -> Bool { is_file_under(r.keeper, "w1/" + ORIGIN + "/files/" + c) }
 
-test "a level with transcripts asks the export's chunk cache a batch at a time, within its budget, and asks again for one evicted" {
+test "a level with transcripts asks the export's chunk cache a batch at a time, within its budget, and asks again for one evicted" (w : World) {
+  host_shim::set_world(w)
   let r = clb_run("level-chunk-batch", 3, true, 12)
   clb_bounded(r)
   for c in r.chunks { debug_assert(clb_holds(r, c), "keeper holds " + c) }
@@ -139,7 +141,8 @@ test "a level with transcripts asks the export's chunk cache a batch at a time, 
   debug_assert(seen[seen.length() - 1] == "head", "the whole head last")
 }
 
-test "a level without transcripts asks for attachments that are chunks too a batch at a time, within the budget, and asks again for one evicted" {
+test "a level without transcripts asks for attachments that are chunks too a batch at a time, within the budget, and asks again for one evicted" (w : World) {
+  host_shim::set_world(w)
   let r = clb_run("level-chunk-batch-keeper", 10, false, 2)
   clb_bounded(r)
   for i in 0..<r.chunks.length() {

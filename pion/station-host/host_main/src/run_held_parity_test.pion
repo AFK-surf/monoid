@@ -6,7 +6,8 @@ import "station_sys"
 // WaveQ Batch B parity test in host_main:
 // - station/test/run-held.test.ts
 
-test "parity(run-held): standalone lock refusal exit code 3 for live station.json/hub.json and ignoring dead/self PIDs" {
+test "parity(run-held): standalone lock refusal exit code 3 for live station.json/hub.json and ignoring dead/self PIDs" (w : World) {
+  host_shim::set_world(w)
   // 1. HELD exit code matches launcher's 3.
   debug_assert(station_ops::HELD == 3, "HELD exit code is 3")
 

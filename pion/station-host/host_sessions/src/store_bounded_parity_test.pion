@@ -502,7 +502,8 @@ test "parity(left-behind-job-bounded): 5000ms boundary, PK seek plan, and non-bl
   let _ = db.close()
 }
 
-test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" {
+test "parity(kept-viewer-bounded): real readops_chats viewer_chat_list kept marks and covering index plan" (w : World) {
+  host_shim::set_world(w)
   let db = sbp_open_store()
   debug_assert(read_indexes(db).is_ok(), "read_indexes")
   for tid in 1..<4 {

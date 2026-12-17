@@ -14,6 +14,7 @@ import "jscase"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cl_mk_tmp_db(tag : String) -> (String, String, sql_db::Db) {
   let dir = br_tmp_dir("cl-" + tag)
@@ -329,7 +330,8 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
   db.close()
 }
 
-test "parity(chat-list-unread-bounded): observer proves threadList executes 0 unread COUNT queries across 5000 entries while threads view executes it" {
+test "parity(chat-list-unread-bounded): observer proves threadList executes 0 unread COUNT queries across 5000 entries while threads view executes it" (w : World) {
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "chat", 1L, sc="all")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','the-chat','The chat',1),(2,'slack:T','C','1.0',NULL,2)", []).is_ok(), "threads")

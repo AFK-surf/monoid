@@ -14,6 +14,7 @@ import "sql_db"
 import "station_ops"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sn_rows_json(rows : Array[Map[String, base_codec::Json]]) -> String {
   let arr : Array[base_codec::Json] = []
@@ -234,7 +235,8 @@ test "parity(old-thread-state-startup): 10000-row add_list_state seeks index bou
   }
 }
 
-test "parity(notice-code-e2e): failed-turn notice stored in entries.notice returns exact noticeCode and golden page shape from readops_views" {
+test "parity(notice-code-e2e): failed-turn notice stored in entries.notice returns exact noticeCode and golden page shape from readops_views" (w : World) {
+  host_shim::set_world(w)
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init")
   debug_assert(

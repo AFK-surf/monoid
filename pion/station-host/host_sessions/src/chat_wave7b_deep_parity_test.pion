@@ -12,6 +12,7 @@ import "station_drivers"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // Wave 7 Part B (Batch-7 R2) deep parity tests for `test_coverage_chat_conversation.json`:
 // - `station/test/chat-list-index.test.ts` (zero-historical-read install catching even inline DDL SELECTs + O(1) vm_steps + re-install 0 BEGIN)
@@ -415,7 +416,8 @@ test "parity(chat-create-opener): full multi-turn U1 -> finish -> U2 -> local ch
   w7b_rm_dir(dir)
 }
 
-test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askHistory and threads no_history=true for history=without" {
+test "parity(chat-handover-history): MoveHandle::move_chat_group_with gates askHistory and threads no_history=true for history=without" (w : World) {
+  host_shim::set_world(w)
   let dir = w7b_tmp_dir("sched-history")
   let ws_dir = dir + "/sessions/chat/c-hist/workspace"
   debug_assert(station_sys::mkdir_p(ws_dir), "mkdir ws")

@@ -9,6 +9,7 @@ import "readops_usage"
 import "readops_views"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn usr_call(id : String, at : Double, input : Double, output : Double) -> builders_usage::Call {
   builders_usage::Call::{
@@ -66,7 +67,8 @@ fn usr_page(
   }
 }
 
-test "usage-since-statistics: usage_span avoids rewrite on later call, usage_since never reads usage, and external writer is visible" {
+test "usage-since-statistics: usage_span avoids rewrite on later call, usage_since never reads usage, and external writer is visible" (w : World) {
+  host_shim::set_world(w)
   let db = ucp_open(":memory:")
   match db.exec("CREATE TEMP TABLE span_hits(n INTEGER); CREATE TEMP TRIGGER track_usage_span AFTER UPDATE ON usage_span BEGIN INSERT INTO span_hits VALUES(1); END;") {
     Ok(_) => ()
@@ -134,7 +136,8 @@ test "usage-since-statistics: usage_span avoids rewrite on later call, usage_sin
   uc_rm_rf(dir)
 }
 
-test "usage-history: card_outcomes_incomplete, workspace isolation across places/cards/picked/archived, and 2000-row other-ws isolation" {
+test "usage-history: card_outcomes_incomplete, workspace isolation across places/cards/picked/archived, and 2000-row other-ws isolation" (w : World) {
+  host_shim::set_world(w)
   // 1. card_outcomes_incomplete leaves usage and chat totals visible while omitting cards/picked.
   let db1 = ucp_open(":memory:")
   uc_ins_session(db1, "a", Some("workspace-a"))
@@ -211,7 +214,8 @@ test "usage-history: card_outcomes_incomplete, workspace isolation across places
   db2.close()
 }
 
-test "usage-no-historical-fill: incomplete progress stays unmodified, saved session_usage avoids scanning usage, partial context index returns []" {
+test "usage-no-historical-fill: incomplete progress stays unmodified, saved session_usage avoids scanning usage, partial context index returns []" (w : World) {
+  host_shim::set_world(w)
   // 1. Incomplete usage_chat_progress / remote_run_progress / usage_15m_meta stay untouched on read.
   let db = ucp_open(":memory:")
   uc_ins_session(db, "old", None)
@@ -327,7 +331,8 @@ test "usage-no-historical-fill: incomplete progress stays unmodified, saved sess
   db.close()
 }
 
-test "usage-remote-summary-ready: remote_runs_since errors pending without reading remote_runs, usage_page omits remoteRuns, outflow_usage skips remote tables" {
+test "usage-remote-summary-ready: remote_runs_since errors pending without reading remote_runs, usage_page omits remoteRuns, outflow_usage skips remote tables" (w : World) {
+  host_shim::set_world(w)
   let db = ucp_open(":memory:")
   let _ = db.run("INSERT INTO remote_runs(job,at,session) VALUES('old',10,'remote:workspace-a:station:chat')", [])
   let _ = db.run("UPDATE remote_run_progress SET done = 0 WHERE id = 1", [])

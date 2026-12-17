@@ -11,6 +11,7 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 // Hex text from a seed: about half of it is left after zstd, so each 1024-byte chunk stores some 520 bytes.
 fn rcc_noise(seed : Int, n : Int) -> String {
@@ -92,7 +93,8 @@ fn rcc_told() -> js_json::JValue {
   ])
 }
 
-test "chunk cache: evicts past the budget with rows kept, trims the store, remakes evicted chunks, names them unwritten" {
+test "chunk cache: evicts past the budget with rows kept, trims the store, remakes evicted chunks, names them unwritten" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -256,7 +258,8 @@ fn rcc_attach(path : String) -> sql_db::Db {
   }
 }
 
-test "chunk cache: a store looked at under 0444 is cut down once it can be, the oldest by time first" {
+test "chunk cache: a store looked at under 0444 is cut down once it can be, the oldest by time first" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-perm")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -308,7 +311,8 @@ test "chunk cache: a store looked at under 0444 is cut down once it can be, the 
   brd_rm_rf(root)
 }
 
-test "chunk cache: a tail chunk evicted, of a transcript appended to since, is made again from where it was" {
+test "chunk cache: a tail chunk evicted, of a transcript appended to since, is made again from where it was" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-tail")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -343,7 +347,8 @@ test "chunk cache: a tail chunk evicted, of a transcript appended to since, is m
   brd_rm_rf(root)
 }
 
-test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go of and packed again" {
+test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go of and packed again" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-drift")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -381,7 +386,8 @@ test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go 
   brd_rm_rf(root)
 }
 
-test "chunk cache: a drifted chunk two transcripts share, in two workspaces, lets go of both rows and packs both again" {
+test "chunk cache: a drifted chunk two transcripts share, in two workspaces, lets go of both rows and packs both again" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-drift2")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -431,7 +437,8 @@ test "chunk cache: a drifted chunk two transcripts share, in two workspaces, let
   brd_rm_rf(root)
 }
 
-test "chunk cache: a chunk nine transcripts share is made again from the ninth once the eight kept places are gone" {
+test "chunk cache: a chunk nine transcripts share is made again from the ninth once the eight kept places are gone" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-nine")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -472,7 +479,8 @@ test "chunk cache: a chunk nine transcripts share is made again from the ninth o
   brd_rm_rf(root)
 }
 
-test "chunk cache: a chunk found drifted while a sweep is cut short has its transcript swept again before the sweep ends" {
+test "chunk cache: a chunk found drifted while a sweep is cut short has its transcript swept again before the sweep ends" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-midsweep")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")

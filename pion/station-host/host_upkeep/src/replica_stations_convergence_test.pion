@@ -17,6 +17,7 @@ import "station_common"
 import "station_replica"
 import "station_sys"
 import "host_runtime"
+import "host_shim"
 
 fn rsc_make_copies(data : String, here : String, ws : String, roster : Array[String]) -> Copies {
   let of_map : Map[String, Array[String]] = Map::new()
@@ -168,7 +169,8 @@ fn rsc_heard(c : Copies, peer : String, ws : String, accept : Bool, ask : (Strin
   )
 }
 
-test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies::heard_on with zero new writes" {
+test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies::heard_on with zero new writes" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-194")
   let ws = RW3_HOME
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -274,7 +276,8 @@ test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies:
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops" {
+test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-227")
   let ws = RW3_HOME
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -383,7 +386,8 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly" {
+test "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-816")
   let ws = RW3_HOME
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

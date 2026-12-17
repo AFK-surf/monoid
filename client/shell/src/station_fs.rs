@@ -86,43 +86,6 @@ fn is_safe_single_name(b: &[u8]) -> bool {
         && !b.iter().any(|&c| c == b'/' || c == b'\\' || c == 0)
 }
 
-pub(crate) fn clone_file_rs(from: &str, to: &str, excl: bool) -> Result<i32, i32> {
-    let (Ok(fc), Ok(tc)) = (std::ffi::CString::new(from), std::ffi::CString::new(to)) else {
-        return Err(-1);
-    };
-    let rc = unsafe { imp::sts_clone_file(fc.as_ptr(), tc.as_ptr(), i32::from(excl)) };
-    if rc > 0 { Ok(rc) } else { Err(rc) }
-}
-
-pub(crate) fn clone_verified_rs(
-    donor_root: &str,
-    donor_rel: &str,
-    expected_size: i64,
-    expected_hash: &str,
-    blobs_dir: &str,
-    tmp_name: &str,
-) -> i32 {
-    let (Ok(rc_root), Ok(rc_rel), Ok(rc_hash), Ok(rc_blobs), Ok(rc_tmp)) = (
-        std::ffi::CString::new(donor_root),
-        std::ffi::CString::new(donor_rel),
-        std::ffi::CString::new(expected_hash),
-        std::ffi::CString::new(blobs_dir),
-        std::ffi::CString::new(tmp_name),
-    ) else {
-        return -6;
-    };
-    unsafe {
-        imp::sts_clone_verified(
-            rc_root.as_ptr(),
-            rc_rel.as_ptr(),
-            expected_size,
-            rc_hash.as_ptr(),
-            rc_blobs.as_ptr(),
-            rc_tmp.as_ptr(),
-        )
-    }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sts_random_bytes(buf: *mut u8, len: i64) -> i32 {
     if len < 0 {

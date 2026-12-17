@@ -4,6 +4,7 @@ import "builders_usage"
 import "host_native"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 // The usage counter's startup pass (`timeFrom`) over a store of many recent sessions reads the store in batches:
 // sessions' runtime sources, the untimed ones among the recent, and saved positions by session (where
@@ -173,7 +174,8 @@ fn w11p_snapshot(db : sql_db::Db, path : String) -> sql_db::Db {
   }
 }
 
-test "w11-usage-counter: the startup pass over 500 recent sessions reads by batch, times what is untimed alike either way" {
+test "w11-usage-counter: the startup pass over 500 recent sessions reads by batch, times what is untimed alike either way" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("w11-batch")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L
@@ -249,7 +251,8 @@ test "w11-usage-counter: the startup pass over 500 recent sessions reads by batc
   uc_rm_rf(data)
 }
 
-test "w11-usage-counter: sources run in the order of their runtime sessions, the current last, switched runtimes included" {
+test "w11-usage-counter: sources run in the order of their runtime sessions, the current last, switched runtimes included" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("w11-order")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L
@@ -296,7 +299,8 @@ test "w11-usage-counter: sources run in the order of their runtime sessions, the
   uc_rm_rf(data)
 }
 
-test "w11-usage-counter: a position kept under another root is found once, timed by its own row, and written state read back" {
+test "w11-usage-counter: a position kept under another root is found once, timed by its own row, and written state read back" (w : World) {
+  host_shim::set_world(w)
   let data = w6_uc_dir("w11-roots")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let t0 = 1791273600000L

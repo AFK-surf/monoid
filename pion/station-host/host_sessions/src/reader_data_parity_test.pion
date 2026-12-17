@@ -73,7 +73,8 @@ fn rd_ask_raw(
   }
 }
 
-test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/prepareWorkspaceUpJobs signals" {
+test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/prepareWorkspaceUpJobs signals" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   rd_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(

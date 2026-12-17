@@ -14,6 +14,7 @@ import "js_json"
 import "sql_db"
 import "sqlite_ffi"
 import "station_sys"
+import "host_shim"
 
 /// Statements a thread's rows would be asked by, one thread at a time.
 let RW10_PER_THREAD : Array[String] = [
@@ -170,7 +171,8 @@ fn rw10_same_home(db : sql_db::Db, restored : sql_db::Db, label : String) -> Uni
   }
 }
 
-test "w10 builders-replica: a first export enters threads in its table scan and restores every row, attachment and transcript" {
+test "w10 builders-replica: a first export enters threads in its table scan and restores every row, attachment and transcript" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-first")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -243,7 +245,8 @@ test "w10 builders-replica: a first export enters threads in its table scan and 
   host_native::release_shell()
 }
 
-test "w10 builders-replica: a retired thread entered again goes out whole, a member gone while away dropped and its log replayed" {
+test "w10 builders-replica: a retired thread entered again goes out whole, a member gone while away dropped and its log replayed" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-reenter")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -293,7 +296,8 @@ test "w10 builders-replica: a retired thread entered again goes out whole, a mem
   host_native::release_shell()
 }
 
-test "w10 builders-replica: a thread entered by a restarted exporter brings its sessions' last turns from before the cursor" {
+test "w10 builders-replica: a thread entered by a restarted exporter brings its sessions' last turns from before the cursor" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-turns")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -340,7 +344,8 @@ fn rw10_chunk_files(replica : String) -> Array[String] {
   out
 }
 
-test "w10 builders-replica: transcript rows written, rewritten and deleted name each chunk as many times as rows do" {
+test "w10 builders-replica: transcript rows written, rewritten and deleted name each chunk as many times as rows do" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w10-chunks")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

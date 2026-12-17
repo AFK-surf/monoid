@@ -75,7 +75,8 @@ test "parity(memory-follow): real OS watch handles directory create, write, dele
   d6_cleanup(root)
 }
 
-test "parity(replica-manifest): take_back with transcriptManifest counts missing transcript chunk (chat-first) and fails closed on corrupted manifest" {
+test "parity(replica-manifest): take_back with transcriptManifest counts missing transcript chunk (chat-first) and fails closed on corrupted manifest" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("rman")
   let src = base + "/src"
   let dst_miss = base + "/dst-miss"

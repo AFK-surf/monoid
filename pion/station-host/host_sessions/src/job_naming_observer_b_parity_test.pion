@@ -359,7 +359,8 @@ test "parity(job-chat-scope): 0 unrelated origin reads, constant scope vm_steps 
   jno_rm_dir(dir)
 }
 
-test "parity(job-chat-title): legacy-edit 503 bypass & recovery, named/archived/workspace titles, and WAL snapshot" {
+test "parity(job-chat-title): legacy-edit 503 bypass & recovery, named/archived/workspace titles, and WAL snapshot" (w : World) {
+  host_shim::set_world(w)
   let viewer = jp_viewer("A", true)
 
   for title_opt in [Some("Given title"), None] {

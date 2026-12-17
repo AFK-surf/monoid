@@ -415,7 +415,8 @@ test "parity(cold-compat): git worktree lock survives prune and unlocks cleanly 
   cold_test_rm_rf(root)
 }
 
-test "parity(cold-compat): production pack_transcript_file/restore_transcript_body 30k and 900k lines with 0600 mode" {
+test "parity(cold-compat): production pack_transcript_file/restore_transcript_body 30k and 900k lines with 0600 mode" (w : World) {
+  host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   cc_test_transcript_pair("Pion", "Pion", 30000, None)
   cc_test_transcript_pair("Pion", "Pion", 900000, None)

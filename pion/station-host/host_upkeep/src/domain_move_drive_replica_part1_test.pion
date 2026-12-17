@@ -63,7 +63,8 @@ fn d6_setup_move_sizes_data(data : String, key : String, payload_bytes : Int) ->
   db.close()
 }
 
-test "parity(move-sizes): send_files asks handover.lacking first on tight disk, refuses when lacking exceeds headroom, succeeds when destination holds copy, and skips pre-check when ample" {
+test "parity(move-sizes): send_files asks handover.lacking first on tight disk, refuses when lacking exceeds headroom, succeeds when destination holds copy, and skips pre-check when ample" (w : World) {
+  host_shim::set_world(w)
   let key = "chat:c1"
   let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
 
@@ -180,7 +181,8 @@ test "parity(move-sizes): send_files asks handover.lacking first on tight disk, 
   d6_cleanup(d_pack)
 }
 
-test "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths" {
+test "parity(cross-os-move-paths): carried_to, import_rows_tx, import_usage_in_tx, and carry_place rewrite Windows source paths" (w : World) {
+  host_shim::set_world(w)
   let base = d6_tmpdir("cross-os")
   let data_dir = base + "/data"
   let from_dir = base + "/from"

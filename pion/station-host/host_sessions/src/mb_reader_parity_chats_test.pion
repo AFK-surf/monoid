@@ -9,6 +9,7 @@ import "readops_core"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // Parity tests for Track Test-Matrix-J (mb-reader-* chat/message/job readops):
 // - station/test/mb-reader-notices.test.ts
@@ -138,7 +139,8 @@ fn mb_c_session(db : sql_db::Db, key : String, connect : String, ws : Option[Str
   )
 }
 
-test "mb-reader-notices: turnNotices and saidNotices cover done/block/failed/muted/hidden/Slack/400-cap" {
+test "mb-reader-notices: turnNotices and saidNotices cover done/block/failed/muted/hidden/Slack/400-cap" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("notices")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Una\",\"email\":\"Una@X\"}}}")
@@ -360,7 +362,8 @@ test "mb-reader-outflow-chats: states, answered/closed cards, system card preced
   let _ = station_sys::rmdir(dir)
 }
 
-test "mb-reader-outflow: outflowMessages quotes, redacted card secrets/paths, and workspace isolation" {
+test "mb-reader-outflow: outflowMessages quotes, redacted card secrets/paths, and workspace isolation" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_c_tmp_dir("outflow")
   mb_c_write(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}")
   mb_c_write(dir + "/slack-names.json", "{\"u:T1:U1\":{\"person\":{\"name\":\"Ann\",\"email\":\"ann@x\"}}}")
