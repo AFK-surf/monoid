@@ -1,4 +1,4 @@
-// A test block has no World. Run from host_sessions in a temporary workspace copy:
+// Run from host_sessions in a temporary workspace copy:
 // sed '/^fn wt_setup_db/,$d' src/waiting_timers_test.pion > src/owner_fixture.pion
 // sed '/^fn lw_read/,$d' src/lifecycle_waits_parity_test.pion > src/data_fixture.pion
 // cp src/overview_admin_test.pion src/overview_case.pion
@@ -12,7 +12,7 @@ import "sql_db"
 import "station_store"
 
 fn overview_copies_round_trip(w : World) -> Unit {
-  let data = lw_temp_dir("overview-copies")
+  let data = lw_temp_dir(w, "overview-copies")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   debug_assert(session_counts_worker_step(db) is Ok(true), "empty session index")

@@ -79,15 +79,15 @@ fn ssk_sorted(xs : Array[String]) -> String {
   c.join("\n")
 }
 
-fn ssk_db(tag : String) -> sql_db::Db {
-  let dir = lw_temp_dir(tag)
+fn ssk_db(w : World, tag : String) -> sql_db::Db {
+  let dir = lw_temp_dir(w, tag)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
   db
 }
 
-test "shared_sql: WAITING_LED_OF_SQL stops at the first waiting child with the IN statement's parents" {
-  let db = ssk_db("ss-led")
+test "shared_sql: WAITING_LED_OF_SQL stops at the first waiting child with the IN statement's parents" (w : World) {
+  let db = ssk_db(w, "ss-led")
   // A leading chat with 64 live children, behind ones that do not count (archived, deleted, ended, stopped).
   ssk_session(db, "p-heavy")
   ssk_session(db, "a-archived", archived=true)
@@ -137,8 +137,8 @@ test "shared_sql: WAITING_LED_OF_SQL stops at the first waiting child with the I
   db.close()
 }
 
-test "shared_sql: OPENERS_OF_SQL, SHARES_OF_SQL and WATCHING_OF_SQL give the IN statement's rows once each, in key order" {
-  let db = ssk_db("ss-openers")
+test "shared_sql: OPENERS_OF_SQL, SHARES_OF_SQL and WATCHING_OF_SQL give the IN statement's rows once each, in key order" (w : World) {
+  let db = ssk_db(w, "ss-openers")
   for p in ["p-1", "p-2"] { ssk_session(db, p) }
   for c in ["c-b", "c-a", "c-d", "c-c"] { ssk_session(db, c) }
   ssk_link(db, "p-1", "c-b")
