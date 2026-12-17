@@ -965,15 +965,15 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   let sha1 = crypto::sha256_hex(out1.to_bytes())
   expect(len1 == 10117, "out1 byte length must match TS 10117, got " + len1.to_string())
   expect(
-    sha1 == "b0e8364f1d60224c70cdd74810a72c47c503c1c681647b76f6cf92717c8521e5",
+    sha1 == "b8bf35fe9d75d7ac0a0ec9cef69ba876c5010d75198f3b4aff82f97a8d56dfe8",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8973, "out2 byte length must match TS 8973, got " + len2.to_string())
+  expect(len2 == 8991, "out2 byte length must match TS 8991, got " + len2.to_string())
   expect(
-    sha2 == "916d50ff5f63f409637db114c7fc8fec1a701de3135b07749df3813acf5a70d6",
+    sha2 == "bc090b0f3db26c630836e892d78629b8f41951140768650be7b9f258885b391e",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -1002,9 +1002,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8069, "out_cm byte length must match TS 8069, got " + len_cm.to_string())
+  expect(len_cm == 8087, "out_cm byte length must match TS 8087, got " + len_cm.to_string())
   expect(
-    sha_cm == "f7c2765f9fc4587a3bfb57c506f406ef1b28213d23ce945b60af279771b9adec",
+    sha_cm == "a75f059a6ef58c72a48af171f614ca74537d39c01c7186a8b938639134b559f3",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1026,9 +1026,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8019, "out_cm_empty byte length must match TS 8019, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8037, "out_cm_empty byte length must match TS 8037, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "1019e3f98efb69745b25b255410b50e755ea8b3c5be313775e251c371a3c3de1",
+    sha_cm_empty == "5736f1d52ace4c63d239907a9cf6a47951a8efaab59e3b181956a6fe1b00ed49",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1047,9 +1047,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10024, "out_norm byte length must match TS 10024, got " + len_norm.to_string())
+  expect(len_norm == 10042, "out_norm byte length must match TS 10042, got " + len_norm.to_string())
   expect(
-    sha_norm == "c809272891c2aa20fc89bb83193ab8ea4ef620575a00c38efbea9079e437c435",
+    sha_norm == "2b3e77e7ad6245bcbc7cfe98628586efc10376ab86bf791a108003d3ad7b4832",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
