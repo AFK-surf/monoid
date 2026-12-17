@@ -454,7 +454,7 @@ class Loopback {
     this.idleWaiters = [];
     this.cloudDown = false;
     this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
-    this.stationBuild = "0.1.9999";
+    this.stationBuild = "0.1.99999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
       named: { thread: { title: "交付排期" }, firstText: null, channelName: null },
