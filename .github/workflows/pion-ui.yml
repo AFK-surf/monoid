@@ -4534,8 +4534,8 @@ jobs:
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
   # `/v1/me`, refreshing, opening `/v1/events`, signing out and talking to a station against loopback servers that
-  # refuse what `cloud/src` and `station/src` refuse, read from those sources. Restores the client-core caches and
-  # saves none (`pion-client-core-test` saves them).
+  # refuse what `cloud/src` and `station/src` refuse, read from those sources. Main saves a separate CAS for the release, alloc,
+  # wasm32 and static library builds. Fall back to the test CAS on the first run.
   pion-client-core-contract:
     needs: [plan]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_contract == 'true')) && github.event_name != 'schedule' }}
@@ -4656,14 +4656,16 @@ jobs:
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
-          echo "key=pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          echo "key=pion-ui-cas-client-core-contract-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
 
       - name: Restore Pion CAS
+        id: cas-cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: ${{ steps.cas-key.outputs.key }}
           restore-keys: |
+            pion-ui-cas-client-core-contract-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -4672,10 +4674,12 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          touch "$RUNNER_TEMP/pion-ui-cas-start"
           contract_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           if [ -n "$contract_tmp" ]; then
             trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
           fi
+          export NODE_COMPILE_CACHE="${contract_tmp:-$RUNNER_TEMP}/node-compile-cache"
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
           # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
           # CPU priority (nice -n 10) so core_gate, core_gate_alloc (nice -n 2), and live-contract keep priority at T0.
@@ -4792,6 +4796,39 @@ jobs:
           echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
           cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
+
+      - name: Pack the contract CAS on main
+        id: pack
+        if: github.ref == 'refs/heads/main' && steps.cas-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if (( JOB_START_EPOCH + 175 - $(date +%s) < 25 )); then
+            echo "Skipping the CAS save: less than 25 seconds left"
+            exit 0
+          fi
+          cas="$HOME/.cache/pion/cas"
+          if [ -z "$(find "$cas"/{ssa,bin,obj,sig,ccver} -type f -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
+            echo "Skipping the CAS save: no row compiled since the restore"
+            exit 0
+          fi
+          # Keep wasm32 SSA and modules. Drop test binaries from the fallback cache.
+          rm -rf "$cas/ssa_tmp" "$cas/ws_stage"
+          if "$PIONC" cache pack-ci --drop-testbin --used-since "$JOB_START_EPOCH" \
+            --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+            du -sh "$cas"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+          fi
+
+      - name: Save client-core contract CAS on main
+        if: github.ref == 'refs/heads/main' && steps.pack.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: ${{ steps.cas-key.outputs.key }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
