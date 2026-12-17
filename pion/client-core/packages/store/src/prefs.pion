@@ -1260,6 +1260,31 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   sql::SqlResult::Ok(parsed)
 }
 
+/// `doc` written as the device's prefs (`put_account_doc`, at once) and kept as `get_device_prefs` would parse it again
+/// (`row_cache_get_account_doc_json`), as `set_device_prefs` keeps what it wrote: the next read of it, a `prefs` topic
+/// said or the next change, sends no statement and parses nothing.
+pub fn put_device_prefs_doc(db : sql::Sql, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(doc)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// `put_device_prefs_doc` in a burst's transaction (`put_account_doc_in_burst`): what it keeps goes as a rollback of it
+/// moves the table's generation.
+pub fn put_device_prefs_doc_in_burst(b : sql::Burst, doc : base_codec::Json) -> sql::SqlResult[Unit] {
+  match put_account_doc_in_burst(b, PREFS_DOC_NAME, base_codec::json_stringify(doc)) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(b.db, b.db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
 /// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior (`reviewed`, the archive review's, gone
 /// with it: `done`).
 pub fn archive_hint_of(prefs : base_codec::Json) -> String {

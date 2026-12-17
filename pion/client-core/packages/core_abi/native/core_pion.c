@@ -4,8 +4,9 @@
 // Threading & lifecycle invariants:
 // - `mb_core_send` copies JSON + optional bytes onto the queue and returns immediately (never blocks UI). The queue is
 //   first in, first out, but for one rule (`queue_locked`): a chat's subscription goes before the other topics'
-//   subscriptions queued last before it (a page's bars and lists, sent with it as the workspace mounts), each passed
-//   over at most `CORE_SUB_BYPASS_CAP` times, and never before anything else (a call, an unsubscribe, bytes, one of the
+//   subscriptions queued last before it (a page's bars and lists, sent with it as the workspace mounts) and the calls
+//   whose writes no chat reads (`inbox.keep`, a `prefs.set` of `CORE_PREFS_UI_KEYS` alone), each passed over at most
+//   `CORE_SUB_BYPASS_CAP` times, and never before anything else (any other call, an unsubscribe, bytes, one of the
 //   same id, what this bridge cannot read for certain).
 // - The dedicated core worker thread drains the queue and invokes the registered driver with the mutex unlocked.
 // - `on_message` is NEVER invoked while holding the internal mutex (safe against re-entrant `mb_core_send`).
@@ -171,8 +172,9 @@ typedef struct core_msg_node {
 //
 // Opening a chat sends its `chat` subscription with the page's other ones (`chats`, `stations`, `longJobs`, …) as the
 // workspace's pages mount: in arrival order, the chat's first view waited for all of them. A chat's subscription goes
-// before the other subscriptions queued last before it, and nothing else ever moves: a message this bridge cannot read
-// for certain stays where it came, and so does everything queued before it.
+// before the other subscriptions queued last before it (and the calls read as one, `CORE_MSG_PRIO_OTHER_SUB`), and
+// nothing else ever moves: a message this bridge cannot read for certain stays where it came, and so does everything
+// queued before it.
 #define CORE_MSG_PRIO_BARRIER 0
 #define CORE_MSG_PRIO_OTHER_SUB 1
 #define CORE_MSG_PRIO_CHAT_SUB 2
@@ -180,6 +182,28 @@ typedef struct core_msg_node {
 #define CORE_SUB_BYPASS_CAP 4
 // Nesting a message's JSON may have for this bridge to read it (deeper: it keeps its place).
 #define CORE_SCAN_DEPTH_MOST 32
+
+// The calls a chat's subscription may go before, as an other topic's subscription: what they write is read by no
+// `chat` topic (`core_runtime`'s `dispatch.pion` `prefs_follower_needed`: a chat follows only `chatTabs`,
+// `stationUpdatesDismissed` and the language of the prefs), so the chat's first view is the same before or after.
+// `inbox.keep` keeps a workspace's inbox record alone; `prefs.set` only where every key it sets is one of these, the
+// page's chrome and looks (its `fill` a bool beside one at least). Any other key, one not known yet, one spelt with an
+// escape or said twice: it keeps its place.
+static const char *const CORE_PREFS_UI_KEYS[] = {
+    "barsBy", "sidebars", "listFilter", "listScope", "onlyMine", "onlyWatching", "jobsSeen", "trouble", "remoteTabs",
+    "boardViews", "boardGroups", "boardShowEmpty", "driveViews", "driveFavorites", "driveFavoritesHidden", "reader",
+    "terminalZoom", "cpuDial", "shareLook", "workspaceWindows", "workspacePinned", "workspaceOrder", "loneWindows",
+    "dropFiles", "monoidHintDismissed", "monoidMixedDismissed", "appearance", "fonts", "typography", "badge",
+    "badgeKinds", "screenQuality", "screenFps", "screenBitrate", "screenTouch", "screenKeepCtrl", "screenKeyMap",
+    "screenHoldMenu", "screenChroma444", "screenGamepadMouse",
+};
+#define CORE_PREFS_UI_KEY_COUNT (sizeof(CORE_PREFS_UI_KEYS) / sizeof(CORE_PREFS_UI_KEYS[0]))
+// (each key's bit in a `uint64_t` says it was seen: a key said twice keeps its place)
+typedef char core_prefs_ui_keys_fit[CORE_PREFS_UI_KEY_COUNT <= 64 ? 1 : -1];
+
+// The call a message names, as the queue reads it.
+#define CORE_CALL_INBOX_KEEP 1
+#define CORE_CALL_PREFS_SET 2
 
 typedef struct core_scan {
     const char *p;
@@ -439,10 +463,84 @@ static uint8_t scan_subscribe(core_scan_t *s) {
     }
 }
 
+// The `params` of a `prefs.set` at `s->p`, skipped whole: 0 where it is no whole JSON value; else 1, `*ui_only` set
+// where it is an object of `CORE_PREFS_UI_KEYS` alone (one at least, each said once and spelt with no escape) and a
+// `fill` said once as a bool.
+static int scan_prefs_params(core_scan_t *s, int *ui_only) {
+    *ui_only = 0;
+    if (s->p >= s->end || *s->p != '{') {
+        return scan_value(s, 1);
+    }
+    s->p++;
+    scan_ws(s);
+    int ok = 1;
+    int seen_fill = 0;
+    uint64_t seen = 0;
+    if (s->p < s->end && *s->p == '}') {
+        s->p++;
+        return 1;
+    }
+    for (;;) {
+        const char *k;
+        size_t kn;
+        int esc;
+        if (!scan_string(s, &k, &kn, &esc)) {
+            return 0;
+        }
+        scan_ws(s);
+        if (s->p >= s->end || *s->p != ':') {
+            return 0;
+        }
+        s->p++;
+        scan_ws(s);
+        const char *v = s->p;
+        if (!scan_value(s, 2)) {
+            return 0;
+        }
+        if (esc) {
+            ok = 0;
+        } else if (key_is(k, kn, "fill")) {
+            size_t vn = (size_t)(s->p - v);
+            int is_bool = (vn == 4 && memcmp(v, "true", 4) == 0) || (vn == 5 && memcmp(v, "false", 5) == 0);
+            if (seen_fill || !is_bool) {
+                ok = 0;
+            }
+            seen_fill = 1;
+        } else {
+            size_t at = 0;
+            while (at < CORE_PREFS_UI_KEY_COUNT && !key_is(k, kn, CORE_PREFS_UI_KEYS[at])) {
+                at++;
+            }
+            if (at == CORE_PREFS_UI_KEY_COUNT || (seen & (UINT64_C(1) << at)) != 0) {
+                ok = 0;
+            } else {
+                seen |= UINT64_C(1) << at;
+            }
+        }
+        scan_ws(s);
+        if (s->p >= s->end) {
+            return 0;
+        }
+        if (*s->p == ',') {
+            s->p++;
+            scan_ws(s);
+            continue;
+        }
+        if (*s->p == '}') {
+            s->p++;
+            *ui_only = ok && seen != 0;
+            return 1;
+        }
+        return 0;
+    }
+}
+
 // What a message is to the queue's order, read without allocating: a subscription (a chat's, or another topic's) only
 // where its whole JSON is one object read for certain with an integer `id`, a `subscribe` naming its `topic` and no
-// `call`, `unsubscribe` or `cancel`, no key said twice or spelt with an escape, and no bytes beside it; anything else
-// is `CORE_MSG_PRIO_BARRIER`. `*out_from` is a keyed subscription's `from` where it says one.
+// `call`, `unsubscribe` or `cancel`, no key said twice or spelt with an escape, and no bytes beside it; a call no chat
+// reads the writes of (`CORE_CALL_INBOX_KEEP`, `CORE_CALL_PREFS_SET` of `scan_prefs_params`'s UI keys alone) as an other
+// topic's subscription, read as strictly, with no `subscribe` or `from`; anything else is `CORE_MSG_PRIO_BARRIER`.
+// `*out_from` is a keyed subscription's `from` where it says one.
 static uint8_t classify_core_msg(
     const char *json,
     size_t len,
@@ -468,6 +566,9 @@ static uint8_t classify_core_msg(
     int seen_id = 0;
     int seen_from = 0;
     int seen_sub = 0;
+    int call = 0;
+    int seen_params = 0;
+    int params_ui = 0;
     int64_t id = 0;
     int64_t from = 0;
     uint8_t prio = CORE_MSG_PRIO_BARRIER;
@@ -487,10 +588,29 @@ static uint8_t classify_core_msg(
         }
         s.p++;
         scan_ws(&s);
-        if (key_is(k, kn, "call") || key_is(k, kn, "unsubscribe") || key_is(k, kn, "cancel")) {
+        if (key_is(k, kn, "unsubscribe") || key_is(k, kn, "cancel")) {
             return CORE_MSG_PRIO_BARRIER;
         }
-        if (key_is(k, kn, "id") || key_is(k, kn, "from")) {
+        if (key_is(k, kn, "call")) {
+            const char *v;
+            size_t vn;
+            int vesc;
+            if (call != 0 || !scan_string(&s, &v, &vn, &vesc) || vesc) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+            if (key_is(v, vn, "inbox.keep")) {
+                call = CORE_CALL_INBOX_KEEP;
+            } else if (key_is(v, vn, "prefs.set")) {
+                call = CORE_CALL_PREFS_SET;
+            } else {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+        } else if (key_is(k, kn, "params")) {
+            if (seen_params || !scan_prefs_params(&s, &params_ui)) {
+                return CORE_MSG_PRIO_BARRIER;
+            }
+            seen_params = 1;
+        } else if (key_is(k, kn, "id") || key_is(k, kn, "from")) {
             int is_from = key_is(k, kn, "from");
             int is_int = 0;
             int64_t n = 0;
@@ -533,7 +653,15 @@ static uint8_t classify_core_msg(
         return CORE_MSG_PRIO_BARRIER;
     }
     scan_ws(&s);
-    if (s.p != s.end || !seen_id || !seen_sub) {
+    if (s.p != s.end || !seen_id) {
+        return CORE_MSG_PRIO_BARRIER;
+    }
+    if (call != 0) {
+        if (seen_sub || seen_from || (call == CORE_CALL_PREFS_SET && !(seen_params && params_ui))) {
+            return CORE_MSG_PRIO_BARRIER;
+        }
+        prio = CORE_MSG_PRIO_OTHER_SUB;
+    } else if (!seen_sub) {
         return CORE_MSG_PRIO_BARRIER;
     }
     *out_has_id = 1;
