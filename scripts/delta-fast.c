@@ -597,7 +597,7 @@ static int64_t search(Search *S, int64_t scan, int64_t *pos) {
   }
   while (en - st >= 2) {
     int64_t x = st + ((en - st) >> 1);
-#if defined(__GNUC__)
+#if defined(__GNUC__) || defined(__clang__)
     // (either half's middle asked for while this one is compared: each step is a miss of the cache)
     __builtin_prefetch(&S->I[st + ((x - st) >> 1)]);
     __builtin_prefetch(&S->I[x + ((en - x) >> 1)]);

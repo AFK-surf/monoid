@@ -91,4 +91,7 @@ def trim(target, part):
 
 if __name__ == "__main__":
     for name in sys.argv[1:]:
-        trim(Path(os.environ["CARGO_TARGET_DIR"]), name)
+        try:
+            trim(Path(os.environ["CARGO_TARGET_DIR"]), name)
+        except (KeyError, ValueError, OSError, RuntimeError) as error:
+            print(f"{name}: skipped Cargo cache cleanup ({error})", file=sys.stderr)

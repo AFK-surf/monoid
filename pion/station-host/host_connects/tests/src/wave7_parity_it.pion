@@ -316,6 +316,8 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
     rotate_delay_ms: 60,
   })
   let stop = host_runtime::CancelToken::new()
+  // Close the wake descriptors only after the scope joins all mailbox users.
+  let mut release_boxes : () -> Unit = fn() -> Unit {}
   let mut err_opt : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     let slack_port = match start_w7_fake_slack(w, s, st_mu, stop) {
@@ -334,6 +336,11 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
     let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); tcp_close(w, http_listener); host_runtime::cancel(stop); return } }
     let sess_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
     let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); tcp_close(w, http_listener); host_runtime::cancel(stop); return } }
+    release_boxes = fn() -> Unit {
+      sess_box.release(w)
+      events_box.release(w)
+      admin_box.release(w)
+    }
     let sess_ready : Channel[Bool] = Channel::new(1)
     let http_ready : Channel[Bool] = Channel::new(1)
 
@@ -525,6 +532,7 @@ fn test_wave7_slack_subscription_apps_and_routes(w : World, base : String) -> Re
 
     cleanup()
   })
+  release_boxes()
   let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   match err_opt {
     Some(e) => Err(e)
