@@ -54,10 +54,15 @@ fn job_creator_sql(db : sql::Sql, stmt : String, creator : Bool) -> String {
   stmt.replace(" INDEXED BY chat_named_id", "").replace(" INDEXED BY chat_session", "").replace("c.creator", value)
 }
 
-/// Job candidates only, each with its record's `creator` (whose the chat is, apart from who took part in it). An id
-/// that is also its own session was already found by the first arm.
-pub fn sql_chat_job_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+/// The unique best candidate under named_before. No session or archived row can displace it.
+/// As in sql_chat_agent_many, avoid a unique primary-key lookup when migration removes the index hint.
+pub fn sql_chat_job_listed_many() -> String {
+  "SELECT c.station, c.id, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 0) AND c.id = json_extract(k.value, '$[1]')"
+}
+
+/// Only for keys without a listed id. A listed session still beats an archived id.
+pub fn sql_chat_job_fallback_many() -> String {
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (1, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
 /// The records of chats by their keys, `?1` the keys `[[station, archived, id], …]` as JSON.
@@ -476,7 +481,7 @@ pub fn chat_named_many(
   read_named_many(db, targets, archived_records, columns_only, false, opened_meta, archived_agents~)
 }
 
-/// All stations' jobs in one statement, with just the columns JOB_CHAT_READS.named projects.
+/// All stations' jobs in batches, with just the columns JOB_CHAT_READS.named projects.
 pub fn chat_job_many(db : sql::Sql, targets : Array[(String, String)], creator~ : Bool = true) -> sql::SqlResult[Map[String, ChatNamed]] {
   read_named_many(db, targets, false, true, true, None, creator=creator)
 }
@@ -510,7 +515,33 @@ fn read_named_many(
     Some(pending) if !jobs && (!archived_records || archived_agents) && db.verified_tables.contains(CHAT_OPENED_NAMED) => return read_opened_named(db, asked_pairs, columns_only, archived_records, pending, out)
     _ => ()
   }
-  let read = match named_read(db, asked_pairs, archived_records, columns_only, jobs, opened_meta.is_some(), creator=creator) {
+  let remaining = if jobs {
+    let pairs : Array[base_codec::Json] = []
+    for t in asked_pairs {
+      pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+    }
+    let stmt = job_creator_sql(db, sql_chat_job_listed_many(), creator)
+    match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+      let id = r.col_text(1)
+      out.set(r.col_text(0) + "\u{1}" + id, ChatNamed::{
+        id, marked: false, json: None, title: r.col_opt_text(2), thread: None,
+        archived: false, mine: r.col_int(3) != 0, creator: r.col_opt_text(4),
+      })
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if out.length() == asked_pairs.length() { return sql::SqlResult::Ok(out) }
+    let missing : Array[(String, String)] = []
+    for t in asked_pairs {
+      if !out.contains(t.0 + "\u{1}" + t.1) { missing.push(t) }
+    }
+    missing
+  } else {
+    asked_pairs
+  }
+  let read = match named_read(db, remaining, archived_records, columns_only, jobs, opened_meta.is_some(), creator=creator) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
@@ -548,7 +579,7 @@ fn named_read(
   for t in asked_pairs {
     pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
   }
-  let stmt = if jobs { job_creator_sql(db, sql_chat_job_many(), creator) } else { sql_chat_named_many() }
+  let stmt = if jobs { job_creator_sql(db, sql_chat_job_fallback_many(), creator) } else { sql_chat_named_many() }
   let best : Map[String, NamedCandidate] = Map::new()
   let order : Array[String] = []
   let cands : Map[String, Int] = Map::new()

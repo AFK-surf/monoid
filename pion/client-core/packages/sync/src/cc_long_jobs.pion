@@ -380,17 +380,47 @@ fn LongJobsInput::running(self : LongJobsInput, at : Int64) -> Int {
   count
 }
 
-/// These fields survive job_with_fields and jb_strip_mine in every task bucket. Compare as
-/// json_equal does, before shaping. In particular a missing field and null need not prove a change.
-/// Do not use chat here: a remote owner can supply it when absent.
+/// Ignore only what the presenter supplies. A remote owner can fill in a missing chat,
+/// and the notice clock and age are recomputed even when the input already has them.
+fn job_surviving_fields(job : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for kv in present::cj_fields(job) {
+    match kv.0 {
+      "tone" | "service" | "open" | "word" | "meta" | "detail" | "outputSaid" | "age" |
+      "station" | "stationName" | "whereText" | "mine" | "chat" | "notices" => ()
+      _ => fields.push(kv)
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+fn same_job_notices(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if protocol::json_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() {
+        if protocol::json_equal(xs[i], ys[i]) { continue }
+        if !present::cj_is_obj(xs[i]) || !present::cj_is_obj(ys[i]) { return false }
+        let x = present::cj_without(present::cj_without(xs[i], "ago"), "clock")
+        let y = present::cj_without(present::cj_without(ys[i], "ago"), "clock")
+        if !protocol::json_equal(x, y) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
 fn same_job_identity_and_details(a : base_codec::Json, b : base_codec::Json) -> Bool {
-  physical_equal(a, b) ||
-  (protocol::json_equal(present::cj_at(a, "id"), present::cj_at(b, "id")) &&
-    protocol::json_equal(present::cj_at(a, "name"), present::cj_at(b, "name")) &&
-    protocol::json_equal(present::cj_at(a, "state"), present::cj_at(b, "state")) &&
-    protocol::json_equal(present::cj_at(a, "session"), present::cj_at(b, "session")) &&
-    protocol::json_equal(present::cj_at(a, "restarts"), present::cj_at(b, "restarts")) &&
-    protocol::json_equal(present::cj_at(a, "command"), present::cj_at(b, "command")))
+  if physical_equal(a, b) { return true }
+  if !protocol::json_equal(present::cj_at(a, "id"), present::cj_at(b, "id")) { return false }
+  if protocol::json_equal(a, b) { return true }
+  let x = present::cj_at(a, "chat")
+  let y = present::cj_at(b, "chat")
+  if present::cj_is_obj(x) && present::cj_is_obj(y) && !protocol::json_equal(x, y) { return false }
+  same_job_notices(present::cj_at(a, "notices"), present::cj_at(b, "notices")) &&
+  protocol::json_equal(job_surviving_fields(a), job_surviving_fields(b))
 }
 
 /// A station or job may have moved, and even an id can occur twice. A positional mismatch only

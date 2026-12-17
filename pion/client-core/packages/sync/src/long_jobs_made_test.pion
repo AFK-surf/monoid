@@ -96,3 +96,37 @@ test "longJobs: a different input order or a job invisible at the old clock cann
   }
   core.db.close()
 }
+
+test "longJobs makes a changed output or notice once and ignores replaced notice labels" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljf_core(rt, sqlite_shell::SqliteShell::new(rt), "long-output", 1)
+  let addr = ch_st("st0")
+  let job = ljf_job("j", "s", rt.now() - 2L * LJF_HR)
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let key = protocol::topic_key(topic)
+  ljf_jobs(core, addr, [job])
+  let _ = core.evaluate_long_jobs_topic(1L, topic)
+  let read = fn(next : base_codec::Json) -> Unit {
+    let input = match core.made.entries.get("out\u{1}" + key) {
+      Some(e) => match e.of {
+        MadeOf::LongJobs(old, _, _) => LongJobsInput::{ ..old, jobs: [(addr, None, [next])] }
+        _ => panic("missing jobs")
+      }
+      None => panic("missing entry")
+    }
+    rt.advance(100)
+    let clock = present::PresentClock::{ now: rt.now(), offset_min: core.utc_offset_min, lang: core.lang, origin: input.origin }
+    let calls : Array[Int64] = []
+    let _ = core.made_long_jobs(key, clock, input, fn(_ : String) -> Option[present::JobFrom] { None }, core.long_jobs_said(core.confirmed_station_briefs(CH_WS, key_prefix="jobs:", is_online=core.choose.online)), fn(c : present::PresentClock) -> base_codec::Json {
+      calls.push(c.now)
+      present::long_jobs(input.jobs, c)
+    })
+    ljf_must(calls == [rt.now()], "only the current clock")
+  }
+  let output = present::cj_with(job, "outputAt", base_codec::json_int(1234))
+  read(output)
+  read(present::cj_with(output, "notices", ljf_parse("[{\"text\":\"new\",\"at\":1234}]")))
+  ljf_must(same_job_notices(ljf_parse("[{\"ago\":\"then\"}]"), ljf_parse("[{\"clock\":\"now\"}]")), "decorations are replaced")
+  core.db.close()
+}

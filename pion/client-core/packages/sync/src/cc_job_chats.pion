@@ -245,8 +245,8 @@ fn JobChats::want(self : JobChats, station : String, key : String) -> Unit {
   self.wanted.push((station, key))
 }
 
-/// Reads every chat asked for and not read yet: one statement for those named, one for those found among the agents
-/// of a chat of the rest. A read that fails finds none, as each of these read alone found none where it failed, and
+/// Reads every chat asked for and not read yet: listed ids first, archived ids and sessions for misses,
+/// then agents for the rest. A read that fails finds none, as each of these read alone found none where it failed, and
 /// nothing it left unfound is kept: a key the named read missed for its failure may name a chat.
 fn JobChats::read(self : JobChats) -> Unit {
   if self.wanted.length() == 0 {
@@ -278,6 +278,7 @@ fn JobChats::read(self : JobChats) -> Unit {
       None => rest.push(a)
     }
   }
+  if rest.length() == 0 { return }
   let (agents, agents_read) = match store::chat_agent_many(self.db, rest, creator=creator) {
     sql::SqlResult::Ok(m) => (m, true)
     sql::SqlResult::Err(_) => (Map::new(), false)

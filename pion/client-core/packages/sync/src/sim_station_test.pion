@@ -1007,8 +1007,9 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
-  } else if stmt == store::sql_chat_named_many() || sim_job_stmt(stmt, store::sql_chat_job_many()) {
-    let jobs = sim_job_stmt(stmt, store::sql_chat_job_many())
+  } else if stmt == store::sql_chat_named_many() || sim_job_stmt(stmt, store::sql_chat_job_listed_many()) || sim_job_stmt(stmt, store::sql_chat_job_fallback_many()) {
+    let listed = sim_job_stmt(stmt, store::sql_chat_job_listed_many())
+    let jobs = listed || sim_job_stmt(stmt, store::sql_chat_job_fallback_many())
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
         for pair in pairs {
@@ -1019,8 +1020,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
               for i in 0..<self.chat_order.length() {
                 match self.chats.get(self.chat_order[i]) {
                   Some(c) if c.station == req_st => {
-                    let id_hit = (c.archived == 0 || c.archived == 1) && c.id == req_id
-                    let sess_hit = c.session == Some(req_id)
+                    let id_hit = c.id == req_id && (if listed { c.archived == 0 } else { c.archived == 1 || (!jobs && c.archived == 0) })
+                    let sess_hit = !listed && c.session == Some(req_id)
                     if id_hit || sess_hit {
                       let j = match base_codec::json_parse(c.json) {
                         base_codec::JsonParseResult::Ok(v) => v
@@ -1035,6 +1036,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
                         None => base_codec::json_null()
                       }
                       let mine_j = base_codec::json_int(if j_opt_bool(j, "mine") == Some(true) { 1 } else { 0 })
+                      if listed {
+                        rows.push(base_codec::json_arr([base_codec::json_str(c.station), base_codec::json_str(c.id), title_j, mine_j, sim_creator_col(j)]))
+                        continue
+                      }
                       let cols = [
                         base_codec::json_str(c.station),
                         base_codec::json_int(c.archived),
@@ -7335,7 +7340,7 @@ fn sim_told_delete(stmt : String) -> Bool {
 
 fn sim_job_stmt(stmt : String, ready : String) -> Bool {
   if stmt == ready { return true }
-  if !stmt.starts_with("SELECT c.station, c.archived, c.id, c.id AS req_id") && !stmt.starts_with("SELECT a.station, a.session, c.id, c.ord") { return false }
+  if !stmt.starts_with("SELECT c.station, c.id, c.title, c.mine, ") && !stmt.starts_with("SELECT c.station, c.archived, c.id, c.id AS req_id") && !stmt.starts_with("SELECT a.station, a.session, c.id, c.ord") { return false }
   stmt.replace("json_extract(c.json, '$.creator')", "c.creator").replace("c.mine, NULL", "c.mine, c.creator") ==
   ready.replace(" INDEXED BY chat_named_id", "").replace(" INDEXED BY chat_session", "")
 }
