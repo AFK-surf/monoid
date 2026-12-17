@@ -127,7 +127,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
 ///|
 /// How a count's chip looks: `Fill` (one of a card's pools to choose between: across its share of the row, on the
 /// tint, the accent's under the one chosen, its words then its dot and count at its end); `Small` (a band's chip: as
-/// wide as what it holds, 24 high, on the hover's ground); `Row` (a band's row: across it, its mark and words, on the
+/// wide as what it holds, 32 high matching `Row`, on the hover's ground); `Row` (a band's row: across it, its mark and words, on the
 /// hover's ground under the hand).
 
 #derive(Eq)
@@ -233,7 +233,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         count_chip_words_chosen
       } else if look is ChipLook::Fill {
         count_chip_words_fill
-      } else if look is ChipLook::Row {
+      } else if look is ChipLook::Row || look is ChipLook::Small {
         count_chip_words_row
       } else {
         count_chip_words
