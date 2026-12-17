@@ -259,36 +259,120 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
 }
 
 /**
- * Enterprise organizations (directory/orgs.ts): an org's own rows, and what ties workspaces, stations and their
- * bindings to one. Forward only: a column is added where it is missing, so a Directory from before them reads on.
- * A station's binding into a workspace (`station_members`) says how (`access`: NULL or 'full' a whole station, 'oneway'
- * one that only runs what an org grants it, `caps` the JSON array of what).
+ * Enterprise organizations (directory/orgs.ts, directory/org-iam.ts), as RFD v3.1 has them: an org's people and the
+ * emails invited to it, one team tree, control-plane grants, workspace access rules (projected into `members` as
+ * `source = 'iam'`), compute pools and the workspaces they serve one way, and the stations it holds (an agent station
+ * serving one workspace at most, a compute node one pool). Every table keys by its org. The model before it (org roles,
+ * break-glass, per-binding caps, claimed stations) is dropped once (`org-iam-v31`): no org of it was in use. A
+ * workspace of no org is left as it is.
  */
 export function migrateOrgs(db: DirectoryDb): void {
-  db.ctx.storage.sql.exec(`
-    CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', max_seats INTEGER NOT NULL, max_workspaces INTEGER NOT NULL, max_stations INTEGER NOT NULL, max_rigs INTEGER NOT NULL, allow_member_create_ws INTEGER NOT NULL DEFAULT 0, allow_guests INTEGER NOT NULL DEFAULT 0, allow_external_xshare INTEGER NOT NULL DEFAULT 0, allow_byod_station INTEGER NOT NULL DEFAULT 0, hub_default INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS org_members (org TEXT NOT NULL, sub TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, sub));
-    CREATE INDEX IF NOT EXISTS org_members_by_user ON org_members (sub);
-    CREATE TABLE IF NOT EXISTS org_added (org TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, email));
-    CREATE INDEX IF NOT EXISTS org_added_by_email ON org_added (email);
-    CREATE TABLE IF NOT EXISTS org_provision_keys (id TEXT PRIMARY KEY, org TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
-    CREATE INDEX IF NOT EXISTS org_provision_keys_by_org ON org_provision_keys (org);
-    CREATE TABLE IF NOT EXISTS org_enrollments (token_hash TEXT PRIMARY KEY, org TEXT NOT NULL, workspace TEXT, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS org_enrollments_by_expires ON org_enrollments (expires_at);
-  `);
   const has = (table: string) => new Set(db.rows(`PRAGMA table_info(${table})`).map((r) => r.name as string));
   const add = (table: string, columns: string[]) => {
     const kept = has(table);
     for (const column of columns) if (!kept.has(column.split(" ")[0]!)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column}`);
   };
-  add("workspaces", ["org TEXT"]);
-  add("station_members", ["access TEXT", "caps TEXT"]);
-  db.ctx.storage.sql.exec(`
-    CREATE INDEX IF NOT EXISTS workspaces_by_org ON workspaces (org) WHERE org IS NOT NULL;
-    CREATE TABLE IF NOT EXISTS org_stations (station TEXT PRIMARY KEY, org TEXT NOT NULL, name TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, isolated INTEGER NOT NULL DEFAULT 0);
-    CREATE INDEX IF NOT EXISTS org_stations_by_org ON org_stations (org);
-  `);
+  add("workspaces", ["org TEXT", "team_id TEXT", "allow_guests_override INTEGER", "allow_external_xshare_override INTEGER"]);
+  add("station_members", ["access TEXT"]);
+  add("members", ["source TEXT NOT NULL DEFAULT 'direct'"]);
+  // (each step may be run again: one cut short is finished by the next start, before anything of the new model is kept)
+  if (!db.one("SELECT 1 AS x FROM migrations WHERE name = 'org-iam-v31'")) {
+    db.ctx.storage.sql.exec(`DROP TABLE IF EXISTS org_added; DROP TABLE IF EXISTS org_enrollments; DROP TABLE IF EXISTS org_provision_keys;
+      DROP TABLE IF EXISTS org_stations; DROP TABLE IF EXISTS org_members; DROP TABLE IF EXISTS orgs;`);
+    db.run("UPDATE workspaces SET org = NULL, team_id = NULL WHERE org IS NOT NULL OR team_id IS NOT NULL");
+    db.run("DELETE FROM station_members WHERE access = 'oneway'");
+    db.ctx.storage.sql.exec(ORG_TABLES);
+    db.run("INSERT INTO migrations (name, at) VALUES ('org-iam-v31', ?)", nowSeconds());
+  }
+  db.ctx.storage.sql.exec(ORG_TABLES);
 }
+
+/** The org tables (RFD v3.1 §5), each keyed by its org; their `CHECK`s keep what may not be from being written. */
+const ORG_TABLES = `
+  CREATE INDEX IF NOT EXISTS workspaces_by_org ON workspaces (org) WHERE org IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS orgs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    max_seats INTEGER NOT NULL, max_workspaces INTEGER NOT NULL, max_stations INTEGER NOT NULL, max_rigs INTEGER NOT NULL,
+    allow_member_create_ws INTEGER NOT NULL DEFAULT 0 CHECK (allow_member_create_ws IN (0, 1)),
+    allow_byod_station INTEGER NOT NULL DEFAULT 0 CHECK (allow_byod_station IN (0, 1)),
+    guests_policy TEXT NOT NULL DEFAULT 'deny' CHECK (guests_policy IN ('deny', 'by_workspace', 'allow')),
+    xshare_policy TEXT NOT NULL DEFAULT 'deny' CHECK (xshare_policy IN ('deny', 'by_workspace', 'allow')),
+    created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS org_members (
+    org TEXT NOT NULL REFERENCES orgs(id), sub TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, sub));
+  CREATE INDEX IF NOT EXISTS org_members_by_user ON org_members (sub);
+  -- (control_role: the control-plane role an email takes up as it first signs in, as the operator's first owner does)
+  CREATE TABLE IF NOT EXISTS org_invited (
+    org TEXT NOT NULL REFERENCES orgs(id), email TEXT NOT NULL, initial_teams_json TEXT NOT NULL DEFAULT '[]',
+    control_role TEXT CHECK (control_role IS NULL OR control_role IN ('owner', 'admin', 'auditor')),
+    added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, email));
+  CREATE INDEX IF NOT EXISTS org_invited_by_email ON org_invited (email);
+  CREATE TABLE IF NOT EXISTS org_teams (
+    org TEXT NOT NULL REFERENCES orgs(id), id TEXT NOT NULL, parent_id TEXT, path TEXT NOT NULL,
+    depth INTEGER NOT NULL CHECK (depth BETWEEN 0 AND 10), name TEXT NOT NULL, manager_sub TEXT, created_at INTEGER NOT NULL,
+    PRIMARY KEY (org, id), FOREIGN KEY (org, parent_id) REFERENCES org_teams(org, id));
+  CREATE INDEX IF NOT EXISTS org_teams_by_path ON org_teams (org, path);
+  CREATE TABLE IF NOT EXISTS org_team_members (
+    org TEXT NOT NULL, team_id TEXT NOT NULL, sub TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, team_id, sub),
+    FOREIGN KEY (org, team_id) REFERENCES org_teams(org, id), FOREIGN KEY (org, sub) REFERENCES org_members(org, sub));
+  CREATE INDEX IF NOT EXISTS org_team_members_by_user ON org_team_members (org, sub);
+  CREATE TABLE IF NOT EXISTS org_control_grants (
+    id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id),
+    principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'auditor')),
+    scope_type TEXT NOT NULL CHECK (scope_type IN ('org', 'team')), scope_id TEXT NOT NULL,
+    granted_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    CHECK ((role IN ('owner', 'auditor') AND scope_type = 'org') OR role = 'admin'),
+    CHECK ((scope_type = 'org' AND scope_id = org) OR scope_type = 'team'));
+  CREATE INDEX IF NOT EXISTS org_control_grants_by_scope ON org_control_grants (org, scope_type, scope_id);
+  CREATE INDEX IF NOT EXISTS org_control_grants_by_principal ON org_control_grants (org, principal_type, principal_id);
+  CREATE TABLE IF NOT EXISTS org_workspace_access (
+    id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), workspace TEXT NOT NULL,
+    principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'team')), principal_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+    granted_by TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER);
+  CREATE INDEX IF NOT EXISTS org_ws_access_by_ws ON org_workspace_access (org, workspace);
+  CREATE INDEX IF NOT EXISTS org_ws_access_by_principal ON org_workspace_access (org, principal_type, principal_id);
+  CREATE INDEX IF NOT EXISTS org_ws_access_by_expires ON org_workspace_access (expires_at) WHERE expires_at IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS org_pools (
+    org TEXT NOT NULL REFERENCES orgs(id), id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', team_id TEXT,
+    isolation_mode TEXT NOT NULL DEFAULT 'shared_os' CHECK (isolation_mode IN ('sandboxed', 'shared_os')),
+    created_at INTEGER NOT NULL, PRIMARY KEY (org, id), UNIQUE (org, name), FOREIGN KEY (org, team_id) REFERENCES org_teams(org, id));
+  CREATE TABLE IF NOT EXISTS org_pool_workspaces (
+    org TEXT NOT NULL, pool_id TEXT NOT NULL, workspace TEXT NOT NULL,
+    allow_vault_inject INTEGER NOT NULL DEFAULT 0 CHECK (allow_vault_inject IN (0, 1)),
+    granted_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY (org, pool_id, workspace), FOREIGN KEY (org, pool_id) REFERENCES org_pools(org, id));
+  CREATE INDEX IF NOT EXISTS org_pool_ws_by_ws ON org_pool_workspaces (org, workspace);
+  CREATE TABLE IF NOT EXISTS org_stations (
+    station TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), name TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('agent', 'compute')), workspace_id TEXT, pool_id TEXT,
+    enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL,
+    FOREIGN KEY (org, pool_id) REFERENCES org_pools(org, id),
+    CHECK ((mode = 'agent' AND pool_id IS NULL) OR (mode = 'compute' AND workspace_id IS NULL AND pool_id IS NOT NULL)));
+  CREATE INDEX IF NOT EXISTS org_stations_by_org ON org_stations (org, mode);
+  CREATE INDEX IF NOT EXISTS org_stations_by_ws ON org_stations (org, workspace_id) WHERE workspace_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS org_stations_by_pool ON org_stations (org, pool_id) WHERE pool_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS org_provision_keys (
+    id TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id), name TEXT NOT NULL, prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+    mode TEXT NOT NULL CHECK (mode IN ('agent', 'compute')), workspace_id TEXT, pool_id TEXT,
+    created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER,
+    CHECK ((mode = 'agent' AND pool_id IS NULL) OR (mode = 'compute' AND workspace_id IS NULL AND pool_id IS NOT NULL)));
+  CREATE INDEX IF NOT EXISTS org_provision_keys_by_org ON org_provision_keys (org);
+  CREATE TABLE IF NOT EXISTS org_enrollments (
+    token_hash TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id),
+    mode TEXT NOT NULL CHECK (mode IN ('agent', 'compute')), workspace_id TEXT, pool_id TEXT,
+    name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    CHECK ((mode = 'agent' AND pool_id IS NULL) OR (mode = 'compute' AND workspace_id IS NULL AND pool_id IS NOT NULL)));
+  CREATE INDEX IF NOT EXISTS org_enrollments_by_expires ON org_enrollments (expires_at);
+  -- (whoever is let into an org's workspace but by its access rules is a guest there: orgs.ts orgAdmits)
+  CREATE TRIGGER IF NOT EXISTS members_org_guest AFTER INSERT ON members
+    WHEN NEW.source = 'direct' AND (SELECT org FROM workspaces WHERE id = NEW.workspace) IS NOT NULL
+    BEGIN UPDATE members SET source = 'guest' WHERE workspace = NEW.workspace AND sub = NEW.sub; END;
+`;
 
 /**
  * Each workspace's `latest_seen` worked out where it is not known (schema above): new workspaces, those whose machines

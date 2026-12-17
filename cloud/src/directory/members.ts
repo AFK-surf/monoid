@@ -87,8 +87,9 @@ export class DirectoryMembers {
     const added: string[] = [];
     const already: string[] = [];
     const cap = this.#host.memberCap(workspace);
-    // (an org's workspace takes its people alone where it lets in no guests, within its pool's seats: directory/orgs.ts)
-    orgAdmits(this.#db, workspace, wanted);
+    // (an org's workspace takes its own people by its rules alone, and guests as members where it lets them in, within
+    // its pool's seats: directory/orgs.ts)
+    orgAdmits(this.#db, workspace, wanted, [], role);
     for (const email of wanted) {
       this.#db.lowerEmails();
       if (this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, email)) {
@@ -164,7 +165,7 @@ export class DirectoryMembers {
     // Asked again after the token's hash is made: they may have stopped managing it, or its seats filled, meanwhile.
     const allowed = () => {
       const mine = this.#db.role(sub, workspace, MANAGERS);
-      orgAdmits(this.#db, workspace, address === null ? [] : [address]);
+      orgAdmits(this.#db, workspace, address === null ? [] : [address], [], role);
       // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
       if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");
       if (address !== null) this.#db.lowerEmails();
@@ -283,10 +284,14 @@ export class DirectoryMembers {
 
   async setRole(sub: string, workspace: string, target: string, role: Role): Promise<WorkspaceView> {
     this.#db.role(sub, workspace, ["owner"]);
-    orgWritable(orgOfWorkspace(this.#db, workspace));
+    const org = orgOfWorkspace(this.#db, workspace);
+    orgWritable(org);
     if (!ROLES.includes(role)) fail(400, "invalid_role");
-    const current = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, target);
+    const current = this.#db.one("SELECT role, source FROM members WHERE workspace = ? AND sub = ?", workspace, target);
     if (!current) fail(404, "member_not_found");
+    // (in an org's workspace its own people's roles are its rules', and a guest stays a member)
+    if (org && current!.source === "iam") fail(403, "org_iam_managed_member");
+    if (org && role !== "member") fail(403, "org_guests_disabled");
     if (current!.role === "owner" && role !== "owner") this.#keepAnOwner(workspace);
     // A linear lock on signs each member's role: the cloud's follows it, never the other way (the stations take the
     // lower of the two, and the roster shown would part from them). Asked again with the role the lock now says (a
@@ -312,9 +317,12 @@ export class DirectoryMembers {
   /** Removes a member; anyone may remove themselves (leave). */
   async removeMember(sub: string, workspace: string, target: string): Promise<void> {
     const mine = this.#db.role(sub, workspace);
-    orgWritable(orgOfWorkspace(this.#db, workspace));
-    const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, target);
+    const org = orgOfWorkspace(this.#db, workspace);
+    orgWritable(org);
+    const row = this.#db.one("SELECT role, source FROM members WHERE workspace = ? AND sub = ?", workspace, target);
     if (!row) fail(404, "member_not_found");
+    // (one its rules let into an org's workspace goes as they say, never by hand: they would let them in again)
+    if (org && row!.source === "iam") fail(403, "org_iam_managed_member");
     if (target !== sub) {
       if (!MANAGERS.includes(mine)) fail(403, "forbidden");
       if (row!.role === "owner" && mine !== "owner") fail(403, "forbidden");
