@@ -100,7 +100,9 @@ pub const STREAMS: u64 = 8;
 /// 23: the Pion runtime releases free 8 KiB/OS subpages of pinned slab pages back to the kernel (slab4.1).
 /// 24: path selection keeps a pinned candidate against backups within its margin, probes only the stalled side, and
 /// leaves a slow live current path after two unanswered probes prove it loses.
-pub const GENERATION: u64 = 24;
+/// 25: QUIC primary path keep-alive/idle relaxed from 1s/6s to 3s/10s paired with 15s/45s slow Backup path timing
+/// to cut idle PING+ACK packet and byte overhead while keeping blackhole failover bounded to ~10s.
+pub const GENERATION: u64 = 25;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

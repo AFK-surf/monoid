@@ -92,13 +92,12 @@ fn transport(congestion: &str) -> Result<QuicTransportConfig, JsValue> {
         }
         _ => return Err(failed("congestion: expected cubic or bbr")),
     };
-    // Each path kept alive each second (preserving `selection.rs` STALE_PATH_MS = 3 s fast failover
-    // whenever a backup path is alive), with a 15 s default path idle timeout for browser relay
-    // paths under high-RTT jitter.
+    // Primary paths kept alive every 3 s (matching `client/shell` and `station/native/mesh`), with a
+    // 15 s path idle timeout for browser relay paths under high-RTT jitter.
     Ok(QuicTransportConfig::builder()
         .congestion_controller_factory(controller)
         .stream_receive_window(iroh::endpoint::VarInt::from_u32(4 * 1024 * 1024))
-        .default_path_keep_alive_interval(std::time::Duration::from_secs(1))
+        .default_path_keep_alive_interval(std::time::Duration::from_secs(3))
         .default_path_max_idle_timeout(std::time::Duration::from_secs(15))
         // A link kept 10 minutes in silence, as the station's (its CONNECTION_IDLE_MS): a phone's browser freezes a tab
         // in the background.
