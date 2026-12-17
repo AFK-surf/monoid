@@ -347,10 +347,16 @@ fn active_filter_bar_row_h() -> Double {
 // moved to 00_init_order.pion: cvp_nav_words
 
 ///|
-/// Hairline rule inside `chats_view_panel`.
-fn cvp_rule_node(parent : view::View) -> Unit {
+/// Hairline rule inside `chats_view_panel`. When `bleed` is given (Comma look), stretches edge-to-edge with zero
+/// horizontal padding across the panel container.
+fn cvp_rule_node(parent : view::View, bleed? : Double) -> Unit {
   parent.box(fn(l) {
-    l.width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/sidebar.pion@stillfail").margin(.Is((cvp_in, 0.0, cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    match bleed {
+      Some(bx) =>
+      l.height(.Is(Some(sf::rule_w)), loc="src/sfpages/sidebar.pion@stillfail").margin(.Is((-bx, 0.0, -bx, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      Option::None =>
+      l.width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/sidebar.pion@stillfail").margin(.Is((cvp_in, 0.0, cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").ground(.By(sf::rule_color), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/sidebar.pion@stillfail")
   |> ignore
 }
@@ -449,13 +455,15 @@ fn cvp_scope_grid_node(parent : view::View, scope_now : () -> String, on_pick : 
 
 ///|
 /// Bottom navigation row inside `chats_view_panel` (已隐藏 / 已归档).
-fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : Bool, on_press : () -> Unit) -> Unit {
+fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : Bool, on_press : () -> Unit, comma? : Bool) -> Unit {
+  let comma = match comma { Some(x) => x, None => false }
   sf::action_box_node(parent, label, fn(_) { on_press() }, fn(row) {
+    let px = if comma { if sf::in_small_panel_node(row) { 6.0 } else { 0.0 } } else { 8.0 }
     row
     .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
     .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
     .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-    .padding(.Is((8.0, 6.0, 8.0, 6.0)), loc="src/sfpages/sidebar.pion@stillfail")
+    .padding(.Is((px, 6.0, px, 6.0)), loc="src/sfpages/sidebar.pion@stillfail")
     .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
@@ -477,6 +485,95 @@ fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, ch
     }
   }, loc="src/sfpages/sidebar.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Compact left-right scope selector for Comma look: dropdown select on desktop popover (`in_pop`),
+/// stepped submenu row on mobile sheet (`!in_pop`).
+fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_pop : Bool, in_board : Bool, in_archive : Bool, from : sf::Anchor, along : view::Along, close : () -> Unit, go : (String) -> Unit) -> Unit {
+  let scopes : Array[(String, String)] = if in_board {
+    [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine")]
+  } else {
+    [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  }
+  let scope_label = fn() -> String {
+    let cur = scope_now()
+    if cur == "archive" {
+      return sf::t("web-main.filter.archived")
+    }
+    for pair in scopes {
+      if pair.0 == cur {
+        return sf::t(pair.1)
+      }
+    }
+    sf::t("web-main.filter.chats.all")
+  }
+  if in_pop {
+    parent.box(fn(row) {
+      row
+      .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+      .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+      sf::words_node(row, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+      let opts = fn() -> Array[(String, String)] {
+        let out = collections::arr_map(scopes, fn(pair) { (pair.0, sf::t(pair.1)) })
+        if in_archive {
+          out.push(("archive", sf::t("web-main.filter.archived")))
+        }
+        out
+      }
+      sf::select_node(row, scope_now, opts, fn(k) {
+        if k != "archive" {
+          go(k)
+          if in_archive {
+            close()
+          }
+        }
+      }, label=fn() { sf::t("web-main.projects.scope") }, whole=true, search=false, loc="src/sfpages/sidebar.pion@stillfail")
+    }, loc="src/sfpages/sidebar.pion@stillfail")
+    |> ignore
+  } else {
+    sf::action_box_node(parent, fn() { sf::t("web-main.projects.scope") + ", " + scope_label() }, fn(_) {
+      close()
+      arc_filter_choice(from, along, "web-main.projects.scope", scopes, scope_now, fn(k) {
+        go(k)
+        if in_archive {
+          close_filter_menu()
+        }
+      })
+    }, fn(row) {
+      row
+      .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+      sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/sidebar.pion@stillfail")
+      sf::hover_ground_node(row)
+      sf::words_node(row, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
+      .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+      .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+      .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+      sf::words_node(row, scope_label, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      sf::icon_node(row, "chevron-right", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }, loc="src/sfpages/sidebar.pion@stillfail")
+    |> ignore
+  }
 }
 
 ///|
@@ -504,13 +601,18 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
     pv.box(fn(col) {
       let in_pop = sf::in_small_panel_node(pv)
       let comma = sf::comma_look_now()
-      let body_px = if in_pop && !comma { cvp_body_in } else { 0.0 }
+      let rule_bleed : Option[Double] = if comma { Some(if in_pop { sf::panel_pad } else { sf::panel_words }) } else { Option::None }
+      let comma_px = if in_pop && comma { 6.0 } else { 0.0 }
+      let body_px = if in_pop { if comma { comma_px } else { cvp_body_in } } else { 0.0 }
+      let sec_in = if comma { 0.0 } else { cvp_in }
       let cap_px = if comma { 0.0 } else { cvp_cap_pad }
-      col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(if comma { 8.0 } else { 10.0 }), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
       if in_pop {
-        let top_pad = if in_archive || in_board { cvp_pad_x } else { 0.0 }
-        col.padding(.Is((cap_px, top_pad, cap_px, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        if !comma {
+        if comma {
+          col.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+        } else {
+          let top_pad = if in_archive || in_board { cvp_pad_x } else { 0.0 }
+          col.padding(.Is((cap_px, top_pad, cap_px, cvp_pad_x)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
         }
       }
@@ -520,20 +622,24 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         // order and concentric bottom corners).
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          sec.box(fn(t) {
-            t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          }, loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
-          cvp_scope_grid_node(sec, scope_now, fn(k) {
-            go(k)
-            close()
-          })
+          if comma {
+            cvp_comma_scope_row_node(sec, scope_now, in_pop, false, true, from, along, close, go)
+          } else {
+            sec.box(fn(t) {
+              t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            cvp_scope_grid_node(sec, scope_now, fn(k) {
+              go(k)
+              close()
+            })
+          }
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
         match archive {
           Some(af) => {
-            cvp_rule_node(col)
+            cvp_rule_node(col, bleed?=rule_bleed)
             col.box(fn(sec) {
               sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               let keys_c = signals::computed(fn(_) {
@@ -552,39 +658,41 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 close()
                 archive_filter_more_panel(from, af.value, af.project, af.tag, af.include_subchats, af.on_change, af.call_filters, along=along, from_menu=true)
               }
-              // Filter header + one-click Clear
-              sec.box(fn(head) {
-                head
-                .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
-                .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-                .padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-                .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-                |> ignore
-                sf::words_node(head, fn() { sf::t("web-main.projects.filter_section") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
-                .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-                .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-                .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-                .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-                |> ignore
-                head.show(at_once=true, fn() { archive_filter_active(af.project.get(), af.tag.get(), include_subchats=af.include_subchats.get()) }, fn(cl) {
-                  sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
-                    af.project.set(Option::None)
-                    af.tag.set(Option::None)
-                    af.include_subchats.set(false)
-                    (af.on_change)()
-                  }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+              // Filter header + one-click Clear (omitted in Comma look: the whole panel is filtering)
+              if !comma {
+                sec.box(fn(head) {
+                  head
+                  .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+                  .padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                   |> ignore
+                  sf::words_node(head, fn() { sf::t("web-main.projects.filter_section") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+                  .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                  .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                  .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                  head.show(at_once=true, fn() { archive_filter_active(af.project.get(), af.tag.get(), include_subchats=af.include_subchats.get()) }, fn(cl) {
+                    sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+                      af.project.set(Option::None)
+                      af.tag.set(Option::None)
+                      af.include_subchats.set(false)
+                      (af.on_change)()
+                    }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
                 }, loc="src/sfpages/sidebar.pion@stillfail")
-              }, loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
+                |> ignore
+              }
               // Include sub-chats toggle row (1:1 with main list's Unread-only toggle row)
               sec.box(fn(srow) {
                 srow
                 .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
                 .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-                .padding(.Is((cvp_in, 0.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                .padding(.Is((sec_in, 0.0, sec_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail")
                 .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
                 .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
@@ -606,7 +714,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               sec.show(at_once=true, has_projs, fn(psec) {
                 psec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
                 psec.box(fn(sh) {
-                  sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 0.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                  sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 0.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
                   sf::words_node(sh, fn() { sf::t("web-main.projects.filter_project") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
                   .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                   .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -635,7 +743,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               sec.show(at_once=true, has_tags, fn(tsec) {
                 tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
                 tsec.box(fn(sh) {
-                  sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 6.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                  sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 6.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
                   sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
                   .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
                   .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -660,15 +768,28 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 }, loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/sidebar.pion@stillfail")
+              if comma {
+                sec.show(at_once=true, fn() { archive_filter_active(af.project.get(), af.tag.get(), include_subchats=af.include_subchats.get()) }, fn(cl) {
+                  cl.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((0.0, 4.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                  sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+                    af.project.set(Option::None)
+                    af.tag.set(Option::None)
+                    af.include_subchats.set(false)
+                    (af.on_change)()
+                  }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/sidebar.pion@stillfail")
+              }
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }
           Option::None => ()
         }
-        cvp_rule_node(col)
+        cvp_rule_node(col, bleed?=rule_bleed)
         col.box(fn(nav) {
-          nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, true, close)
+          let nav_px = if comma { 0.0 } else { body_px }
+          nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, true, close, comma=comma)
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
         return
@@ -682,7 +803,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       proj_chain.bind(pv, src)
       let tag_chain = sfbase::TagListChain::new(ws)
       tag_chain.bind(pv, src)
-      // Section 1: Grouping (list mode only)
+      // Section 1: Grouping & Display mode (list mode only)
       if !in_board {
         // (the Arc sidebar (实验性功能's arcSidebar) stands in place of the list grouped or not: no grouping chosen, the
         // look of its rows alone, 全部展开/收起 beside it)
@@ -690,32 +811,30 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         let effective_project = fn() {
           sfbase::project_filter_of(ws) == sfbase::ProjectFilter::All && (arc_on || sfbase::list_group_by(src, ws) == "project")
         }
-        col.box(fn(sec) {
-          sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          sec.box(fn(head) {
-            head
-            .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-            .lines_up(.Is(Some(if in_pop { .Start } else { .Middle })), loc="src/sfpages/sidebar.pion@stillfail")
-            .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-            .padding(.Is((body_px + cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-            .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-            head.box(fn(lbl) {
-              lbl
-              .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
-              .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-              .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-              .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-              if in_pop {
-                lbl.min_height(.Is(Some(30.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              }
-              sf::words_node(lbl, fn() { sf::t(if arc_on { "web-main.folders.display" } else { "web-main.board.group_by" }) }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-            head.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
+        let pick_group_by = fn(i : Int) {
+          if i == 1 {
+            signals::start_batch()
+            let was = sfbase::project_filter_of(ws)
+            let group_was = sfbase::list_group_by(src, ws)
+            if was != sfbase::ProjectFilter::All {
+              sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
+              // (the filter it let go of said, and given back on 撤销 with the grouping as it was)
+              sfbase::toast_later(sf::t("web-main.projects.filter_cleared_for_group"), action=sf::t("android-chat.marks.undo"), run=fn() {
+                signals::start_batch()
+                sfbase::set_list_group_by(src, ws, group_was)
+                sfbase::set_project_filter(ws, was)
+                signals::end_batch()
+              })
+            }
+            sfbase::set_list_group_by(src, ws, "project")
+            signals::end_batch()
+          } else {
+            sfbase::set_list_group_by(src, ws, "")
+          }
+        }
+        if comma {
+          let add_collapse_icon = fn(row : view::View) {
+            row.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
               let is_all_collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }
               let btn_label = fn() {
                 if is_all_collapsed() {
@@ -724,113 +843,195 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                   sf::t("web-main.projects.collapse_all")
                 }
               }
-              sf::panel_link_button_node(btn_slot, btn_label, fn() {
+              sf::icon_button_node(btn_slot, "shrink", btn_label, fn() {
                 sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(is_all_collapsed))
-              }, tone=.Accent, to_corner=in_pop, loc="src/sfpages/sidebar.pion@stillfail")
+              }, size=sf::theme().items.least, icon_size=15.0, icon_now=fn() { if is_all_collapsed() { "expand" } else { "shrink" } }, ink=fn() { sf::theme().p.muted }, radius=fn() { sf::comma_menu_row_corner }, grounded=false, loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
+          }
+          col.box(fn(sec) {
+            sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            if !arc_on {
+              sec.box(fn(row) {
+                row
+                .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+                .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+                .gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+                sf::words_node(row, fn() { sf::t("web-main.board.group_by") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
+                .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+                add_collapse_icon(row)
+                sf::seg_node(row, fn() { [sf::t("web-main.folders.view_time"), sf::t("web-main.folders.view_folders")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, pick_group_by, item_w=56.0, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              sec.show(fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
+                h.padding(.Is((0.0, 2.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                sf::words_node(h, fn() { sf::t(if sfbase::list_group_by(src, ws) == "project" { "web-main.projects.group_held_by_filter" } else { "web-main.projects.group_by_project_clears_filter" }) }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+            }
+            sec.box(fn(row) {
+              row
+              .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+              .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+              .gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail")
+              .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              sf::words_node(row, fn() { sf::t("web-main.folders.display") }, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
+              .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+              .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+              .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              if arc_on {
+                add_collapse_icon(row)
+              }
+              sf::seg_node(row, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, item_w=56.0, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
-          if !arc_on {
+        } else {
+          col.box(fn(sec) {
+            sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sec.box(fn(head) {
+              head
+              .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+              .lines_up(.Is(Some(if in_pop { .Start } else { .Middle })), loc="src/sfpages/sidebar.pion@stillfail")
+              .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+              .padding(.Is((body_px + cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+              .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              head.box(fn(lbl) {
+                lbl
+                .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+                .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+                if in_pop {
+                  lbl.min_height(.Is(Some(30.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                }
+                sf::words_node(lbl, fn() { sf::t(if arc_on { "web-main.folders.display" } else { "web-main.board.group_by" }) }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              head.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
+                let is_all_collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }
+                let btn_label = fn() {
+                  if is_all_collapsed() {
+                    sf::t("web-main.projects.expand_all")
+                  } else {
+                    sf::t("web-main.projects.collapse_all")
+                  }
+                }
+                sf::panel_link_button_node(btn_slot, btn_label, fn() {
+                  sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(is_all_collapsed))
+                }, tone=.Accent, to_corner=in_pop, loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            if !arc_on {
+              sec.box(fn(seg_wrap) {
+                seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                // (the grouping chosen, as chosen: a single project's filter holds it off for now, said under it, never
+                // turned back to 不分组 behind the person's back)
+                sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.view_time"), sf::t("web-main.folders.view_folders")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, pick_group_by, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+              sec.show(fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
+                h.padding(.Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                sf::words_node(h, fn() { sf::t(if sfbase::list_group_by(src, ws) == "project" { "web-main.projects.group_held_by_filter" } else { "web-main.projects.group_by_project_clears_filter" }) }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              // (under the grouping, whichever it is: the rows a line each, their titles alone, or the standard two)
+              sec.box(fn(dh) {
+                dh.padding(.Is((body_px + cvp_in, 8.0, body_px + cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                sf::words_node(dh, fn() { sf::t("web-main.folders.display") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }
             sec.box(fn(seg_wrap) {
               seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              // (the grouping chosen, as chosen: a single project's filter holds it off for now, said under it, never
-              // turned back to 不分组 behind the person's back)
-              sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.view_time"), sf::t("web-main.folders.view_folders")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, fn(i) {
-                if i == 1 {
-                  signals::start_batch()
-                  let was = sfbase::project_filter_of(ws)
-                  let group_was = sfbase::list_group_by(src, ws)
-                  if was != sfbase::ProjectFilter::All {
-                    sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
-                    // (the filter it let go of said, and given back on 撤销 with the grouping as it was)
-                    sfbase::toast_later(sf::t("web-main.projects.filter_cleared_for_group"), action=sf::t("android-chat.marks.undo"), run=fn() {
-                      signals::start_batch()
-                      sfbase::set_list_group_by(src, ws, group_was)
-                      sfbase::set_project_filter(ws, was)
-                      signals::end_batch()
-                    })
-                  }
-                  sfbase::set_list_group_by(src, ws, "project")
-                  signals::end_batch()
-                } else {
-                  sfbase::set_list_group_by(src, ws, "")
-                }
-              }, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
+              sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
-            sec.show(fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
-              h.padding(.Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(h, fn() { sf::t(if sfbase::list_group_by(src, ws) == "project" { "web-main.projects.group_held_by_filter" } else { "web-main.projects.group_by_project_clears_filter" }) }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            // (under the grouping, whichever it is: the rows a line each, their titles alone, or the standard two)
-            sec.box(fn(dh) {
-              dh.padding(.Is((body_px + cvp_in, 8.0, body_px + cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(dh, fn() { sf::t("web-main.folders.display") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          }
-          sec.box(fn(seg_wrap) {
-            seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/sidebar.pion@stillfail")
-        |> ignore
-        cvp_rule_node(col)
+        }
+        cvp_rule_node(col, bleed?=rule_bleed)
       }
       // Section 2: Scope
       col.box(fn(sec) {
         sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        sec.box(fn(t) {
-          t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar.pion@stillfail")
-        |> ignore
-        if in_board {
-          sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
+        if comma {
+          cvp_comma_scope_row_node(sec, scope_now, in_pop, in_board, false, from, along, close, go)
         } else {
-          cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+          sec.box(fn(t) {
+            t.padding(.Is((cvp_in, 2.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(t, fn() { sf::t("web-main.projects.scope") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+          if in_board {
+            sf::seg_fill_node(sec, fn() { [sf::t("web-main.filter.chats.all"), sf::t("web-main.filter.chats.mine")] }, fn() { if scope_now() == "mine" { 1 } else { 0 } }, fn(i) { go(if i == 1 { "mine" } else { "all" }) }, said=sf::t("web-main.projects.scope"), loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+          } else {
+            cvp_scope_grid_node(sec, scope_now, fn(k) { go(k) })
+          }
         }
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
-      cvp_rule_node(col)
+      cvp_rule_node(col, bleed?=rule_bleed)
       // Section 3: Filters (Projects + Tags)
       col.box(fn(sec) {
         sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        // Filter section header + Clear filters
-        sec.box(fn(head) {
-          head
-          .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
-          .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-          .padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-          .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
-          sf::words_node(head, fn() { sf::t("web-main.projects.filter_section") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
-          .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-          .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-          |> ignore
-          head.show(at_once=true, fn() { sfbase::has_active_list_filters(ws) }, fn(cl) {
-            sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
-              sfbase::clear_list_filters(ws)
-            }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+        // Filter section header + Clear filters (omitted in Comma look: the whole panel is filtering)
+        if !comma {
+          sec.box(fn(head) {
+            head
+            .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+            .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+            .padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+            .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
+            sf::words_node(head, fn() { sf::t("web-main.projects.filter_section") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+            .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+            .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            head.show(at_once=true, fn() { sfbase::has_active_list_filters(ws) }, fn(cl) {
+              sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+                sfbase::clear_list_filters(ws)
+              }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
           }, loc="src/sfpages/sidebar.pion@stillfail")
-        }, loc="src/sfpages/sidebar.pion@stillfail")
-        |> ignore
+          |> ignore
+        }
         // Unread-only toggle row (orthogonal to grouping, scope, project, and tag)
         sec.box(fn(urow) {
           urow
           .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
           .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
-          .padding(.Is((cvp_in, 0.0, cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail")
+          .padding(.Is((sec_in, 0.0, sec_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail")
           .gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail")
           .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
@@ -849,7 +1050,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         sec.box(fn(psec) {
           psec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           psec.box(fn(sh) {
-            sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             sf::words_node(sh, fn() { sf::t("web-main.projects.filter_project") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -912,7 +1113,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         sec.show(at_once=true, has_tags_sec, fn(tsec) {
           tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           tsec.box(fn(sh) {
-            sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((sec_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
             .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -957,28 +1158,38 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/sidebar.pion@stillfail")
+        if comma {
+          sec.show(at_once=true, fn() { sfbase::has_active_list_filters(ws) }, fn(cl) {
+            cl.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((0.0, 4.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+              sfbase::clear_list_filters(ws)
+            }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+        }
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
-      cvp_rule_node(col)
+      cvp_rule_node(col, bleed?=rule_bleed)
       // Bottom nav
       col.box(fn(nav) {
-        nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+        let nav_px = if comma { 0.0 } else { body_px }
+        nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
         if in_board {
           cvp_nav_row_node(nav, "eye-off", fn() { sf::t("web-main.filter.hidden") }, false, fn() {
             go("hidden")
             close()
-          })
+          }, comma=comma)
         }
         if waiting {
           cvp_nav_row_node(nav, "bell", fn() { sf::t("web-main.filter.waiting") }, false, fn() {
             go("attention")
             close()
-          })
+          }, comma=comma)
         }
         cvp_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, false, fn() {
           go("archive")
           close()
-        })
+        }, comma=comma)
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/sidebar.pion@stillfail")

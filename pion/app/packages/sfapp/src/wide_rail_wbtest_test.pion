@@ -1212,6 +1212,16 @@ test "wide: the lists' filter (components.tsx MineFilter): its tip; its menu has
   t.frame()
   if !(sfdesk::lit_place() == "chats") { panic("assert_eq failed at wide_rail_wbtest.mbt:1081") }
   if !(collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { settings::field(settings::field(Some(m.params), "listFilter"), "ws1") == Some(codec::Json::String("mine")) })) { panic("assertion failed at wide_rail_wbtest.mbt:1082: expected true") }
+  // Switching to another rail entry and back to 对话 preserves the remembered scope filter
+  t.run_for(ui::move_most_ms)
+  let (stx, sty, stw, sth) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
+  t.tap(stx + stw / 2.0, sty + sth / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::lit_place() == "files") { panic("expected files place after tapping 文件, got: " + sfdesk::lit_place()) }
+  let (chx, chy, chw, chh) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
+  t.tap(chx + chw / 2.0, chy + chh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="筛选会话：我参与的") is Some(_)) { panic("switching rail entries and returning to 对话 must preserve previous scope filter: filter=\{sfbase::app.filters.get("ws1").unwrap_or("none")} lit=\{sfdesk::lit_place()} side=\{sfdesk::side_place()}") }
 }
 
 ///|

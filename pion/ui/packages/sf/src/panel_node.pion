@@ -1,5 +1,6 @@
 import "collections"
 import "headless"
+import "hostapi"
 import "motion"
 import "paint"
 import "signals"
@@ -83,6 +84,13 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         pop_in_for(layer).at(p, p)
       }
     }
+    // Children reading previous-frame drawn rects (e.g. Comma segmented indicator) need one frame
+    // after the open scale finishes so they settle to the unscaled geometry.
+    layer.reacts(fn() { !layer.leaving() && way.shown(layer) >= 1.0 }, at_start=false, fn(settled) {
+      if settled {
+        ui::after_drawn_frame(fn() { if layer.alive() { hostapi::request_frame() } })
+      }
+    })
     // (a submenu row's menu in what it holds made in it: submenu_layer_lent)
     submenu_layer_lend(layer)
     // (hover cards opened inside this panel live in its modal layer, above its body and below higher serials/tips)

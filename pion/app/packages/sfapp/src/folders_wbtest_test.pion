@@ -188,7 +188,7 @@ test "folders: 一键整理 only in the list of all, as its card is: none in 我
     if f == "mine" && (plus_x() - all_x).abs() > 0.5 { panic("unclassified + moved in 我的") }
     if t.query(.Button, label="一键整理") is Some(_) { panic("no 一键整理 in \{f}") }
   }
-  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "chats") })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "all") })
   t.run_for(ui::move_most_ms)
   if t.query(.Button, label="一键整理") is None { panic("back in 全部") }
 }
