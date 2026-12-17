@@ -220,7 +220,7 @@ fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> 
         ("bind", hub_field(row, "bind")),
         ("autoModels", base_codec::json_arr(auto_models)),
       ])
-      match present::connect_auto(auto_input) { Some(a) => fields.push(("auto", a)); None => () }
+      match present::connect_auto(auto_input, lang=self.lang) { Some(a) => fields.push(("auto", a)); None => () }
       for f in self.hub_connect_flags(ws) { fields.push(f) }
       for key in ["revision", "leaseHeld", "fingerprint", "autoStation", "allowlist"] {
         match base_codec::json_get(row, key) { Some(v) => fields.push((key, v)); None => () }
@@ -328,18 +328,31 @@ fn ClientCore::hub_routed_profiled(self : ClientCore, ws : String, id : String, 
   Some((routed, targets))
 }
 
+fn hub_decision_priority(model : String) -> Int {
+  let low = present::mn_lower(model)
+  if low.contains("jev") { return 0 }
+  if low.contains("qwen") && low.contains("flash") { return 1 }
+  if low.contains("deepseek") && low.contains("flash") { return 2 }
+  if low.contains("flash") || low.contains("nano") || low.contains("mini") || low.contains("lite") { return 3 }
+  if low.contains("glm") || low.contains("thinking") || low.contains("reasoner") { return 5 }
+  4
+}
+
 /// Verified decision models available across the online full stations a Hub connect routes to (matching Station
-/// `decision_models.pion`), formatted as `{ id, name }` without any extra RPC.
+/// `decision_models.pion`), formatted as `{ id, name }` without any extra RPC. Ordered by routed-station coverage
+/// descending, then `hub_decision_priority` ascending, then model id ascending.
 fn ClientCore::hub_decision_models(self : ClientCore, ws : String, id : String, row : base_codec::Json) -> Array[base_codec::Json] {
   guard self.station_infos(ws) is Some(infos) else { return [] }
   guard self.hub_routed_profiled(ws, id, row, infos, None) is Some((routed, _)) else { return [] }
   let now_ms = self.choose_now().to_double()
   let ids : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
+  let counts : Map[String, Int] = Map::new()
   for pair in routed {
-    let (_, raw) = pair
-    for p in present::cj_arr(raw, "profiles") {
-      if present::cj_false(p, "enabled") || present::cj_false(p, "serves") { continue }
+    let (s, raw) = pair
+    let served = present::serving_in(raw, ws, s.joined)
+    let station_models : Map[String, Bool] = Map::new()
+    for p in present::cj_arr(served, "profiles") {
+      if json_strs(p, "withheld").contains(ws) { continue }
       let check = hub_field(p, "check")
       let check_state = j_str(check, "state")
       if check_state == "login" || check_state == "failed" { continue }
@@ -364,15 +377,57 @@ fn ClientCore::hub_decision_models(self : ClientCore, ws : String, id : String, 
         let one = j_str(dec, "model")
         if one != "" { models.push(one) }
       }
+      let allowlist = j_str(p, "modelPolicy") == "allowlist"
+      let allowed_keys : Map[String, Bool] = Map::new()
+      if allowlist {
+        let allow_src = match base_codec::json_get(p, "allowedModels") {
+          Some(base_codec::Json::Arr(_)) => json_strs(p, "allowedModels")
+          _ => json_strs(p, "models")
+        }
+        for a in allow_src {
+          if a != "" { allowed_keys.set(present::exact_model_key(a), true) }
+        }
+      }
       let disabled = json_strs(p, "disabledModels")
+      let disabled_keys : Map[String, Bool] = Map::new()
+      if !allowlist {
+        for d in disabled {
+          if d != "" { disabled_keys.set(present::model_key(d), true) }
+        }
+      }
       for m in models {
-        if m == "" || disabled.contains(m) || seen.get(m).is_some() { continue }
-        seen.set(m, true)
-        ids.push(m)
+        if m == "" { continue }
+        if allowlist {
+          if !allowed_keys.contains(present::exact_model_key(m)) { continue }
+        } else if disabled.contains(m) || disabled_keys.contains(present::model_key(m)) {
+          continue
+        }
+        if !station_models.contains(m) {
+          station_models.set(m, true)
+          if !counts.contains(m) { ids.push(m) }
+          counts.set(m, counts.get(m).unwrap_or(0) + 1)
+        }
       }
     }
   }
-  ids.sort()
+  let rank_before = fn(a : String, b : String) -> Bool {
+    let ca = counts.get(a).unwrap_or(0)
+    let cb = counts.get(b).unwrap_or(0)
+    if ca != cb { return ca > cb }
+    let pa = hub_decision_priority(a)
+    let pb = hub_decision_priority(b)
+    if pa != pb { return pa < pb }
+    a < b
+  }
+  for i in 1..<ids.length() {
+    let x = ids[i]
+    let mut j = i
+    while j > 0 && rank_before(x, ids[j - 1]) {
+      ids[j] = ids[j - 1]
+      j -= 1
+    }
+    ids[j] = x
+  }
   let out : Array[base_codec::Json] = []
   for m in ids {
     out.push(base_codec::json_obj([
@@ -446,6 +501,7 @@ fn ClientCore::hub_pick_pool(self : ClientCore, ws : String, id : String, route 
       let mid = j_str(option, "model")
       if mid == "" { continue }
       for rt in json_strs(option, "runtimes") {
+        if tier.is_some() && rt == "acp" { continue }
         // (an ACP model by its own id: two agents' `foo` are two models; the others by their key, as `hub_models`)
         let key = if rt == "acp" { "acp\u{1}" + mid } else { present::model_key(mid) }
         if seen.get(key + "\u{1}" + rt).is_some() { continue }

@@ -249,7 +249,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
     ]
     if !present::cj_none(pairing) { fs.push(("telegramPairing", pairing)) }
     match pairing_qr { Some(q) => fs.push(("telegramPairingQr", q)); None => () }
-    match present::connect_auto(connect) { Some(a) => fs.push(("auto", a)); None => () }
+    match present::connect_auto(connect, lang=self.lang) { Some(a) => fs.push(("auto", a)); None => () }
     match present::connect_visibility(connect) { Some(v) => fs.push(("defaultVisibility", base_codec::json_str(v))); None => () }
     let fields = match rows {
       Some(r) => present::connect_session_page(connect, r.0, r.1, r.2, shown_of(c), chat_of, self.lang)

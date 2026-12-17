@@ -439,7 +439,7 @@ fn TierJob::run(self : TierJob, w : World) -> Unit {
 /// its message began; 0: it joined one already there, whose listing stays) kept out of the lists at once where `hide`.
 /// Asked of its automatic run's decision model, else the first one a profile chats of `ws` may use has verified
 /// (`dec_models_list`, by `decision_priority`), on such a profile; none usable now: `medium`, and shown.
-fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String], thread : Int64, effort~ : String = "") -> Unit {
+fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : String, text : String, auto : Option[AutoRun], visibility : String, targets : Map[String, CmftTarget], ws : Option[String], thread : Int64, effort~ : String = "", remote~ : Bool = false) -> Unit {
   if visibility == "hide" { hide_new(db, owner, thread) }
   let listed = visibility == "auto" && thread != 0L
   let model = match auto {
@@ -447,10 +447,22 @@ fn ask_new(w : World, db : sql_db::Db, owner : TurnOwner, kind : String, key : S
     None if listed => first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
     None => return
   }
-  let config = if model == "" { None } else {
+  let mut config = if model == "" { None } else {
     match dec_candidates(w, db, owner.data, model, ws=Some(ws)) {
       xs if xs.length() > 0 => Some(xs[0].1)
       _ => None
+    }
+  }
+  if config.is_none() && remote && auto.is_some() {
+    let fb = first_decision_model(dec_models_list(w, db, owner.data, ws=Some(ws)))
+    if fb != "" && fb != model {
+      match dec_candidates(w, db, owner.data, fb, ws=Some(ws)) {
+        xs if xs.length() > 0 => {
+          io_eprintln(w, "hub: remote decision model unavailable locally; using local verified decision model session=" + key + " requested=" + model + " fallback=" + fb)
+          config = Some(xs[0].1)
+        }
+        _ => ()
+      }
     }
   }
   if config.is_none() {
@@ -557,11 +569,11 @@ fn delete_unstarted_acp_tier_session(db : sql_db::Db, owner : TurnOwner, key : S
 
 fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], ws : Option[String], home : Option[String], d : TierDecided, now_ms : Int64) -> Unit {
   let cid = text_column(row, "connect")
-  let auto = match connect_auto(cfg, cid, false) {
-    Some(a) => a
+  let (auto, is_remote) = match connect_auto(cfg, cid, false) {
+    Some(a) => (a, false)
     None => match remote_connect_of(owner.data, cid) {
       Some((_, desc)) => match auto_run_of(prop(desc, "bind")) {
-        Some(a) => a
+        Some(a) => (a, true)
         None => return
       }
       None => return
@@ -569,6 +581,10 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
   }
   let bind = match auto.tiers.get(d.tier) { Some(b) => b; None => return }
   let is_acp_tier = field(bind, "runtime") == "acp"
+  if is_remote && is_acp_tier {
+    match w { Some(world) => io_eprintln(world, "hub: remote automatic run selected ACP tier; failing open to medium session=" + d.key + " tier=" + d.tier); None => () }
+    return
+  }
   let picked = if is_acp_tier {
     local_bind_pick(w, db, owner, cfg, ws, home, bind, "acp")
   } else {

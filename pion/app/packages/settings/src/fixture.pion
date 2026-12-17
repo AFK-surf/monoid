@@ -6324,7 +6324,16 @@ fn fx_with_auto(v : codec::Json, on : Bool, worker : Bool = false) -> codec::Jso
               let models = codec::Json::Array([obj([("id", str("jev-latest")), ("name", str("Jev"))]), obj([("id", str("qwen3.6-flash")), ("name", str("Qwen3.6 Flash"))])])
               let fs : Array[(String, codec::Json)] = [("models", models)]
               if run != "" {
-                fs.push(("run", obj([("decisionModel", str(run)), ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" }))])))
+                let tiers = obj([
+                  ("high", str("Claude · Opus 5.5 · high")),
+                  ("medium", str("Claude · Sonnet 5.5")),
+                  ("low", str("Claude · Haiku 4.5")),
+                ])
+                fs.push(("run", obj([
+                  ("decisionModel", str(run)),
+                  ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" })),
+                  ("tiers", tiers),
+                ])))
               }
               if worker {
                 fs.push(("worker", obj([("decisionModel", str("qwen3.6-flash")), ("decisionName", str("Qwen3.6 Flash"))])))

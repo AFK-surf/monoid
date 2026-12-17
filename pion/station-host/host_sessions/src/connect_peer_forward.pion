@@ -229,6 +229,21 @@ fn connect_kept_bot_id(entry : host_connects::LiveConnectConfig) -> String {
   if entry.kind == "feishu" { entry.feishu_bot_open_id } else if entry.kind == "group" { entry.group_member_id } else if entry.kind == "telegram" { entry.telegram_bot_id } else { "" }
 }
 
+fn described_bind_without_profiles(raw : base_codec::Json) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  let rt = field(raw, "runtime")
+  if rt != "" { fs.push(("runtime", base_codec::json_str(rt))) }
+  let m = field(raw, "model")
+  if m != "" { fs.push(("model", base_codec::json_str(m))) }
+  let ef = field(raw, "effort")
+  if ef != "" { fs.push(("effort", base_codec::json_str(ef))) }
+  match hub_normalize_auto(prop(raw, "auto")) {
+    Some(a) => fs.push(("auto", a))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
 /// Builds a Node `Described`-compatible `connect.event` payload (Node `connects/remote.ts:107-134`)
 /// so a Node `RemoteConnects.surface` consumes it directly with exact Slack/Feishu/Group capabilities.
 fn build_connect_described(
@@ -245,7 +260,7 @@ fn build_connect_described(
     ("workspace", base_codec::json_str(ws)),
     ("mode", base_codec::json_str(if entry.mode != "" { entry.mode } else { "threads" })),
     ("requireMention", base_codec::json_bool(entry.require_mention)),
-    ("bind", entry.bind_json),
+    ("bind", described_bind_without_profiles(entry.bind_json)),
     ("botUserId", base_codec::json_str(bot_user_id)),
   ]
   // (a Telegram bot's id too, as Node's `describe` says it)

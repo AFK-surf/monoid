@@ -182,21 +182,23 @@ fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
   if model != "" { fs.push(("model", base_codec::json_str(model))) }
   let effort = hub_trimmed_nonempty(top, "effort")
   if effort != "" { fs.push(("effort", base_codec::json_str(effort))) }
-  let profile = hub_trimmed_nonempty(raw, "profile")
-  if profile != "" { fs.push(("profile", base_codec::json_str(profile))) }
-  match prop(raw, "profiles") {
-    Arr(items) => {
-      let ps : Array[String] = []
-      for item in items {
-        match item { Str(s) if s.trim() != "" && !ps.contains(s.trim()) => ps.push(s.trim()); _ => () }
+  if auto_opt.is_none() {
+    let profile = hub_trimmed_nonempty(raw, "profile")
+    if profile != "" { fs.push(("profile", base_codec::json_str(profile))) }
+    match prop(raw, "profiles") {
+      Arr(items) => {
+        let ps : Array[String] = []
+        for item in items {
+          match item { Str(s) if s.trim() != "" && !ps.contains(s.trim()) => ps.push(s.trim()); _ => () }
+        }
+        if ps.length() > 0 {
+          let arr : Array[base_codec::Json] = []
+          for p in ps { arr.push(base_codec::json_str(p)) }
+          fs.push(("profiles", base_codec::json_arr(arr)))
+        }
       }
-      if ps.length() > 0 {
-        let arr : Array[base_codec::Json] = []
-        for p in ps { arr.push(base_codec::json_str(p)) }
-        fs.push(("profiles", base_codec::json_arr(arr)))
-      }
+      _ => ()
     }
-    _ => ()
   }
   match auto_opt { Some(a) => fs.push(("auto", a)); None => () }
   base_codec::json_obj(fs)

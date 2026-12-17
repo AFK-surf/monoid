@@ -127,8 +127,8 @@ function normalizeBindForHub(raw: unknown): ConnectorConfig {
     runtime,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
-    ...(profile !== undefined ? { profile } : {}),
-    ...(profiles.length > 0 ? { profiles } : {}),
+    ...(auto === undefined && profile !== undefined ? { profile } : {}),
+    ...(auto === undefined && profiles.length > 0 ? { profiles } : {}),
     ...(auto !== undefined ? { auto } : {}),
   };
 }

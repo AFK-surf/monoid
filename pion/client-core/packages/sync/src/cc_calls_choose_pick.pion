@@ -447,8 +447,8 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       }
       let tier_bind : Array[(String, base_codec::Json)] = [("runtime", present::cj_at(next, "runtime"))]
       let said = fn(f : String) { match cj_string(next, f) { Some(x) => x != ""; None => false } }
-      if said("model") { tier_bind.push(("model", present::cj_at(next, "model"))) }
-      if said("effort") { tier_bind.push(("effort", present::cj_at(next, "effort"))) }
+      tier_bind.push(("model", if said("model") { present::cj_at(next, "model") } else { base_codec::Json::Null }))
+      tier_bind.push(("effort", if said("effort") { present::cj_at(next, "effort") } else { base_codec::Json::Null }))
       let run = base_codec::json_obj([
         ("decisionModel", present::cj_at(auto, "decisionModel")),
         ("tiers", base_codec::json_obj([(tier, base_codec::json_obj(tier_bind))])),
@@ -513,8 +513,17 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         if profiles.length() > 0 { bind.push(("profiles", present::ch_str_arr(profiles))) }
       }
       let said = fn(f : String) { match cj_string(next, f) { Some(x) => x != ""; None => false } }
-      if said("model") { bind.push(("model", present::cj_at(next, "model"))) }
-      if said("effort") { bind.push(("effort", present::cj_at(next, "effort"))) }
+      let has_auto = !present::cj_none(present::cj_at(own, "auto"))
+      if said("model") {
+        bind.push(("model", present::cj_at(next, "model")))
+      } else if has_auto {
+        bind.push(("model", base_codec::Json::Null))
+      }
+      if said("effort") {
+        bind.push(("effort", present::cj_at(next, "effort")))
+      } else if has_auto {
+        bind.push(("effort", base_codec::Json::Null))
+      }
       // (its own write: what it shows next read once the connect is read past it)
       self.choose.hub_rev.remove(key)
       self.choose.hub_saved.remove(key)
@@ -603,9 +612,9 @@ fn choose_hub_connect_id(of_name : String) -> String {
   ""
 }
 
-fn ClientCore::choose_hub_siblings_saved(self : ClientCore, station : String, cid : String, rev : Int64, skip_key : String = "") -> Unit {
+fn ClientCore::choose_hub_siblings_saved(self : ClientCore, station : String, cid : String, base_rev : Int64, new_rev : Int64, skip_key : String = "") -> Unit {
   let ws = choose_hub_workspace(station)
-  if ws == "" || cid == "" || rev <= 0L { return }
+  if ws == "" || cid == "" || base_rev <= 0L || new_rev <= 0L { return }
   let pool_rev : Option[Int64] = match self.hub_pick_pool(ws, cid, None) {
     Some(Some(pool)) => Some(pool.revision)
     _ => None
@@ -615,8 +624,13 @@ fn ClientCore::choose_hub_siblings_saved(self : ClientCore, station : String, ci
     let sib = choose_pick_key(station, of_name)
     if sib == skip_key { continue }
     if self.choose.hub_sent.get(sib).is_some() || self.choose.drafts.get(sib).is_some() || self.choose.saving.get(sib).unwrap_or(0) > 0 { continue }
-    if self.choose.hub_rev.get(sib).is_none() && self.choose.hub_saved.get(sib).is_none() { continue }
-    self.choose.hub_saved.set(sib, rev)
+    let sib_rev = match self.choose.hub_rev.get(sib) {
+      Some(r) => Some(r)
+      None => self.choose.hub_saved.get(sib)
+    }
+    if sib_rev != Some(base_rev) { continue }
+    self.choose.hub_rev.remove(sib)
+    self.choose.hub_saved.set(sib, new_rev)
     match pool_rev { Some(pr) => self.choose_hub_read_at(sib, pr); None => () }
   }
 }
@@ -625,8 +639,8 @@ fn ClientCore::choose_hub_siblings_saved(self : ClientCore, station : String, ci
 /// `saved_rev`: the revision a Hub connect's write made, as the Hub answered it.
 fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : String, saved_rev? : Int64) -> Unit {
   let key = choose_pick_key(station, of_name)
-  match saved_rev {
-    Some(rev) if self.choose.hub_sent.get(key).is_some() => {
+  match (saved_rev, self.choose.hub_sent.get(key)) {
+    (Some(rev), Some(base_rev)) => {
       self.choose.hub_sent.remove(key)
       self.choose.hub_saved.set(key, rev)
       let ws = choose_hub_workspace(station)
@@ -636,7 +650,7 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
           Some(Some(pool)) => self.choose_hub_read_at(key, pool.revision)
           _ => ()
         }
-        self.choose_hub_siblings_saved(station, cid, rev, skip_key=key)
+        self.choose_hub_siblings_saved(station, cid, base_rev, rev, skip_key=key)
       }
     }
     _ => ()

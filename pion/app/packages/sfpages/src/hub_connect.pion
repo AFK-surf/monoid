@@ -280,7 +280,26 @@ fn hub_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Co
   }, loc="src/sfpages/hub_connect.pion@stillfail")
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
-    hub_model_row_for(b, src, core, here, fn() { sf::t(title) }, fn() { "connect-tier:" + settings::text(cv(), "id") + ":" + tier }, fn() { "" })
+    let fallback = fn() {
+      let summary = settings::text(settings::field(run(), "tiers"), tier)
+      if summary != "" { summary } else if tier == "medium" { settings::text(cv(), "runText") } else { "" }
+    }
+    hub_model_row_for(b, src, core, here, fn() { sf::t(title) }, fn() { "connect-tier:" + settings::text(cv(), "id") + ":" + tier }, fallback)
+  }
+}
+
+/// Read-only automatic tiering summary for non-admin viewers when `bind.auto` is enabled.
+fn hub_auto_readonly_node(b : view::View, item : () -> Option[codec::Json], cv : () -> Option[codec::Json]) -> Unit {
+  let run = fn() { settings::field(settings::field(item(), "auto"), "run") }
+  sf::link_row_node(b, fn() { sf::t("web-pages.connect.auto") }, fn() { () }, value=fn() { sf::t("web-pages.connect.enabled") }, note=fn() { sf::t("web-pages.connect.autoNote") }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
+  sf::link_row_node(b, fn() { sf::t("web-pages.connect.autoDecision") }, fn() { () }, value=fn() { settings::text(run(), "decisionName") }, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
+  for tier in ["high", "medium", "low"] {
+    let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
+    let note = fn() {
+      let summary = settings::text(settings::field(run(), "tiers"), tier)
+      if summary != "" { summary } else if tier == "medium" { settings::text(cv(), "runText") } else { "" }
+    }
+    sf::link_row_node(b, fn() { sf::t(title) }, fn() { () }, note=note, goes=false, chevron=false, loc="src/sfpages/hub_connect.pion@stillfail")
   }
 }
 
@@ -298,13 +317,16 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
   }, loc="src/sfpages/hub_connect.pion@stillfail")
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
     let can_auto = fn() { admin() && settings::number(item(), "revision") > 0.0 && settings::field(item(), "auto") is Some(codec::Json::Object(_)) }
-    let auto_on = fn() { can_auto() && settings::field(settings::field(item(), "auto"), "run") is Some(codec::Json::Object(_)) }
+    let auto_run_on = fn() { settings::field(settings::field(item(), "auto"), "run") is Some(codec::Json::Object(_)) }
+    let auto_on = fn() { can_auto() && auto_run_on() }
+    let auto_readonly = fn() { !can_auto() && settings::text(cv(), "runText") != "" && auto_run_on() }
     sf::group_node(sec, fn(g) {
       g.show(can_auto, fn(a) { hub_auto_switch_node(a, core, here, item) }, loc="src/sfpages/hub_connect.pion@stillfail")
       g.show(auto_on, fn(a) { hub_auto_tiers_node(a, src, core, here, item, cv) }, loc="src/sfpages/hub_connect.pion@stillfail")
+      g.show(auto_readonly, fn(a) { hub_auto_readonly_node(a, item, cv) }, loc="src/sfpages/hub_connect.pion@stillfail")
       // its model and runtime, one control as a station's connect's (connect.pion `cd_run_node`): an administrator's,
       // of its route; else said (a redacted summary has none to say); hidden while automatic tiering is on
-      g.show(fn() { settings::text(cv(), "runText") != "" && !auto_on() }, fn(row) {
+      g.show(fn() { settings::text(cv(), "runText") != "" && !auto_on() && !auto_readonly() }, fn(row) {
         row.pick(fn() { admin() && settings::number(item(), "revision") > 0.0 }, fn(p, editable) {
           if editable {
             hub_model_row_node(p, src, core, here, cv)
@@ -341,7 +363,7 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
     // (a redacted summary says no runtime: none to say of it)
     sec.show(fn() { settings::text(cv(), "runText") != "" }, fn(n) {
       sf::page_note_node(n, fn() {
-        if auto_on() {
+        if auto_on() || auto_readonly() {
           sf::t("web-pages.connect.autoRunNote.multi")
         } else {
           sf::t("web-pages.connect.runtimeChanges.multi", args=[("runtime", settings::text(cv(), "runtimeText"))])

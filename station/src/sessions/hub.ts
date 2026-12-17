@@ -3779,8 +3779,15 @@ export class Hub {
     let hidden: boolean | Promise<boolean> = visibility === "hide";
     let connect = given;
     if (tiering) {
-      const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto }, message!.text, true, visibility);
-      connect = { ...given, bind: given.bind.auto!.tiers[choice.tier!.tier] };
+      const choice = await this.choseNew(key, { connect: given.id, ws: given.workspace ?? null, auto: given.bind.auto, remote: given.remote === true }, message!.text, true, visibility);
+      const tierBind = given.bind.auto!.tiers[choice.tier!.tier];
+      const tierBound = tierBind.profiles?.length ? tierBind.profiles : tierBind.profile !== undefined ? [tierBind.profile] : [];
+      if (given.remote === true && tierBind.runtime === "acp" && tierBound.length === 0) {
+        log.warn("hub", "remote automatic run selected an unbound ACP tier; falling back to medium", { session: key, connect: given.id, tier: choice.tier!.tier });
+        connect = given;
+      } else {
+        connect = { ...given, bind: tierBind };
+      }
       hidden = choice.hidden;
     } else if (visibility === "auto") {
       // (never failing: one left behind by a session not made after all is let be)
@@ -3857,11 +3864,20 @@ export class Hub {
   /// A new session's tier (`tier`: its connect runs by tiers) and listing from its first message `text`, one request of
   /// one decision model (visibility.ts `chooseNew`): its automatic run's, else the first its workspace's profiles have
   /// verified now. `medium` and shown where none answers in time.
-  async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
+  async choseNew(key: string, of: { connect: string; ws: string | null; auto?: AutoBind; remote?: boolean }, text: string, tier: boolean, visibility: DefaultVisibility): Promise<NewChoice> {
     let ask: ReturnType<typeof askOf>;
     try {
-      const model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
-      ask = model === undefined ? undefined : askOf(this.decisionTransport(model, of.ws));
+      let model = of.auto?.decisionModel ?? (visibility === "auto" ? this.firstDecisionModel(of.ws) : undefined);
+      let transport = model === undefined ? undefined : this.decisionTransport(model, of.ws);
+      if (transport === undefined && of.remote === true && of.auto !== undefined) {
+        const fallback = this.firstDecisionModel(of.ws);
+        if (fallback !== undefined && fallback !== model) {
+          log.info("hub", "remote decision model unavailable locally; using local verified decision model", { session: key, requested: model, fallback });
+          model = fallback;
+          transport = this.decisionTransport(model, of.ws);
+        }
+      }
+      ask = askOf(transport);
     } catch (error) {
       log.warn("hub", "no decision model for a new session", { session: key, error: (error as Error).message });
       ask = undefined;
