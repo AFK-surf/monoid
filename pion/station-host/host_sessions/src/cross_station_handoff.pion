@@ -144,8 +144,11 @@ pub struct HandoffVerifyPreparedJob {
 pub enum HandoffPoolJob {
   Start(CrossStationHandoffJob)
   Activate(HandoffActivateJob)
+  StartChat(NativeChatHandoffJob)
+  ActivateChat(NativeChatActivateJob)
   Recover(HandoffRecoverJob)
   VerifyPrepared(HandoffVerifyPreparedJob)
+  VerifyPreparedChat(HandoffVerifyPreparedChatJob)
 }
 
 fn handoff_hash(s : String) -> String {
@@ -156,6 +159,7 @@ fn handoff_dir(data : String) -> String { data + "/handoffs" }
 fn handoff_out_path(data : String, key : String) -> String { handoff_dir(data) + "/out-" + handoff_hash(key) + ".json" }
 fn handoff_in_path(data : String, key : String) -> String { handoff_dir(data) + "/in-" + handoff_hash(key) + ".json" }
 fn handoff_id_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/id-" + handoff_hash(handoff_id) + ".json" }
+fn handoff_abandoned_path(data : String, handoff_id : String) -> String { handoff_dir(data) + "/abandoned-" + handoff_hash(handoff_id) + ".json" }
 
 fn handoff_read_json(path : String) -> Option[base_codec::Json] {
   match station_sys::read_file_strict(path) {
@@ -520,6 +524,7 @@ fn handoff_recover_outgoing_core(
   read_route_fn : (String, String, String, String) -> Result[String, String],
   rollback_route_fn : (String, String, String, String, String, String) -> Result[Unit, String],
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+  is_chat_committed_fn~ : Option[(String, String) -> Result[Bool, String]] = None,
 ) -> (Array[String], Array[String], Int) {
   let completed : Array[String] = []
   let aborted : Array[String] = []
@@ -530,13 +535,22 @@ fn handoff_recover_outgoing_core(
     if !name.starts_with("out-") || !name.ends_with(".json") { continue }
     let fpath = dir + "/" + name
     let rec = match handoff_read_json(fpath) { Some(j) => j; None => { let _ = station_sys::unlink(fpath); continue } }
-    let threads = values(prop(rec, "threads"))
-    if threads.length() == 0 { let _ = station_sys::unlink(fpath); continue }
     let sk = field(rec, "session")
     // P0-A: never touch sessions whose `Start` or `Activate` job is currently active in `connect_pool`.
     let mut skipped = false
     for s in skip_sessions { if s == sk { skipped = true; break } }
     if skipped { continue }
+    if field(rec, "kind") == "chat" {
+      let check_fn = match is_chat_committed_fn {
+        Some(f) => f
+        None => fn(k : String, to_id : String) -> Result[Bool, String] { handoff_chat_is_committed_ro(data, k, to_id) }
+      }
+      let r = handoff_recover_chat_out_record(data, fpath, rec, check_fn, ask_fn)
+      if r == 1 { completed.push(sk) } else if r == 2 { aborted.push(sk) } else { remaining = remaining + 1 }
+      continue
+    }
+    let threads = values(prop(rec, "threads"))
+    if threads.length() == 0 { let _ = station_sys::unlink(fpath); continue }
     let ws = field(rec, "workspace")
     let to_id = field(rec, "to")
     let target_session = field(rec, "targetSession")

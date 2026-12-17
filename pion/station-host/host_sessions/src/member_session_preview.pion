@@ -695,7 +695,16 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
     let poster_dir = match poster_upload_dir(owner.data, key, wd, base) {
       Some(dir) => dir
-      None => return Some(Some(generic(404, "no poster")))
+      None => match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+        (Some((h_ws, cands)), Some(plane)) => {
+          let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
+            stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,
+            kind: HandoffFileProxyKind::ProxyPoster(ask),
+          })
+          return if pool.submit(job) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
+        }
+        _ => return Some(Some(generic(404, "no poster")))
+      }
     }
     let job = SessionPreviewJob::{ stop: owner.stop, data: owner.data, names: copied, kind: SessionPreviewKind::Poster(poster_dir, base, owner.data + "/thumbs", pool.poster_flight), ask: ask }
     return if pool.submit(Job::SessionPreview(job)) { Some(None) } else { Some(Some(said(503, "the station is busy; try again shortly"))) }
