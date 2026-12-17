@@ -58,7 +58,6 @@ fn rw19_told_thread(thread : Int64) -> js_json::JValue {
 }
 
 test "w19 builders-replica: a replay over many passes folds whole once as it ends; another workspace's file at once" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w19-replay")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

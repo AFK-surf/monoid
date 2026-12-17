@@ -21,7 +21,6 @@ fn hg_real_git(repo : String, args : Array[String]) -> Result[String, String] {
 }
 
 test "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-gits-rb")
   let data = base + "/data"
@@ -182,7 +181,6 @@ test "parity(replica-node-hardening): gits.jsonl rollback removes worktree regis
 }
 
 test "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-real-git")
   let data = base + "/data"

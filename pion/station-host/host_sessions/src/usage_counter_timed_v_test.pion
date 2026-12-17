@@ -1,4 +1,3 @@
-import "station_sys"
 import "base_codec"
 import "builders_usage"
 import "host_native"
@@ -61,7 +60,6 @@ fn tv_timed_v(db : sql_db::Db) -> Int64 {
 }
 
 test "usage_counter_timed_v: the store keeps usage_counter as Node makes it until a startup pass looked back" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = w6_uc_dir("timed-v-schema")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -79,7 +77,6 @@ test "usage_counter_timed_v: the store keeps usage_counter as Node makes it unti
 }
 
 test "usage_counter_timed_v: a restart after the startup pass looked back reads no turn for timing, and still reads what ran since" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = w6_uc_dir("timed-v-restart")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

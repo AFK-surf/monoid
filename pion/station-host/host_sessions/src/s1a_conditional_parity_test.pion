@@ -1,4 +1,3 @@
-import "station_sys"
 // Parity tests for `station/test/s1a-conditional.test.ts` against production S1A conditional
 // ETag / 304 handlers (`answer_overview_compat`, `member_read_view_at`, `answer_member_s1a_or_projected`).
 
@@ -122,7 +121,6 @@ test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged
 }
 
 test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/shared share ETags and 0B 304" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("s1a-shared")
   let started = host_shim::start(dir, true)

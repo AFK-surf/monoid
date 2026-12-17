@@ -556,7 +556,6 @@ test "parity(legacy-said-read-bounded): dirty drain rollback, bounded vm_steps (
 }
 
 test "parity(legacy-said-read-bounded): concurrent writer boundary change, WAL snapshot isolation, and ReadIndexBuilder handover resume" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   // 1. External writer modifies already-scanned boundary during said_step folding
   let dir1 = w6ls_temp_dir("w6-said-writer")

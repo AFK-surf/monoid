@@ -1,4 +1,3 @@
-import "station_sys"
 // Deep parity tests for Cluster A (chat-list bounded, schema, index, overlap, reader):
 // - station/test/chat-list-recent-bounded.test.ts
 // - station/test/chat-list-search-bounded.test.ts
@@ -41,7 +40,7 @@ fn cl_extract_ids(threads_json : base_codec::Json) -> Array[Int64] {
 }
 
 test "parity(chat-list-recent-bounded): observer thread_people==0, detail reads==5 across 250 chats, and limit/query parity vs threadList" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1) 250 chats: recentChatList reads details only for its 5 displayed chats and 0 thread_people.
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all")
@@ -232,7 +231,7 @@ test "parity(chat-list-recent-bounded): observer thread_people==0, detail reads=
 }
 
 test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QUERY PLAN on exact production search SQLs" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "ember", 1L, sc="all")
   let seed_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -334,7 +333,6 @@ test "parity(chat-list-search-bounded): observer thread_people==0 and EXPLAIN QU
 }
 
 test "parity(chat-list-unread-bounded): observer proves threadList executes 0 unread COUNT queries across 5000 entries while threads view executes it" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent", "chat", 1L, sc="all")
@@ -413,7 +411,7 @@ test "parity(chat-list-unread-bounded): observer proves threadList executes 0 un
 }
 
 test "parity(chat-list-index-schema): two-connection WAL mid-query install race stays snapshot-isolated" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (dir, path, writer) = cl_mk_tmp_db("schema-race")
   let reader = br_open_file_db(path, false)
   let mut installed_mid_check = false
@@ -466,7 +464,7 @@ fn cl_installed_while_taken(name : String, take : (sql_db::Db) -> Unit) -> Resul
 }
 
 test "parity(chat-list-index-schema): versions table dropped in the middle of the check is judged, never a SQL error" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let got = cl_installed_while_taken("schema-drop-versions", fn(w : sql_db::Db) -> Unit {
     debug_assert(w.exec("DROP TABLE recent_chat_versions").is_ok(), "writer drops recent_chat_versions")
   })
@@ -480,7 +478,7 @@ test "parity(chat-list-index-schema): versions table dropped in the middle of th
 }
 
 test "parity(chat-list-index-schema): part table and its version row deleted at once in the middle of the check is not installed" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let got = cl_installed_while_taken("schema-drop-part", fn(w : sql_db::Db) -> Unit {
     let r = w.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec("DROP TABLE recent_scope_tracked")?
@@ -497,7 +495,7 @@ test "parity(chat-list-index-schema): part table and its version row deleted at 
 }
 
 test "parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1) Failed install rolls back recent_chat_meta and retries cleanly.
   let db0 = recent_db()
   let _ = br_thread(db0, "old-1")
@@ -581,7 +579,7 @@ test "parity(chat-list-index): failed install retry, two-conn single-snapshot re
 }
 
 test "parity(chat-list-home-overlap): two-conn single-snapshot home union, 000-new immediate count, and multi-round overlap churn" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1) Two-connection WAL single-snapshot read on home union.
   let (dir, path, writer) = cl_mk_tmp_db("overlap-snap")
   mk_sess(writer, "one", "ember", 1L, sc="all", ws=Some("home"))
@@ -681,7 +679,7 @@ test "parity(chat-list-home-overlap): two-conn single-snapshot home union, 000-n
 }
 
 test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty page, and post-mutation global/workspace/home parity" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "here", "ember", 1L, sc="all", ws=Some("here"))
   mk_sess(db, "away", "ember", 1L, sc="all", ws=Some("away"))
@@ -741,7 +739,7 @@ test "parity(chat-list-index-reader): version=2 error refusal, limit=0 empty pag
 }
 
 test "perf(search-chat-list): empty query and filtered search skip merged scans on excluded rows" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let db = conv_db()
   mk_sess(db, "agent-a", "chat", 1L, sc="all")
   debug_assert(db.run("UPDATE sessions SET model = 'claude-opus', created_by = 'alice@x' WHERE key = 'agent-a'", []).is_ok(), "sess meta")

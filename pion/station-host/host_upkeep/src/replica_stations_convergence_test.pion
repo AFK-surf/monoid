@@ -170,7 +170,6 @@ fn rsc_heard(c : Copies, peer : String, ws : String, accept : Bool, ask : (Strin
 }
 
 test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies::heard_on with zero new writes" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-194")
   let ws = RW3_HOME
@@ -278,7 +277,6 @@ test "parity(replica-stations:194): Keeper B away 30 days catches up via Copies:
 }
 
 test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders while newcomer is offline, then newcomer catches up and displaced keeper drops" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-227")
   let ws = RW3_HOME
@@ -389,7 +387,6 @@ test "parity(replica-stations:227): dual-keeper convergence keeps >=2 holders wh
 }
 
 test "parity(replica-stations:816): concurrent replica.put during handover aborts deletion via writeSeq and HANDOVER_QUIET_MS, then completes cleanly" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-816")
   let ws = RW3_HOME
@@ -503,7 +500,7 @@ test "parity(replica-stations:816): concurrent replica.put during handover abort
 }
 
 test "parity(replica-stations): handover fails closed on corrupt/missing head, never downgrades newer head, and strips transcriptManifest on wire" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("rs-guard")
   let ws = RW3_HOME
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -587,7 +584,7 @@ test "parity(replica-stations): handover fails closed on corrupt/missing head, n
 }
 
 test "replica handover parity: unfinished_gen_covered approves folded same-gen head and skips redundant replica.held" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let ws = "wshome"
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -693,7 +690,7 @@ test "replica handover parity: unfinished_gen_covered approves folded same-gen h
 }
 
 test "replica level parity: large head coalesces burst pushes to PEER_LEVEL_MIN_MS" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let ws = "wshome"
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

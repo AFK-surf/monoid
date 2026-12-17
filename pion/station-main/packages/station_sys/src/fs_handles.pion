@@ -1,14 +1,10 @@
 import "fs"
 import "ioerr"
 
-let SYS_WORLD : Mutex[Option[World]] = Mutex::new(None)
-
-pub fn set_world(w : World) -> Unit { SYS_WORLD.set(Some(w)) }
+pub fn set_world(w : World) -> Unit { host_shim::set_world(w) }
 
 fn require_world() -> World {
-  let world = SYS_WORLD.lock()
-  SYS_WORLD.unlock()
-  match world {
+  match host_shim::world() {
     Some(w) => w
     None => panic("call station_sys::set_world(w) before filesystem access")
   }

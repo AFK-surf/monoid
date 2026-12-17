@@ -90,7 +90,7 @@ pub fn set_world(w : World) -> Unit {
   WORLD.set(Some(w))
 }
 
-fn world() -> Option[World] {
+pub fn world() -> Option[World] {
   WORLD.with_lock(fn(v : Option[World]) -> Option[World] { v })
 }
 

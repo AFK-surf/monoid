@@ -11,7 +11,7 @@ import "station_store"
 import "station_sys"
 
 test "parity(process-jobs-index): recursive_triggers ON/OFF, >2^53 rowids, VACUUM mid-backfill, and failed batch rollback" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   for rec_on in [false, true] {
     let dir = station_sys::tmpdir() + "/pji-parity-" + (if rec_on { "on-" } else { "off-" }) + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
     debug_assert(station_sys::mkdir_p(dir), "mkdir")
@@ -102,7 +102,7 @@ test "parity(projects-classification): need_human about pointing to a proposal e
 }
 
 test "parity(projects-jsonl-and-sync): chmod 0600 PROJECTS.jsonl is refused by read_public_under_nofollow" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   if station_sys::os_name() != "win32" {
     let dir = station_sys::tmpdir() + "/pjsonl-0600-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
     debug_assert(station_sys::mkdir_p(dir), "mkdir")
@@ -168,7 +168,7 @@ fn pji_finish(db : sql_db::Db, lim : Int) -> Unit {
 }
 
 test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let add_sql = "INSERT OR REPLACE INTO jobs(rowid,id,token,session_key,state,pgid,name,command,cwd,port,started_at,log) VALUES(?1,?2,?3,?4,?5,?6,?7,'','',?8,?9,'')"
   // 1. 400-op seeded PRNG fuzz (recursive_triggers OFF & ON) vs raw SQL oracle.
   for rec_on in [false, true] {
@@ -312,7 +312,6 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
 // reader emits project/projectLocked/tags/proposal, R4/R5 origin-lock isolation,
 // and dismiss with markCross:true preserves existing locked project.
 test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = si_open_store()
   debug_assert(read_indexes(db).is_ok(), "install read indexes")

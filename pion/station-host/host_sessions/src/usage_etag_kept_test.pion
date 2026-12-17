@@ -113,7 +113,6 @@ fn UekEnv::key_of(self : UekEnv, reads : Array[LaneRead]) -> String {
 let UEK_WINDOW : Array[(String, String)] = [("from", "1000"), ("to", "90000000"), ("tz", "0")]
 
 test "GET /usage: a tag held and nothing changed is 304 on the actor, no read dispatched, no statement but the counter" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let env = uek_env("hit")
   let (now1, reads1) = env.ask(UEK_WINDOW, None)
@@ -146,7 +145,7 @@ test "GET /usage: a tag held and nothing changed is 304 on the actor, no read di
 }
 
 test "GET /usage: daily=index with prefix and owners is 304 only to the asker holding the tag, never another body" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let env = uek_env("index")
   let day = 86400000L
   let from = 100L * day
@@ -172,7 +171,6 @@ test "GET /usage: daily=index with prefix and owners is 304 only to the asker ho
 }
 
 test "GET /usage: a write to the store, here or on another connection, is read again" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let env = uek_env("write")
   let (_, reads1) = env.ask(UEK_WINDOW, None)
@@ -194,7 +192,6 @@ test "GET /usage: a write to the store, here or on another connection, is read a
 }
 
 test "GET /usage: the configuration, the model catalog, a names file or the names given the read changed are read again" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let env = uek_env("aux")
   // (the configuration last: one written a moment ago has no stable stamp yet, so nothing is kept until it settles)
@@ -222,7 +219,6 @@ test "GET /usage: the configuration, the model catalog, a names file or the name
 }
 
 test "GET /usage: another workspace, home or request never takes another's tag" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let env = uek_env("keys")
   let (_, reads) = env.ask(UEK_WINDOW, None)

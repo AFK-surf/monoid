@@ -1,4 +1,3 @@
-import "station_sys"
 // Parity test for `station/test/usage-owners-bounded.test.ts`:
 // verifies that `readops_usage::usage_page_json_str` automated usage owner fallback
 // stays O(1) bounded (identical SQLite VM steps at N=40 vs N=400), queries `threads WHERE home = ?`
@@ -25,7 +24,6 @@ fn uob_eqp_has_scan_word(detail : String) -> Bool {
 }
 
 test "parity(usage-owners-bounded): automated usage owner fallback stays O(1) bounded and index-ordered as session history grows" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = lrm_tmp_dir("uob-parity")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")

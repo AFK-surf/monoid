@@ -315,7 +315,6 @@ fn mw_unmark(line : String) -> String {
 }
 
 test "wave2 memory-sync: multi-station convergence, offline merge, apart skills, 0600 rules, old peer skip, and IPC cache" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
@@ -384,7 +383,6 @@ test "wave2 memory-sync: multi-station convergence, offline merge, apart skills,
 }
 
 test "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup restore + restart persistence" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let a_id = mp_hex("a", 64)
   let b_id = mp_hex("b", 64)
@@ -451,7 +449,6 @@ test "wave2 memory-sync-history: delete->recreate, undo, and 12-skill backup res
 }
 
 test "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1.9162 private file restore" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let ccvm_id = mp_hex("a", 64)
   let mini_id = mp_hex("c", 64)
@@ -498,7 +495,6 @@ test "wave2 memory-sync-upgrade: 3-station 0.1.9133 duplicate aside mend and 0.1
 }
 
 test "wave2 memory-home-switch: joined workspace takeover preserves both workspaces and re-enroll isolates old home aside" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let s_id = mp_hex("a", 64)
   let t_id = mp_hex("b", 64)
@@ -562,7 +558,6 @@ test "wave2 memory-home-switch: joined workspace takeover preserves both workspa
 }
 
 test "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge with zero line loss and unique apart skills" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let mut seed_state : Int64 = 123456789L
   let next_rng = fn() -> Int {

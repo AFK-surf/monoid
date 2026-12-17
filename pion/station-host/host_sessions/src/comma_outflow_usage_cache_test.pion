@@ -82,7 +82,6 @@ fn oc_rows(answer : String) -> Int {
 }
 
 test "comma-outflow-usage-cache: peers fanning in past the latest call share one read, each told its own end" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("fan")
   let writer = oc_store(dir, true)
@@ -107,7 +106,6 @@ test "comma-outflow-usage-cache: peers fanning in past the latest call share one
 }
 
 test "comma-outflow-usage-cache: an end at or before the latest call is read, its rows the span's alone" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("hist")
   let writer = oc_store(dir, true)
@@ -136,7 +134,6 @@ test "comma-outflow-usage-cache: an end at or before the latest call is read, it
 }
 
 test "comma-outflow-usage-cache: a call written on another connection is read at once" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("write")
   let writer = oc_store(dir, true)
@@ -157,7 +154,6 @@ test "comma-outflow-usage-cache: a call written on another connection is read at
 }
 
 test "comma-outflow-usage-cache: a people file changed is read at once" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("people")
   let writer = oc_store(dir, true)
@@ -188,7 +184,6 @@ test "comma-outflow-usage-cache: a people file changed is read at once" (w : Wor
 }
 
 test "comma-outflow-usage-cache: an answer that made the usage span, or asked of no span, is not kept" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("made")
   let writer = oc_store(dir, false)
@@ -212,7 +207,6 @@ test "comma-outflow-usage-cache: an answer that made the usage span, or asked of
 }
 
 test "comma-outflow-usage-cache: at most 16 answers, the least used let go" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("cap")
   let writer = oc_store(dir, true)
@@ -251,7 +245,6 @@ fn oc_churn(writer : sql_db::Db, i : Int) -> Unit {
 }
 
 test "comma-outflow-usage-cache: a store moved on everywhere but its usage still shares one read" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("busy")
   let writer = oc_store(dir, true)
@@ -283,7 +276,6 @@ test "comma-outflow-usage-cache: a store moved on everywhere but its usage still
 }
 
 test "comma-outflow-usage-cache: usage written, grown, removed or moved to another workspace is read at once" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("usage")
   let writer = oc_store(dir, true)
@@ -320,7 +312,6 @@ test "comma-outflow-usage-cache: usage written, grown, removed or moved to anoth
 }
 
 test "comma-outflow-usage-cache: an answer read while usage was written is not kept, one read while the rest was is" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("race")
   let writer = oc_store(dir, true)
@@ -353,7 +344,6 @@ test "comma-outflow-usage-cache: an answer read while usage was written is not k
 }
 
 test "comma-outflow-usage-cache: a store from before the totals is kept by its version alone" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = oc_dir("old")
   let writer = oc_store(dir, true)

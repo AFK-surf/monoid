@@ -328,7 +328,6 @@ fn remove_tree_no_follow(w : World, path : String) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let args = world_args(w)
   if args.length() >= 3 && args[1] == "--verify-node-lock" {

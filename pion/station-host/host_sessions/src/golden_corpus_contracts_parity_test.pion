@@ -85,7 +85,7 @@ fn gcc_assert_str_set(got : Array[String], want : Array[String], label : String)
 }
 
 test "parity(golden-corpus): agy-open-meta _meta.antigravity.systemPrompt.append and session/set_model initial + retune" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/agy-acp.jsonl")
   let mut ran = 0
   for c in cases {
@@ -333,7 +333,7 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
 }
 
 test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_launch and rewrite_claude_tui_args" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/claude.jsonl")
   let mut ran = 0
   for c in cases {
@@ -425,7 +425,6 @@ test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_la
 }
 
 test "parity(golden-corpus): dirsync linkInside, submoduleUrl, IGNORED directory walk, and git blobId" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let cases = gc_load_jsonl("station/test/golden-corpus/dirsync.jsonl")
   let mut ran = 0

@@ -21,7 +21,6 @@ fn ch_en_words() -> Words {
 }
 
 test "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("history")
   let db_path = dir + "/stillfail.db"
@@ -98,7 +97,7 @@ test "parity(chat-handover-history): MoveSizes::history_of and history_asked thr
 }
 
 test "parity(chat-handover-flush): flush_once marker, coming->dropped rollback, and parse_in_meta step transitions" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("flush")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -377,7 +376,7 @@ test "parity(chat-handover): rows_ours, counted, letters_for, and handover_recyc
 }
 
 test "parity(chat-handover-moves): move_arrive stopped.log lifecycle and move_chats_live workspace scoping" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("moves")
   let waits = base_codec::json_obj([
     ("module", base_codec::json_str("accounts")),
@@ -506,7 +505,7 @@ test "parity(conversation-settle): show_chat_in_db activates coming: member and 
 }
 
 test "parity(chat-handover-told): chat_items maps at/waitsFor/waitsAt with station names and move_view_live + HeldMovePlan overlay waits:turn" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("told-plan")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }

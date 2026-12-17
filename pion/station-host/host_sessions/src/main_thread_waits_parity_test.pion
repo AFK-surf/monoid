@@ -49,7 +49,7 @@ fn mtw_busy_timeout(db : sql_db::Db) -> Int64 {
 }
 
 test "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY under external write lock and succeeds once unlocked" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-mtw-" + station_sys::random_hex(6).unwrap_or("0")
   mtw_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   let db_path = tmp + "/stillfail.db"
@@ -99,7 +99,6 @@ test "parity(main-thread-waits): try_now_db yields immediately with SQLITE_BUSY 
 }
 
 test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read lengths across 2 turns + restart, 50-update 0-SQL coalescing, 5s actor deadline, SQLITE_BUSY retry, and error reporting" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-mtw-g-" + station_sys::random_hex(6).unwrap_or("0")
   mtw_assert(station_sys::mkdir_p(tmp + "/projects/p1"), "mkdir tmp")
@@ -446,7 +445,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
 }
 
 test "parity(main-thread-waits): 50 viewer mark changes run 0 SQL and told_resume_lost stays within bounded SQL budget" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-mtw-b-" + station_sys::random_hex(6).unwrap_or("0")
   mtw_assert(station_sys::mkdir_p(tmp + "/mesh"), "mkdir tmp")
   mtw_assert(station_sys::write_file_atomic(tmp + "/mesh/cloud.json", "{\"workspace\":\"ws1\"}".to_bytes()), "write cloud.json")

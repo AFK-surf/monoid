@@ -134,7 +134,6 @@ fn w6_has_suffix(paths : Array[String], suffix : String) -> Bool {
 }
 
 test "w6-live-locator: all 9 runtimes, symlinks, realpath, Codex days/hints, 140-source pagination, and repeat/interleaved parity" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let data = mb2_up_dir("w6-live-locator")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -388,7 +387,6 @@ fn w6_rec(
 }
 
 test "w6-memory-merge: real-disk scan, blobs 0600, empty/private/held rules, decide cases, and 150-iter seeded fuzz" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = mb2_up_dir("w6-mem-merge")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")

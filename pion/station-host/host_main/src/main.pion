@@ -139,7 +139,6 @@ fn with_mldsa87_verifier(w : World, use : () -> Unit) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   run_main(w)
 }

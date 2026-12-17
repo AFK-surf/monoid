@@ -94,7 +94,6 @@ fn rcc_told() -> js_json::JValue {
 }
 
 test "chunk cache: evicts past the budget with rows kept, trims the store, remakes evicted chunks, names them unwritten" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache")
   let data = root + "/data"
@@ -260,7 +259,6 @@ fn rcc_attach(path : String) -> sql_db::Db {
 }
 
 test "chunk cache: a store looked at under 0444 is cut down once it can be, the oldest by time first" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-perm")
   let data = root + "/data"
@@ -314,7 +312,6 @@ test "chunk cache: a store looked at under 0444 is cut down once it can be, the 
 }
 
 test "chunk cache: a tail chunk evicted, of a transcript appended to since, is made again from where it was" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-tail")
   let data = root + "/data"
@@ -351,7 +348,6 @@ test "chunk cache: a tail chunk evicted, of a transcript appended to since, is m
 }
 
 test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go of and packed again" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-drift")
   let data = root + "/data"
@@ -391,7 +387,6 @@ test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go 
 }
 
 test "chunk cache: a drifted chunk two transcripts share, in two workspaces, lets go of both rows and packs both again" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-drift2")
   let data = root + "/data"
@@ -443,7 +438,6 @@ test "chunk cache: a drifted chunk two transcripts share, in two workspaces, let
 }
 
 test "chunk cache: a chunk nine transcripts share is made again from the ninth once the eight kept places are gone" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-nine")
   let data = root + "/data"
@@ -486,7 +480,6 @@ test "chunk cache: a chunk nine transcripts share is made again from the ninth o
 }
 
 test "chunk cache: a chunk found drifted while a sweep is cut short has its transcript swept again before the sweep ends" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("chunk-cache-midsweep")
   let data = root + "/data"

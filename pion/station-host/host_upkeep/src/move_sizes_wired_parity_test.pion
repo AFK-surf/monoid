@@ -96,7 +96,6 @@ fn msw_plan_chats(db : sql_db::Db, sizes : MoveSizes) -> Array[base_codec::Json]
 }
 
 test "move-sizes-wired parity: incremental stamp cache across chat_items, restart, turn/job updates, mid-turn quiet suppression, and handed-over prune" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("incremental")
@@ -202,7 +201,6 @@ test "move-sizes-wired parity: incremental stamp cache across chat_items, restar
 }
 
 test "move-sizes-wired parity: settle tolerates unreadable subdir and missing session, and logs + clears stale on batch error" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("resilient")
@@ -262,7 +260,6 @@ test "move-sizes-wired parity: settle tolerates unreadable subdir and missing se
 }
 
 test "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessions once, reuses sizes.log across restart, and re-measures single changed session" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("multibatch")
@@ -316,7 +313,6 @@ test "move-sizes-wired parity: multi-batch (>MOVE_SIZES_BATCH) settles all sessi
 }
 
 test "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subtracts target copy, allows below FLOOR_MIN, and falls back on legacy peer" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let src_dir = msw_tmp_dir("room-src")
@@ -422,7 +418,7 @@ test "move-sizes-wired parity: move_room_for_all enforces HEADROOM refusal, subt
 }
 
 test "move-sizes-wired parity: summarize_move_modules room and roomWords report belowFloor reminder, FLOOR_SHARE 10%, and jobs_mark_of 0-SCAN" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("summary-room")
   let db = msw_open_db(dir)
@@ -471,7 +467,6 @@ test "move-sizes-wired parity: summarize_move_modules room and roomWords report 
 }
 
 test "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses below adds+ceil_twentieth and allows at exact threshold" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let src_dir = msw_tmp_dir("twentieth-src")
@@ -528,7 +523,7 @@ test "move-sizes-wired parity: move_room_for_all 1/20 headroom boundary refuses 
 }
 
 test "move-sizes-wired parity: mid-measurement stamp update preserves newer stale stamp for re-measurement" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = msw_tmp_dir("stamp-race")
   let sizes = MoveSizes::open(dir)

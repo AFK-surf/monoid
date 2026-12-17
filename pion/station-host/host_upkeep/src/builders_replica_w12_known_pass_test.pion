@@ -12,7 +12,6 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "sqlite_ffi"
-import "station_sys"
 import "host_shim"
 
 /// Statements the later passes asked a row (or a thread, a session) at a time before.
@@ -75,7 +74,6 @@ fn rw12_no_per_row(by : Map[String, Int], label : String, digests : Int = 0) -> 
 }
 
 test "w12 builders-replica: passes after the first ask a page's threads, sessions and digests a chunk a statement and restore every row" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w12-known")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -139,7 +137,6 @@ test "w12 builders-replica: passes after the first ask a page's threads, session
 }
 
 test "w12 builders-replica: a thread begun while a cut export is under way is entered in a later pass, its rows and log whole" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w12-new")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

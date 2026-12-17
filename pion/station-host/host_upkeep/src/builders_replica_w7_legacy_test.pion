@@ -218,7 +218,6 @@ fn rw7_chunks_of_row(rep : String, path : String) -> Array[String] {
 }
 
 test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db rollback retry, unlink-fail rebuild, and missing-batch rebuild" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-empty-legacy")
   let data = root + "/data"
@@ -607,7 +606,6 @@ test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db 
 }
 
 test "w7 builders-replica: manifest restore control/missing-root/corrupt-root/missing-leaf and preserved-mtime hot head_cache tamper" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-mrest-tamper")
   let data = root + "/data"

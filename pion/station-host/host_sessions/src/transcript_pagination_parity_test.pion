@@ -61,7 +61,6 @@ fn tp_field(e : base_codec::Json, k : String) -> String {
 }
 
 test "parity(transcripts): chunked pagination, partial-line tail resume, multi-runtime continuity, and missing-chain-entry boundary" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = tp_temp_dir("tp-chunk-multi")
   let _ = host_shim::start(dir, false)
@@ -161,7 +160,6 @@ test "parity(transcripts): chunked pagination, partial-line tail resume, multi-r
 }
 
 test "parity(transcripts): on-disk marks resume, archived zstd fallback, BOM handling, queued attachments, Codex script marks, and ACP/AGY tool metadata" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = tp_temp_dir("tp-marks-zst")
   let marks = dir + "/marks"

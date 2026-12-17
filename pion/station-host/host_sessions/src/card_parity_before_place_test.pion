@@ -35,7 +35,7 @@ fn cbp_new_box() -> host_runtime::Mailbox[Request] {
 }
 
 test "parity(card-before-answered-bounded): unprepared card/options order, EXPLAIN QUERY PLAN, VM_STEP, Slack order & snapshot" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. Unprepared card & options skip old card ended before latest person for both answer and replacement.
   for col in ["card", "options"] {
     for ev in ["answer", "replacement"] {
@@ -236,7 +236,6 @@ test "parity(card-before-answered-bounded): unprepared card/options order, EXPLA
 }
 
 test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page" (w : World) {
-  station_sys::set_world(w)
   host_shim::set_world(w)
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
   // 1. Existing v13 DB without card_outcomes: yields under external write lock, installs on actor_card_tick
@@ -341,7 +340,7 @@ test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero e
 }
 
 test "parity(card-place-bounded): bounded lookup, membership, NotReady defer, race refusal, busy retry, cancel & vault reask_in" (w : World) {
-  station_sys::set_world(w)
+  host_shim::set_world(w)
   // 1. Membership & pending-card semantics + NotReady deferral when card_post_scopes absent.
   let db = cbp_open(":memory:")
   let _ = db.exec(
