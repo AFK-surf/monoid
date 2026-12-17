@@ -31,6 +31,7 @@ struct MemoEntry {
   db_unread : Option[Int]
   row : base_codec::Json
   pinned_at : Option[Int64]
+  created_at : Int64
   last_active : Int64
   archived : Bool
   client_key : Option[String]
@@ -79,6 +80,7 @@ struct ListReads {
   told : Map[String, Option[base_codec::Json]]
   told_seen : Map[String, Bool]
   opener_keys : Map[String, Bool]
+  mut arc_grouped : Bool
   emitted_groups : Map[String, Bool]
   expanded_groups : Map[String, Bool]
   mut open_chat_station : String
@@ -133,6 +135,7 @@ fn ListReads::new() -> ListReads {
     told: Map::new(),
     told_seen: Map::new(),
     opener_keys: Map::new(),
+    arc_grouped: false,
     emitted_groups: Map::new(),
     expanded_groups: Map::new(),
     open_chat_station: "",
@@ -426,6 +429,7 @@ fn ListReads::drop_window(self : ListReads) -> Unit {
 fn ListReads::drop_reads(self : ListReads) -> Unit {
   self.drop_window()
   self.drop_counts()
+  self.arc_grouped = false
   self.emitted_groups.clear()
   self.expanded_groups.clear()
   self.open_chat_station = ""
@@ -852,6 +856,7 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
     }
     let expand_all = q.mine || f.unread
     let group_expanded = fn(gk : String) -> Bool { expand_all || list.expanded_groups.contains(gk) }
+    // Only an emitted Arc group can be known to be collapsed. A first stopped row may add a visible group.
     let mut keep_body = false
     let mut keep_window = false
     if list.emitted_groups.length() > 0 && !list.has_pending && !list.has_changing {
@@ -872,10 +877,12 @@ fn ListReads::row_told(list : ListReads, station : String, id : String, before :
           }
         }
         (Some(a), None) => {
-          keep_window = !a.active && !group_expanded(gkey_of(a)) && !matches_open(a)
+          let ga = gkey_of(a)
+          keep_window = !a.active && !group_expanded(ga) && (!list.arc_grouped || list.emitted_groups.contains(ga)) && !matches_open(a)
         }
         (None, Some(b)) => {
-          keep_window = !b.active && !group_expanded(gkey_of(b)) && !matches_open(b)
+          let gb = gkey_of(b)
+          keep_window = !b.active && !group_expanded(gb) && (!list.arc_grouped || list.emitted_groups.contains(gb)) && !matches_open(b)
         }
         _ => ()
       }

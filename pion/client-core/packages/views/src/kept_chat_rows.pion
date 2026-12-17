@@ -154,6 +154,7 @@ fn kept_listed_payloads(db : sql::Sql, keys : Array[store::ChatWindowRow], prefi
 
 fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : String, e : MemoEntry) -> Unit {
   let state : Array[(String, base_codec::Json)] = [("lastActive", base_codec::json_int64(e.last_active)), ("archived", base_codec::json_bool(e.archived))]
+  if e.created_at != 0L { state.push(("createdAt", base_codec::json_int64(e.created_at))) }
   push_opt_int64(state, "pinnedAt", e.pinned_at)
   let unread = match e.db_unread { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }
   state.push(("dbUnread", unread))
@@ -214,6 +215,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   }
   let (sent,eff_pin,eff_last,arch,_) = build_listed_chat(st,j_bool(ctx,"multi"),id,raw,pin,last,empty_change_overlay(),marks,db_unread=count,archive_hint=store::archive_hint_of(ctx),lang=lang,fails_gone~)
   let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
+  push_opt_int64(state,"createdAt",j_opt_int64(raw,"createdAt"))
   push_opt_int64(state,"pinnedAt",eff_pin)
   state.push(("dbUnread", match count { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   state.push(("asked", match answerable_seq(raw) { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))

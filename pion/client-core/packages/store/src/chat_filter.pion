@@ -793,6 +793,16 @@ pub fn query_chat_window_groups(
   f : ChatListFilter,
   groups : Array[Option[String]],
 ) -> sql::SqlResult[Array[(ChatWindowRow, Int)]] {
+  query_groups(db, q, f, groups, false)
+}
+
+fn query_groups(
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  groups : Array[Option[String]],
+  folder : Bool,
+) -> sql::SqlResult[Array[(ChatWindowRow, Int)]] {
   let found : Array[(ChatWindowRow, Int)] = []
   if q.stations.length() == 0 || q.limit <= 0 || groups.length() == 0 {
     return sql::SqlResult::Ok(found)
@@ -807,11 +817,11 @@ pub fn query_chat_window_groups(
   let limit = sql::SqlParam::Int(q.limit)
   let (stmt, params) = match f.tag {
     Some(tag) => (
-      if f.unread { sql_chat_window_groups_tag_unread() } else { sql_chat_window_groups_tag() },
+      if folder { folder_groups_sql(true, f.unread) } else if f.unread { sql_chat_window_groups_tag_unread() } else { sql_chat_window_groups_tag() },
       [sql::SqlParam::Text(tag), g_json, st, mine, hidden, watching, kt, ks, limit],
     )
     None => (
-      if f.unread { sql_chat_window_groups_unread() } else { sql_chat_window_groups() },
+      if folder { folder_groups_sql(false, f.unread) } else if f.unread { sql_chat_window_groups_unread() } else { sql_chat_window_groups() },
       [g_json, st, mine, hidden, watching, kt, ks, limit],
     )
   }
@@ -819,6 +829,7 @@ pub fn query_chat_window_groups(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  if folder { return sql::SqlResult::Ok(found) }
   let place : Map[String, Int] = Map::new()
   for i in 0..<q.stations.length() {
     if place.get(q.stations[i]).is_none() {
@@ -926,28 +937,6 @@ pub fn query_chat_in_folder(db : sql::Sql, station : String, id : String) -> sql
       let project = match r[3] { base_codec::Json::Str(p) => Some(p); _ => None }
       let thread = match sql::col_opt_int64(r, 4) { Some(t) => Some(t.to_int()); None => None }
       sql::SqlResult::Ok(Some((project, thread)))
-    }
-  }
-}
-
-/// A folder's chats as it shows those put in no order (`CHAT_READS.folderFill`, `project.reorder` placing one beside
-/// such a row): its listed, unled chats on `stations`, walking `chat_project`, the latest first, at most `limit`.
-pub fn sql_chat_folder_fill() -> String {
-  "SELECT c.station, c.archived, c.id, c.thread FROM chat AS c INDEXED BY chat_project WHERE c.archived = 0 AND c.project = ?1 AND coalesce(c.led, 0) = 0" +
-  " AND instr(?2, char(1) || c.station || char(1)) > 0 ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?3"
-}
-
-/// `sql_chat_folder_fill`'s rows: each one's station, id and thread (none: None).
-pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[String], limit : Int) -> sql::SqlResult[Array[(String, String, Option[Int])]] {
-  match db.all(sql_chat_folder_fill(), params=[base_codec::json_str(project), base_codec::json_str(in_order(stations)), base_codec::json_int(limit)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      let out : Array[(String, String, Option[Int])] = []
-      for r in rows {
-        let thread = match sql::col_opt_int64(r, 3) { Some(t) => Some(t.to_int()); None => None }
-        out.push((sql::col_text(r, 0), sql::col_text(r, 2), thread))
-      }
-      sql::SqlResult::Ok(out)
     }
   }
 }

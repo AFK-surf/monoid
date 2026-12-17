@@ -483,9 +483,9 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       for p in ordered.untracked() {
         if p.collapsed { was_collapsed.insert(p.key) }
       }
-      day_keys(shown, held=day_lines.untracked(), opened=fn(k) { collections::ordered_set_contains_mapkey(was_collapsed, k) })
+      day_keys(shown, arc~, held=day_lines.untracked(), opened=fn(k) { collections::ordered_set_contains_mapkey(was_collapsed, k) })
     } else {
-      day_keys(shown)
+      day_keys(shown, arc~)
     }
     if hostapi::perf_recording() && by_name.length() != recorded_rows.v {
       recorded_rows.v = by_name.length()
@@ -522,7 +522,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         let active = active_row_key_in(arrived, kept_open.untracked())
         let come : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
         let curtain : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-        for k in day_keys(arrived) {
+        for k in day_keys(arrived, arc~) {
           if k.starts_with("h/") || (k.starts_with("r/") && (k == active || motion.gone_item(k) is Some(_))) { continue }
           come.set(k, true)
           curtain.set(k, true)
@@ -1457,7 +1457,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
         "fbar" => folders_bar_node(line, src, id, frame.at)
-        "fsec" => folder_section_node(line, src, id, frame.at, tips, days, fn() { is_grouped.get() }, compact=fn() { sfbase::list_compact(src) })
+        "fsec" => folder_section_node(line, src, id, frame.at, tips, days, fn() { is_grouped.get() }, has_more=fn() { more.get() > 0 }, compact=fn() { sfbase::list_compact(src) })
         _ if k.starts_with("fempty/") => {
           folder_none_node(line, frame.at, src, id, row_width, if arc && k.starts_with("fempty/project:") { utf16::exact_view(k, start=15) } else { "" })
         }
@@ -1945,9 +1945,9 @@ fn RowsMotion::new() -> RowsMotion {
 ///|
 /// The days `days` as lines (a heading, optional time sub-headings inside project groups, and its rows each),
 /// by their stable collision-free keys (`d.key`).
-fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String], opened? : (String) -> Bool) -> Array[String] {
+fn day_keys(days : Array[sfbase::ChatDay], arc~ : Bool = false, held? : Array[String], opened? : (String) -> Bool) -> Array[String] {
   // Only a new link above another group would move a row under the mouse.
-  let defer_more = match held {
+  let defer_more = if arc { None } else { match held {
     Some(previous) => {
       let deferred : collections::OrderedSet[String] = collections::ordered_set_from_array([])
       let mut heading = ""
@@ -1968,7 +1968,7 @@ fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String], opened? : (Str
       Some(deferred)
     }
     None => None
-  }
+  } }
   let out = []
   for d in days {
     // (a pinned chat of the Arc sidebar's top: its row alone, no heading)
@@ -2005,7 +2005,7 @@ fn day_keys(days : Array[sfbase::ChatDay], held? : Array[String], opened? : (Str
     if d.group_kind == "project" && !d.collapsed && d.chat_count == 0 {
       out.push("fempty/" + d.key)
     }
-    if d.group_kind != "" && !d.collapsed && d.chat_count > d.items.length() {
+    if !arc && d.group_kind != "" && !d.collapsed && d.chat_count > d.items.length() {
       match defer_more {
         Some(deferred) if collections::ordered_set_contains_mapkey(deferred, "h/" + d.key) => ()
         _ => out.push("gmore/" + d.key)

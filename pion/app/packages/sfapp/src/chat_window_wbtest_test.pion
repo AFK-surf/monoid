@@ -1083,3 +1083,71 @@ test "dragging the list cancels a pending chat.around jump and lets a later go_t
   long_run(t, l, ui::move_most_ms)
   if !(collections::ordered_map_contains_mapkey(sfbase::go_tos, k)) { panic("stale chat.around callback cancelled newer jump") }
 }
+
+///|
+test "notched mouse wheel scrolling up from an unread line or glide jump leaves stand and loads older messages" {
+  // Desktop screen (`大屏`) with a notched mouse wheel (phase 4 -> view::wheel_notch).
+  let desktop = long_screens[1]
+  // Case 1: Chat opened at an unread line (`first = 123`, 50 messages above): scroll all the way up with notched wheel.
+  let l1 = long_chat(unread=173)
+  let t1 = long_open(l1, desktop)
+  let olders1 = fn() { collections::arr_filter(l1.asked, fn(a) { a.starts_with("older") }).length() }
+  if !(olders1() == 0) { panic("unread stand should not ask older before user scrolls: asked=\{olders1()}") }
+  for _ in 0..<40 {
+    t1.wheel_phase(800.0, 400.0, -200.0, 4)
+    long_run(t1, l1, 50.0)
+  }
+  long_run(t1, l1, long_rest_ms)
+  if !(olders1() >= 1 && l1.first.get() < 123) { panic("notched wheel up from unread line never asked chat.older (asked=\{olders1()} first=\{l1.first.get()})") }
+
+  // Case 2: Non-glide `go_to` near the top (`first + 2`, less than a screen above), then a single notched mouse wheel up.
+  let l2 = long_chat()
+  let t2 = long_open(l2, desktop)
+  let olders2 = fn() { collections::arr_filter(l2.asked, fn(a) { a.starts_with("older") }).length() }
+  let to2 = l2.first.get() + 2
+  sfbase::go_to(long_ref, to2.to_double())
+  ui::came_from_outside()
+  long_run(t2, l2, long_rest_ms)
+  if !(olders2() == 0) { panic("go_to stand should not ask older while standing: \{olders2()}") }
+  t2.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t2, l2, long_rest_ms)
+  if !(olders2() >= 1) { panic("single notched wheel up from go_to stand never asked chat.older (first=\{l2.first.get()})") }
+
+  // Case 3: In-sight glide jump (`go_to` with glide=true) followed by notched mouse wheel up.
+  let l3 = long_chat()
+  let t3 = long_open(l3, desktop)
+  let olders3 = fn() { collections::arr_filter(l3.asked, fn(a) { a.starts_with("older") }).length() }
+  t3.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t3, l3, long_rest_ms)
+  let before_jump = olders3()
+  let target3 = l3.first.get() + 2
+  sfbase::go_to(long_ref, target3.to_double())
+  ui::came_from_outside()
+  long_run(t3, l3, long_rest_ms)
+  if !(olders3() == before_jump) { panic("glide jump stand should not ask older while standing: \{olders3()} vs \{before_jump}") }
+  for _ in 0..<8 {
+    t3.wheel_phase(800.0, 400.0, -80.0, 4)
+    long_run(t3, l3, 50.0)
+  }
+  long_run(t3, l3, long_rest_ms)
+  if !(olders3() > before_jump) { panic("notched wheel up after glide jump never asked chat.older (first=\{l3.first.get()})") }
+
+  // Case 4: Notched mouse wheel up *during* an in-sight glide jump (scrolling the stand target out of sight mid-glide).
+  let l4 = long_chat()
+  let t4 = long_open(l4, desktop)
+  let olders4 = fn() { collections::arr_filter(l4.asked, fn(a) { a.starts_with("older") }).length() }
+  t4.wheel_phase(800.0, 400.0, -80.0, 4)
+  long_run(t4, l4, long_rest_ms)
+  let before_mid = olders4()
+  let mid_target = l4.first.get() + 20
+  sfbase::go_to(long_ref, mid_target.to_double())
+  ui::came_from_outside()
+  // Only advance one frame (mid-glide), then scroll up hard with notched mouse wheel.
+  long_frame(t4, l4)
+  for _ in 0..<12 {
+    t4.wheel_phase(800.0, 400.0, -160.0, 4)
+    long_run(t4, l4, 30.0)
+  }
+  long_run(t4, l4, long_rest_ms)
+  if !(olders4() > before_mid) { panic("notched wheel up mid-glide never asked chat.older (first=\{l4.first.get()})") }
+}

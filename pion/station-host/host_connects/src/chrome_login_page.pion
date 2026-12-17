@@ -54,8 +54,11 @@ pub fn LoginPageLife::asked_url(self : LoginPageLife) -> String {
 }
 
 fn LoginPageLife::note_asked(self : LoginPageLife, url : String) -> Unit {
-  let _ = self.asked.lock()
-  self.asked.set(url)
+  let prev = self.asked.lock()
+  // Sticky OAuth callback capture: never overwrite a recorded code=/error= callback URL with a non-callback request.
+  if prev == "" || !pool_callback_has_params(prev) || pool_callback_has_params(url) {
+    self.asked.set(url)
+  }
   self.asked.unlock()
 }
 

@@ -18,6 +18,8 @@ import "view"
 /// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
 /// theme follows it.
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: all windows share the device palette and comma_ui theme.
+let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
@@ -8494,6 +8496,7 @@ let init_icons : Unit = {
     accent_set.set("")
     grounds_plain.set(false)
     set_comma_look(false)
+    set_comma_theme(None)
     rainbow_hue.set(default_rainbow_hue)
     custom_hue_kept.v = 210
     { let r = current; r.v = (Theme::{

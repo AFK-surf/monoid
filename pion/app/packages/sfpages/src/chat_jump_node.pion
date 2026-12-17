@@ -54,6 +54,7 @@ struct ChatJump {
   mut stand : Option[(String, Int, ChatStandAt, Bool)]
   mut stand_cover : Double
   mut landing : Bool
+  mut landing_glide : Bool
   mut stood : (Option[Double], String, Double)
   mut around : Double
   mut around_in_flight : Bool
@@ -104,6 +105,7 @@ fn ChatJump::new() -> ChatJump {
     stand: Option::None,
     stand_cover: 0.0,
     landing: false,
+    landing_glide: false,
     stood: (Option::None, "", 0.0),
     around: -1.0,
     around_in_flight: false,
@@ -293,6 +295,7 @@ fn chat_stand(jump : ChatJump, place : view::ListPlace[String], k : String, at :
     jump.gliding.set(false)
   }
   jump.landing = true
+  jump.landing_glide = glide
   jump.stood = (Option::None, "", 0.0)
   place.bring(k, slice=slice, offset=chat_stand_offset(at, cover), glide=glide, sought=sought)
 }
@@ -309,6 +312,7 @@ fn chat_stand_again(jump : ChatJump, place : view::ListPlace[String], to : Doubl
   // measured), nothing of it moving; the cover pressed open or shut (on its way), as much further down or up, gliding
   // there with it, not under its second row; under the cover as it comes to be, gliding there as the cover goes)
   let gliding = (to - now).abs() > 0.5
+  jump.landing_glide = gliding
   let offset = match at {
     AtWindow(kept) =>
     if gliding {
@@ -331,6 +335,7 @@ fn chat_stand_again(jump : ChatJump, place : view::ListPlace[String], to : Doubl
 fn chat_stand_left(jump : ChatJump, chat : String) -> Unit {
   jump.stand = Option::None
   jump.landing = false
+  jump.landing_glide = false
   jump.stood = (Option::None, "", 0.0)
   if jump.put.untracked() != 0 {
     jump.put.set(0)
@@ -440,6 +445,42 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     let rs = signals::untracked(fn() { rows.read() })
     sync_reading_with(s, cv, rs)
   }
+  let settle_stand = fn(s : view::Sight[String], rs : ChatBodyNow) {
+    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
+    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
+    // anew move none of it: the list holds what is read))
+    match jump.stand {
+      Some((k, slice, _, _)) if !place.asking() =>
+      if jump.landing {
+        // Wait only for a programmatic glide started by `chat_stand` / `chat_stand_again`.
+        if !jump.landing_glide || scroll.glides_till() is Option::None {
+          let top_now = chat_top_in_sight(s, rs, k, slice=slice)
+          if jump.landing_glide && top_now is Option::None {
+            chat_stand_left(jump, chat)
+          } else {
+            jump.landing = false
+            jump.landing_glide = false
+            jump.stood = (top_now, s.first, s.into)
+            if jump.put.untracked() == 1 {
+              jump.put.set(2)
+            }
+          }
+        }
+      } else {
+        // Once landed, leave the stand as soon as Sight moves off `jump.stood` — including while a notched mouse wheel
+        // or fling eases (`scroll.glides_till()` is still `Some` when `PlaceAt::sight_tell` reports the target Sight).
+        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
+          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
+          ((Some(_), _, _), None) => true
+          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
+        }
+        if moved {
+          chat_stand_left(jump, chat)
+        }
+      }
+      _ => ()
+    }
+  }
   place.on_sight(fn(s) {
     let cv = signals::untracked(view)
     let rs = signals::untracked(fn() { rows.read() })
@@ -487,31 +528,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.sight.set(sight_now)
       }
     }
-    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
-    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
-    // anew move none of it: the list holds what is read))
-    match jump.stand {
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      Some((k, slice, _, _)) if !place.asking() && scroll.glides_till() is Option::None =>
-      if jump.landing {
-        jump.landing = false
-        jump.stood = (chat_top_in_sight(s, rs, k, slice=slice), s.first, s.into)
-        if jump.put.untracked() == 1 {
-          jump.put.set(2)
-        }
-      } else {
-        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
-          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
-          ((Some(_), _, _), None) => true
-          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
-        }
-        if moved {
-          chat_stand_left(jump, chat)
-        }
-      }
-      _ => ()
-    }
+    settle_stand(s, rs)
     sync_reading_with(s, cv, rs)
   })
   // (the hand on it: the reader's from then)
@@ -522,6 +539,26 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (the hand's from then: no longer on the glide the way to the newest asked)
     if held && jump.gliding.untracked() {
       jump.gliding.set(false)
+    }
+  }, at_start=false)
+  // `PlaceAt::sight_tell` computes a `Notch` glide's target `Sight` immediately and deduplicates the identical `Sight`
+  // when the glide finishes; settle `jump.gliding` and a gliding `jump.stand` here when `scroll.goes_on()` ends.
+  v.reacts(fn() { scroll.goes_on() }, fn(going) {
+    guard !going else { return }
+    if jump.gliding.untracked() && !place.asking() {
+      if v.cause_at() > jump.sight_from && signals::untracked(shows) {
+        view::transition(fn() { jump.gliding.set(false) })
+      } else {
+        jump.gliding.set(false)
+      }
+    }
+    if jump.stand is Some(_) && !place.asking() {
+      if place.sight_now() is Some(s) {
+        let cv = signals::untracked(view)
+        let rs = signals::untracked(fn() { rows.read() })
+        settle_stand(s, rs)
+        sync_reading_with(s, cv, rs)
+      }
     }
   }, at_start=false)
   v.reacts(shows, fn(on) {

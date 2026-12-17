@@ -213,11 +213,13 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   // this device's: what there is of it here (the bottom bar where the window has one, 2026-10-26: 「为啥中型屏会有这个
   // 设置」; the keys, this computer's station a computer's)
   let prefs = (core.topic)("prefs", collections::ordered_map_new()).get().value
-  let theme = match settings::appearance(prefs) {
+  let theme = if sf::comma_look() {
+    sf::comma_theme_name(sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")).unwrap_or(if sf::theme().dark { .Dark } else { .Default }))
+  } else { match settings::appearance(prefs) {
     "light" => sf::t("android-settings.theme.light")
     "dark" => sf::t("android-settings.theme.dark")
     _ => sf::t("android-settings.theme.system")
-  }
+  } }
   // notifications as the core's `notify` says, or as switched until the core's `notify` says the same; refused by the system, in red
   let notify = (core.topic)("notify", collections::ordered_map_new()).get().value
   let on = settings::notify_on(notify, notify is None || settings::flag(notify, "on"))

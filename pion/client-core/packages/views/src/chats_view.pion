@@ -536,6 +536,7 @@ struct ProjectedItem {
   station : String
   id : String
   pinned_at : Option[Int64]
+  created_at : Int64
   last_active : Int64
   row : base_codec::Json
   /// Its station's place in the workspace's order and its own place there (`ord`): what orders rows alike in time.
@@ -1016,7 +1017,7 @@ pub fn project_chats(
           }
           if moved_set.contains(memo_key(wr.station, session)) { continue }
           kept_entries.set(dk, MemoEntry::{index_fp: "", meta_fp: key, row: saved, raw_json: "",
-            db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
+            created_at: j_opt_int64(state, "createdAt").unwrap_or(0L), db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
             archived: j_bool(state, "archived"), client_key: j_opt_str(saved, "clientKey"),
             db: Some(db), chat_gen: row_gen, session, thread: j_opt_int(saved, "thread"), ov_thread: None, asked, answered: false})
           memo.rows_reused += 1
@@ -1133,6 +1134,7 @@ pub fn project_chats(
             db_unread: db_unread,
             row: row_json,
             pinned_at: eff_pin,
+            created_at: j_opt_int64(raw, "createdAt").unwrap_or(0L),
             last_active: eff_last,
             archived: eff_arch,
             client_key: ck,
@@ -1194,6 +1196,7 @@ pub fn project_chats(
         station: wr.station,
         id: wr.id,
         pinned_at: entry.pinned_at,
+        created_at: entry.created_at,
         last_active: entry.last_active,
         row: chat_row_made_here(entry, going_firsts.get(wr.station), made_here.get(wr.station)),
         place: station_place(stations, wr.station),
@@ -1267,6 +1270,7 @@ pub fn project_chats(
           station: st_brief.address,
           id: rid,
           pinned_at: eff_pin,
+          created_at: j_opt_int64(restore_raw, "createdAt").unwrap_or(0L),
           last_active: eff_last,
           row: row_json,
           place: station_place(stations, st_brief.address),
@@ -1319,6 +1323,7 @@ pub fn project_chats(
         station: st_brief.address,
         id: row_id,
         pinned_at: None,
+        created_at: j_opt_int64(pj, "createdAt").unwrap_or(0L),
         last_active: p_at,
         // (its first message that did not go, as the station's rows' are said after they are counted:
         // `chat_rows_failed_sends`)
@@ -1423,7 +1428,7 @@ pub fn project_chats(
     let rows : Array[base_codec::Json] = []
     for j in 0..<xs.length() {
       rows.push(xs[j].row)
-      day_rows.push(DayRow::{ label, row: xs[j].row, last_active: xs[j].last_active })
+      day_rows.push(DayRow::{ label, row: xs[j].row, created_at: xs[j].created_at, last_active: xs[j].last_active })
     }
     let day_fields : Array[(String, base_codec::Json)] = [
       ("daysAgo", base_codec::json_int64(if k == PINNED_BUCKET { -1L } else { k })),

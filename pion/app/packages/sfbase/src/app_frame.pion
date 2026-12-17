@@ -1,3 +1,4 @@
+import "dmath"
 import "codec"
 import "collections"
 import "hostapi"
@@ -303,6 +304,21 @@ fn glass_material_of(chosen : String) -> ui::GlassMaterial {
 }
 
 ///|
+/// The host uses this mode before prefs arrive on the next launch. Keep a
+/// system preference as such and never persist an in-progress Studio preview.
+fn effective_theme_pref(prefs : Option[codec::Json]) -> String {
+  if settings::feature_from(prefs, "commaLook") {
+    match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
+      Some(.Dark) | Some(.SignalDark) => return "dark"
+      Some(.Custom) => return comma_studio_from(prefs).scheme.pref_id()
+      Some(_) => return "light"
+      None => ()
+    }
+  }
+  settings::appearance(prefs)
+}
+
+///|
 /// What the prefs say of how the app looks and moves (`prefs`, as read), with the system dark or not (`system_dark`):
 /// motion, haptics, the experimental switches, light or dark and the accent, told as the frame (appearance) and the
 /// app's tree tell them, before any page of nodes is made and laid out in what they were before; whether dark.
@@ -322,7 +338,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)
   features_from_prefs(prefs)
-  let dark = match prefs {
+  let fallback = match prefs {
     Some(_) => settings::dark(prefs, system_dark)
     Option::None =>
     match cached_theme_pref.v {
@@ -331,7 +347,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
       _ => system_dark
     }
   }
-  sf::set_dark(Some(dark))
+  let dark = apply_comma_theme(prefs, system_dark, fallback)
   // the accent as this device is set (the prefs' `accent`, as chosen here a moment ago), else still.fail's orange; one
   // shown a moment over it while 外观's dot is pointed at (accent_preview) kept till it ends
   accent_set_here.v = settings::pref_from(prefs, "accent")
@@ -340,7 +356,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   sf::set_ground_tint(settings::pref_from(prefs, "groundTint") != "off")
   // (the host told once the prefs are read: not the system's first, then the one chosen)
   if prefs is Some(_) {
-    let mode = settings::appearance(prefs)
+    let mode = effective_theme_pref(prefs)
     if told_theme_pref.v != Some(mode) {
       told_theme_pref.v = Some(mode)
       cached_theme_pref.v = mode
@@ -423,6 +439,9 @@ pub fn accent_chosen(key : String) -> Unit {
 ///|
 /// As at the start (the app's reset): nothing shown over the accent set.
 pub fn accent_preview_reset() -> Unit {
+  comma_preview_owner.v = 0
+  comma_preview.set(None)
+  sf::set_comma_theme(None)
   accent_set_here.v = ""
   accent_shown.v = Option::None
   accent_preview_owner.v = 0
@@ -936,4 +955,66 @@ pub fn move_workspace_told(src : Source, id : String, onto : String, done : (Boo
     if result is Err(e) { toast_later(sf::t("android-chat.save.failed", args=[("error", error_words(e))])) }
     done(result is Ok(_))
   })
+}
+
+// Only the picker that started a drag may withdraw it when its page leaves.
+
+pub fn comma_theme_preview_by(owner : Int, draft : Option[sf::CommaStudio]) -> Unit {
+  if draft.is_some() || comma_preview_owner.v == owner {
+    comma_preview_owner.v = if draft.is_some() { owner } else { 0 }
+    comma_preview.set(draft)
+  }
+}
+
+pub fn comma_theme_preview() -> Option[sf::CommaStudio] {
+  comma_preview.get()
+}
+
+pub fn comma_studio_from(prefs : Option[codec::Json]) -> sf::CommaStudio {
+  let d = sf::comma_studio_default
+  let number = fn(key : String, fallback : Double) -> Double {
+    match dmath::parse_double_result(settings::pref_from(prefs, key)) {
+      Ok(v) => v
+      Err(_) => fallback
+    }
+  }
+  sf::CommaStudio::{
+    hue: number("commaCustomHue", d.hue),
+    chroma: number("commaCustomChroma", d.chroma),
+    lightness: number("commaCustomLightness", d.lightness),
+    scheme: sf::comma_scheme_of(settings::pref_from(prefs, "commaCustomScheme")),
+  }
+}
+
+fn comma_studio_shown(prefs : Option[codec::Json]) -> sf::CommaStudio {
+  match comma_preview.get() {
+    Some(st) => st
+    None => comma_studio_from(prefs)
+  }
+}
+
+pub fn comma_dark_from(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
+  if !settings::feature_from(prefs, "commaLook") { return fallback }
+  match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
+    Some(k) => sf::comma_theme_is_dark(k, comma_studio_shown(prefs), sys)
+    None => fallback
+  }
+}
+
+// The app root and an individually hosted settings page use the same resolution.
+pub fn apply_comma_theme(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
+  let choice = if sf::comma_look_now() { sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) } else { None }
+  let dark = match choice {
+    Some(k) => {
+      let st = comma_studio_shown(prefs)
+      sf::set_comma_theme(Some(sf::comma_theme_sample_of(k, st)))
+      sf::comma_theme_is_dark(k, st, sys)
+    }
+    None => {
+      sf::set_comma_theme(None)
+      fallback
+    }
+  }
+  sf::set_dark(Some(dark))
+  dark
 }

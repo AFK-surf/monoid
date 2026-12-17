@@ -509,6 +509,16 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Comma on this device: default, light, signal-light, dark, signal-dark or custom. Absent follows appearance with the original palette. */
+	commaTheme?: string;
+	/** Theme Studio hue in degrees, a decimal from 0 to 360. */
+	commaCustomHue?: string;
+	/** Theme Studio peak chroma gain, a decimal from 0 to 0.16. */
+	commaCustomChroma?: string;
+	/** Theme Studio sample lightness, a decimal from 0.36 to 0.64. */
+	commaCustomLightness?: string;
+	/** Theme Studio appearance on this device: system, light or dark. */
+	commaCustomScheme?: string;
 	/** Group the profile table by provider on this device unless set to off. */
 	profileProviderGroups?: string;
 	/**

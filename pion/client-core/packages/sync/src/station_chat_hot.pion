@@ -387,13 +387,13 @@ fn chat_row_written(
   if kept_key.is_none() {
     return None
   }
-  // (`CASE made WHEN 7 THEN -7 ELSE 7 END`; a row put anew is made 7: `store::CHAT_MADE`)
+  // (`CASE made WHEN 8 THEN -8 ELSE 8 END`; a row put anew is made 8: `store::CHAT_MADE`)
   let made : Int64 = match existing {
-    None => 7L
+    None => 8L
     Some(r) => match r.target {
       Some(t) => match t.made {
-        Some(Some(m)) => if m == 7L { -7L } else { 7L }
-        Some(None) => 7L
+        Some(Some(m)) => if m == 8L { -8L } else { 8L }
+        Some(None) => 8L
         None => return None
       }
       None => return None

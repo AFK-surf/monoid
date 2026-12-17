@@ -1,0 +1,153 @@
+// Tests for PoolEgressProxy and zero-CDP X11PoolBrowser (mirrors station/test/pool-egress-proxy.test.ts and pool-x11-browser.test.ts).
+import "host_native"
+import "host_runtime"
+import "station_sys"
+
+test "pool egress proxy validates CONNECT authority, rejects private/rebinding DNS, and restricts plaintext to callbackPort" {
+  debug_assert(pool_egress_parse_connect("accounts.google.com:443") == Some(("accounts.google.com", 443)))
+  debug_assert(pool_egress_parse_connect("example.com.:8443") == Some(("example.com", 8443)))
+  debug_assert(pool_egress_parse_connect("93.184.216.34:443") == Some(("93.184.216.34", 443)))
+  debug_assert(pool_egress_parse_connect("[2606:2800:220:1:248:1893:25c8:1946]:443") == Some(("2606:2800:220:1:248:1893:25c8:1946", 443)))
+
+  for bad in [
+    "", "example.com:80", "example.com:22", "example.com:0", "example.com:70000",
+    "user:pass@example.com:443", "example.com/path:443", "localhost:443",
+    "sub.localhost:443", "printer.local:443", "svc.m1.internal:443",
+    "127.0.0.1:443", "10.77.0.2:443", "169.254.169.254:443", "172.16.0.1:443",
+    "192.168.1.1:443", "100.64.0.1:443", "0.0.0.1:443",
+    "[::1]:443", "[fd00::1]:443", "[fe80::1]:443", "[::ffff:127.0.0.1]:443", "[::ffff:10.77.0.2]:443",
+  ] {
+    debug_assert(pool_egress_parse_connect(bad).is_none(), "expected reject: " + bad)
+  }
+
+  // DNS rebinding to any private/loopback/link-local/ULA/IPv4-mapped IP must be rejected.
+  for rebind_ips in [
+    ["127.0.0.1"],
+    ["10.77.0.2"],
+    ["169.254.169.254"],
+    ["::1"],
+    ["fd00::1"],
+    ["::ffff:127.0.0.1"],
+    ["93.184.216.34", "10.77.0.2"],
+    [],
+  ] {
+    debug_assert(pool_egress_resolve_pinned("rebind.example", fn(_ : String) -> Result[Array[String], String] { Ok(rebind_ips) }).is_none())
+  }
+  debug_assert(pool_egress_resolve_pinned("auth.example", fn(_ : String) -> Result[Array[String], String] { Ok(["93.184.216.34"]) }) == Some(["93.184.216.34"]))
+
+  // Plaintext HTTP whitelist: exclusive callbackPort on localhost/127.0.0.1/[::1] only.
+  let cb = "http://localhost:7887/callback?error=access_denied&error_description=account_on_hold"
+  debug_assert(pool_egress_allowed_callback(cb, Some(7887)) == Some(cb))
+  debug_assert(pool_egress_allowed_callback("http://127.0.0.1:7887/done", Some(7887)).is_some())
+  debug_assert(pool_egress_allowed_callback("http://[::1]:7887/done", Some(7887)).is_some())
+  debug_assert(pool_egress_allowed_callback("http://localhost:7888/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("http://localhost:7887/callback", None).is_none())
+  debug_assert(pool_egress_allowed_callback("http://example.com:7887/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("https://localhost:7887/callback", Some(7887)).is_none())
+  debug_assert(pool_egress_allowed_callback("http://u:p@localhost:7887/callback", Some(7887)).is_none())
+
+  // Fetch Metadata gate: only Document navigations are allowed on plaintext loopback callbackPort.
+  debug_assert(pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: navigate"]))
+  debug_assert(pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "sec-fetch-dest: Document"]))
+  debug_assert(!pool_egress_is_document_nav(["GET http://localhost:7887/favicon.ico HTTP/1.1", "Sec-Fetch-Dest: image", "Sec-Fetch-Mode: no-cors"]))
+  debug_assert(!pool_egress_is_document_nav(["GET http://localhost:7887/favicon.ico HTTP/1.1", "Host: localhost:7887"]))
+  debug_assert(!pool_egress_is_document_nav(["GET " + cb + " HTTP/1.1", "Sec-Fetch-Dest: document", "Sec-Fetch-Mode: cors"]))
+
+  // Sticky OAuth callback capture: /favicon.ico never overwrites a recorded error=/code= callback URL.
+  debug_assert(pool_callback_has_params(cb))
+  debug_assert(!pool_callback_has_params("http://localhost:7887/favicon.ico"))
+  let life = LoginPageLife::new()
+  life.note_asked(cb)
+  life.note_asked("http://localhost:7887/favicon.ico")
+  debug_assert(life.asked_url() == cb)
+
+  // Rewritten callback header strips Proxy-Connection and sets origin-form path + Connection: close.
+  let rewritten = pool_egress_rewrite_callback_head(
+    "GET",
+    cb,
+    "HTTP/1.1",
+    ["GET " + cb + " HTTP/1.1", "Host: localhost:7887", "Proxy-Connection: keep-alive"],
+  )
+  debug_assert(rewritten.starts_with("GET /callback?error=access_denied&error_description=account_on_hold HTTP/1.1\r\n"))
+  debug_assert(!rewritten.contains("Proxy-Connection"))
+  debug_assert(rewritten.contains("Connection: close\r\n"))
+}
+
+test "pool x11 browser backend selection, zero-CDP command lines, xauth framing, and size clamping" {
+  debug_assert(parse_pool_browser_backend("") == "auto")
+  debug_assert(parse_pool_browser_backend("auto") == "auto")
+  debug_assert(parse_pool_browser_backend("  X11 ") == "x11")
+  debug_assert(parse_pool_browser_backend("CDP") == "cdp")
+  debug_assert(parse_pool_browser_backend("bogus") == "auto")
+
+  debug_assert(resolve_pool_netns_helper(fn(_ : String) -> Option[String] { None }) == DEFAULT_POOL_NETNS_HELPER)
+  debug_assert(resolve_pool_netns_helper(fn(_ : String) -> Option[String] { Some(" /opt/pool-netns ") }) == "/opt/pool-netns")
+
+  let no_env = fn(_ : String) -> Option[String] { None }
+  let yes_exec = fn(_ : String) -> Bool { true }
+  let yes_sudo = fn() -> Bool { true }
+  let yes_tool = fn(_ : String) -> Bool { true }
+
+  debug_assert(should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("darwin", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("win32", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", fn(_ : String) -> Option[String] { Some("cdp") }, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(should_use_x11_pool_browser_with("darwin", fn(_ : String) -> Option[String] { Some("x11") }, 1000L, 1000L, "/usr/bin/google-chrome-stable", fn(_ : String) -> Bool { false }, fn() -> Bool { false }, fn(_ : String) -> Bool { false }, Some(2)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", fn(_ : String) -> Bool { false }, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, fn() -> Bool { false }, yes_tool, Some(0)))
+  // pool-netns strictly refuses --uid 0 / --gid 0; auto mode must fall back to CDP for root.
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 0L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 0L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(0)))
+  // Non-Chromium browsers (e.g. google-chrome) use /etc/opt/chrome/policies/managed, so auto falls back to CDP.
+  debug_assert(is_chromium_binary("/usr/bin/chromium"))
+  debug_assert(is_chromium_binary("/usr/bin/chromium-browser"))
+  debug_assert(!is_chromium_binary("/usr/bin/google-chrome-stable"))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/google-chrome-stable", yes_exec, yes_sudo, yes_tool, Some(0)))
+  for missing in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
+    debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, fn(t : String) -> Bool { t != missing }, Some(0)), "missing " + missing)
+  }
+  // Legacy passkeys present or unreadable must safely fall back to CDP.
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, Some(1)))
+  debug_assert(!should_use_x11_pool_browser_with("linux", no_env, 1000L, 1000L, "/usr/bin/chromium", yes_exec, yes_sudo, yes_tool, None))
+
+  // Zero-CDP command line invariants.
+  let profile = "/home/monoid/acct/.stillfail-browser-profile"
+  let initial_url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test"
+  let (prog, argv) = x11_pool_launch_args("/usr/lib/monoid/pool-netns", 1000L, 1000L, "/tmp/run/egress.sock", "/usr/bin/chromium", profile, initial_url, ":100", "/tmp/run/xauth", home="/home/monoid", lang="en_US.UTF-8")
+  debug_assert(prog == "sudo")
+  debug_assert(argv[0] == "-n" && argv[1] == "/usr/lib/monoid/pool-netns" && argv[6] == "--proxy-sock" && argv[7] == "/tmp/run/egress.sock" && argv[8] == "--watch-stdin")
+  debug_assert(argv[9] == "--env" && argv[10] == "DISPLAY=:100" && argv[11] == "--env" && argv[12] == "XAUTHORITY=/tmp/run/xauth")
+  debug_assert(argv[13] == "--env" && argv[14] == "HOME=/home/monoid" && argv[15] == "--env" && argv[16] == "LANG=en_US.UTF-8")
+  debug_assert(argv[17] == "--" && argv[18] == "/usr/bin/chromium")
+  debug_assert(argv.contains("--user-data-dir=" + profile))
+  debug_assert(argv.contains("--proxy-server=@POOL_PROXY_URL@"))
+  debug_assert(argv.contains("--proxy-bypass-list=<-loopback>"))
+  debug_assert(argv.contains("--window-position=0,0"))
+  debug_assert(argv.contains("--window-size=1280,900"))
+  debug_assert(argv[argv.length() - 1] == initial_url)
+  for a in argv {
+    debug_assert(!a.contains("--remote-debugging-port"), "must never pass --remote-debugging-port")
+    debug_assert(!a.contains("--remote-debugging-pipe"), "must never pass --remote-debugging-pipe")
+    debug_assert(!a.contains("--enable-automation"), "must never pass --enable-automation")
+  }
+
+  let (op_prog, op_argv) = x11_pool_open_tab_args("/usr/lib/monoid/pool-netns", 1000L, 1000L, "/usr/bin/chromium", profile, "https://mail.example.com/magic", ":100", "/tmp/run/xauth", home="/home/monoid", lang="en_US.UTF-8")
+  debug_assert(op_prog == "sudo" && op_argv.contains("--no-policy") && !op_argv.contains("--proxy-sock"))
+  debug_assert(op_argv.contains("DISPLAY=:100") && op_argv.contains("XAUTHORITY=/tmp/run/xauth") && op_argv.contains("HOME=/home/monoid") && op_argv.contains("LANG=en_US.UTF-8"))
+  for a in op_argv {
+    debug_assert(!a.contains("--remote-debugging-port"), "openTab must never pass --remote-debugging-port")
+  }
+
+  // Xauth framing and size clamping.
+  let cookie = Bytes::new(16)
+  cookie[0] = 171.to_byte()
+  cookie[15] = 205.to_byte()
+  let xauth = x11_pool_build_xauth("pool-host", 107, cookie)
+  debug_assert((xauth[0].to_int() & 255) == 1 && (xauth[1].to_int() & 255) == 0)
+  debug_assert(xauth.to_string().contains("MIT-MAGIC-COOKIE-1"))
+  debug_assert(x11_pool_clamp_size(1281, 901) == (1280, 900))
+  debug_assert(x11_pool_clamp_size(4000, 3000) == (1280, 900))
+  debug_assert(x11_pool_clamp_size(1100, 700) == (994, 700))
+  debug_assert(x11_pool_clamp_size(900, 900) == (900, 632))
+  debug_assert(x11_pool_clamp_size(100, 100) == (360, 252))
+}

@@ -32,6 +32,7 @@ pub struct Fixture {
   pub mut haptics : String
   pub mut swipe_archive : String
   pub mut ground_tint : String
+  pub comma_prefs : collections::OrderedMap[String, codec::Json]
   pub mut notice_window : String
   pub mut notice_window_on_top : String
   pub mut app_update : String
@@ -1781,6 +1782,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       board_prefs_into(o)
       // voice input's (speech_fixture.pion)
       fix_speech_prefs_into(o)
+      for key in fixture_comma_keys {
+        if f.comma_prefs.get(key) is Some(value) { o.set(key, value) }
+      }
       if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
       if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
@@ -2662,6 +2666,7 @@ fn made_fixture(mode : String) -> Fixture {
     haptics: "",
     swipe_archive: "",
     ground_tint: "",
+    comma_prefs: fixture_comma_prefs(),
     notice_window: "",
     notice_window_on_top: "",
     app_update: "",
@@ -3257,6 +3262,13 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         "prefs.set" => {
           fix_speech_prefs_set(params)
+          for key in fixture_comma_keys {
+            match settings::field(Some(params), key) {
+              Some(codec::Json::String(s)) => f.comma_prefs.set(key, codec::Json::String(s))
+              Some(codec::Json::Null) => f.comma_prefs.remove(key)
+              _ => ()
+            }
+          }
           if settings::field(Some(params), "workspaceOrder") is Some(codec::Json::Array(order)) { f.workspace_order = codec::Json::Array(order) }
           if settings::field(Some(params), "workspacePinned") is Some(codec::Json::Array(kept)) { f.workspace_pinned = codec::Json::Array(kept) }
           // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field
@@ -4088,6 +4100,24 @@ fn restart_many_chats() -> Array[codec::Json] {
       fields.push(("led", codec::Json::True))
     }
     out.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
+  }
+  out
+}
+
+// The same five fields are seeded, echoed and patched by the offscreen host.
+let fixture_comma_keys : Array[String] = ["commaTheme", "commaCustomHue", "commaCustomChroma", "commaCustomLightness", "commaCustomScheme"]
+
+fn fixture_comma_prefs() -> collections::OrderedMap[String, codec::Json] {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = ui::env("STILLFAIL_FILM_COMMA_PREFS")
+  if raw != "" {
+    if codec::parse_json(raw) is Ok(prefs) {
+      for key in fixture_comma_keys {
+        if settings::field(Some(prefs), key) is Some(codec::Json::String(value)) {
+          out.set(key, codec::Json::String(value))
+        }
+      }
+    }
   }
   out
 }

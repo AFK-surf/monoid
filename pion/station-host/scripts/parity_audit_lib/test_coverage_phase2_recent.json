@@ -767,6 +767,32 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Browser headless/binary config resolution (`config.browser.headless` > `STILLFAIL_BROWSER_HEADLESS` > default true, trimmed `config.browser.binary`) and headful `--no-startup-window --window-size=1280,900` arguments are verified 1:1 in `chrome_headful_config_test.pion` (Pion `ChromeHost::ensure` and `ChromeHost::account_login_page` both re-read config on every launch)."
+    },
+    {
+      "ts_file": "station/test/pool-egress-proxy.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/pool_x11_egress_test.pion",
+          "test": "pool egress proxy validates CONNECT authority, rejects private/rebinding DNS, and restricts plaintext to callbackPort"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Host-side AF_UNIX IP-pinning forward proxy CONNECT authority validation, anti-DNS-rebinding public IP check across all A/AAAA records, exclusive loopback callbackPort plaintext whitelist, and header rewriting are verified 1:1 in `pool_x11_egress_test.pion`."
+    },
+    {
+      "ts_file": "station/test/pool-x11-browser.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/pool_x11_egress_test.pion",
+          "test": "pool x11 browser backend selection, zero-CDP command lines, xauth framing, and size clamping"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Zero-CDP X11 + netns pool browser backend selection (`STILLFAIL_POOL_BROWSER_BACKEND`, Linux/helper/sudo/tools/passkeys fail-safe probing), launch/openTab argv (no `--remote-debugging-port`), MIT-MAGIC-COOKIE-1 `.Xauthority` framing, and even-aligned display clamping are verified 1:1 in `pool_x11_egress_test.pion`."
     }
   ]
 }
