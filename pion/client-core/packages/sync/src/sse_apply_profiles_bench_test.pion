@@ -87,7 +87,7 @@ fn sab_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : Stri
     ps.push(sab_profile(i, i, "ok"))
   }
   owf_whole(core, sab_fields(ps))
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   sab_must(owf_profile_rows(core) != "", "the profile rows kept")
   sab_must(sab_fits(core), "the overview fits, as a station's does")
   for r in 0..<3 {
@@ -110,7 +110,7 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
   if rows == "" {
     return
   }
-  let _ = views::rewrite_kept_profiles(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
   let q = "SELECT rows, profiled, meta FROM profile_row WHERE address = ? AND key = ?"
   let mine = match core.db.all(q, params=[base_codec::json_str(OR_ST), base_codec::json_str(sab_key())]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
@@ -126,9 +126,21 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
   sab_must(Some(sql::col_text(mine, 1)) == views::profile_rows_digest(sql::col_text(mine, 0)), step + ": the digest is of the rows' items")
 }
 
-/// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written).
+/// Every part's column of `ws/a` and `ws/ref` the same text (their revisions count what each was written): the hot
+/// table's as kept, the profiles' as read (`ws/a`'s kept slim, its profiles of `station_profile`; `ws/ref`'s whole).
 fn sab_parts_text_same(db : sql::Sql, step : String) -> Unit {
-  for cold in [false, true] {
+  for col in ["profiles", "profiled"] {
+    let read = fn(address : String) -> (Option[String], Bool) {
+      match store::station_part_source(db, address, col) {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+    let (mine, kept) = read("ws/a")
+    let (theirs, _) = read("ws/ref")
+    sab_must(kept && mine.is_some() && mine == theirs, step + ": " + col + " read byte for byte")
+  }
+  for cold in [false] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
     let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let rows = match db.all("SELECT " + cols.join(", ") + " FROM " + table + " WHERE address IN ('ws/a', 'ws/ref') ORDER BY address") {

@@ -133,7 +133,7 @@ test "real SQLite: overview patches skip profile_row and recheck station_fit onl
   let core = owf_core(rt, sh, "owf-aux")
   owf_whole(core, owf_fields(owf_profiles(50, -1), "Station A", 1))
   let key = "pion/1/en/accounts-v6"
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, key, "en", present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") })
+  let _ = kept_profile_rows_made(core.db, OR_ST, key, "en", present::fm_served, fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, "en") })
   owf_must(owf_profile_rows(core) != "", "the profile rows kept")
   owf_running(core, 2)
   let start = sh.ran.length()

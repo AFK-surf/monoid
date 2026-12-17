@@ -57,49 +57,13 @@ fn reuse_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : St
   let core = owf_core(rt, sh, name)
   let ps = ots_profiles(6, 0)
   owf_whole(core, sab_fields(ps))
-  match views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate) {
+  match kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate) {
     sql::SqlResult::Ok(n) => owi_must(n == 1, "initial row")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   owi_must(sab_fits(core) && owf_profile_rows(core) != "", "initial rows")
   core.outbox.clear()
   (core, ps)
-}
-
-fn reuse_cold(change : String) -> String {
-  let rt = effect::Runtime::new()
-  let sh = sqlite_shell::SqliteShell::new(rt)
-  let (core, ps) = reuse_station(rt, sh, "cold")
-  if change != "" { owf_run(core, "UPDATE profile_row SET " + change) }
-  let rev = pcs_int(core, "SELECT profiled_rev FROM station_part_profiles").to_int64()
-  let next = ps.copy()
-  next[2] = sab_profile(2, 80, "ok")
-  let old = views::previous_profile_rows(core.db, OR_ST, sab_key(), rev, ps, next)
-  owi_must(old.is_some() == (change == ""), "checked previous row " + change)
-  owi_must(views::previous_profile_rows(core.db, OR_ST, "pion/1/zh/accounts-v6", rev, ps, next).is_none(), "other language")
-  let ev = StationEvents::new("ws", OR_ST, core.db, core.outbox, core.events.transport)
-  let data = sab_profiles_patch(next[2])
-  match ev.apply_sse_batch([wire::Event::{ name: "overview-patch", id: None, data }]) {
-    sql::SqlResult::Ok(n) => owi_must(n > 0, "first patch")
-    sql::SqlResult::Err(e) => panic(e.message)
-  }
-  let result = reuse_snapshot(core)
-  let made = [0]
-  let decorate = fn(p : base_codec::Json) -> base_codec::Json { made[0] += 1; sab_decorate(p) }
-  let after = pcs_int(core, "SELECT profiled_rev FROM station_part_profiles").to_int64()
-  match views::rewrite_kept_profiles_parsed(core.db, OR_ST, sab_key(), "en", next, after, old, present::fm_served, decorate) {
-    sql::SqlResult::Ok(Some(_)) => owi_must(made[0] == (if change == "" { 1 } else { 6 }), "items rebuilt")
-    _ => panic("rewrite")
-  }
-  sh.dispose()
-  result
-}
-
-test "profile reuse restores checked rows on reconnect and rebuilds invalid rows" {
-  let expected = reuse_cold("")
-  for change in ["profiled_rev = profiled_rev + 1", "profiled = lower(hex(zeroblob(32)))", "profiled = '[old]'", "rows = '[]'", "rows = '[{'", "rows = replace(rows, 'Claude', 'Other')"] {
-    owi_must(reuse_cold(change) == expected, "rebuild " + change)
-  }
 }
 
 fn reuse_write(kind : String, warm : Bool) -> String {

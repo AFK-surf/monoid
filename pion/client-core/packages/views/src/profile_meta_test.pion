@@ -26,10 +26,12 @@ test "profile meta: five fields match SQLite, missing and null alike, ambiguous 
   }
   let raw = "{\"sharing\":true,\"profiles\":[{\"id\":\"p\"}],\"sharing\":false}"
   kpt_must(profiled_meta(parse_json_or_null(raw),raw=Some(raw)).is_none(), "duplicate key")
-  let _ = cab_ok(db.run("INSERT INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/a',?,7)",params=[base_codec::json_str(raw)]))
+  let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/a','overview','{}')"))
+  let _ = cab_ok(db.run("INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/a',?,7)",params=[base_codec::json_str(raw)]))
   let key = profile_rows_key("en")
   let keep = fn(p : base_codec::Json) -> base_codec::Json { p }
-  kpt_must(cab_ok(rewrite_kept_profiles(db,"ws/a",key,"en",kpt_served,keep)) == 1, "rewrite")
+  let _ = cab_ok(kept_stations_for_profiles(db, "ws", "en", kpt_served, keep, None, Map::new()))
+  kpt_must(cab_ok(db.all("SELECT 1 FROM profile_row WHERE address='ws/a' AND profiled_rev=7")).length() == 1, "made as read")
   let rows = cab_ok(db.all("SELECT meta->'$.sharing' FROM profile_row WHERE address='ws/a'"))
   kpt_must(sql::col_text(rows[0],0) == "true", "SQLite reads the first value")
   let write = fn(address : String, rev : sql::SqlParam) -> Int {
@@ -62,3 +64,9 @@ test "cold profiles: the full overview and its memo see same-length edits, proje
   }
   sh.dispose()
 }
+
+fn kpt_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("kept profiles: " + what) }
+}
+
+fn kpt_served(s : String) -> Bool { s.length() % 2 == 0 }
