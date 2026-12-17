@@ -147,6 +147,7 @@ fn finder_filter_key(query : String) -> SearchFilterKey {
 struct Finder {
   kind : signals::Signal[String]
   chosen : signals::Signal[Int]
+  mut chosen_by_key : Bool
   mut chosen_shown : Bool
   field : ui::Field
   mut query : String
@@ -221,6 +222,7 @@ pub fn finder_cleared() -> Unit {
   finder.idle_order.clear()
   finder.kind.set("")
   finder.chosen.set(0)
+  finder.chosen_by_key = false
   finder.query = ""
   finder.field.set("")
   // (as it is, nothing set: what is cleared as a page is built changes nothing it reads where it was clear)
@@ -276,6 +278,7 @@ pub fn finder_typed(words : String) -> Unit {
     finder.query = words
     if words == "" { finder.kind.set("") }
     finder.chosen.set(0)
+    finder.chosen_by_key = false
   }
 }
 
@@ -299,6 +302,7 @@ pub fn finder_back() -> Bool {
   }
   finder.kind.set("")
   finder.chosen.set(0)
+  finder.chosen_by_key = false
   true
 }
 
@@ -508,6 +512,7 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     .More(kind) => {
       finder.kind.set(kind)
       finder.chosen.set(0)
+      finder.chosen_by_key = false
     }
     .Command(_, o) => {
       close()
@@ -636,9 +641,8 @@ pub fn found_stacked(width : Double) -> Bool {
 ///|
 /// ↓ and ↑ in node `v`, which holds the search's field and its list (⌘K's panel, the search's page): each chooses the
 /// line after or before the one chosen, at its key's moment, and brings it into view (finder_list_node).
-fn finder_lock() -> Unit {
-  let (x, y, _) = signals::untracked(fn() { ui::current().pointer() })
-  finder.pointer = (x, y)
+fn finder_lock(tree : view::Tree) -> Unit {
+  finder.pointer = tree.pointer_said()
   finder.pointer_lock = true
 }
 
@@ -667,15 +671,16 @@ pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
     let tabs = finder_tabs()
     let mut i = 0
     for j, t in tabs { if finder.kind.untracked() == t { i = j } }
-    finder_lock()
+    finder_lock(v.tree)
     finder.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
     true
   }
   v.on_action("finder.next", fn(_) { cycle(false) }).on_action("finder.previous", fn(_) { cycle(true) }) |> ignore
   let step = fn(by : Int) -> Bool {
-    finder_lock()
+    finder_lock(v.tree)
     let at = finder.chosen.untracked() + by
     if at >= 0 && at < finder.picks.untracked().length() {
+      finder.chosen_by_key = at > 0
       finder.chosen.set(at)
       finder.keyed.set(finder.keyed.untracked() + 1)
     }
@@ -735,6 +740,7 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
   }, chosen=fn() { if sf::theme().chat_list.keys { active() } else { Option::None } }, moved=fn(_) {
     pressed.v = Option::None
     if changed.v {
+      finder.chosen_by_key = finder.chosen.untracked() > 0
       finder.keyed.set(finder.keyed.untracked() + 1)
     }
   }, loc="src/sfpages/switcher.pion@stillfail")
@@ -877,7 +883,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
     let key_changed = previous.v != Some(key)
     if key_changed {
-      if key.query != "" || previous.v.is_some() { finder_lock() }
+      if key.query != "" || previous.v.is_some() { finder_lock(v.tree) }
       previous.v = Some(key)
       finder.pending_reset = Some(key)
     }
@@ -887,27 +893,45 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         picks.push(i)
       }
     }
-    // Keep the first result selected as replies arrive. If the user chose
-    // another row, follow its key. A new query resets even before its first reply.
+    // Only a keyboard selection pins a result. Keep the hover until a new
+    // first row or first result arrives, even if the heading stays the same.
     let was = finder.lines.untracked()
-    // (where a place asked of it is not yet done, what it has in sight is where it was, not where it goes)
+    // The list can apply follows_top before this handler runs. Its sight
+    // then refers to the new first row. Otherwise it still names the old one.
     let at_top = (top_asked.v && place.asking()) ||
     (match place.sight_now() {
-      Some(s) => collections::opt_map(collections::arr_get(was, 0), finder_key) == Some(s.first) && s.into <= 0.5
+      Some(s) => s.into <= 0.5 && ((!was.is_empty() && finder_key(was[0]) == s.first) ||
+        (!ls.is_empty() && finder_key(ls[0]) == s.first))
       Option::None => true
     })
     let chosen = finder.chosen.untracked()
+    let pinned = finder.chosen_by_key && chosen > 0
+    let first_pick = fn(lines : Array[FindLine], ps : Array[Int]) {
+      match collections::arr_get(ps, 0) {
+        Some(i) => Some(finder_key(lines[i]))
+        Option::None => None
+      }
+    }
+    let top_changed = !ls.is_empty() && (was.is_empty() ||
+      finder_key(ls[0]) != finder_key(was[0]) ||
+      first_pick(ls, picks) != first_pick(was, finder.picks.untracked()))
     if finder.pending_reset == Some(key) && ready && !ls.is_empty() {
       bring_top(ls)
       finder.chosen.set(0)
+      finder.chosen_by_key = false
       finder.pending_reset = None
     } else if key_changed {
       bring_top(ls)
       finder.chosen.set(0)
-    } else if finder.pending_reset.is_none() && chosen > 0 && chosen < finder.picks.untracked().length() {
+      finder.chosen_by_key = false
+    } else if finder.pending_reset.is_none() && pinned && chosen < finder.picks.untracked().length() {
       finder_relocate(was, chosen, ls, picks)
-    } else if at_top && chosen == 0 && !ls.is_empty() && (top_asked.v || was.is_empty() || finder_key(ls[0]) != finder_key(was[0])) {
+    } else if at_top && !pinned && !ls.is_empty() && (top_asked.v || top_changed) {
       bring_top(ls)
+      if chosen != 0 {
+        finder.chosen.set(0)
+        finder_lock(v.tree)
+      }
     }
     finder.lines.set(ls)
     finder.picks.set(picks)
@@ -1041,7 +1065,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     // (a line's block taken by the next line of its make to show as it no more does, or as the words typed bring
     // others, its key that one's: finder_line_shape; the room under its last line the list's end_room, no block of it:
     // never what holds what shows, so lines told after it shows come in under the list's top)
-    l.scrolls_reused(scroll, fn() { keys.get() }, follows_top=fn() { finder.chosen.untracked() == 0 }, est_of=fn(k) {
+    l.scrolls_reused(scroll, fn() { keys.get() }, follows_top=fn() { !finder.chosen_by_key || finder.chosen.untracked() == 0 }, est_of=fn(k) {
       match collections::ordered_map_get_mapkey(of_key.untracked(), k) {
         Some((line, _)) => signals::untracked(fn() {
           let f = theme().found
@@ -1276,7 +1300,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     row.owns(forget) |> ignore
     row.on_pointer_moved(fn() {
       if finder.pointer_lock {
-        let (x, y, _) = signals::untracked(fn() { ui::current().pointer() })
+        let (x, y) = row.tree.pointer_said()
         let dx = x - finder.pointer.0
         let dy = y - finder.pointer.1
         if dx * dx + dy * dy < 4.0 { return }
@@ -1284,7 +1308,10 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       }
       if signals::untracked(keys) {
         match signals::untracked(line) {
-          Some((_, pick)) if pick >= 0 => finder.chosen.set(pick)
+          Some((_, pick)) if pick >= 0 => {
+            finder.chosen_by_key = false
+            finder.chosen.set(pick)
+          }
           _ => ()
         }
       }

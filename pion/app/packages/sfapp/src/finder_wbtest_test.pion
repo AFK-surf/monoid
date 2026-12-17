@@ -1328,7 +1328,7 @@ test "finder search phone timestamps share a trailing edge with or without a sub
 }
 
 // The topic and commands can arrive in either order, even between two layouts.
-fn finder_stream(h? : Double, chat_count? : Int) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()
   let base = sffixture::fixture("home")
   let wave = signals::signal(0)
@@ -1345,6 +1345,7 @@ fn finder_stream(h? : Double, chat_count? : Int) -> (ui::Tester, signals::Signal
     let messages : Array[codec::Json] = []
     let groups : Array[codec::Json] = []
     if settings::text(args, "kind") == "file" {
+      if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
       let files : Array[codec::Json] = []
       let add = fn(title : String) {
         files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
@@ -1366,7 +1367,7 @@ fn finder_stream(h? : Double, chat_count? : Int) -> (ui::Tester, signals::Signal
       calls.push(Made::{ name: name, params: params, bytes: None, done: done })
     } else { (base.call)(name, params, done) }
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h.unwrap_or(405.0), platform=0, loc="src/sfapp/finder_wbtest_test.pion:1340@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h.unwrap_or(405.0), platform=0, loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
   t.draw()
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
@@ -1493,4 +1494,36 @@ test "finder search streaming keeps the message chosen with the keyboard" {
   wave.set(2)
   t.draw()
   finder_stream_selected(t, "Msg3", top=false)
+}
+
+test "finder search streaming hover does not hide new chats above messages" {
+  let (t, wave, _) = finder_stream(h=520.0)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  let (_, y, _, h) = collections::opt_unwrap(board_words_at(t, "Msg3"))
+  t.move_to(list.x + list.w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Msg3")
+  wave.set(2)
+  t.draw()
+  finder_stream_selected(t, "Chat1")
+  t.run_for(ui::move_most_ms)
+  finder_stream_selected(t, "Chat1")
+}
+
+test "finder search streaming switching tabs resets before files arrive" {
+  let (t, wave, _) = finder_stream(delay_files=true)
+  wave.set(2)
+  t.draw()
+  let list = switcher_lists(t, switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
+  t.tap_text("文件")
+  t.draw()
+  if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
+  wave.set(1)
+  t.draw()
+  finder_stream_selected(t, "File_Old1")
 }
