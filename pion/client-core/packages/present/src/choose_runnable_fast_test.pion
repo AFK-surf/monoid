@@ -1,0 +1,182 @@
+// `runnable_summary` and `runnable_names` say what `runnable_on` says of a session's accounts with only the line it
+// is on made (or none), and `sourced_options` says each option's source as the implementation that listed every
+// account's host did (`crf_sourced_ref`, kept here as it was).
+
+import "base_codec"
+import "i18n"
+
+fn crf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("choose_runnable_fast_test failed: " + msg)
+  }
+}
+
+fn crf_j(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    Ok(v) => v
+    Err(_) => panic("bad json: " + s)
+  }
+}
+
+fn crf_s(v : base_codec::Json) -> String {
+  base_codec::json_stringify(v)
+}
+
+/// What `choose_agent` took of `runnable_on`: its first `current` line (or null) and how many lines.
+fn crf_ref_summary(ov : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> (base_codec::Json, Int) {
+  let lines = runnable_on(ov, session, now, lang)
+  for l in lines {
+    if cj_true(l, "current") { return (l, lines.length()) }
+  }
+  (base_codec::Json::Null, lines.length())
+}
+
+/// What `pick.repick` took of `runnable_on`: the current line's id and each line's `(id, name)`.
+fn crf_ref_names(ov : base_codec::Json, session : base_codec::Json) -> (Option[String], Array[(String, String)]) {
+  let lines = runnable_on(ov, session, 0L, "en")
+  let mut was : Option[String] = None
+  let names : Array[(String, String)] = []
+  for l in lines {
+    if was.is_none() && cj_true(l, "current") { was = cj_string(l, "id") }
+    names.push((cj_string(l, "id").unwrap_or("?"), cj_string(l, "name").unwrap_or("?")))
+  }
+  (was, names)
+}
+
+fn crf_names_text(x : (Option[String], Array[(String, String)])) -> String {
+  let parts : Array[String] = [x.0.unwrap_or("<none>")]
+  for p in x.1 { parts.push(p.0 + "=" + p.1) }
+  parts.join("|")
+}
+
+fn crf_check(ov : base_codec::Json, session : String, what : String) -> Unit {
+  let s = crf_j(session)
+  for lang in ["en", "zh"] {
+    for now in [0L, 120000L, 9999999999999L] {
+      let (a, n) = runnable_summary(ov, s, now, lang)
+      let (ra, rn) = crf_ref_summary(ov, s, now, lang)
+      crf_must(n == rn, what + ": count " + n.to_string() + " vs " + rn.to_string())
+      crf_must(crf_s(a) == crf_s(ra), what + ": account " + crf_s(a) + " vs " + crf_s(ra))
+    }
+  }
+  let got = crf_names_text(runnable_names(ov, s))
+  let want = crf_names_text(crf_ref_names(ov, s))
+  crf_must(got == want, what + ": names " + got + " vs " + want)
+}
+
+fn crf_overview() -> base_codec::Json {
+  crf_j(
+    "{\"sessionRuntimeChange\":true,\"profiles\":[" +
+    "{\"id\":\"a\",\"name\":\"a@x.test\",\"runtimes\":[\"claude\",\"codex\"],\"model\":\"gpt-6-sol\",\"models\":[\"claude-opus-5-5\",\"gpt-6-sol\"],\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":180000}],\"scoped\":[{\"scope\":\"sol\",\"usedPercent\":40,\"resetsAt\":90000}]},\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-sol\":[\"low\",\"high\"]}}},\"providerMark\":\"openai\"}," +
+    "{\"id\":\"b\",\"email\":\"b@x.test\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\",\"gpt-6-astra\"],\"access\":{\"kind\":\"openai-api\",\"key\":\"sk-1…\"}}," +
+    "{\"id\":\"a\",\"name\":\"a twin\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\"]}," +
+    "{\"id\":\"off\",\"name\":\"off\",\"enabled\":false,\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\"]}," +
+    "{\"name\":\"no id\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\"]}," +
+    "{\"id\":\"g\",\"name\":\"g\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\",\"gemini-4-neon-high\"]}," +
+    "{\"id\":\"d\",\"name\":\"d\",\"runtimes\":[\"devin\"],\"models\":[\"gpt-6-sol\",\"swe-2\"]}," +
+    "{\"id\":\"p\",\"name\":\"p\",\"runtimes\":[\"acp\"],\"models\":[\"Opus 5.5 (1M)\"]}" +
+    "]}",
+  )
+}
+
+test "runnable_summary and runnable_names say what runnable_on says" {
+  let ov = crf_overview()
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"b\"}", "current hit")
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"a\"}", "first of a repeated id")
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"zz\"}", "current not runnable")
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"off\"}", "disabled current")
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"\"}", "empty id")
+  crf_check(ov, "{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\"}", "no current")
+  crf_check(ov, "{\"runtime\":\"agy\",\"model\":\"gemini-4-neon-high\",\"profile\":\"g\"}", "agy tier")
+  crf_check(ov, "{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\",\"profile\":\"g\"}", "agy base")
+  crf_check(ov, "{\"runtime\":\"devin\",\"model\":\"fusion-gpt-6-sol-sidekick-swe-2-high\",\"profile\":\"d\"}", "devin fusion")
+  crf_check(ov, "{\"runtime\":\"acp\",\"model\":\"Opus 5.5 (1M)\",\"profile\":\"p\"}", "acp exact")
+  crf_check(ov, "{\"runtime\":\"acp\",\"model\":\"opus 5.5 (1m)\",\"profile\":\"p\"}", "acp other spelling")
+  crf_check(ov, "{\"runtime\":\"codex\",\"profile\":\"a\"}", "no model: each profile's own")
+  crf_check(ov, "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profile\":\"a\"}", "other runtime")
+  crf_check(ov, "{\"profile\":\"a\"}", "no runtime")
+  crf_check(base_codec::Json::Null, "{\"runtime\":\"codex\",\"profile\":\"a\"}", "no overview")
+  let (a, n) = runnable_summary(ov, crf_j("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"a\"}"), 0L, "en")
+  crf_must(n == 4 && cj_string(a, "name") == Some("a@x.test"), "first twin wins: " + crf_s(a))
+  let (e, _) = runnable_summary(ov, crf_j("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\",\"profile\":\"\"}"), 0L, "en")
+  crf_must(cj_string(e, "name") == Some("no id") && cj_string(e, "id") == Some(""), "an id-less profile is the empty id: " + crf_s(e))
+}
+
+/// `sourced_options` as it listed every account's host before it stopped at the first one kept here.
+fn crf_sourced_ref(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> Array[base_codec::Json] {
+  let profiles = enabled_profiles_of(overview)
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  for q in 0..<profiles.length() {
+    by_id.set(cj_string(profiles[q], "id").unwrap_or(""), profiles[q])
+  }
+  let by_station : Map[String, ChooseStation] = Map::new()
+  for s in 0..<stations.length() {
+    by_station.set(stations[s].id, stations[s])
+  }
+  let out : Array[base_codec::Json] = []
+  for o in options {
+    let hosts : Array[Option[String]] = []
+    let accts = cj_fields(cj_at(o, "accounts"))
+    for a in 0..<accts.length() {
+      let list = cj_arr_of(accts[a].1)
+      for b in 0..<list.length() {
+        let p = match by_id.get(cj_string(list[b], "id").unwrap_or("")) { Some(f) => f; None => base_codec::Json::Null }
+        let share = cj_at(p, "share")
+        hosts.push(if cj_string(share, "role") == Some("user") { Some(cj_string(share, "host").unwrap_or("")) } else { None })
+      }
+    }
+    let mut here = hosts.length() == 0
+    for h in hosts {
+      if h.is_none() { here = true }
+    }
+    if here {
+      out.push(cj_with(o, "availability", base_codec::json_str("here")))
+      continue
+    }
+    let host = hosts[0].unwrap_or("")
+    let mark = station_mark_of(by_station.get(host), if host.length() > 8 { host.slice(0, 8) } else { host })
+    let name = cj_string(mark, "name").unwrap_or("")
+    let o2 = cj_with(cj_with(cj_with(o, "availability", base_codec::json_str("borrowed")), "from", base_codec::json_str(name)), "fromStation", mark)
+    out.push(cj_with(o2, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))
+  }
+  out
+}
+
+test "sourced_options says each option's source as listing every host did" {
+  let h1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let h2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let ov = crf_j(
+    "{\"profiles\":[" +
+    "{\"id\":\"mine\",\"runtimes\":[\"claude\"]}," +
+    "{\"id\":\"lent1\",\"runtimes\":[\"claude\"],\"share\":{\"role\":\"user\",\"host\":\"" + h1 + "\"}}," +
+    "{\"id\":\"lent2\",\"runtimes\":[\"claude\"],\"share\":{\"role\":\"user\",\"host\":\"" + h2 + "\"}}," +
+    "{\"id\":\"lent3\",\"runtimes\":[\"claude\"],\"share\":{\"role\":\"user\"}}," +
+    "{\"id\":\"hosted\",\"runtimes\":[\"claude\"],\"share\":{\"role\":\"host\",\"host\":\"" + h2 + "\"}}" +
+    "]}",
+  )
+  let stations = [
+    ChooseStation::{ station: "ws/" + h1, id: h1, name: "Studio", online: true, joined: false, unprotected: false, overview: base_codec::Json::Null, emoji: Some("S"), icon: None },
+    ChooseStation::{ station: "ws/" + h2, id: h2, name: "Mini", online: true, joined: false, unprotected: false, overview: base_codec::Json::Null, emoji: None, icon: None },
+  ]
+  let opt = fn(accounts : String) -> base_codec::Json { crf_j("{\"model\":\"m\",\"accounts\":" + accounts + "}") }
+  let options = [
+    opt("{\"claude\":[{\"id\":\"mine\"},{\"id\":\"lent1\"}]}"),
+    opt("{\"claude\":[{\"id\":\"lent1\"}],\"codex\":[{\"id\":\"lent2\"},{\"id\":\"mine\"}]}"),
+    opt("{\"claude\":[{\"id\":\"lent2\"},{\"id\":\"lent1\"}]}"),
+    opt("{\"claude\":[],\"codex\":[{\"id\":\"lent1\"},{\"id\":\"lent2\"}]}"),
+    opt("{\"claude\":[{\"id\":\"lent3\"}]}"),
+    opt("{\"claude\":[{\"id\":\"gone\"}]}"),
+    opt("{\"claude\":[{\"id\":\"lent2\"},{\"id\":\"hosted\"}]}"),
+    opt("{\"claude\":[]}"),
+    opt("{}"),
+    crf_j("{\"model\":\"m\"}"),
+  ]
+  for lang in ["en", "zh"] {
+    let got = sourced_options(options, ov, stations, lang)
+    let want = crf_sourced_ref(options, ov, stations, lang)
+    crf_must(crf_s(base_codec::json_arr(got)) == crf_s(base_codec::json_arr(want)), "sourced " + crf_s(base_codec::json_arr(got)) + " vs " + crf_s(base_codec::json_arr(want)))
+    let avail : Array[String] = []
+    for o in got { avail.push(cj_string(o, "availability").unwrap_or("?") + ":" + cj_string(o, "from").unwrap_or("")) }
+    crf_must(avail.join(",") == "here:,here:,borrowed:Mini,borrowed:Studio,borrowed:,here:,here:,here:,here:,here:", "availability " + avail.join(","))
+  }
+}
