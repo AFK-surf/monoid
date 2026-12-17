@@ -263,7 +263,7 @@ test "core.fg counts every foreground subscription and call in its 8 bands, says
   let told = match fg_record(h, 61000L, 1000L, sub("chats")) { Some(a) => a; None => panic("held: core.fg not told at the minute") }
   let said = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(
-    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\"}",
+    said == "{\"stillfail.sub_n\":8,\"stillfail.sub_over_16\":3,\"stillfail.sub_max_ms\":100,\"stillfail.sub_worst\":\"subscribe:chat\",\"stillfail.sub_buckets\":\"[3,1,0,1,1,0,1,1]\",\"stillfail.call_n\":3,\"stillfail.call_over_16\":1,\"stillfail.call_max_ms\":17,\"stillfail.call_worst\":\"call:chat.read\",\"stillfail.call_buckets\":\"[1,1,0,0,1,0,0,0]\",\"stillfail.sub_over16_top\":\"[{\\\"k\\\":\\\"subscribe:chat\\\",\\\"n\\\":3,\\\"ms\\\":215}]\",\"stillfail.call_over16_top\":\"[{\\\"k\\\":\\\"call:chat.read\\\",\\\"n\\\":1,\\\"ms\\\":17}]\"}",
     said,
   )
   held_must(!said.contains("secret"), "params said")
@@ -385,5 +385,106 @@ test "held reports at most four write fingerprints and omits an empty list" {
         _ => panic("missing write_top")
       }
     }
+  }
+}
+
+fn fg_fixture(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad fixture " + text)
+  }
+}
+
+test "core.fg captures only new slow maxima and accounts for every slow turn in five classes plus other" {
+  let h = HeldTurns::new()
+  let steps = fg_fixture("[{\"step\":\"a\",\"ms\":4},{\"step\":\"b\",\"ms\":3},{\"step\":\"c\",\"ms\":2},{\"step\":\"rest\",\"ms\":1}]")
+  let report = fg_fixture("{\"top\":[{\"fp\":\"a\",\"us\":10,\"steps\":3,\"text\":\"secret\"},{\"fp\":\"b\",\"us\":20,\"steps\":2,\"calls\":3},{\"fp\":\"c\",\"us\":30,\"steps\":1}]}")
+  let captures = [0]
+  let make = fn() -> base_codec::Json {
+    captures[0] = captures[0] + 1
+    fg_detail(1000L, 9000L, 6999L, 3L, steps, sql::SqlResult::Ok(report))
+  }
+  let msg = fn(call : Bool, k : String) -> base_codec::Json {
+    let params = base_codec::json_str("secret-station")
+    if call {
+      base_codec::json_obj([("call", base_codec::json_str(k)), ("params", params)])
+    } else {
+      base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", base_codec::json_str(k)), ("params", params)]))])
+    }
+  }
+  for call in [false, true] {
+    let before = captures[0]
+    let add = fn(k : String, us : Int64) -> Unit {
+      held_must(fg_record(h, 1L, us, msg(call, k), detail=Some(make)).is_none(), "early report")
+    }
+    add("a", 15999L)
+    held_must(captures[0] == before, "fast capture")
+    add("a", 16000L)
+    add("a", 16000L)
+    held_must(captures[0] == before + 1, "threshold or tie")
+    add("b", 40000L)
+    add("g", 16600L)
+    add("f", 16600L)
+    add("e", 20000L)
+    add("d", 20000L)
+    add("c", 23000L)
+    held_must(captures[0] == before + 2, "not a new maximum")
+  }
+  let attrs = match fg_record(h, 60001L, 1L, msg(true, "x"), detail=Some(make)) {
+    Some(a) => a
+    None => panic("missing report")
+  }
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  held_must(attrs.length() == 14 && !said.contains("secret") && !said.contains("text"), said)
+  let old : Array[(String, base_codec::Json)] = []
+  for i in 0..<10 { old.push(attrs[i]) }
+  let extra = said.to_bytes().length() - base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
+  held_must(extra <= 1024, "new bytes: " + extra.to_string())
+  for kind in ["sub", "call"] {
+    let prefix = "stillfail." + kind
+    let k = if kind == "sub" { "subscribe:" } else { "call:" }
+    let read = fn(suffix : String) -> String {
+      match base_codec::json_obj_get(attrs, prefix + suffix) {
+        Some(base_codec::Json::Str(s)) => s
+        _ => panic(prefix + suffix)
+      }
+    }
+    let top = read("_over16_top")
+    held_must(top == "[{\"k\":\"" + k + "a\",\"n\":2,\"ms\":32},{\"k\":\"" + k + "b\",\"n\":1,\"ms\":40},{\"k\":\"" + k + "c\",\"n\":1,\"ms\":23},{\"k\":\"" + k + "d\",\"n\":1,\"ms\":20},{\"k\":\"" + k + "e\",\"n\":1,\"ms\":20},{\"k\":\"other\",\"n\":2,\"ms\":33}]", top)
+    let mut count = 0
+    match fg_fixture(top) {
+      base_codec::Json::Arr(xs) => {
+        for x in xs {
+          match base_codec::json_get(x, "n") {
+            Some(base_codec::Json::Num(n, _)) => count += n.to_int()
+            _ => panic(top)
+          }
+        }
+      }
+      _ => panic(top)
+    }
+    held_must(base_codec::json_stringify(base_codec::json_obj_get(attrs, prefix + "_over_16").unwrap_or(base_codec::Json::Null)) == count.to_string(), top)
+    let detail = read("_worst_detail")
+    held_must(detail == "{\"cpu_ms\":8,\"sql_ms\":6,\"sql_n\":3,\"steps\":[{\"step\":\"a\",\"ms\":4},{\"step\":\"b\",\"ms\":3},{\"step\":\"c\",\"ms\":2}],\"sql\":[{\"fp\":\"a\",\"us\":10,\"st\":3},{\"fp\":\"b\",\"us\":20,\"st\":2}]}", detail)
+  }
+  held_must(h.fg_sub_over16_by.keys().length() == 0 && h.fg_call_over16_by.keys().length() == 0, "classes retained")
+  held_must(h.fg_sub_worst_detail.is_none() && h.fg_call_worst_detail.is_none(), "detail retained")
+  let _ = fg_record(h, 60002L, 15999L, msg(false, "x"), detail=Some(make))
+  match fg_record(h, 120001L, 15999L, msg(true, "y"), detail=Some(make)) {
+    Some(a) => {
+      let fast = base_codec::json_stringify(base_codec::json_obj(a))
+      held_must(a.length() == 10 && !fast.contains("over16_top") && !fast.contains("worst_detail") && captures[0] == 4, fast)
+    }
+    None => panic("missing fast window")
+  }
+}
+
+test "core.fg omits unknown CPU and sends an empty SQL list when the meter fails or has no rows" {
+  let empty = base_codec::json_arr([])
+  let failed = fg_detail(-1L, 100L, 0L, 0L, empty, sql::SqlResult::Err(shell::ShellError::{ message: "secret" }))
+  let backwards = fg_detail(2L, 1L, 0L, 0L, empty, sql::SqlResult::Ok(fg_fixture("{\"top\":[]}")))
+  for j in [failed, backwards] {
+    let s = base_codec::json_stringify(j)
+    held_must(s == "{\"sql_ms\":0,\"sql_n\":0,\"steps\":[],\"sql\":[]}", s)
   }
 }
