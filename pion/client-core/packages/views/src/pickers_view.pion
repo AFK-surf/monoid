@@ -1,3 +1,4 @@
+import "words"
 // What a page's pickers show of what it gives them, 1:1 with `client/core-ts/src/chat-find.ts` (`findStart`,
 // `findStep`, `findPlace`, `findGo`: `chat.find.go`), `client/core-ts/src/relay-pick.ts` (`relayView`, `relayVia`,
 // `mentionView`, `readConnects`, `readPeople`: `chat.relayView`, `chat.relayMentions`) and
@@ -860,45 +861,9 @@ fn cmd_named(o : base_codec::Json, id : String, lang : String) -> Option[(String
   }
 }
 
-fn cmd_query_words(query : String) -> Array[String] {
-  let s = pk_lower(pk_trim(query))
-  let out : Array[String] = []
-  let units = words_units(s)
-  let mut start = 0
-  for i, c in units {
-    if c == 32 || c == 9 || c == 10 || c == 13 || c == 0xA0 || c == 0x3000 {
-      if i > start { out.push(words_str(units, start, i)) }
-      start = i + 1
-    }
-  }
-  if start < units.length() { out.push(words_str(units, start, units.length())) }
-  out
-}
-
-fn cmd_match_score(tokens : Array[String], q : String, label : String, id : String, words : String) -> Int {
-  let l = pk_lower(label)
-  let d = pk_lower(id)
-  let w = pk_lower(words)
-  let mut all_in_label = true
-  let mut any_in_label = false
-  for tok in tokens {
-    if l.contains(tok) {
-      any_in_label = true
-    } else {
-      if !d.contains(tok) && !w.contains(tok) { return 0 }
-      all_in_label = false
-    }
-  }
-  if l == q || d == q { return 400 }
-  if l.starts_with(q) || (all_in_label && l.starts_with(tokens[0])) || (q.contains(".") && d.starts_with(q)) { return 300 }
-  if all_in_label { return 250 }
-  if any_in_label { return 200 }
-  100
-}
-
 /// Rank whole groups by their best match. Ties keep the group and offer order.
 pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : String) -> base_codec::Json {
-  let tokens = cmd_query_words(query)
+  let tokens = words::search_query_words(query)
   let q = tokens.join(" ")
   let seen : Array[String] = []
   let all : Array[(String, String, String, String, Bool)] = []
@@ -934,7 +899,7 @@ pub fn commands_find(query : String, offered : Array[base_codec::Json], lang : S
     let matches : Array[(Int, base_codec::Json)] = []
     for c in all {
       if c.0 != group { continue }
-      let score = if tokens.is_empty() { if c.4 { 0 } else { 1 } } else { cmd_match_score(tokens, q, c.2, c.1, c.3) }
+      let score = if tokens.is_empty() { if c.4 { 0 } else { 1 } } else { words::cmd_match_score(tokens, q, c.2, c.1, c.3) }
       if score > 0 {
         matches.push((score, base_codec::json_obj([("id", base_codec::json_str(c.1)), ("label", base_codec::json_str(c.2))])))
       }

@@ -40,3 +40,11 @@ test "commands_find distinguishes a bare id fragment from a dotted prefix" {
 test "commands_find empty query omits typed commands in original group order" {
   if cmd_test_ids("　 ") != ["chat.new", "settings", "settings.about", "settings.log", "settings.appearance", "settings.other"] { panic("idle order") }
 }
+
+test "commands_find pinyin labels" {
+  for pair in [("sz", "settings"), ("shezhi", "settings"), ("gxrz", "settings.log")] {
+    let (query, id) = pair
+    let ids = cmd_test_ids(query)
+    if ids.is_empty() || ids[0] != id { panic(query) }
+  }
+}

@@ -1,3 +1,4 @@
+import "words"
 // The workspace search shows indexed local matches while each readable station answers.
 import "base_codec"
 import "i18n"
@@ -198,20 +199,13 @@ fn search_opened(row : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn search_titled(row : base_codec::Json, words : Array[String]) -> Bool {
-  // (a row shown as a new chat has no title a search finds it by)
-  !present::cj_true(row, "untitled") && search_title_has(search_text(row, "title"), words)
+fn search_title_rank(row : base_codec::Json, words : Array[String]) -> Int {
+  if present::cj_true(row, "untitled") { return 0 }
+  views::search_title_score(search_text(row, "title"), words)
 }
 
-/// Whether `title` holds every one of `words` (lower case), and there is one.
 fn search_title_has(title : String, words : Array[String]) -> Bool {
-  let title = vault_core::js_lower(title)
-  for word in words {
-    if !title.contains(word) {
-      return false
-    }
-  }
-  words.length() > 0
+  views::search_title_score(title, words) > 0
 }
 
 fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[String]) -> base_codec::Json {
@@ -221,30 +215,13 @@ fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[S
   let title = search_text(row, "title")
   // (a new chat's words are no title it was found by: what it was found by is said beside them)
   let untitled = present::cj_true(row, "untitled")
-  if !untitled {
-    let lower = vault_core::js_lower(title)
-    let mut visible = true
-    for word in words {
-      let at = lower.index_of(word)
-      if at < 0 || views::utf16_len(lower.slice(0, at)) > 12 {
-        visible = false
-        break
-      }
-    }
-    if visible {
-      return row
-    }
+  let title_hit = !untitled && search_title_has(title, words)
+  if title_hit {
+    let ranges = words::match_text_ranges(title, words, folded=Some(views::search_fold(title)))
+    if !ranges.is_empty() && ranges[0].0 <= 12 { return row }
   }
-  let text = if source.length() > 0 { source } else if !untitled { title } else { "" }
-  if text.length() == 0 {
-    return row
-  }
-  let lower = vault_core::js_lower(text)
-  for word in words {
-    if !lower.contains(word) {
-      return row
-    }
-  }
+  let text = if title_hit { title } else { source }
+  if text == "" || (!title_hit && !words::matches_all_with_cjk_fallback(text, words)) { return row }
   let (found, marks) = present::excerpt(text, words)
   if found.length() == 0 {
     return row
@@ -444,9 +421,9 @@ fn ClientCore::merge_search(
     match groups.get(name) {
       Some(rows) if rows.length() > 0 => {
         let ranked = views::js_sort(rows, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
-          let aa = search_titled(a, words)
-          let bb = search_titled(b, words)
-          if aa != bb { if aa { -1 } else { 1 } } else { search_latest(a, b, "createdAt") }
+          let aa = search_title_rank(a, words)
+          let bb = search_title_rank(b, words)
+          if aa != bb { bb - aa } else { search_latest(a, b, "createdAt") }
         })
         group_views.push(base_codec::json_obj([
           ("kind", base_codec::json_str(name)),
@@ -459,17 +436,17 @@ fn ClientCore::merge_search(
     }
   }
   let ranked = views::js_sort(items, fn(a : base_codec::Json, b : base_codec::Json) -> Int {
-    let ta = search_titled(a, words)
-    let tb = search_titled(b, words)
+    let ta = search_title_rank(a, words)
+    let tb = search_title_rank(b, words)
     if ta != tb {
-      return if ta { -1 } else { 1 }
+      return tb - ta
     }
     let aa = present::cj_true(a, "archived")
     let ab = present::cj_true(b, "archived")
     if aa != ab {
       return if aa { 1 } else { -1 }
     }
-    if !ta {
+    if ta == 0 {
       let la = local_chats.get(search_chat_key(a)).is_some()
       let lb = local_chats.get(search_chat_key(b)).is_some()
       if la != lb {
@@ -769,4 +746,8 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
+}
+
+fn search_titled(row : base_codec::Json, words : Array[String]) -> Bool {
+  search_title_rank(row, words) > 0
 }

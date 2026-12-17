@@ -261,3 +261,34 @@ test "workspace search finishes local messages while the station still reads" {
   ss_must(present::cj_true(present::cj_at(done, "wait"), "reading"), "station pending: " + dp_s(done))
   core.stop()
 }
+
+test "workspace search pinyin members and stations" {
+  let rt = effect::Runtime::new()
+  let core = ws_search_core(rt, HeldStation::new())
+  let raw = "{\"id\":\"" + OPS_WS + "\",\"role\":\"member\",\"members\":[{\"name\":\"左子健\",\"email\":\"lin@example.com\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"北京\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  ss_must(dp_s(ws_search(core, 51, "zzj")).contains("lin@example.com"), "member initials")
+  ss_must(dp_s(ws_search(core, 52, "bj")).contains("\"title\":\"北京\""), "station initials")
+  core.stop()
+}
+
+test "workspace search pinyin titles and split message text" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, s, "acct-search-pinyin", 8)
+  mt_run(core.db, "UPDATE chat SET json = json_set(json, '$.title', CASE thread WHEN 1 THEN 'fbqd' WHEN 2 THEN '整理发布清单' ELSE '修复登录页的闪退问题' END) WHERE thread IN (1,2,3)")
+  mt_run(core.db, "INSERT INTO said(station, thread, seq, n, at, text) SELECT station, thread, 1, 1, thread, '修复登录页的闪退问题' FROM chat WHERE thread = 4")
+  let _ = cf_made(core)
+  let ask = fn(id : Int, q : String) {
+    let first = cfp_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"" + q + "\",\"limit\":8}}")
+    ss_walk(core, rt)
+    let out = first + cfp_told(core, id).join("")
+    let _ = cfp_wire(core, cfp_drop(id))
+    out
+  }
+  let py = ask(920, "fbqd")
+  ss_must(py.contains("整理发布清单") && py.index_of("\"title\":\"fbqd\"") >= 0 && py.index_of("\"title\":\"fbqd\"") < py.index_of("整理发布清单"), py)
+  let split = ask(921, "登录闪退")
+  ss_must(split.contains("\"title\":\"修复登录页的闪退问题\"") && split.contains("\"text\":\"修复登录页的闪退问题\"") && split.contains("\"from\":6"), split)
+  core.stop()
+}
