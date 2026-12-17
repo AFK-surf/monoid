@@ -59,7 +59,7 @@ import { execFileSync, spawn, spawnSync, type SpawnSyncOptions } from "node:chil
 import { createHash, randomBytes } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, platform as osPlatform, arch as osArch, tmpdir } from "node:os";
 import { request as httpsRequest } from "node:https";
@@ -875,7 +875,7 @@ const PARTS: Record<string, Part> = {
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell-station");
       rustTarget(TRIPLE(t));
-      run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target }) });
+      runCargo("cargo-zigbuild", shellStation(t), join(ROOT, "client"), rustEnv({ CARGO_TARGET_DIR: target }));
       copyFileSync(join(target, TRIPLE(t), "release/libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
     },
   },
@@ -2009,7 +2009,28 @@ function cargo(args: string[], cwd: string, extra: Record<string, string>) {
     const zig = spawnSync("zig", ["version"], { env, encoding: "utf8" }).stdout?.trim();
     if (zig !== ZIG) log(`zig ${zig ?? "(none)"} here, the key assumes ${ZIG}`);
   }
-  run("cargo", args, { cwd, env });
+  runCargo("cargo", args, cwd, env);
+}
+
+// Only the two cache writers request a report. Cargo prints diagnostics on
+// stderr as usual. Keep each invocation's stdout outside the cached directory.
+function runCargo(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const target = env.CARGO_TARGET_DIR;
+  if (process.env.STILLFAIL_CARGO_REPORT !== "1" || !target || !/^(shell(-station)?|(mesh|rescue)-(linux|win32)-(x64|arm64))$/.test(basename(target))) {
+    return run(cmd, args, { cwd, env });
+  }
+  let fd: number;
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    fd = openSync(`${target}.${randomBytes(8).toString("hex")}.jsonl`, "wx");
+  } catch {
+    return run(cmd, args, { cwd, env });
+  }
+  try {
+    run(cmd, [args[0]!, "--message-format=json-render-diagnostics", ...args.slice(1)], { cwd, env, stdio: ["ignore", fd, process.stderr] });
+  } finally {
+    closeSync(fd);
+  }
 }
 /// Where a part's cargo build goes: the job's own target (CI sets CARGO_TARGET_DIR), a directory of its own in it.
 const targetDir = (own: string, part: string) => (process.env.CARGO_TARGET_DIR ? join(process.env.CARGO_TARGET_DIR, "native", part) : own);
