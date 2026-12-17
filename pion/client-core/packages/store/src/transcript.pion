@@ -833,18 +833,40 @@ pub let SESSION_UPSERT_BATCH : Int = 32
 /// The most sessions taken out of the list by one statement of `sessions_put_in_burst`.
 pub let SESSION_UNLIST_BATCH : Int = 64
 
-/// One summary written; several written by one statement take its row of values once each.
+/// One summary written; several written by one statement take its row of values once each. Where every row of a
+/// statement is listed already, it sets only the columns (`SESSION_LISTED_SET`) some row of it moves, so an index of
+/// columns none moved is not written.
 let SESSION_UPSERT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+/// `SESSION_UPSERT`'s columns set, replaced by those that moved (never a statement of its own: each the store keeps is
+/// one whole).
+let SESSION_UPSERT_ALL_SET : String = "listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+/// The columns a listed row's put may set, as `SESSION_LISTED_ROWS` reads them from its second on.
+let SESSION_LISTED_SET : Array[String] = ["ord", "last_active", "process", "connect", "archived_at", "turns", "summary"]
 let SESSION_UPSERT_ROW : String = "(?, ?, 1, ?, ?, ?, ?, ?, ?, ?)"
-let SESSION_LISTED_ROWS : String = "SELECT key, ord, last_active, process, connect, archived_at, turns, summary FROM session WHERE station = ? AND listed = 1"
+let SESSION_LISTED_ROWS : String = "SELECT key, ord, last_active, process, connect, archived_at, turns, summary, typeof(last_active), typeof(archived_at), typeof(turns) FROM session WHERE station = ? AND listed = 1"
 
-/// Whether a column read back holds what `want` writes: numbers only by the same text (a double's spelling that
-/// differs is written again, never taken as the same), text and NULL exactly.
+/// Whether a column read back holds what `want` writes: numbers only of the same value and the same text (a double's
+/// spelling that differs is written again, never taken as the same; a number short enough is held with no text, so its
+/// value alone tells two apart), text and NULL exactly.
 fn session_col_same(have : base_codec::Json, want : base_codec::Json) -> Bool {
   match (have, want) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
-    (base_codec::Json::Str(a), base_codec::Json::Str(b)) => a == b
-    (base_codec::Json::Num(_, ra), base_codec::Json::Num(_, rb)) => ra == rb
+    // (text not read back whole, its bytes not UTF-8, is written again)
+    (base_codec::Json::Str(a), base_codec::Json::Str(b)) => a == b && !a.contains("\u{FFFD}")
+    (base_codec::Json::Num(a, ra), base_codec::Json::Num(b, rb)) => a.to_bits() == b.to_bits() && ra == rb
+    _ => false
+  }
+}
+
+/// Whether INTEGER column `i` of a listed row read back (its `typeof` at `t`) holds what `want` binds: NULL only as
+/// NULL (a REAL beyond any number, `1e999`, reads as none in JSON), a number only as an integer of the same value and
+/// text (past 2^53 its text tells it whole; a driver that read it near has none, so it is written again); anything
+/// else is written again.
+fn session_int_col_same(h : Array[base_codec::Json], i : Int, t : Int, want : base_codec::Json) -> Bool {
+  let typ = if t < h.length() { sql::col_text(h, t) } else { "" }
+  match want {
+    base_codec::Json::Null => h[i] is base_codec::Json::Null && typ == "null"
+    base_codec::Json::Num(_, _) => typ == "integer" && session_col_same(h[i], want)
     _ => false
   }
 }
@@ -965,8 +987,8 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let same = match have.get(key) {
       Some(h) =>
       (h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1) == ord &&
-      session_col_same(h[2], active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
-      session_col_same(h[5], archived) && session_col_same(h[6], turns) && session_col_same(h[7], summary)
+      session_int_col_same(h, 2, 8, active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
+      session_int_col_same(h, 5, 9, archived) && session_int_col_same(h, 6, 10, turns) && session_col_same(h[7], summary)
       None => false
     }
     if !same { rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary]) }
@@ -977,12 +999,33 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let params : Array[base_codec::Json] = []
     let values : Array[String] = []
     let changed : Array[String] = []
+    // (a row not listed yet sets every column; one listed, as `same` reads it, those that moved)
+    let mut fresh = false
+    let moved = [false, false, false, false, false, false, false]
     for j in at..<(at + n) {
-      changed.push(sql::col_text(rows[j], 1))
+      let key = sql::col_text(rows[j], 1)
+      changed.push(key)
       for v in rows[j] { params.push(v) }
       values.push(SESSION_UPSERT_ROW)
+      match have.get(key) {
+        Some(h) => {
+          if !((h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1).to_bits() == sql::col_double(rows[j], 2).to_bits()) { moved[0] = true }
+          for c in 1..<SESSION_LISTED_SET.length() {
+            // (`last_active`, `archived_at` and `turns` by their `typeof` too)
+            let t = if c == 1 { 8 } else if c == 4 { 9 } else if c == 5 { 10 } else { -1 }
+            let same = if t < 0 { session_col_same(h[c + 1], rows[j][c + 2]) } else { session_int_col_same(h, c + 1, t, rows[j][c + 2]) }
+            if !same { moved[c] = true }
+          }
+        }
+        None => fresh = true
+      }
     }
-    let stmt = if n == 1 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ROW, values.join(", ")) }
+    let set : Array[String] = []
+    for c in 0..<SESSION_LISTED_SET.length() {
+      if moved[c] { set.push(SESSION_LISTED_SET[c] + " = excluded." + SESSION_LISTED_SET[c]) }
+    }
+    let one = if fresh || set.length() == 0 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ALL_SET, set.join(", ")) }
+    let stmt = if n == 1 { one } else { one.replace(SESSION_UPSERT_ROW, values.join(", ")) }
     let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
       sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
