@@ -299,7 +299,8 @@ test "chatmarks: pending cards, reads, muting, sessions and pins seek by key wit
   for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL] { cmk_seeks(db, sql, viewer_ids) }
   cmk_seeks(db, readops_views::PENDING_CARDS_OF_SQL, [ids_j], probe="pending_cards")
   let keys = readops_core::key_set_json(["s-b", "s-a"])
-  cmk_seeks(db, readops_views::SESSIONS_OF_SQL, [keys])
+  cmk_seeks(db, readops_views::SESSION_KEYS_OF_SQL, [keys])
+  cmk_seeks(db, readops_views::SESSION_BRIEFS_OF_SQL, [keys])
   cmk_seeks(db, readops_views::CONV_GROUPED_OF_SQL, [keys])
   cmk_seeks(db, readops_views::PINS_OF_SQL, [base_codec::json_str(CMK_VIEWER), keys])
   db.close()
