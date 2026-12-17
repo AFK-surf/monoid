@@ -13,14 +13,8 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 274c7af9a1db57ce | stepsMax": 3312,
   "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 1361,
   "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 1361,
-  "chatMarks | station | bcd665e4c6c27e6b | steps": 763,
-  "chatMarks | station | bcd665e4c6c27e6b | stepsMax": 763,
   "chatMarks | station | 3151ed7eb1245907 | steps": 5708,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
-  "chatMarks | station | 089084fe559c3206 | steps": 764,
-  "chatMarks | station | 089084fe559c3206 | stepsMax": 764,
-  "chatMarks | station | 0f83153854b4c54a | steps": 611,
-  "chatMarks | station | 0f83153854b4c54a | stepsMax": 611,
   "searchChatList | station | * | pages": 703,
   "searchChatList | station | 867cc0924f3ede2c | steps": 199516,
   "searchChatList | station | 867cc0924f3ede2c | stepsMax": 199516,
@@ -48,15 +42,9 @@ export const KNOWN_TEN: Record<string, number> = {
   "changed threads | station | 425fea07371f64a0 | fullscan": 4999,
   "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 4511,
   "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 4511,
-  "chatMarks | station | bcd665e4c6c27e6b | steps": 2513,
-  "chatMarks | station | bcd665e4c6c27e6b | stepsMax": 2513,
   "chatMarks | station | 3151ed7eb1245907 | fullscan": 499,
   "chatMarks | station | 3151ed7eb1245907 | steps": 19008,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 19008,
-  "chatMarks | station | 089084fe559c3206 | steps": 2514,
-  "chatMarks | station | 089084fe559c3206 | stepsMax": 2514,
-  "chatMarks | station | 0f83153854b4c54a | steps": 2011,
-  "chatMarks | station | 0f83153854b4c54a | stepsMax": 2011,
   "chats archived | station | 040e5703f35418a2 | fullscan": 4999,
   "chats archived | station | 1f089d97efdaa32b | fullscan": 4999,
   "chats archived | station | 7d84ac30a11bab4c | fullscan": 4999,
@@ -120,20 +108,14 @@ export const WHY: Record<string, string> = {
     "Its steps a run grow with the station (turn_workload_ended, sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
   "040e5703f35418a2":
     "Reads thread_state, merged whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "0f83153854b4c54a":
-    "Its steps a run grow with the station (chat_shares, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "2fda11798f46633f":
     "Reads recent_chat_rows whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "3151ed7eb1245907":
     "Reads sessions whole (a full scan); its steps a run grow with the station (sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "089084fe559c3206":
-    "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "5a4596b2c11cecbd":
     "Reads sessions whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "425fea07371f64a0":
     "Reads threads, reads whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "bcd665e4c6c27e6b":
-    "Its steps a run grow with the station (opened_chats, sessions, json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "7d84ac30a11bab4c":
     "Reads threads, reads whole (a full scan): threadList by design (a device keeps the list whole). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "948d8e0e2e76ca23":
