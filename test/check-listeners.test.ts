@@ -47,6 +47,10 @@ const REFUSED: [string, string][] = [
   ["a WebSocketServer's options by a name the file does not hold", "new WebSocketServer(opts);"],
   ["a UDP bind's port by a const and no address", `${DGRAM}const p = 5353;\nsock.bind(p);`],
   ["a local-listen mark in a string, not a comment", 'server.listen(port, "// local-listen: no");'],
+  ["a WebSocketServer's options spread, which may hold a server or not", "new WebSocketServer({ ...opts });"],
+  ["a WebSocketServer's options spread after a port", "new WebSocketServer({ port, ...opts });"],
+  ["a host of the same name in another function, every interface here", 'function b() {\n  const host = "0.0.0.0";\n  server.listen(8080, host);\n}\nfunction a() {\n  const host = "127.0.0.1";\n}'],
+  ["a host of the same name in another function, none here", 'function a() {\n  const host = "127.0.0.1";\n  return host;\n}\nfunction b(host: string) {\n  server.listen(8080, host);\n}'],
 ];
 
 const PASSED: [string, string][] = [
@@ -62,6 +66,7 @@ const PASSED: [string, string][] = [
   ["an event's listen with a parameter typed as a function", "export function on(cloud: Cloud, sweep: () => void) {\n  return cloud.listen(sweep);\n}"],
   ["an event's listen with either of two functions", "const tell = on ? () => a() : () => {};\ncloud.listen(tell);"],
   ["an event's listen with a const arrow", "const look = () => {};\nconst off = cloud.listen(look);"],
+  ["a loopback host of the same name in this function, every interface in another", 'function a() {\n  const host = "127.0.0.1";\n  server.listen(8080, host);\n}\nfunction b() {\n  const host = "0.0.0.0";\n  return host;\n}'],
   ["a port and host by consts of the file", 'const PORT = 0;\nconst HOST = "127.0.0.1";\nserver.listen(PORT, HOST);'],
   ["options by a const of the file", 'const opts = { host: "::1", port: 0 };\nserver.listen(opts);'],
   ["a Unix socket's path the line says is local", "server.listen(socketPath); // local-listen: a Unix socket in the data directory"],

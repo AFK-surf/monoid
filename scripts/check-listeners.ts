@@ -1,8 +1,9 @@
 // No way into a station from outside (the root AGENTS.md): every socket the station, its native parts and the cloud
 // listen on is this machine's own, and no tunnel is named there. Each call that opens a listening socket is read with
 // its arguments, never matched by a word somewhere on its line. TypeScript and JavaScript are read by TypeScript's
-// parser: an argument is what it is written as, or what a const or function of the same file is (a parameter typed as a
-// function is one); anything else (a parameter, an import, a member, a spread) is not known to be this machine's, and fails.
+// parser: an argument is what it is written as, or what the nearest const or function of its name says, scope by scope
+// outward from where it is read (a parameter typed as a function is one); anything else (a parameter, an import, a
+// member, a spread, two declarations of the name in one scope) is not known to be this machine's, and fails.
 // - `.listen(…)` (`["listen"](…)` too): an object's `host` is the literal "127.0.0.1", "::1" or "localhost", or it has
 //   `fd`, `path` or `handle` (the launcher's descriptor, a Unix socket); a port's host is the next argument, that
 //   literal (whatever the port is). No host at all is every interface's, as is "0.0.0.0" or "::". A string first argument is a Unix socket's
@@ -122,10 +123,8 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
   const lineOf = (n: Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const hits: Hit[] = [];
 
-  // What the file declares: its consts (by name, the last one read), its functions, and what each name or member
-  // `= new X(…)` makes; the comments on each line (a mark counts only in a comment, never in a string).
-  const consts = new Map<string, Expression>();
-  const fns = new Set<string>();
+  // What each name or member `= new X(…)` makes, and the comments on each line (a mark counts only in a comment, never
+  // in a string). A name an argument reads is resolved where it is read (`resolve`).
   const made = new Map<string, string>();
   const comments = new Map<number, string>();
   let dgram = false;
@@ -141,8 +140,6 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
   const declare = (node: Node): void => {
     noteComments(node.pos);
     noteComments(node.end);
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0) consts.set(node.name.text, node.initializer);
-    if (ts.isFunctionDeclaration(node) && node.name) fns.add(node.name.text);
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && /^(node:)?dgram$/.test(node.moduleSpecifier.text)) dgram = true;
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && /^(node:)?dgram$/.test(node.arguments[0].text)) dgram = true;
     const newOf = (e: Expression | undefined) => (e && ts.isNewExpression(e) && ts.isIdentifier(e.expression) ? e.expression.text : undefined);
@@ -161,7 +158,7 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
   declare(sf);
   const marked = (n: Node, mark: string) => new RegExp(`(//|/\\*)\\s*${mark}:\\s*\\S`).test(comments.get(lineOf(n)) ?? "");
 
-  const resolve = (e: Expression | undefined, seen = new Set<string>()): Value => {
+  const resolve = (e: Expression | undefined, seen = new Set<Node>()): Value => {
     while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e))) e = e.expression;
     if (!e) return { kind: "unknown" };
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { kind: "fn" };
@@ -174,15 +171,28 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
       return a.kind === "fn" && b.kind === "fn" ? a : { kind: "unknown" };
     }
     if (ts.isIdentifier(e)) {
-      // A parameter of an enclosing function, by its written type: a function's type is a function.
+      // The name's nearest declaration, scope by scope outward from where it is read: a parameter (a function by its
+      // written type), a const (read in), a function; anything else, or two of the name in one scope, is not known.
+      const name = e.text;
       for (let p: Node | undefined = e.parent; p; p = p.parent) {
-        if (!ts.isFunctionLike(p)) continue;
-        const param = p.parameters.find((q) => ts.isIdentifier(q.name) && q.name.text === e.text);
-        if (param) return param.type && ts.isFunctionTypeNode(param.type) ? { kind: "fn" } : { kind: "unknown" };
+        if (ts.isFunctionLike(p)) {
+          const param = p.parameters.find((q) => ts.isIdentifier(q.name) && q.name.text === name);
+          if (param) return param.type && ts.isFunctionTypeNode(param.type) ? { kind: "fn" } : { kind: "unknown" };
+        }
+        if (!(ts.isBlock(p) || ts.isSourceFile(p) || ts.isModuleBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p))) continue;
+        const found: Node[] = [];
+        for (const st of p.statements) {
+          if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) { if (ts.isIdentifier(d.name) && d.name.text === name) found.push(d); }
+          else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) found.push(st);
+          else if (ts.isImportDeclaration(st) && st.importClause && st.importClause.getText(sf).match(new RegExp(`\\b${name}\\b`))) found.push(st);
+        }
+        if (found.length === 0) continue;
+        if (found.length > 1) return { kind: "unknown" };
+        const d = found[0]!;
+        if (ts.isFunctionDeclaration(d)) return { kind: "fn" };
+        if (ts.isVariableDeclaration(d) && d.initializer && (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) !== 0 && !seen.has(d)) return resolve(d.initializer, new Set([...seen, d]));
+        return { kind: "unknown" };
       }
-      if (fns.has(e.text)) return { kind: "fn" };
-      const init = consts.get(e.text);
-      if (init && !seen.has(e.text)) return resolve(init, new Set([...seen, e.text]));
     }
     return { kind: "unknown" };
   };
@@ -238,8 +248,10 @@ export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string
       if (spread) return at(call, `${label}: a spread's options are not read here`);
       const opts = resolve(args[0]);
       if (opts.kind !== "object") return at(call, `${label}: options not read: say noServer, server or a local host`);
+      if (opts.node.properties.some((p) => ts.isSpreadAssignment(p))) return at(call, `${label}: options spread: whether it shares a server or listens is not read here`);
       const noServer = propOf(opts.node, "noServer");
-      if ((noServer && noServer.kind === ts.SyntaxKind.TrueKeyword) || propOf(opts.node, "server") !== undefined) return;
+      const server = propOf(opts.node, "server");
+      if ((noServer && noServer.kind === ts.SyntaxKind.TrueKeyword) || (server !== undefined && server !== null)) return;
       if (propOf(opts.node, "port") === undefined && propOf(opts.node, "host") === undefined) return;
       const why = hostWhy(propOf(opts.node, "host"));
       if (why) at(call, `${label}: ${why}`);
