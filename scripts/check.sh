@@ -387,10 +387,12 @@ if part ts; then
       push|full) sleeps_base="--base ${range%%..*}" ;;
       *) sleeps_base="" ;;
     esac
-    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
+    prep root deps .
+    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" after root node scripts/test-sleeps.ts $sleeps_base
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
-    step "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
+    prep root deps .
+    step "the tests' real waits check's own test" after root node --test test/test-sleeps.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^(scripts/legacy-names\.(ts|allow)|test/legacy-names\.test\.ts)$'; then
     step "the retired name's guard test" node --test test/legacy-names.test.ts
@@ -653,11 +655,14 @@ if part ts; then
     # No polling between still.fail's own parts (AGENTS.md): what a change adds to the station or the cloud sets
     # no timer that reads something of another part again; that part tells (an event, a stream). A timer that must be
     # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
-    added 'station/src/*.ts' 'cloud/src/*.ts' | node scripts/timers.ts > "$tmp/timers" || true
-    step "no polling between still.fail's parts (in what this adds)" sh -c "! grep . '$tmp/timers'"
+    # (read by TypeScript's parser: after the root's packages, and failing should it not run)
+    added 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.added"
+    prep root deps .
+    step "no polling between still.fail's parts (in what this adds)" after root sh -c "node scripts/timers.ts < '$tmp/timers.added'"
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
-    step "timers check's own test" node --test test/timers.test.ts
+    prep root deps .
+    step "timers check's own test" after root node --test test/timers.test.ts
   fi
   # The station's main thread waits on nothing (station/AGENTS.md): what a change adds there calls no synchronous file
   # call, process or compression of node's (fs, child_process, zlib) unless its line says why with "sync:". What runs on
@@ -757,10 +762,12 @@ if part ts; then
   # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
   # mesh/native.ts. No tunnel in the station or the cloud.
   if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
-    step "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
+    prep root deps .
+    step "stations listen on this machine only, and name no tunnel" after root node scripts/check-listeners.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/check-listeners\.ts$|^test/check-listeners\.test\.ts$'; then
-    step "listeners guard test" node --test test/check-listeners.test.ts
+    prep root deps .
+    step "listeners guard test" after root node --test test/check-listeners.test.ts
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
@@ -1115,8 +1122,9 @@ if [ $full = 1 ]; then
   fi
   # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
   if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
-    step "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts
-    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then step "reader skips guard test" node --test test/reader-skips.test.ts; fi
+    prep root deps .
+    step "station tests: the reader's skips through prereq.ts" after root node scripts/reader-skips.ts
+    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then step "reader skips guard test" after root node --test test/reader-skips.test.ts; fi
   fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,
