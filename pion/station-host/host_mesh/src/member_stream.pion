@@ -85,7 +85,8 @@ fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : Strin
   let hdr_fields = match base_codec::json_parse(headers) { Ok(Obj(f)) => f; _ => [] }
   let ct = headers_get_str_ci(hdr_fields, "content-type")
   let has_ce = headers_has_ci(hdr_fields, "content-encoding")
-  let use_wire_zstd = asked.wire_zstd && !has_ce && !headers_has_ci(hdr_fields, WIRE_ENCODING_HEADER) && is_zstd_preview_type(ct)
+  let has_body = status != 204 && status != 304 && (status < 100 || status >= 200)
+  let use_wire_zstd = asked.wire_zstd && has_body && !has_ce && !headers_has_ci(hdr_fields, WIRE_ENCODING_HEADER) && is_zstd_preview_type(ct)
   let use_zstd = !use_wire_zstd && asked.zstd && !has_ce && is_zstd_compressible_type(ct)
   if use_wire_zstd || use_zstd {
     let mut out_hdrs : Array[(String, base_codec::Json)] = []

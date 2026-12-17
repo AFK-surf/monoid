@@ -30,10 +30,11 @@ const PREVIEW_COMPRESSIBLE = /^(?:application\/(?:json|javascript|x-javascript|w
 /// `answer` as it goes to a client that asked with `headers` for `path` (after /admin/api): compressed where it can be.
 /// On `/preview/` paths, `wireEncoding` (when given) names the transport-only header used to negotiate zstd without
 /// colliding with the upstream service's `content-encoding` or `content-length`.
-export async function compressed(answer: Answer, headers: Record<string, string>, path: string, extraTypes: readonly string[] = [], wireEncoding?: string): Promise<Answer> {
+export async function compressed(answer: Answer, headers: Record<string, string>, path: string, extraTypes: readonly string[] = [], wireEncoding?: string, method?: string): Promise<Answer> {
   if (path.startsWith("/preview/")) {
     const wire = wireEncoding?.toLowerCase();
     if (!wire) return answer;
+    if (method?.toUpperCase() === "HEAD" || answer.status === 204 || answer.status === 304 || (answer.status >= 100 && answer.status < 200)) return answer;
     const askedWire = (header(headers, wire) ?? "").split(",").some((e) => e.trim().toLowerCase() === ZSTD);
     if (!askedWire || header(answer.headers, "content-encoding") !== undefined || header(answer.headers, wire) !== undefined) return answer;
     if (!PREVIEW_COMPRESSIBLE.test(header(answer.headers, "content-type") ?? "")) return answer;

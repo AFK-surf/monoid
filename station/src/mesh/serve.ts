@@ -1235,7 +1235,7 @@ export async function sentOf(m: Members, method: string, path: string, head: any
   // `handledOf` strips `x-stillfail-*` so upstream preview services never see them; read the wire header from `head`.
   const wireAsked = Object.entries(head?.headers ?? {}).find(([k, v]) => k.toLowerCase() === WIRE_ENCODING && typeof v === "string")?.[1] as string | undefined;
   const compressHeaders = wireAsked !== undefined ? { ...headers, [WIRE_ENCODING]: wireAsked } : headers;
-  return { sent: await compressed(handled, compressHeaders, rest, ["application/vnd.stillfail.batch-lines+json"], WIRE_ENCODING), rest };
+  return { sent: await compressed(handled, compressHeaders, rest, ["application/vnd.stillfail.batch-lines+json"], WIRE_ENCODING, method), rest };
 }
 
 /// A read whose answer is often what the device was answered last (GET /lock/person: a person's chains change seldom,

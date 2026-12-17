@@ -339,4 +339,17 @@ test("preview responses use x-stillfail-wire-encoding: zstd when negotiated, pre
   for (const skip of skipped) {
     assert.equal(await compressed(skip, wireAsk, "/preview/5173/asset", [], WIRE_ENCODING), skip);
   }
+
+  // HEAD requests and bodyless status codes (1xx, 204, 304) must never be wire-compressed or open a zstd stream.
+  const emptyStream = async function* (): AsyncGenerator<Buffer> {};
+  const headStreamAnswer: Answer = { status: 200, headers: { "content-type": "application/wasm", "content-length": String(wasmPayload.length) }, body: emptyStream() };
+  assert.equal(await compressed(headStreamAnswer, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "HEAD"), headStreamAnswer);
+  const headBufAnswer: Answer = { status: 200, headers: { "content-type": "application/wasm", "content-length": String(wasmPayload.length) }, body: Buffer.alloc(0) };
+  assert.equal(await compressed(headBufAnswer, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "head"), headBufAnswer);
+  for (const status of [103, 204, 304]) {
+    const bodylessStream: Answer = { status, headers: { "content-type": "application/wasm" }, body: emptyStream() };
+    assert.equal(await compressed(bodylessStream, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "GET"), bodylessStream);
+    const bodylessBuf: Answer = { status, headers: { "content-type": "application/wasm" }, body: wasmPayload };
+    assert.equal(await compressed(bodylessBuf, wireAsk, "/preview/5173/app.wasm", [], WIRE_ENCODING, "GET"), bodylessBuf);
+  }
 });

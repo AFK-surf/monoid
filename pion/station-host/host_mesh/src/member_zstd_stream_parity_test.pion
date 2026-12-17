@@ -300,6 +300,25 @@ test "parity(compress): preview wire zstd negotiates via x-stillfail-wire-encodi
   let st2 = match p.members.streams.get(tok2) { Some(s) => s; None => panic("st2 missing") }
   debug_assert(!st2.zstd_opening && st2.zstd_id == -1L, "png skips wire zstd")
 
+  // 3) Bodyless status codes (304, 204) and HEAD requests (wire_zstd=false) never enable wire zstd.
+  let tok3 = 3003L
+  mzs_setup_asked(p, tok3, 32L, 303L, false, wire_zstd=true)
+  p.stream_open(tok3, 304, "{\"content-type\":\"application/wasm\"}", "")
+  let st3 = match p.members.streams.get(tok3) { Some(s) => s; None => panic("st3 missing") }
+  debug_assert(!st3.zstd_opening && st3.zstd_id == -1L, "304 skips wire zstd")
+
+  let tok4 = 3004L
+  mzs_setup_asked(p, tok4, 33L, 304L, false, wire_zstd=true)
+  p.stream_open(tok4, 204, "{\"content-type\":\"application/wasm\"}", "")
+  let st4 = match p.members.streams.get(tok4) { Some(s) => s; None => panic("st4 missing") }
+  debug_assert(!st4.zstd_opening && st4.zstd_id == -1L, "204 skips wire zstd")
+
+  let tok5 = 3005L
+  mzs_setup_asked(p, tok5, 34L, 305L, false, wire_zstd=false)
+  p.stream_open(tok5, 200, "{\"content-type\":\"application/wasm\",\"content-length\":\"1024\"}", "")
+  let st5 = match p.members.streams.get(tok5) { Some(s) => s; None => panic("st5 missing") }
+  debug_assert(!st5.zstd_opening && st5.zstd_id == -1L, "HEAD (wire_zstd=false) skips wire zstd")
+
   host_native::release_shell()
   let _ = station_sys::unlink(shell_dir)
 }

@@ -178,3 +178,61 @@ test "preview with_decoded_streams streams decoded chunks, preserves content-len
   let _ = rt2.run_ready()
   pwe_must(failed2[0], "truncated preview zstd stream must fail at EOF")
 }
+
+test "preview with_decoded_streams streams >32 MiB cumulative payload without hitting STATION_DECODE_MOST" {
+  let rt = effect::Runtime::new()
+  let host : Array[shell::Shell] = []
+  let chunk_size = 12 * 1024 * 1024
+  let big_chunk = Bytes::new(chunk_size)
+  let pushes : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      if op == "zstd.open" {
+        host[0].answer(id, base_codec::json_obj([("id", base_codec::json_int(9))]))
+      } else if op == "zstd.push" {
+        pwe_must(j_int(args, "most") == STATION_DECODE_MOST, "streaming preview keeps full per-chunk decode budget")
+        pushes[0] += 1
+        let whole = pushes[0] >= 3
+        host[0].answer(id, base_codec::json_obj([("whole", base_codec::json_bool(whole))]), bytes=Some(big_chunk))
+      } else if op == "zstd.close" {
+        host[0].answer(id, base_codec::Json::Null)
+      } else {
+        panic("unexpected shell op: " + op)
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      panic("unexpected sync shell call")
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  host.push(sh)
+  let base = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() { 0 },
+    read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      head(200, [("content-type", "application/wasm"), ("content-length", (chunk_size * 3).to_string()), (WIRE_ENCODING_HEADER, "zstd")])
+      piece("c1".to_bytes())
+      piece("c2".to_bytes())
+      piece("c3".to_bytes())
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let s = base.with_decoded_streams(sh, fn(_n) {}, fn(_p, _b, _c) {})
+  let total : Array[Int] = [0]
+  let done : Array[Bool] = [false]
+  let _ = rt.fork_quiet_named("pwe-stream-large", fn(fk) {
+    (s.read_k)("GET", "/preview/5173/debug.wasm", [], Bytes::new(0), fn(_st, _h) {}, fn(b) {
+      total[0] += b.length()
+    }, fn(ex) {
+      pwe_must(ex is effect::Exit::Succeeded(()), "36 MiB streaming preview must succeed past 32 MiB STATION_DECODE_MOST")
+      done[0] = true
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  pwe_must(done[0], "large preview stream completed")
+  pwe_must(total[0] == chunk_size * 3 && total[0] > STATION_DECODE_MOST, "received full 36 MiB decoded stream")
+}
