@@ -423,3 +423,14 @@ test "workspace search overflow recovers a tenth session with one warm cache and
   ss_must(!dp_s(other).contains("\"id\":\"c-2\""), "unmatched frequent chat stays out")
   core.stop()
 }
+
+test "workspace search filters on the indexed time before projecting a ChatItem" {
+  let core = ws_search_core(effect::Runtime::new(),HeldStation::new())
+  ws_search_row(core,"local","deploy page")
+  let yes = ws_search(core,1,"deploy after:1970-01-01")
+  let no = ws_search(core,2,"deploy before:1970-01-01")
+  ss_must(present::cj_arr(yes,"items").length() == 1 && present::cj_arr(no,"items").is_empty(),"activity bounds " + dp_s(yes) + dp_s(no))
+  let only = ws_search(core,3,"in:deploy")
+  ss_must(present::cj_arr(only,"items").length() == 1 && present::cj_arr(only,"words").is_empty() && present::cj_get(only,"recentQueries").is_none(),"room only " + dp_s(only))
+  core.stop()
+}

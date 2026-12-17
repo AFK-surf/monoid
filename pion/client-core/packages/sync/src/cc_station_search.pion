@@ -246,6 +246,10 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
     Some(base_codec::Json::Num(n, _)) => params.push("limit=" + n.to_int().to_string())
     _ => ()
   }
+  match topic.param("offset") {
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => params.push("offset=" + n.to_int64().to_string())
+    _ => ()
+  }
   match topic.param("archived") {
     Some(base_codec::Json::Bool(true)) => params.push("archived=1")
     _ => ()

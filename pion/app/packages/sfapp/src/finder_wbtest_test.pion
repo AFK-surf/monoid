@@ -1340,7 +1340,7 @@ fn finder_stream(h? : Double, chat_count? : Int, delay_files? : Bool, start? : S
     let query = settings::text(args, "query")
     if query == "" && remote.unwrap_or(false) {
       let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
-      let queries : Array[codec::Json] = if history.unwrap_or(false) && n == 1 { [.String("first query"), .String("last query")] } else { [] }
+      let queries : Array[codec::Json] = if history.unwrap_or(false) && (n == 1 || n == 3) { [.String("first query"), .String("last query")] } else { [] }
       return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
     }
     if query == "" || n == 0 || (query == "qzxy" && n < 3) {
@@ -2065,4 +2065,65 @@ test "finder review filtered tabs keep other counts" {
     if sfpages::finder_kind() != (if station { "command" } else { "file" }) { panic("wrong tab") }
     if t.find("对话 3") is None { panic("lost filtered count") }
   }
+}
+
+test "finder keeps the first query selected across an asynchronous refresh" {
+  let (t, wave, _) = finder_stream(h=900.0, start="", remote=true, history=true)
+  wave.set(1)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_up)
+  t.key(ui::key_code_up)
+  wave.set(3)
+  t.run_for(ui::move_most_ms)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "first query" { panic("lost first query") }
+}
+
+test "finder completes the final token only and leaves the field focused" {
+  let t = finder_tester(1280.0,0,false,"签名 :")
+  t.run_for(ui::move_most_ms)
+  if t.find("筛选语法") is None { panic("missing syntax") }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名 from:" { panic(sfpages::finder_query()) }
+  t.enter()
+  t.run_for(ui::move_most_ms)
+  if sfpages::finder_query() != "签名 from:me " || t.find("筛选语法") is Some(_) { panic("completion") }
+  t.type_text("x")
+  if sfpages::finder_query() != "签名 from:me x" { panic("lost focus") }
+}
+
+test "finder pages a single category in place and resets on edit" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let windows : Array[Int] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let args = Some(codec::Json::Object(params))
+    if name != "search" || settings::text(args,"kind") != "chat" { return (base.topic_read)(name,params) }
+    let requested = settings::number(args,"limit").to_int()
+    windows.push(requested)
+    let count = if requested > 0 { requested } else { 50 }
+    let chats : Array[codec::Json] = []
+    for i in 0..<count {
+      chats.push(sffixture::login_chat("c"+i.to_string(),"report "+i.to_string(),i+1))
+    }
+    let value = settings::obj([("items",codec::Json::Array(chats)),("chatsMore",codec::Json::True)])
+    sfbase::Topic::{ value: Some(value), version: 1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c,src) },tree=app_tree(src),w=1280.0,h=800.0,platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("report")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_tab)
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t,switcher_panel_rect(t))[0]
+  t.wheel(list.x + list.w/2.0,list.y + list.h/2.0,2500.0)
+  t.run_for(ui::move_most_ms)
+  if !windows.contains(100) || finder_stream_offset(t) < 1000.0 { panic("expected a second page in place " + windows.length().to_string()) }
+  t.type_text("s")
+  t.run_for(ui::move_most_ms)
+  if windows[windows.length()-1] != 0 || finder_stream_offset(t) > 0.5 { panic("edit kept the previous window") }
 }
