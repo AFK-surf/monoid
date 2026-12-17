@@ -17,8 +17,8 @@ marker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(marker)
 SHA = 'ab' * 20
 ROOT = '/repos/example/project/deployments'
-BETA = ROOT + '?environment=deployed%2Fbeta&per_page=10'
-STATION = ROOT + '?environment=deployed%2Fbeta-station&per_page=10'
+BETA = ROOT + '?environment=deployed%2Fbeta&per_page=30&page=1'
+STATION = ROOT + '?environment=deployed%2Fbeta-station&per_page=30&page=1'
 GET = ['get', 'deployed/beta-station', '--fallback-tag', 'deployed/beta-station',
        '--fallback-env', 'deployed/beta', '--fallback-tag', 'deployed/beta']
 
@@ -119,6 +119,41 @@ class MarkerTest(unittest.TestCase):
         paths = [STATION, STATION] + [ROOT + f'/{i}/statuses?per_page=1' for i in range(1, 6)]
         self.assertEqual(self.requests, [('GET', p, 'Bearer test-secondary', None) for p in paths])
         self.sleep.assert_called_once_with(5)
+
+    def test_non_empty_without_success_fails_closed(self):
+        self.repo()
+        self.git('tag', 'deployed/beta-station')
+        self.responses.append((200, [{'id': i, 'sha': SHA.upper() if i == 4 else SHA}
+                                     for i in range(1, 5)]))
+        self.responses.extend((200, [{'state': state}] if state else [])
+                              for state in ('pending', 'failure', None, 'success'))
+        self.cli(*GET, error='No successful deployment found for deployed/beta-station')
+
+    def page(self, first, last_state):
+        self.responses.extend([
+            (200, [{'id': first, 'sha': SHA}, {'id': first + 1, 'sha': SHA}]),
+            (200, [{'state': 'pending'}]), (200, [{'state': last_state}])])
+
+    def assert_two_pages(self):
+        self.assertEqual([path for _, path, _, _ in self.requests if path.startswith(ROOT + '?')],
+                         [ROOT + f'?environment=deployed%2Fbeta-station&per_page=2&page={i}'
+                          for i in (1, 2)])
+
+    @patch.object(marker, 'PAGE_SIZE', 2)
+    @patch.object(marker, 'MAX_PAGES', 3)
+    def test_latest_paginates_to_find_success(self):
+        self.page(1, 'failure')
+        self.page(3, 'success')
+        self.assertEqual(self.cli(*GET), SHA)
+        self.assert_two_pages()
+
+    @patch.object(marker, 'PAGE_SIZE', 2)
+    @patch.object(marker, 'MAX_PAGES', 2)
+    def test_latest_page_limit_fails_closed(self):
+        self.page(1, 'failure')
+        self.page(3, 'failure')
+        self.cli(*GET, error='No successful deployment found for deployed/beta-station')
+        self.assert_two_pages()
 
     def test_fallback_order(self):
         commit = self.repo()
