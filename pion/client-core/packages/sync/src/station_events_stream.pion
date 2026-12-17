@@ -999,12 +999,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         None => ()
       }
-      rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
-      // A legacy LIVE_RATES response promises rates only for followed sessions.
-      // Reconcile after the first cursor, just like any other subscription change.
-      if self.wants_rates && path.index_of("&rates=1") >= 0 {
-        self.legacy_rates = rates_supported[0] && header_said(resp_headers, "stillfail-spare-rates") != Some("1")
-      }
+      rates_supported[0] = self.accept_rates(path, resp_headers)
       usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.replay_ended_head = None
@@ -1359,6 +1354,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     // (a new one opening in its place let go of with it: the next opened asks for what is wanted now, from where this
     // one was, and what it held is told again on it)
     self.handoff_drop()
+    self.legacy_rates = false
     // (none open now: `link.ts` `link.viaHub = false` as it ends)
     self.hub_live = false
     if self.stopped || effect::is_interrupted() {

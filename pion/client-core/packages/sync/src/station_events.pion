@@ -721,9 +721,8 @@ pub struct StationEvents {
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
   mut active_cancel : Option[() -> Unit]
-  // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
+  // Subscription options for /events. Only legacy rate streams need all sessions.
   mut wants_host : Bool
-  // Only a station that supports rates but cannot send them with spare needs full live events.
   mut wants_rates : Bool
   mut legacy_rates : Bool
   mut wants_open : Option[Array[String]]
@@ -732,9 +731,7 @@ pub struct StationEvents {
   // whether its stream says it reads usage by day: none till a stream of this run opened
   mut usage_days_supported : Option[Bool]
   live_rates : Map[String, Double]
-  // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
   mut wants_logins : Array[String]
-  // the jobs' logs the stream asks for (`job=…&lines=…`: `#wanted`'s `logs`)
   mut wants_logs : Array[(String, Int)]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state

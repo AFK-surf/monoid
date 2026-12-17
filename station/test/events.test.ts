@@ -1160,6 +1160,22 @@ test("a host sample that fails is no rejection, as a stream joins or on the beat
   assert.deepEqual(unhandled, []);
 });
 
+test("spare rates forget a released key even when it restarts before another stream opens", async () => {
+  const { events } = setup(testClock().clock);
+  events.follow({ held: () => ["A", "B"], heldNow: async () => ({}) });
+  events.heldTold("A", { type: "rate", tokensPerSecond: 10 });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 20 });
+  events.heldChanged(["B"]);
+  events.heldChanged(["A", "B"]);
+  const answer = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, [], false, { rates: true });
+  const stream = reader(answer.body as AsyncIterable<Buffer>);
+  await settle();
+  assert.deepEqual(stream.got.filter(e => e.event === "live").map(e => e.data), [
+    { key: "B", type: "rate", tokensPerSecond: 20 },
+  ]);
+  await stream.close();
+});
+
 test("spare rates recheck visibility and never duplicate rates for open sessions", async () => {
   const { events } = setup(testClock().clock);
   let hidden = "B";

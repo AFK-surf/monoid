@@ -286,10 +286,9 @@ export class HubStreamBridge {
     const method = meta.method.toUpperCase();
     const headers = Object.fromEntries(meta.headers.map(([name, value]) => [name.toLowerCase(), value]));
     const signal = readsOf(method, path) ? stream.abort.signal : undefined;
-    // Only opted-in event streams have a private history. Leave the ordinary relay
-    // (including multicast) intact for every other subscriber.
+    // Keep one delivery group. Split by compression history only after viewer filtering.
     const streaming = meta.sse && headers["stillfail-hub-sse"] === "zstd";
-    const answer = await answerGiven(this.#members, stream.member.viewer, { method, path, headers }, body, signal, meta.sse && !streaming ? { id, send: this.#broadcast } : undefined);
+    const answer = await answerGiven(this.#members, stream.member.viewer, { method, path, headers }, body, signal, meta.sse ? { id, send: this.#broadcast } : undefined);
     // A whole uncompressed body says its length, as direct mesh `wire.ts` `send` does: a chat's picture shows how far
     // it has come by it (`requests.ts` `file`), and without it thumbnails under 64 KB stay at `0 B` until done.
     const responseHeaders =
@@ -404,7 +403,11 @@ export class HubStreamBridge {
       // A private zstd history must never be shared by recipients of a multicast.
       for (const stream of streams) {
         if (stream.encoder && this.#active(stream)) {
-          await this.#writeEvents(stream, bytes);
+          try {
+            await this.#writeEvents(stream, bytes);
+          } catch {
+            this.#reset(stream, HUB_RESET.INTERNAL_ERROR, "station event compression failed");
+          }
         }
       }
       streams = streams.filter((stream) => !stream.encoder);

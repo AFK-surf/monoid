@@ -1539,6 +1539,14 @@ export class Events {
     return clients;
   }
 
+  // A release during deletion or handover can arrive without a final clear.
+  // Forget it before a new run can reuse the same key.
+  heldChanged(keys: readonly string[]) {
+    if (this.heldRates.size === 0) return;
+    const held = new Set(keys);
+    for (const key of this.heldRates.keys()) if (!held.has(key)) this.heldRates.delete(key);
+  }
+
   /// What a session at work did (sessions/live.ts `heldTold`, its entries in brief): told to every stream that follows the
   /// sessions at work and whose viewer sees it. Not of the log: one that comes back is told each as it is now, and reads
   /// what it lacks.

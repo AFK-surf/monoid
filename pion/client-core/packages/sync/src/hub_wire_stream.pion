@@ -394,11 +394,17 @@ fn HubRead::decode_k(self : HubRead, flags : Int, body : Bytes, k : (effect::Exi
   }
   match self.decoder {
     None => effect::uninterruptible_k(fn(done : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
-      sh.call_k("zstd.open", base_codec::json_obj([]), done)
+      // Store the handle before leaving the shield. A pending interruption
+      // replaces the result with Interrupted, but finish must still close it.
+      sh.call_k("zstd.open", base_codec::json_obj([]), fn(reply : effect::Exit[shell::Answer]) -> Unit {
+        if let effect::Exit::Succeeded(answer) = reply {
+          self.decoder = base_codec::json_get(answer.json, "id")
+        }
+        done(reply)
+      })
     }, fn(opened : effect::Exit[shell::Answer]) -> Unit {
       match opened {
-        effect::Exit::Succeeded(answer) => {
-          self.decoder = base_codec::json_get(answer.json, "id")
+        effect::Exit::Succeeded(_) => {
           if self.decoder.is_none() { bad() }
           else if effect::is_interrupted() { k(effect::Exit::Interrupted) }
           else { self.decode_k(flags, body, k) }

@@ -18,7 +18,7 @@ import { STILLFAIL } from "../src/cloud/provider.ts";
 import { Cloud, writeState } from "../src/cloud/state.ts";
 import type { HubClient } from "../src/mesh/hub-client.ts";
 import { HubStreamBridge } from "../src/mesh/hub-stream-bridge.ts";
-import type { Answer } from "../src/api/request.ts";
+import type { Answer, Request } from "../src/api/request.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const STATION = "a".repeat(64);
@@ -43,7 +43,9 @@ function makeCred(privateKey: ReturnType<typeof generateKeyPairSync>["privateKey
   return `${head}.${body}.${sig}`;
 }
 
-async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s1/files?name=pic.png&thumb=1", continuous = false): Promise<HubStreamFrame[]> {
+async function runBridgeCase(answer: Answer | ((request: Request) => Answer), method = "GET", path = "/sessions/s1/files?name=pic.png&thumb=1", continuous: boolean | boolean[] = false): Promise<HubStreamFrame[]> {
+  const modes = Array.isArray(continuous) ? continuous : [continuous];
+  let pending = modes.length;
   const sse = path === "/events";
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const jwk = publicKey.export({ format: "jwk" }) as { x: string };
@@ -78,33 +80,35 @@ async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s
         const f = decodeHubStream(bytes);
         if (f) {
           sent.push(f);
-          if (f.kind === "RST" || (sse ? !!(f.flags & FLAG_FIN) : f.kind === "RES")) onRes();
+          if (f.kind === "RST" || ((sse ? !!(f.flags & FLAG_FIN) : f.kind === "RES") && --pending === 0)) onRes();
         }
         return true;
       },
     } as unknown as HubClient;
     const bridge = new HubStreamBridge(fakeHub, {
       cloud,
-      admin: { handle: async () => answer } as unknown as ConstructorParameters<typeof HubStreamBridge>[1]["admin"],
+      admin: { handle: async (request: Request) => typeof answer === "function" ? answer(request) : answer } as unknown as ConstructorParameters<typeof HubStreamBridge>[1]["admin"],
       workspaces: () => [WS],
     });
     bridge.start();
     const cred = makeCred(privateKey, kid);
-    onBinary!(encodeHubStream({
-      kind: "OPEN",
-      id: 1,
-      flags: FLAG_FIN | (sse ? FLAG_SSE_PRIO : 0),
-      workspace: WS,
-      station: STATION,
-      meta: {
-        method,
-        path,
-        headers: continuous ? [["stillfail-hub-sse", "zstd"]] : [],
-        credential: cred,
-        sse,
-      },
-      body: EMPTY_HUB_BODY,
-    }));
+    for (const [index, stream] of modes.entries()) {
+      onBinary!(encodeHubStream({
+        kind: "OPEN",
+        id: index + 1,
+        flags: FLAG_FIN | (sse ? FLAG_SSE_PRIO : 0),
+        workspace: WS,
+        station: STATION,
+        meta: {
+          method,
+          path,
+          headers: stream ? [["stillfail-hub-sse", "zstd"]] : [],
+          credential: cred,
+          sse,
+        },
+        body: EMPTY_HUB_BODY,
+      }));
+    }
     await resSeen;
     bridge.stop();
     return sent;
@@ -210,4 +214,31 @@ test("Hub SSE flushes one negotiated frame across events and leaves legacy DATA 
   const stream = await run(true);
   console.log({ plain, legacy, stream });
   assert.ok(stream <= plain / 10 && stream <= legacy * 0.4);
+});
+
+test("one Hub broadcast isolates continuous SSE from legacy multicast", async () => {
+  const text = 'event: live\ndata: {"type":"clear","key":"one"}\n\n';
+  const ends: Array<() => void> = [];
+  const frames = await runBridgeCase(({ hubEvents }) => {
+    assert.ok(hubEvents);
+    const body = {
+      async *[Symbol.asyncIterator]() { yield Buffer.from(text); },
+      relay(_send: (part: string) => void, ended: () => void) {
+        ends.push(ended);
+        if (ends.length === 3) {
+          hubEvents.send([1, 2, 3], text);
+          for (const finish of ends) finish();
+        }
+      },
+    };
+    return { status: 200, headers: { "content-type": "text/event-stream" }, body };
+  }, "GET", "/events", [false, true, false]);
+  const multi = frames.filter(f => f.kind === "MDATA");
+  assert.equal(multi.length, 1);
+  assert.deepEqual(multi[0]!.targets, [1, 3]);
+  assert.equal(Buffer.from(multi[0]!.body).toString(), text);
+  const pieces = frames.filter(f => f.kind === "DATA");
+  assert.ok(pieces.every(f => !(f.flags & FLAG_ZSTD) && (f.id === 2 || f.body.length === 0)));
+  assert.equal(zstdDecompressSync(Buffer.concat(pieces.map(f => f.body))).toString(), text);
+  assert.equal(pieces.filter(f => f.flags & FLAG_FIN).length, 3);
 });

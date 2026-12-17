@@ -94,6 +94,8 @@ struct FakeHub {
   held_sends : Array[Int64]
   mut last_open_sid : Int64
   mut unpack_most : Int
+  mut hold_decoder : Bool
+  mut held_decoder : Int64
   mut held_unpack : Int64
 }
 
@@ -168,7 +170,7 @@ fn FakeHub::new(
     credentials: credentials, signed: signed, fallback: fallback, fallback_parents: fallback_parents,
     fallback_codes: fallback_codes, allowed: allowed,
     scanned: 0, receive: 0L, opened: 0, closed: 0, refuse_open: false, hold_sends: false, held_sends: [],
-    last_open_sid: 0L, unpack_most: 0, held_unpack: 0L,
+    last_open_sid: 0L, unpack_most: 0, held_unpack: 0L, hold_decoder: false, held_decoder: 0L,
   }
 }
 
@@ -221,7 +223,11 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
             self.receive = 0L
           }
         }
-        "zstd.open" => self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(77))]))
+        "zstd.open" => if self.hold_decoder {
+          self.held_decoder = call.id
+        } else {
+          self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(77))]))
+        }
         "zstd.close" => self.sh.answer(call.id, base_codec::json_obj([]))
         "zstd.push" => {
           hub_must(j_int(call.args, "id") == 77 && j_int(call.args, "most") == HUB_UNPACK_LIMIT, "bounded stream")
@@ -3409,4 +3415,42 @@ test "hub wire SSE decodes each flush, rejects truncated FIN and closes its deco
     hub_must((h.sent[h.sent.length() - 1].kind == HUB_RST) == cut, "only a cut stream resets")
     h.stop()
   }
+}
+
+test "hub wire SSE rejects a frame compression flag inside a continuous response" {
+  let h = FakeHub::new()
+  let body : Array[Bytes] = []
+  let _ = h.events("/events", [], body)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO | HUB_ZSTD, "packed".to_bytes()))
+  let rst = h.sent[h.sent.length() - 1]
+  hub_must(rst.kind == HUB_RST && rst.sid == sid && hub_be(rst.payload, 0, 2) == HUB_PROTOCOL_ERROR.to_int64(), "protocol reset")
+  hub_must(body.length() == 1 && h.unpack_most == 0, "mixed data never reached unpack or the reader")
+  h.stop()
+}
+
+test "hub wire SSE cancellation during zstd.open closes the late decoder once" {
+  let h = FakeHub::new()
+  h.hold_decoder = true
+  let body : Array[Bytes] = []
+  let fiber = h.events("/events", [], body)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+  hub_must(h.held_decoder != 0L, "decoder open is pending")
+  fiber.interrupt()
+  h.drain()
+  h.sh.answer(h.held_decoder, base_codec::json_obj([("id", base_codec::json_int(77))]))
+  h.drain()
+  let ops : Array[String] = []
+  for call in h.calls {
+    if call.op.starts_with("zstd.") { ops.push(call.op) }
+    if call.op == "zstd.close" { hub_must(j_int(call.args, "id") == 77, "late handle") }
+  }
+  hub_must(body.is_empty() && ops == ["zstd.open", "zstd.close"], "no push or leaked decoder: " + ops.join(","))
+  h.stop()
 }

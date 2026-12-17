@@ -103,6 +103,7 @@ export class LiveHub {
   /// session at work wrote since.
   #count: { of: (key: string) => SessionUsage | null; ask: (key: string) => void; flush?: (key: string) => Promise<void> } | null = null;
   /// Where what the sessions at work say goes (api/events.ts: every stream whose viewer sees them).
+  heldChanged: ((keys: readonly string[]) => void) | null = null;
   heldTold: ((key: string, message: LiveMessage) => void) | null = null;
   readonly #heldListeners = new Set<(key: string, message: LiveMessage) => void>();
 
@@ -402,6 +403,7 @@ export class LiveHub {
       }
       case "held":
         this.#held = args[0] as string[];
+        this.heldChanged?.(this.#held);
         return;
       case "pending":
         this.#pending = args[0] === true;
