@@ -58,15 +58,16 @@ fn pace_inspect_cache(list : Option[base_codec::Json]) -> PaceInspect {
   pace_inspect_list(list, true)
 }
 
-fn pace_inspect_list(list : Option[base_codec::Json], cache : Bool) -> PaceInspect {
+fn pace_inspect_list(list : Option[base_codec::Json], cache : Bool, checked_rows : Int = 0) -> PaceInspect {
   let xs = match list {
     Some(base_codec::Json::Arr(a)) => a
     None => return PaceInspect::Canonical
     _ => return PaceInspect::Invalid
   }
   let mut canonical = true
-  let mut last = 0
-  for i in 0..<xs.length() {
+  // A reused prefix is already canonical. Check the join as well as every new row.
+  let mut last = if checked_rows > 0 { pace_tuple_key(xs[checked_rows - 1]) } else { 0 }
+  for i in checked_rows..<xs.length() {
     let r = match xs[i] { base_codec::Json::Arr(a) => a; _ => return PaceInspect::Invalid }
     if cache {
       if (r.length() != 12 && r.length() != 13) || !pace_str(r[2]) { return PaceInspect::Invalid }
