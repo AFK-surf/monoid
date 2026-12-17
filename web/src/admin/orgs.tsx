@@ -1,17 +1,16 @@
 // The operator opens an organization for its first owner and manages its shared quotas.
 import { useState } from "preact/hooks";
+import { Minus, Plus } from "@stillfail/ui/icons.tsx";
 import { t } from "../i18n.ts";
-import { Button, Dialog, ErrorLine, Field, MobileBack, SwitchRow, TextInput, Waiting } from "../ui.tsx";
+import { Button, Dialog, ErrorLine, Field, ICON, MobileBack, Segmented, SwitchRow, TextInput, Waiting } from "../ui.tsx";
 import * as pages from "../styles/pages.css.ts";
 import { useAction } from "./action.ts";
 import { admin } from "./api.ts";
 import type { Account } from "./auth.ts";
 import * as css from "./console.css.ts";
+import { DEFAULT_PRESET, PRESET_NAMES, PRESETS, QUOTA_MAX, QUOTAS as quotas, presetOf, saveInput, stepped, valid, written, type Pool, type Preset, type Quota, type Written } from "./org-quotas.ts";
 import { Failed, useKept } from "./shared.tsx";
 
-const quotas = ["seats", "workspaces", "stations", "rigs"] as const;
-type Quota = typeof quotas[number];
-type Pool = Record<Quota, number>;
 type Org = { id: string; name: string; status: "active" | "suspended"; used: Pool; max: Pool };
 const labels = () => ({
   seats: t("web-pages.admin.orgs.seats"), workspaces: t("web-pages.admin.orgs.workspaces"),
@@ -54,42 +53,75 @@ export function OrgsPage({ account }: { account: Account }) {
   );
 }
 
+// A new organization starts at the team size, so only its name and owner are written; an edited one at its own. A size
+// sets all four at once; a quota is stepped with − and +, the arrow keys, or written.
 function OrgDialog({ account, org, close }: { account: Account; org: Org | null; close(): void }) {
   const [name, setName] = useState(org?.name ?? "");
   const [owner, setOwner] = useState("");
   const [active, setActive] = useState(org?.status !== "suspended");
-  const [limits, setLimits] = useState(() => Object.fromEntries(quotas.map((key) => [key, String(org?.max[key] ?? "")])));
+  const [values, setValues] = useState<Written>(() => written(org?.max ?? PRESETS[DEFAULT_PRESET]));
   const words = labels();
-  const input: Record<string, string | number> = {};
-  if (name.trim() !== org?.name) input.name = name.trim();
-  if (!org) input.owner_email = owner.trim();
-  if (org && active !== (org.status === "active")) input.status = active ? "active" : "suspended";
-  for (const key of quotas) {
-    if (Number(limits[key]) !== org?.max[key]) input[`max_${key}`] = Number(limits[key]);
-  }
-  const save = useAction(() => admin.saveOrg(account.sub, org?.id, input), close);
-  const ready = name.trim() && (org || owner.trim()) && Object.keys(input).length > 0 &&
-    quotas.every((key) => /^[1-9]\d*$/.test(limits[key]!) && Number(limits[key]) <= (key === "seats" ? 100000 : 10000));
+  const input = saveInput(org, { name, owner, active, values });
+  const save = useAction(() => admin.saveOrg(account.sub, org?.id, input ?? {}), close);
+  const submit = () => { if (input && !save.busy) save.run(); };
+  const preset = presetOf(values);
+  const set = (key: Quota, text: string) => setValues((v) => ({ ...v, [key]: text }));
+  const step = (key: Quota, up: boolean) => setValues((v) => ({ ...v, [key]: String(stepped(key, v[key], up)) }));
   return (
     <Dialog open onClose={close} title={org ? t("web-pages.admin.orgs.edit") : t("web-pages.admin.orgs.create")}
       footer={<>
         <Button variant="ghost" onClick={close}>{t("common.cancel")}</Button>
-        <Button variant="primary" busy={save.busy} disabled={!ready} onClick={() => save.run()}>{t("common.save")}</Button>
+        <Button variant="primary" type="submit" form="org-form" busy={save.busy} disabled={!input}>
+          {org ? t("common.save") : t("web-pages.admin.orgs.createAction")}
+        </Button>
       </>}>
-      <Field label={t("web-pages.admin.ws.name")} htmlFor="org-name">
-        <TextInput id="org-name" autoFocus maxLength={80} value={name} onChange={(e) => setName(e.currentTarget.value)} />
-      </Field>
-      {!org && <Field label={t("web-pages.admin.orgs.owner")} htmlFor="org-owner">
-        <TextInput id="org-owner" inputMode="email" value={owner} onChange={(e) => setOwner(e.currentTarget.value)} />
-      </Field>}
-      {quotas.map((key) => (
-        <Field key={key} label={words[key]} htmlFor={`org-${key}`}>
-          <TextInput id={`org-${key}`} inputMode="numeric" value={limits[key]!}
-            onChange={(e) => setLimits({ ...limits, [key]: e.currentTarget.value })} />
+      <form id="org-form" className={css.orgForm} noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <Field label={t("web-pages.admin.ws.name")} htmlFor="org-name">
+          <TextInput id="org-name" className={css.orgInput} autoFocus maxLength={80} value={name}
+            placeholder={t("web-pages.admin.orgs.namePlaceholder")} onChange={(e) => setName(e.currentTarget.value)} />
         </Field>
-      ))}
-      {org && <SwitchRow title={t("web-pages.admin.orgs.active")} description={t("web-pages.admin.orgs.statusHint")} checked={active} onChange={setActive} />}
-      {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
+        {!org && <Field label={t("web-pages.admin.orgs.owner")} htmlFor="org-owner">
+          <TextInput id="org-owner" className={css.orgInput} type="email" inputMode="email" autoComplete="off" value={owner}
+            placeholder={t("web-pages.admin.orgs.ownerPlaceholder")} onChange={(e) => setOwner(e.currentTarget.value)} />
+        </Field>}
+        <div className={css.orgSize}>
+          <span className={css.orgSizeLabel}>{t("web-pages.admin.orgs.size")}</span>
+          <Segmented<Preset | "custom"> label={t("web-pages.admin.orgs.size")} value={preset}
+            onChange={(next) => { if (next !== "custom") setValues(written(PRESETS[next])); }}
+            options={[
+              ...PRESET_NAMES.map((p) => ({ value: p, label: t(`web-pages.admin.orgs.size.${p}`) })),
+              { value: "custom" as const, label: t("web-pages.admin.orgs.size.custom"), disabled: preset !== "custom" },
+            ]} />
+        </div>
+        <div className={css.quotaGrid}>
+          {quotas.map((key) => {
+            const wrong = valid(key, values[key]) === null;
+            const id = `org-${key}`;
+            return (
+              <div key={key} className={css.quota} data-invalid={wrong || undefined}>
+                <div className={css.quotaTop}>
+                  <label htmlFor={id}>{words[key]}</label>
+                  <span>{org ? t("web-pages.admin.orgs.used", { n: org.used[key].toLocaleString() }) : t("web-pages.admin.orgs.most", { max: QUOTA_MAX[key].toLocaleString() })}</span>
+                </div>
+                <div className={css.stepper}>
+                  <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.less", { name: words[key] })}
+                    disabled={valid(key, values[key]) === 1} onClick={() => step(key, false)}><Minus {...ICON} /></button>
+                  <input id={id} inputMode="numeric" autoComplete="off" value={values[key]} aria-invalid={wrong || undefined}
+                    onChange={(e) => set(key, e.currentTarget.value.replace(/[^\d]/g, ""))}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(key, e.key === "ArrowUp"); }
+                    }} />
+                  <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.more", { name: words[key] })}
+                    disabled={valid(key, values[key]) === QUOTA_MAX[key]} onClick={() => step(key, true)}><Plus {...ICON} /></button>
+                </div>
+                {wrong && <div className={css.quotaError} role="alert">{t("web-pages.admin.orgs.invalid", { max: QUOTA_MAX[key].toLocaleString() })}</div>}
+              </div>
+            );
+          })}
+        </div>
+        {org && <SwitchRow title={t("web-pages.admin.orgs.active")} description={t("web-pages.admin.orgs.statusHint")} checked={active} onChange={setActive} />}
+        {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
+      </form>
     </Dialog>
   );
 }
