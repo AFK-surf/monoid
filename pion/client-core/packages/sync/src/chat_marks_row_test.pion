@@ -134,3 +134,42 @@ test "marks rows invalidate in the source write and discard snapshots on writes 
     " plain " + plain.to_string() + " base " + plain_base.to_string() + " delta " + (plain - plain_base).to_string())
   s.dispose()
 }
+
+test "marks rows held as read are kept byte for byte as their slim text, once each, and dropped as chat is written" {
+  let (db, s) = mbb_open("marks-row-parsed")
+  cmr_index(db)
+  mbb_roster(db, OPS_WS, "Core", 1)
+  let st = OPS_WS + "/st1"
+  for k in 0..<4 { mbb_chat(db, st, k, 1000 + k) }
+  let ids = ["k1000", "k1001", "k1002"]
+  let texts : Array[String] = []
+  for id in ids {
+    texts.push(sql::col_text(mt_rows_p(db, "SELECT json FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str(id)])[0], 0))
+  }
+  let hold_all = fn(p : store::MarksRowPending) -> Unit {
+    for i in 0..<ids.length() {
+      match store::chat_marks_slim_parsed(texts[i]) {
+        Some(slim) => if i % 2 == 0 { p.hold_parsed(db, st, ids[i], 7L, Some(1L), slim) } else { p.hold(db, st, ids[i], 7L, Some(1L), store::chat_marks_slim_json(texts[i])) }
+        None => panic("not an object")
+      }
+      // (held twice: kept once)
+      match store::chat_marks_slim_parsed(texts[i]) { Some(slim) => p.hold_parsed(db, st, ids[i], 8L, None, slim); None => () }
+    }
+  }
+  // (a write of chat, or a rollback, between: nothing kept)
+  for q in ["UPDATE chat SET unread=unread", "BEGIN; ROLLBACK"] {
+    let p = store::MarksRowPending::new()
+    hold_all(p)
+    mt_exec(db, q)
+    mt_must(p.flush(db) is sql::SqlResult::Ok(0) && cmr_count(db) == 0, "stale " + q)
+  }
+  let p = store::MarksRowPending::new()
+  hold_all(p)
+  mt_must(p.flush(db) is sql::SqlResult::Ok(3) && cmr_count(db) == 3, "kept")
+  for i in 0..<ids.length() {
+    let row = mt_rows_p(db, "SELECT json, last_active, unread FROM chat_marks_row WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str(ids[i])])[0]
+    mt_must(sql::col_text(row, 0) == store::chat_marks_slim_json(texts[i]) && sql::col_int(row, 1) == 7 && sql::col_int(row, 2) == 1, "byte parity " + ids[i])
+  }
+  mt_must(p.flush(db) is sql::SqlResult::Ok(0), "flushed once")
+  s.dispose()
+}
