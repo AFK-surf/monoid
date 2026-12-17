@@ -791,7 +791,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 97, "all 97 notes 121..217 present")
+  expect(notes.length() == 98, "all 98 notes 121..218 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -817,7 +817,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[94].0 == 215 && station_common::str_contains(notes[94].1, "via=\"telegram\""), "note 215 present")
   expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
   expect(notes[96].0 == 217 && station_common::str_contains(notes[96].1, "The archive_policy tool is gone"), "note 217 present")
-  expect(latest_told(true) == 217, "latest_told(true) == 217")
+  expect(notes[97].0 == 218 && station_common::str_contains(notes[97].1, "In Feishu chats, chat_post now replaces local image references"), "note 218 present")
+  expect(latest_told(true) == 218, "latest_told(true) == 218")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -962,17 +963,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10099, "out1 byte length must match TS 10099, got " + len1.to_string())
+  expect(len1 == 10137, "out1 byte length must match TS 10137, got " + len1.to_string())
   expect(
-    sha1 == "b0e8364f1d60224c70cdd74810a72c47c503c1c681647b76f6cf92717c8521e5",
+    sha1 == "10a8a24bc232b58640b6780ce68b2a22d391f3af1c7b231a6c38b400a4c68426",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8973, "out2 byte length must match TS 8973, got " + len2.to_string())
+  expect(len2 == 9011, "out2 byte length must match TS 9011, got " + len2.to_string())
   expect(
-    sha2 == "916d50ff5f63f409637db114c7fc8fec1a701de3135b07749df3813acf5a70d6",
+    sha2 == "37519fd0528af45fa836dba809a97c0c095a355110be7631708c1dda8bfa103a",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -1001,9 +1002,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 8069, "out_cm byte length must match TS 8069, got " + len_cm.to_string())
+  expect(len_cm == 8107, "out_cm byte length must match TS 8107, got " + len_cm.to_string())
   expect(
-    sha_cm == "f7c2765f9fc4587a3bfb57c506f406ef1b28213d23ce945b60af279771b9adec",
+    sha_cm == "bab6fbfe607e46fbc5f1294f2824cb91a4e9eae115cfe87a8947e5b21f146cc3",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -1025,9 +1026,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 8019, "out_cm_empty byte length must match TS 8019, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8057, "out_cm_empty byte length must match TS 8057, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "1019e3f98efb69745b25b255410b50e755ea8b3c5be313775e251c371a3c3de1",
+    sha_cm_empty == "2c9babe0b546acd81c27aaf0b2bc24a99e083e79f66dbb1b36edc2d174a0f47c",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1046,9 +1047,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10024, "out_norm byte length must match TS 10024, got " + len_norm.to_string())
+  expect(len_norm == 10062, "out_norm byte length must match TS 10062, got " + len_norm.to_string())
   expect(
-    sha_norm == "c809272891c2aa20fc89bb83193ab8ea4ef620575a00c38efbea9079e437c435",
+    sha_norm == "0670592a04fe1e3b509538fd1544eb955f7ca95b19c2abaf9518109d09d5f980",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
