@@ -153,6 +153,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["staleBuild", opt("bool"), { doc: "Whether this app build is older than 7 days (`STALE_BUILD_MS`). Absent when fresh or in dev." }],
     ["monoidHintDismissed", opt("bool"), { default: true, doc: "Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings)." }],
     ["monoidMixedDismissed", opt("bool"), { default: true, doc: "Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it)." }],
+    ["christmasRecapSeen", opt("bool"), { default: true, doc: "Whether the 2026 Christmas recap onboarding overlay has been seen on this device." }],
     ["productName", opt("String"), { doc: "The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud)." }],
     ["product", opt("String"), { doc: "The product the core's cloud is, whatever the channel: still.fail, or monoid (client/i18n/brand.ts): the name\nthe app's words say for still.fail's." }],
     ["reader", "ReaderPrefs", { default: true, doc: "How the drive's reader lays text out (always whole: the core fills in what is not kept)." }],

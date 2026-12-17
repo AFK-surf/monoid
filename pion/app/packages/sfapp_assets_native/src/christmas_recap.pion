@@ -1,0 +1,5 @@
+let christmas_recap_gz_data : ImmBytes = include_bytes("christmas_recap_2026.html.gz")
+
+pub fn christmas_recap_gz() -> Bytes {
+  christmas_recap_gz_data.to_bytes()
+}

@@ -1,0 +1,256 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+// Unit tests for 2026 Christmas Recap overlay, real-data injection, host bridge messages,
+// fallback summary card, and feature-flag auto-close.
+
+fn recap_test_source(calls : Array[(String, codec::Json)]) -> sfbase::Source {
+  let base = sffixture::fixture("settings-usage")
+  sfbase::Source::{
+    ..base,
+    call: fn(op, params, done) {
+      calls.push((op, params))
+      (base.call)(op, params, done)
+    },
+  }
+}
+
+test "recap: real data aggregation and HTML prelude injection" {
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  if summary.is_example {
+    panic("expected real summary from populated fixture topics")
+  }
+  if summary.machines_total <= 0 && !summary.has_usage {
+    panic("expected populated stations or 30d usage")
+  }
+  if summary.json.contains("\"sessions\"") {
+    panic("must not fabricate annual sessions from viewport chat rows")
+  }
+  if summary.has_usage && !summary.json.contains("\"usagePeriod\":\"30d\"") {
+    panic("expected honest usagePeriod: 30d in real usage payload")
+  }
+  let doc = recap_inject_html("<html><head></head><body><script>boot()</script></body></html>", summary)
+  if !doc.contains("window.__MONOID_RECAP_HOST__=true") {
+    panic("missing host flag")
+  }
+  if !doc.contains("window.__MONOID_RECAP_IS_EXAMPLE__=false") {
+    panic("missing is_example=false flag")
+  }
+  if !doc.contains("window.__MONOID_RECAP_DATA__=") {
+    panic("missing injected data in HTML")
+  }
+}
+
+test "recap: overlay opens, renders fallback card in headless Tester, closes on Escape and persists christmasRecapSeen" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:52@stillfail",
+  )
+  t.draw()
+  if recap_open() {
+    panic("recap should be closed initially")
+  }
+  recap_maybe_auto_open(src)
+  t.draw()
+  if !recap_open() {
+    panic("recap should open on auto-open")
+  }
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() {
+    panic("recap should close on Escape")
+  }
+  let mut marked = false
+  for c in calls {
+    if c.0 == "prefs.set" {
+      marked = true
+    }
+  }
+  if !marked {
+    panic("expected prefs.set christmasRecapSeen on close")
+  }
+  // Auto-open should not re-trigger in the same window
+  recap_maybe_auto_open(src)
+  t.draw()
+  if recap_open() {
+    panic("auto-open must not repeat once seen in window")
+  }
+  // Manual replay always opens, and turning feature off closes it immediately
+  recap_open_manual()
+  t.draw()
+  if !recap_open() {
+    panic("manual replay should open overlay")
+  }
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  if recap_open() {
+    panic("turning off christmasRecap feature must close overlay")
+  }
+  recap_reset()
+}
+
+test "recap: re-opening while open remounts a new session, disposes old session, ignores stale closed messages, and closes on Escape" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:112@stillfail",
+  )
+  t.draw()
+  recap_open_manual()
+  t.draw()
+  let first = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected first recap session to be open")
+  }
+  if first.disposed {
+    panic("first session must not be disposed yet")
+  }
+  // Re-open while already open (e.g. clicking Replay inside fallback card or manual replay)
+  recap_open_manual()
+  t.draw()
+  let second = match recap_session.untracked() {
+    Some(s) => s
+    Option::None => panic("expected second recap session to remain open after replay")
+  }
+  if second.id == first.id {
+    panic("expected replay while open to create a new session id")
+  }
+  if !first.disposed {
+    panic("expected old session to be disposed when replaced by replay")
+  }
+  if second.disposed {
+    panic("expected new session to stay active")
+  }
+  // Stale "closed" message from old session must not close the new session
+  recap_handle_host_message(src, first, "{\"source\":\"monoid-christmas\",\"event\":\"closed\"}")
+  t.draw()
+  if !recap_open() {
+    panic("stale closed message from disposed session must not close active session")
+  }
+  // WebGL error message switches active session to native fallback
+  recap_handle_host_message(src, second, "{\"source\":\"monoid-christmas\",\"event\":\"error\",\"reason\":\"webgl\"}")
+  t.draw()
+  if second.fallback_reason.untracked() != "webgl" {
+    panic("expected error host message to set fallback_reason=webgl")
+  }
+  // Escape still closes the remounted overlay cleanly
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() {
+    panic("remounted recap overlay should close on Escape")
+  }
+  recap_reset()
+}
+
+test "recap: 3x poster PNG export renders valid PNG at >= 1400px width" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  let got : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      root.box(fn(_) { }, loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail") |> ignore
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:180@stillfail",
+  )
+  t.draw()
+  ui::take_picture(
+    "christmas-recap/poster-3x-test",
+    536.0,
+    fn(paper) { recap_poster_canvas_node(paper, summary, false, true) },
+    fn(png) { got.v = png },
+    scale=3.0,
+  )
+  t.run_for(ui::move_most_ms)
+  let bytes = match got.v {
+    Some(b) => b
+    Option::None => panic("expected 3x poster PNG bytes from ui::take_picture")
+  }
+  if bytes.length() < 24 {
+    panic("3x poster PNG too small: \{bytes.length()}")
+  }
+  // Verify PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  if bytes[0].to_int() != 0x89 || bytes[1].to_int() != 0x50 || bytes[2].to_int() != 0x4E || bytes[3].to_int() != 0x47 {
+    panic("invalid PNG magic bytes")
+  }
+  // Parse IHDR width (big-endian uint32 at bytes 16..19)
+  let png_w = (bytes[16].to_int() << 24) | (bytes[17].to_int() << 16) | (bytes[18].to_int() << 8) | bytes[19].to_int()
+  if png_w < 1400 {
+    panic("expected 3x poster PNG width >= 1400px, got \{png_w}")
+  }
+  recap_reset()
+}
+
+test "recap: usageWorkload aggregates work_hours_label and 05:00 boundary picks earliest/latest prompt" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[(String, codec::Json)] = []
+  let src = recap_test_source(calls)
+  let summary = recap_data_of(src)
+  if summary.total_tokens_label != "18.3 亿" {
+    panic("expected total_tokens_label == \"18.3 亿\" from usage.summary.figures[0], got: \{summary.total_tokens_label}")
+  }
+  if summary.total_calls_label != "5,830 次" {
+    panic("expected total_calls_label == \"5,830 次\" from usage.tiles, got: \{summary.total_calls_label}")
+  }
+  if summary.work_hours_label == "" {
+    panic("expected non-empty work_hours_label from usageWorkload(30d) fixture")
+  }
+  if !summary.json.contains("\"workHours\"") {
+    panic("expected RecapSummary.json to include workHours, got: \{summary.json}")
+  }
+  // Verify 05:00 day boundary: 06:24 beats 09:10 as earliest, and 02:38 beats 23:40 as latest
+  let base_ms = 1765756800000.0
+  let off_ms = hostapi::utc_offset_min(base_ms).to_double() * 60000.0
+  let mk_local = fn(hh : Int, mm : Int) -> Double {
+    base_ms - off_ms + (hh * 60 + mm).to_double() * 60000.0
+  }
+  let (earliest, latest) = recap_prompt_window_of_ms([
+    0.0,
+    mk_local(9, 10),
+    mk_local(6, 24),
+    mk_local(23, 40),
+    mk_local(2, 38),
+  ])
+  if earliest != "06:24" {
+    panic("expected earliest prompt 06:24, got \{earliest}")
+  }
+  if latest != "02:38" {
+    panic("expected latest prompt 02:38 (post-midnight > 23:40), got \{latest}")
+  }
+  recap_reset()
+}

@@ -155,6 +155,10 @@ export function attachMbcoreBridge(rt) {
       if (!R) return 0;
       return R.tell(rt.readUtf8(wPtr, wLen), rt.readUtf8(aPtr, aLen), rt.readUtf8(bPtr, bLen), n, m) | 0;
     },
+    mb_stillfail_web_request_asset(namePtr, nameLen) {
+      const req = globalThis.__mbrequestAsset;
+      if (typeof req === "function") req(rt.readUtf8(namePtr, nameLen));
+    },
   };
   Object.assign(rt.imports.pion_rt, bridge);
   return bridge;

@@ -846,6 +846,8 @@ export interface PrefsView {
 	monoidHintDismissed?: boolean;
 	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
 	monoidMixedDismissed?: boolean;
+	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
+	christmasRecapSeen?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**
