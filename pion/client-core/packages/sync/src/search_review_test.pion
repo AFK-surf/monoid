@@ -589,3 +589,21 @@ test "search history scoped persisted and bounded" {
   ss_must(core.refs_search_history_in(OPS_WS).join(",") == "new", "persisted rollback")
   core.stop()
 }
+
+test "search history rejects conflicting actions" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  for other in ["\"remove\":\"a\"", "\"clear\":true"] {
+    let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"query\":\"a\"," + other + "}}")
+    ss_must(result.contains("\"code\":\"invalid_params\""), result)
+  }
+}
+
+test "search history clear reports read errors" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  db.fail_sql_contains = "workspace_pref"
+  let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"clear\":true}}")
+  ss_must(result.contains("\"code\":\"sql_error\""), result)
+}

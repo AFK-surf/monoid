@@ -57,7 +57,7 @@ enum FindLine {
   More(String)
   Broaden(String, String)
   Recent(String)
-  ClearRecent
+  RecentHead
   Command(Listed, Offered)
   Chat(sfbase::FoundChat)
   Message(sfbase::FoundMessage)
@@ -75,7 +75,7 @@ impl Eq for FindLine {
       (FindLine::Head(x), FindLine::Head(y)) | (More(x), More(y)) | (FindLine::Note(x), FindLine::Note(y)) | (.Said(x), .Said(y)) => x == y
       (.Broaden(k, x), .Broaden(j, y)) => k == j && x == y
       (.Recent(x), .Recent(y)) => x == y
-      (.ClearRecent, .ClearRecent) => true
+      (.RecentHead, .RecentHead) => true
       (Command(l, o), Command(m, p)) => l == m && o.id == p.id && o.icon == p.icon && o.keys == p.keys
       (FindLine::Chat(x), FindLine::Chat(y)) => x == y
       (Message(x), Message(y)) => x == y
@@ -152,9 +152,22 @@ fn finder_filter_key(query : String) -> SearchFilterKey {
   }
 }
 
+#derive(Eq)
+struct FinderCountScope {
+  query : String
+  archived : Bool
+  only_here : Bool
+  station : String
+  project : Option[String]
+}
+
+fn finder_default_count_scope() -> FinderCountScope {
+  FinderCountScope::{ query: "", archived: true, only_here: false, station: "", project: None }
+}
+
 struct Finder {
   tab_counts : FinderTabCounts
-  mut tab_counts_scope : SearchFilterKey
+  mut tab_counts_scope : FinderCountScope
   recent_local : signals::Signal[collections::OrderedMap[String, Array[String]]]
   mut focus_field : () -> Unit
   kind : signals::Signal[String]
@@ -201,7 +214,6 @@ struct Finder {
 ///|
 fn finder_reset() -> Unit {
   finder.recent_local.set(collections::ordered_map_new())
-  finder.focus_field = fn() { }
   finder.flush_batch = fn() { }
   finder.enter_ready = fn() { true }
   finder.labels.clear()
@@ -215,6 +227,7 @@ fn finder_reset() -> Unit {
 /// What one opening of the search leaves behind, put back as it closes (its frame says when): the `search` topic it
 /// read last let go of.
 pub fn finder_release() -> Unit {
+  finder.focus_field = fn() { }
   finder.released.set(true)
   finder_unsubscribe()
   finder.query = ""
@@ -231,7 +244,7 @@ fn finder_unsubscribe() -> Unit {
 
 pub fn finder_cleared() -> Unit {
   finder_release()
-  finder.tab_counts_scope = finder_default_key()
+  finder.tab_counts_scope = finder_default_count_scope()
   finder.tab_counts.clear()
   finder.released.set(false)
   finder.archived.set(true)
@@ -382,7 +395,7 @@ fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
       if finder.kept_of != of || finder.kept.untracked() is Option::None {
         finder.kept_of = of
         let result = sfbase::search_view(v)
-        if query == "" && !result.recent_queries.is_empty() {
+        if query == "" {
           finder_recent_set(finder_scope(), result.recent_queries)
         }
         finder.kept.set(Some(idle_steady(result, query)))
@@ -496,12 +509,11 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
   if !typed && kind == "" {
     let recent = collections::ordered_map_get_mapkey(finder.recent_local.get(), finder_scope()).unwrap_or([])
     if !recent.is_empty() {
-      head(sf::t("web-main.switcher.recentSearches"))
+      lines.push(.RecentHead)
       for i, q in recent {
         if i == 5 { break }
         lines.push(.Recent(q))
       }
-      lines.push(.ClearRecent)
     }
   }
   let chats = match view {
@@ -597,10 +609,6 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
       finder_typed(q)
       (finder.focus_field)()
     }
-    .ClearRecent => {
-      finder_history("clear", "")
-      (finder.focus_field)()
-    }
     .More(kind) => {
       finder.kind.set(kind)
       finder.chosen.set(0)
@@ -629,15 +637,23 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
       close()
       sfbase::open_found(it, src?=finder_src.v)
     }
-    FindLine::Head(_) | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => ()
+    FindLine::Head(_) | .RecentHead | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => ()
   }
 }
 
 ///|
 /// Whether a line is one to choose (↑ / ↓, Enter).
+fn finder_default_chosen(ls : Array[FindLine], picks : Array[Int], query : String) -> Int {
+  if query.trim() != "" { return 0 }
+  for j, i in picks {
+    if ls[i] is FindLine::Chat(_) { return j }
+  }
+  0
+}
+
 fn pickable(l : FindLine) -> Bool {
   match l {
-    FindLine::Head(_) | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => false
+    FindLine::Head(_) | .RecentHead | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => false
     _ => true
   }
 }
@@ -649,7 +665,7 @@ fn finder_key(line : FindLine) -> String {
     FindLine::Head(w) => "h/" + w
     .Broaden(action, _) => "broaden/" + action
     .Recent(q) => "recent/" + q
-    .ClearRecent => "recent-clear"
+    .RecentHead => "recent-head"
     .More(k) => "more/" + k
     .Command(l, _) => "cmd/" + l.id
     FindLine::Chat(ch) => "c/" + ch.item.station + "/" + ch.item.id
@@ -668,7 +684,7 @@ fn finder_key(line : FindLine) -> String {
 /// where and when under its words, two).
 fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
   match l {
-    FindLine::Head(_) => f.head_h
+    FindLine::Head(_) | .RecentHead => f.head_h
     FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => f.quiet_h
     _ => if finder_two(l, stacked) { f.two_h } else { f.row_h }
   }
@@ -680,7 +696,7 @@ fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
 fn finder_line_h(l : FindLine, f : sf::Found, grown : FoundGrown, stacked : Bool, at : sf::ListAt) -> Double {
   finder_h(l, f, stacked) +
   (match l {
-    FindLine::Head(_) => grown.head
+    FindLine::Head(_) | .RecentHead => grown.head
     _ if finder_two(l, stacked) => grown.two
     _ => 0.0
   }) +
@@ -1008,34 +1024,36 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       Option::None => true
     })
     let chosen = finder.chosen.untracked()
-    let pinned = finder.chosen_by_key && chosen > 0
+    let default_chosen = finder_default_chosen(ls, picks, key.query)
+    let was_default = finder_default_chosen(was, finder.picks.untracked(), key.query)
+    let pinned = finder.chosen_by_key && chosen != was_default
     let first_pick = fn(lines : Array[FindLine], ps : Array[Int]) {
       match collections::arr_get(ps, 0) {
         Some(i) => Some(finder_key(lines[i]))
         Option::None => None
       }
     }
-    let top_changed = !ls.is_empty() && (was.is_empty() ||
+    let top_changed = !ls.is_empty() && (was.is_empty() || default_chosen != was_default ||
       finder_key(ls[0]) != finder_key(was[0]) ||
       first_pick(ls, picks) != first_pick(was, finder.picks.untracked()))
     if finder.pending_reset == Some(key) && ready && !ls.is_empty() {
       bring_top(ls)
-      finder.chosen.set(0)
+      finder.chosen.set(default_chosen)
       finder.chosen_by_key = false
       finder.pending_reset = None
     } else if key_changed {
       bring_top(ls)
-      finder.chosen.set(0)
+      finder.chosen.set(default_chosen)
       finder.chosen_by_key = false
     } else if finder.pending_reset.is_none() && pinned && chosen < finder.picks.untracked().length() {
       finder_relocate(was, chosen, ls, picks)
     } else if at_top && !pinned && !ls.is_empty() && (top_asked.v || top_changed) {
       bring_top(ls)
-      if chosen != 0 {
-        finder.chosen.set(0)
+      if chosen != default_chosen {
+        finder.chosen.set(default_chosen)
         finder_lock(v.tree)
       }
-    } else if finder.pending_reset.is_none() && chosen > 0 && chosen < finder.picks.untracked().length() {
+    } else if finder.pending_reset.is_none() && chosen != was_default && chosen < finder.picks.untracked().length() {
       finder_relocate(was, chosen, ls, picks)
     }
     finder.lines.set(ls)
@@ -1296,7 +1314,8 @@ fn finder_line_shape(held : Option[(FindLine, Int)]) -> Int {
     Some((Wait(_, false), _)) => 2
     Some((Wait(_, true), _)) => 3
     Some((.Said(_), _)) => 4
-    Some((.Broaden(_, _), _)) | Some((.ClearRecent, _)) => 14
+    Some((.Broaden(_, _), _)) => 14
+    Some((.RecentHead, _)) => 16
     Some((.Recent(_), _)) => 15
     Some((More(_), _)) => 6
     Some((Command(_, _), _)) => 7
@@ -1357,6 +1376,17 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
   }
   b.box(fn(q) {
     match first {
+      .RecentHead => {
+        sf::style_node(q, fn() { f().head.then(inset()).then(ui::style(row=true, justify=.JBetween, align=.ACenter)) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::words_node(q, fn() { sf::t("web-main.switcher.recentSearches") }, fn() { f().head_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        let clear = fn() { sf::t("web-main.switcher.clearRecent") }
+        sf::action_box_node(q, clear, fn(_) {
+          finder_history("clear", "")
+          (finder.focus_field)()
+        }, fn(b) {
+          sf::words_node(b, clear, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+        }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      }
       FindLine::Head(_) => {
         sf::style_node(q, fn() { f().head.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
         sf::words_node(q, words, fn() { f().head_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -1461,7 +1491,6 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
   let label = fn() {
     match now() {
       .Broaden(_, title) | .Recent(title) => title
-      .ClearRecent => sf::t("web-main.switcher.clearRecent")
       .More(_) => sf::t("web-main.switcher.more")
       .Command(l, _) => l.label
       FindLine::Chat(ch) => ch.item.title
@@ -1567,7 +1596,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       }
       match first {
         .Recent(_) => icon(fn() { "clock" })
-        .Broaden(_, _) | .ClearRecent => icon(fn() {
+        .Broaden(_, _) => icon(fn() {
           match now() {
             .Broaden("all", _) => "search"
             .Broaden("archived", _) => "archive"
@@ -1673,7 +1702,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         top.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
         match first {
           .Recent(_) => sf::words_node(top, label, fn() { f().title }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
-          .Broaden(_, _) | .ClearRecent =>
+          .Broaden(_, _) =>
           sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Data(sf::theme().p.accent_text), wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .More(_) =>
           sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -2347,7 +2376,13 @@ fn finder_badge(n : Int, more : Bool) -> String {
 
 /// Publish each category once. The results still on screen may belong to a previous query.
 fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
-  let scope_key = SearchFilterKey::{ ..key, kind: "" }
+  let scope_key = FinderCountScope::{
+    query: key.query,
+    archived: finder.archived.untracked(),
+    only_here: finder.only_here.untracked(),
+    station: finder.station.untracked(),
+    project: finder.project.untracked(),
+  }
   let counts = finder.tab_counts
   if scope_key != finder.tab_counts_scope {
     counts.clear()
@@ -2360,15 +2395,17 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
   let all = key.kind == ""
   if all || key.kind == "chat" { counts.chat.set(finder_badge(v.chats.length(), v.chats_more)) }
   if all || key.kind == "message" {
-    let mut n = v.messages.length()
-    let mut partial = !all || n >= 5
+    let rows = v.messages.length()
+    let mut extra = 0
+    let mut any_at_least = false
     if all {
       for m in v.messages {
-        n += m.more_in_chat
-        if m.more_in_chat_at_least { partial = true }
+        extra += m.more_in_chat
+        if m.more_in_chat_at_least { any_at_least = true }
       }
     }
-    counts.message.set(finder_badge(n, v.messages_more && partial))
+    let partial = v.messages_more && (!all || rows >= 5 || any_at_least || extra == 0)
+    counts.message.set(finder_badge(rows + extra, partial))
   }
   let group = fn(kind : String, signal : signals::Signal[String]) {
     if !all && key.kind != kind { return }

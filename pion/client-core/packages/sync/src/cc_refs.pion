@@ -572,6 +572,13 @@ fn search_queries_json(queries : Array[String]) -> base_codec::Json {
 /// Even an empty preference is memoized. The database identity separates accounts.
 fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[String] {
   if ws == "" || !self.can_read_workspace(ws) { return [] }
+  match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => []
+  }
+}
+
+fn ClientCore::refs_search_history_read(self : ClientCore, ws : String) -> sql::SqlResult[Array[String]] {
   let c = self.station_searches
   match c.search_history_db {
     Some(db) if physical_equal(db, self.db) => ()
@@ -581,7 +588,7 @@ fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[S
       c.search_history.clear()
     }
   }
-  if c.search_history_loaded.get(ws) == Some(true) { return c.search_history.get(ws).unwrap_or([]) }
+  if c.search_history_loaded.get(ws) == Some(true) { return sql::SqlResult::Ok(c.search_history.get(ws).unwrap_or([])) }
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   match store::get_workspace_pref(self.db, ws, "searchHistory") {
@@ -599,17 +606,22 @@ fn ClientCore::refs_search_history_in(self : ClientCore, ws : String) -> Array[S
       }
       _ => ()
     }
-    sql::SqlResult::Err(_) => return []
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
   c.search_history.set(ws, out)
   c.search_history_loaded.set(ws, true)
-  out
+  sql::SqlResult::Ok(out)
 }
 
 fn ClientCore::refs_search_history_put(self : ClientCore, ws : String, query : Option[String], remove : Option[String], clear : Bool) -> Result[Array[String], protocol::CoreError] {
   if ws == "" || !self.can_read_workspace(ws) { return Err(pk_bad(self.lang, "scope")) }
-  let old = self.refs_search_history_in(ws)
+  let actions = (if query.is_some() { 1 } else { 0 }) + (if remove.is_some() { 1 } else { 0 }) + (if clear { 1 } else { 0 })
+  if actions != 1 { return Err(pk_bad(self.lang, "query")) }
+  let old = match self.refs_search_history_read(ws) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
+  }
   let next : Array[String] = []
   if !clear {
     let q = remove.unwrap_or(query.unwrap_or("")).trim()
