@@ -240,6 +240,11 @@ test "a page that grows a little with each height it is given (100vh) is held wh
   if !(collections::opt_unwrap(view_rect(t, page)).3 == 900.0) { panic("assert_eq failed at viz_wbtest.mbt:251") }
   t.view_says(page, "{\"vizMessage\":true,\"type\":\"height\",\"height\":400}")
   t.run_for(ui::move_most_ms)
+  // At y = -510 the shorter page ends at -110, so the host hides it. Scroll it back into
+  // the viewport to check that the shorter height took effect.
+  if !(view_rect(t, page) is Option::None) { panic("expected the shorter page to be hidden") }
+  t.wheel(195.0, 300.0, -300.0)
+  t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(view_rect(t, page)).3 == 400.0) { panic("assert_eq failed at viz_wbtest.mbt:254") }
 }
 
