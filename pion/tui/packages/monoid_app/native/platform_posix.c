@@ -292,6 +292,7 @@ int monoid_exec_save(const char *data, int len) {
 }
 
 static int interrupts[2];
+static short stdout_events;
 static void interrupt_exec(int sig) {
     (void)sig;
     int saved = errno;
@@ -301,6 +302,13 @@ static void interrupt_exec(int sig) {
 }
 
 int monoid_exec_init(void) {
+#ifdef __APPLE__
+    // Darwin needs POLLHUP to wake a pipe writer when the reader goes away.
+    // Requesting it on a regular file or /dev/null can report POLLNVAL.
+    struct stat st;
+    if (fstat(STDOUT_FILENO, &st)) return -1;
+    stdout_events = S_ISFIFO(st.st_mode) ? POLLHUP : 0;
+#endif
     if (pipe(interrupts)) return -1;
     for (int i = 0; i < 2; ++i) {
         if (fcntl(interrupts[i], F_SETFD, FD_CLOEXEC) || fcntl(interrupts[i], F_SETFL, O_NONBLOCK)) return -1;
@@ -313,7 +321,7 @@ int monoid_exec_init(void) {
 }
 
 int monoid_exec_wait(int fd, int timeout) {
-    struct pollfd ready[] = {{fd, POLLIN, 0}, {interrupts[0], POLLIN, 0}, {STDOUT_FILENO, 0, 0}};
+    struct pollfd ready[] = {{fd, POLLIN, 0}, {interrupts[0], POLLIN, 0}, {STDOUT_FILENO, stdout_events, 0}};
     int n = poll(ready, 3, timeout);
     if (n < 0 && errno == EINTR) return 0;
     if (n < 0 || ready[2].revents || (ready[0].revents & ~POLLIN)) return -1;

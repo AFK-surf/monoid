@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 int monoid_tui_file_create(const char *path, int length);
 int monoid_tui_file_write(int fd, const char *bytes, int length);
@@ -19,6 +20,38 @@ int monoid_exec_save(const char *data, int len);
 const char *monoid_tui_buffer(void);
 void monoid_tui_free_buffer(void);
 int monoid_exec_prompt(void);
+int monoid_exec_init(void);
+int monoid_exec_wait(int fd, int timeout);
+
+// Exec installs signal handlers and inspects stdout once per process.
+static void wait_test(int use_pipe) {
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int output[2], wake[2];
+        assert(pipe(wake) == 0);
+        if (use_pipe) {
+            assert(pipe(output) == 0);
+            assert(dup2(output[1], STDOUT_FILENO) == STDOUT_FILENO);
+            close(output[1]);
+        } else {
+            FILE *file = tmpfile();
+            assert(file);
+            assert(dup2(fileno(file), STDOUT_FILENO) == STDOUT_FILENO);
+            fclose(file);
+        }
+        assert(monoid_exec_init() == 0);
+        assert(monoid_exec_wait(wake[0], 0) == 0);
+        if (use_pipe) {
+            close(output[0]);
+            assert(monoid_exec_wait(wake[0], 0) == -1);
+        }
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
 
 static void receipt_test(void) {
     char root[] = "/tmp/monoid-tui-exec.XXXXXX";
@@ -55,6 +88,8 @@ static void prompt_test(const char *input, int expected) {
 }
 
 int main(void) {
+    wait_test(0);
+    wait_test(1);
     receipt_test();
     prompt_test("你好", 6);
     prompt_test("\xe0\x80\x80", -1);

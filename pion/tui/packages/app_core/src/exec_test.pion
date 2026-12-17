@@ -17,13 +17,13 @@ fn new_input() -> ExecRecord {
   r
 }
 
-fn page(status : String, turn : String, ending : String, more : Array[codec::Json]) -> codec::Json {
+fn page(status : String, turn : String, ending : String, more : Array[codec::Json], wait : codec::Json = codec::Json::Null, about : Int = 0) -> codec::Json {
   let msgs = [json(#|{"seq":11,"authorKind":"person","mine":true,"text":"private input","outgoing":"first"}
   )]
   for m in more { msgs.push(m) }
-  let summary = obj([("id", str(turn)), ("ending", str(ending))])
+  let summary = obj([("id", str(turn)), ("ending", str(ending)), ("about", obj([("seq", num(about))]))])
   let session = obj([("key", str("chat:k")), ("lastTurn", summary)])
-  let agent = obj([("status", str(status)), ("session", session)])
+  let agent = obj([("status", str(status)), ("session", session), ("wait", wait)])
   obj([("key", str("chat:k")), ("agents", codec::Json::Array([agent])), ("messages", codec::Json::Array(msgs)),
     ("me", obj([("email", str("me"))])), ("link", obj([("state", str("online"))]))])
 }
@@ -78,6 +78,7 @@ test "exec replays the same visible text after restart and honors the cursor" {
   if r.observe(chat, false) != "done" || r.state != "all_done" || r.posts.length() != 1 { panic("wrong posts") }
   if r.snapshot().stringify().contains("visible reply") { panic("stored content") }
   let again = request_for(["--attach", "a"], "", r.snapshot())
+  if again.observe(page("final", "turn", "all_done", []), false) != "wait" { panic("posts still loading") }
   if again.observe(chat, true) != "all_done" { panic("stop replay") }
   guard again.replay(chat) is Ok(lines) else { panic("no replay") }
   if lines.length() != 2 || words(lines[0], "text") != "visible reply" || words(lines[1], "state") != "all_done" { panic("wrong replay") }
@@ -99,4 +100,20 @@ test "exec preserves the baseline of a continuation and recognizes a terminal st
   if waiting.observe(page("running", "wait", "waiting", []), false) != "done" || waiting.state != "waiting" { panic("waiting") }
   let failed = new_input()
   if failed.observe(page("failed", "turn", "", []), false) != "done" || failed.state != "failed" { panic("failure") }
+}
+
+test "exec continues a waiting chat from its highest sequence and rejects active work" {
+  let r = request_for(["--session", "chat:k", "--request", "b"], "next", codec::Json::Null)
+  if r.prepare(page("running", "old", "", [])) != "busy" { panic("running") }
+  if r.prepare(page("queued", "old", "waiting", [])) != "busy" { panic("queued after wait") }
+  if r.prepare(page("running", "old", "waiting", [], about=15)) != "wait" { panic("thread still loading") }
+  let old = page("running", "old", "waiting", [obj([("seq", num(15))]), obj([("seq", num(12))])], about=15)
+  if r.prepare(old) != "send" { panic("waiting turn rejected") }
+  if r.before != 15L || r.previous != "old" { panic("wrong waiting baseline") }
+  r.delivery = "second"
+  let mine = obj([("seq", num(16)), ("authorKind", str("person")), ("mine", codec::Json::True), ("outgoing", str("second"))])
+  if r.observe(page("running", "old", "waiting", [mine]), false) != "wait" { panic("stale wait") }
+  if r.observe(page("final", "next", "all_done", [mine]), false) != "done" || r.turn != "next" { panic("follow-up") }
+  let other = request_for(["--session", "chat:k", "--request", "c"], "next", codec::Json::Null)
+  if other.prepare(page("running", "old", "", [], wait=obj([]))) != "send" { panic("wait object rejected") }
 }

@@ -150,15 +150,29 @@ fn usable(chat : codec::Json, account : String) -> Bool {
   !yes(chat, "offline") && !yes(chat, "newer") && !yes(chat, "pending")
 }
 
+fn latest_seq(messages : Array[codec::Json]) -> Int64 {
+  let mut last = 0L
+  for m in messages {
+    let seq = seq_of(m, "seq")
+    if seq > last { last = seq }
+  }
+  last
+}
+
 pub fn ExecRecord::prepare(self : ExecRecord, chat : codec::Json) -> String {
   if !usable(chat, self.opts.account) { return "wait" }
   let agent = active_agent(chat, self.session)
   if rows(chat, "agents").length() == 0 { return "wait" }
   if agent is codec::Json::Null { return "conflict" }
   let status = words(agent, "status")
-  if status == "running" || status == "queued" || rows(chat, "outbox").length() > 0 { return "busy" }
+  if status == "queued" || rows(chat, "outbox").length() > 0 { return "busy" }
+  // Core also shows a settled, waiting turn as running.
+  if status == "running" && terminal(agent) != "waiting" { return "busy" }
+  // On reopen the session summary can arrive before the thread entries.
+  let last = latest_seq(rows(chat, "messages"))
+  if seq_of(field(turn_of(agent), "about"), "seq") > last { return "wait" }
   self.previous = words(turn_of(agent), "id")
-  for m in rows(chat, "messages") { self.before = seq_of(m, "seq") }
+  self.before = last
   "send"
 }
 
@@ -207,15 +221,18 @@ pub fn ExecRecord::observe(self : ExecRecord, chat : codec::Json, stop : Bool) -
     if rows(chat, "agents").length() == 0 { return "wait" }
     return "conflict"
   }
-  if self.state != "" { return self.state }
   let messages = rows(chat, "messages")
+  if self.state != "" {
+    if self.opts.after < self.posts.length() && latest_seq(self.posts) > latest_seq(messages) { return "wait" }
+    return self.state
+  }
   let mut seen = false
   let posts = []
   let mut last = 0L
   for m in messages {
     let seq = seq_of(m, "seq")
     if seq <= self.before { continue }
-    last = seq
+    if seq > last { last = seq }
     let kind = words(m, "authorKind")
     if !seen && kind == "person" && yes(m, "mine") && self.seq > 0L && self.seq == seq {
       seen = true
