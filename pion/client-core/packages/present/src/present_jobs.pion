@@ -40,7 +40,7 @@ pub fn jobs_tone(job : base_codec::Json) -> String {
   if st == "failed" {
     return "fail"
   }
-  if st == "stopped" {
+  if st == "stopped" || st == "paused" {
     return "off"
   }
   if job_is_service(job) {
@@ -98,6 +98,14 @@ fn jb_rank(tn : String) -> Int {
 }
 
 fn jb_word(job : base_codec::Json, lang : String) -> String {
+  if job_kind(job) == "schedule" {
+    match schedule_status(job) {
+      "paused" => return i18n::tr(lang, "core-logic.jobs.word.paused")
+      "lastFailed" => return i18n::tr(lang, "core-logic.jobs.word.lastFailed")
+      "scheduled" => return i18n::tr(lang, "core-logic.jobs.word.scheduled")
+      _ => ()
+    }
+  }
   let tn = jobs_tone(job)
   let st = jb_str(job, "state")
   if job_is_service(job) {
@@ -158,6 +166,11 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
   for t in times {
     next = take_min(next, job_next_change(now - t))
   }
+  // (a schedule's countdown to its next run says another word at each of its steps)
+  match schedule_next_at(job) {
+    Some(at) if at > now => next = take_min(next, job_countdown_change(at - now))
+    _ => ()
+  }
   if job_tone(job) == "fail" {
     let until = jb_ms(job, "endedAt").unwrap_or(jb_ms(job, "startedAt").unwrap_or(0.0)) + JOB_NEWS_MS - now
     if until > 0.0 {
@@ -165,6 +178,33 @@ pub fn job_changes(job : base_codec::Json, now : Double) -> Option[Double] {
     }
   }
   next
+}
+
+/// A job as a list carries it: a schedule's prompt and what woke each of its runs are its own page's alone
+/// (`GET /jobs/:id`), never a list's, whatever a station's event carried (one from before sent them with every `job`).
+pub fn job_listed(j : base_codec::Json) -> base_codec::Json {
+  let has_prompt = cj_get(j, "prompt") is Some(_)
+  let runs_said = match cj_get(j, "runs") {
+    Some(base_codec::Json::Arr(rs)) => {
+      let mut any = false
+      for r in rs { if cj_get(r, "triggerText") is Some(_) { any = true } }
+      any
+    }
+    _ => false
+  }
+  if !has_prompt && !runs_said { return j }
+  let out : Array[(String, base_codec::Json)] = []
+  for kv in cj_fields(j) {
+    if kv.0 == "prompt" { continue }
+    if kv.0 == "runs" && runs_said {
+      let rs : Array[base_codec::Json] = []
+      match kv.1 { base_codec::Json::Arr(xs) => { for r in xs { rs.push(if cj_get(r, "triggerText") is Some(_) { cj_without(r, "triggerText") } else { r }) } }; _ => () }
+      out.push(("runs", base_codec::json_arr(rs)))
+      continue
+    }
+    out.push(kv)
+  }
+  base_codec::json_obj(out)
 }
 
 /// `jobs.ts` `shown`: a job decorated with `tone`, `service`, `open`, `word`, `meta`, `detail`, `outputSaid`, `age`, and notice stamps.
@@ -225,7 +265,8 @@ let JOB_OUTPUT_STALE_MS : Double = 1800000.0
 fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base_codec::Json)] {
   let now = c.now.to_double()
   let lang = c.lang
-  let tn = job_tone(input)
+  // (a schedule whose last run failed: red, though it runs on)
+  let tn = if schedule_status(input) == "lastFailed" { "fail" } else { job_tone(input) }
   let w = jb_word(input, lang)
   let service = job_is_service(input)
   let st = jb_str(input, "state")
@@ -247,7 +288,18 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
     }
   }
   let notices_in = cj_arr(input, "notices")
-  if service {
+  let sched = job_schedule_view(input, c)
+  if sched is Some(_) {
+    // (a schedule's line: its word, how often, how long till its next)
+    push_word()
+    match sched {
+      Some(v) => {
+        push_then(match jb_str(v, "cadenceText") { "" => None; t => Some(t) })
+        push_then(match jb_str(v, "nextInText") { "" => None; t => Some(t) })
+      }
+      None => ()
+    }
+  } else if service {
     push_word()
     if tn == "up" {
       push_then(Some(age))
@@ -347,6 +399,10 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
   }
   fields.push(("age", base_codec::json_str(age)))
   fields.push(("kind", base_codec::json_str(job_kind(input))))
+  match sched {
+    Some(v) => fields.push(("scheduleView", v))
+    None => ()
+  }
   match cj_get(input, "runs") {
     Some(base_codec::Json::Arr(runs)) => {
       let shown : Array[base_codec::Json] = []
@@ -536,7 +592,8 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
   for j in jobs {
     // Older station replies can identify the job's chat by a bare ID. The card schema uses a chat object.
     let input = if cj_is_obj(cj_at(j, "chat")) { j } else { cj_without(j, "chat") }
-    shown_jobs.push(job_shown(input, c))
+    // (a schedule's prompt is its own page's alone, never a list's, whatever a station's event carried)
+    shown_jobs.push(job_shown(job_listed(input), c))
   }
   let v = base_codec::json_obj([
     ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
@@ -952,7 +1009,7 @@ pub fn long_jobs(
         Some(ew) => match ew.mine { Some(m) => m; None => jb_mine(j) }
         None => jb_mine(j)
       }
-      let job = (mine, merge_job_fields(j, fields, true))
+      let job = (mine, merge_job_fields(job_listed(j), fields, true))
       if jb_is_queued(j) { queued_list.push(job) } else { long_list.push(job) }
     }
   }

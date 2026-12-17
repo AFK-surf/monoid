@@ -39,15 +39,20 @@ struct JobSchedule {
   mut through : Int64
   // Where a job's end, once kept, is told to the plugins' hooks (plugin_hooks_door.pion).
   hooks : Option[HookFeed]
+  // Where schedules' agents are told (job_schedules.pion).
+  mut notices : Option[InboxNotices]
 }
 
 fn JobSchedule::new(hooks : Option[HookFeed] = None) -> JobSchedule {
-  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks }
+  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None }
 }
 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
-  if now>=self.next_check {
+  // (a schedule's command's group asked to end is made to after its grace: `end_once`)
+  if jobs.groups_ending() && self.through < now + station_jobs::JOB_STOP_GRACE_MS { self.through = now + station_jobs::JOB_STOP_GRACE_MS }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
+  let ending_due = match jobs.next_ending_group_ms(now) { Some(0L) => true; _ => false }
+  if now>=self.next_check || ending_due {
     let mut adopted_ended = false
     if self.adopted.length()>0 {
       for id in jobs.poll_followed(now) {
@@ -72,7 +77,7 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
     self.next_check=now+interval
     if now>=self.through { self.through = -1L }
   }
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
   let left = self.next_check-now
   if warm<0L || left<warm { left } else { warm }
 }
@@ -115,7 +120,7 @@ fn validate_mcp_job_start(
     }
     None => ()
   }
-  match station_store::running_jobs_at_least(db, session, 20) {
+  match chat_jobs_full(db, session) {
     Ok(true) => return Some(text_result("this chat has 20 jobs already", true))
     Ok(false) => ()
     Err(e) => return Some(text_result(e.message, true))
@@ -315,6 +320,12 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   match station_store::list_adoptable_jobs(db) {
     Ok(rows) => {
       for row in rows {
+        // (a schedule has no process to take up: the store's alone, job_schedules.pion)
+        match is_schedule_job(db, row.id) {
+          Ok(true) => continue
+          Err(e) => { io_eprintln(w, "jobs: schedule check failed for " + row.id + ": " + e); continue }
+          Ok(false) => ()
+        }
         let j = stored_job(row)
         if jobs.adopt_from_store(j,clock_now_ms(w)) {
           if !j.queued { schedule.adopted.add(row.id); report.adopted.push(row.id) }
@@ -326,6 +337,8 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     Err(e) => io_eprintln(w,"jobs: the jobs of before were not read: " + e.message)
   }
   if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
+  // (what the process before ran of a schedule's command ended with it: its runs failed, cut off)
+  schedule_runs_cut_off(db, jobs, clock_now_ms(w))
   jobs
 }
 
@@ -458,14 +471,47 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     let raw_offset = station_common::json_int_field(args, "offset").unwrap_or(0)
     let offset = if raw_offset < 0 { 0 } else { raw_offset }
     let items = jobs.list(Some(session))
-    if offset >= items.length() { return Some(text_result("No jobs.", false)) }
-    let end = if offset + limit < items.length() { offset + limit } else { items.length() }
+    // (with its schedules, which the JobManager does not keep: newest first among them)
+    let all : Array[(Int64, base_codec::Json)] = []
+    for j in items { all.push((j.started_at, job_view_with(now, probe_ready, db, jobs.data_dir, j))) }
+    let scheduled = schedule_jobs_of(db, session)
+    if scheduled.length() > 0 {
+      for x in scheduled { all.push(x) }
+      // (newest first, kept in order among equals)
+      for i in 1..<all.length() {
+        let mut k = i
+        while k > 0 && all[k - 1].0 < all[k].0 {
+          let t = all[k - 1]
+          all[k - 1] = all[k]
+          all[k] = t
+          k = k - 1
+        }
+      }
+    }
+    if offset >= all.length() { return Some(text_result("No jobs.", false)) }
+    let end = if offset + limit < all.length() { offset + limit } else { all.length() }
     let list : Array[base_codec::Json] = []
-    for i in offset..<end { list.push(job_view_with(now, probe_ready, db, jobs.data_dir, items[i])) }
+    for i in offset..<end { list.push(all[i].1) }
     if list.length() == 0 { return Some(text_result("No jobs.", false)) }
     return Some(text_result(base_codec::json_stringify(base_codec::json_arr(list)),false))
   }
+  if tool == "job_start" && field(args, "schedule").trim() != "" {
+    // (a job on its own schedule: no process till it is due, job_schedules.pion)
+    let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
+      Ok(Some(r)) => r
+      _ => return Some(text_result("unknown session",true))
+    }
+    let ws = text_column(row, "workspace")
+    let raw_cwd = field(args, "cwd").trim()
+    let cwd = if raw_cwd == "" { ws } else if raw_cwd.starts_with("/") { raw_cwd } else { ws + "/" + raw_cwd }
+    match validate_mcp_job_start(db, rooms, session, None, cwd, check_session=false) {
+      Some(err) => return Some(err)
+      None => ()
+    }
+    return Some(schedule_job_start(db, jobs, session, args, cwd, now))
+  }
   if tool == "job_start" {
+    if field(args, "command").trim() == "" { return Some(text_result("command is required (or schedule with prompt)",true)) }
     let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
     let command = start.command
     if command.trim() == "" { return Some(text_result("command is empty",true)) }
@@ -505,7 +551,17 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
     None => return Some(text_result("unknown job",true))
   }
   if tool == "job_manage" {
-    return Some(job_manage(db, jobs, job.id, args, now))
+    return Some(job_manage(db, jobs, job.id, args, now, schedule=Some(schedule)))
+  }
+  if tool == "job_stop" {
+    match is_schedule_job(db, job.id) {
+      Ok(true) => return match schedule_stop(db, jobs, job.id, now) {
+        Ok(_) => Some(text_result(job_named(job) + " is stopped.", false))
+        Err(e) => Some(text_result(e, true))
+      }
+      Err(e) => return Some(text_result(e, true))
+      Ok(false) => ()
+    }
   }
   if tool == "job_log" {
     let lines = query.lines.unwrap_or(50)
@@ -542,9 +598,21 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
 }
 
 // `job_manage`: what came of the job's run (`report`, job_runs `job_run_report_in_tx`) or what it is for (`update`).
-fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, args : base_codec::Json, now : Int64) -> base_codec::Json {
+fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, args : base_codec::Json, now : Int64, schedule~ : Option[JobSchedule] = None) -> base_codec::Json {
   let summary = field(args, "summary").trim()
-  match field(args, "action") {
+  let action = field(args, "action")
+  let changes_schedule = action == "update" && (base_codec::json_get(args, "schedule") is Some(Str(_)) || base_codec::json_get(args, "tz") is Some(Str(_)) || base_codec::json_get(args, "prompt") is Some(Str(_)))
+  if action == "pause" || action == "resume" || action == "trigger" || changes_schedule {
+    let notices = match schedule { Some(s) => s.notices.unwrap_or(InboxNotices::new()); None => InboxNotices::new() }
+    match schedule_manage(db, jobs, notices, id, action, args, now) {
+      Err((_, e)) => return text_result(e, true)
+      Ok(v) => {
+        if action != "update" { return text_result(base_codec::json_stringify(v), false) }
+        if summary == "" { return text_result("Updated.", false) }
+      }
+    }
+  }
+  match action {
     "report" => {
       let outcome = match field(args, "outcome") { "" => "changed"; o => o }
       if !job_runs::job_run_outcome_ok(outcome) { return text_result("outcome is changed, ok, noop or failed", true) }
@@ -559,7 +627,7 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
       Ok(false) => text_result("unknown job", true)
       Err(e) => text_result(e.message, true)
     }
-    _ => text_result("action is report or update", true)
+    _ => text_result("action is report, update, pause, resume or trigger", true)
   }
 }
 
@@ -600,7 +668,11 @@ fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth 
 fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None) -> host_http::Reply {
   let (job_id, said) = match jobs.notify_said(auth,body.to_bytes()) {
     Ok(p) => p
-    Err(answer) => return reply(answer.status,base_codec::json_stringify(answer.body))
+    // (a schedule's command, run once with its job's token: the job is the store's, never the manager's)
+    Err(answer) => match schedule_notify_said(db, auth, body) {
+      Some(p) => p
+      None => return reply(answer.status,base_codec::json_stringify(answer.body))
+    }
   }
   let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
@@ -618,7 +690,12 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   match result {
     Ok((remote,run)) => {
       match notices { Some(n) => n.waking = run; None => () }
-      jobs.notify_tell(job_id,said,now)
+      if jobs.get(job_id).is_some() { jobs.notify_tell(job_id,said,now) } else {
+        match station_store::get_job(db, job_id) {
+          Ok(Some(r)) => (jobs.on_notify)(r.session_key, "Job \"" + r.name + "\" (" + job_id + ") says: " + said)
+          _ => ()
+        }
+      }
       match notices { Some(n) => n.waking = ""; None => () }
       // (its run told as committed, a local job's as a remote one's)
       if remote || run != "" { (jobs.on_notice_committed)(job_id) }

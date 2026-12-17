@@ -354,7 +354,7 @@ fn job_items(
   let mut after = ""
   while true {
     let rows = match db.all(
-      "SELECT j.id, j.session_key, j.name, j.command FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND j.state IN ('running','starting') AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND s.ws IS NULL)) ORDER BY j.id LIMIT 200",
+      "SELECT j.id, j.session_key, j.name, j.command, COALESCE(j.kind, '') AS kind FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?1 AND (j.state IN ('running','starting') OR (j.state = 'paused' AND j.kind = 'schedule')) AND s.archived_at IS NULL AND (s.ws=?2 OR (?2=?3 AND s.ws IS NULL)) ORDER BY j.id LIMIT 200",
       [base_codec::json_str(after), base_codec::json_str(ws), base_codec::json_str(home)],
     ) {
       Ok(r) => r
@@ -366,7 +366,8 @@ fn job_items(
       let skey = match sql_db::row_val(r, "session_key") { Str(s) => s; _ => "" }
       let nm = match sql_db::row_val(r, "name") { Str(s) if s != "" => s; _ => jid }
       let cmd = match sql_db::row_val(r, "command") { Str(s) => s; _ => "" }
-      let item_id = skey + "#" + nm
+      // (a schedule's item with its id after, as move/jobs.ts `jobItemId` says it)
+      let item_id = skey + "#" + nm + (match sql_db::row_val(r, "kind") { Str("schedule") => "#" + jid; _ => "" })
       if skey == "" || seen.contains(item_id) { continue }
       seen.push(item_id)
       let chat_id = primary_by_session.get(skey).unwrap_or(skey)

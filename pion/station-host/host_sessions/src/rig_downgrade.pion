@@ -484,6 +484,11 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
       }
     }
   }
+  // (every schedule, paused ones too: no process of their own, their command's run ended)
+  match db.all("SELECT DISTINCT session_key FROM jobs WHERE kind = 'schedule' AND state IN ('running', 'paused') LIMIT 1000", []) {
+    Ok(rows) => { for r in rows { for id in schedules_stop_of(db, jobs, text_column(r, "session_key"), now) { ids.push(base_codec::json_str(id)) } } }
+    Err(_) => ()
+  }
   if pgids.length() > 0 {
     let deadline = clock_monotonic_us() / 1000L + 5000L
     while true {

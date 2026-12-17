@@ -2892,7 +2892,12 @@ pub fn ActorsGen::called_k(
   }
   if method == "notify" {
     // (a job's carries the run it opened, bound to the turn it is handed to: `bind_notice_runs`)
-    a.notices.push(job_runs::notice_with_run(str_or(sessions_core::str_of(Some(arg_or_null(args, 0))), ""), str_or(sessions_core::str_of(Some(arg_or_null(args, 1))), "")))
+    // (a run told once however often it is told: one waiting already is that one)
+    let run = str_or(sessions_core::str_of(Some(arg_or_null(args, 1))), "")
+    if run != "" {
+      for n in a.notices { if job_runs::notice_run_of(n).1 == run { finish_null(k)(effect::Exit::Succeeded(())); return } }
+    }
+    a.notices.push(job_runs::notice_with_run(str_or(sessions_core::str_of(Some(arg_or_null(args, 0))), ""), run))
     self.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit { self.give_notices_k(a, tk) }, finish_null(k))
     return
   }

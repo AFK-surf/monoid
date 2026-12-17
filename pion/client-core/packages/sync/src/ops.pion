@@ -786,13 +786,14 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
       effect: OpEffect::None,
     })
   }
-  if op == "job.stop" {
+  if op == "job.stop" || op == "job.pause" || op == "job.resume" || op == "job.trigger" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let id_enc = match p_at(params, "id") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return OpResult::Ok(OpRequest::{
       target: OpTarget::Station(station),
       method: "POST",
-      path: "/jobs/" + id_enc + "/stop",
+      // (a schedule paused, resumed or run now: POST /jobs/:id/pause|resume|trigger, routes/hub.ts)
+      path: "/jobs/" + id_enc + "/" + (match op { "job.pause" => "pause"; "job.resume" => "resume"; "job.trigger" => "trigger"; _ => "stop" }),
       body: None,
       fallback: None,
       effect: OpEffect::Job,

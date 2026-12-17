@@ -4688,6 +4688,22 @@ fn job_summary_box() -> ui::Style {
   css_kept("w=Full pt=S0_5")
 }
 
+/// A schedule's config: its lines 6 apart, 10 under the hairline over it; what it is woken with 4 under its label.
+fn job_schedule_config() -> ui::Style {
+  css_kept("w=Full gap=S1_5 pt=S2_5 pb=S2")
+}
+
+fn job_schedule_prompt_at() -> ui::Style {
+  css_kept("mt=S1")
+}
+
+/// A schedule's config's labels: one width (four CJK words at 12, or Time zone), their words in a column after them.
+let job_schedule_label_w : Double = 64.0
+
+fn job_schedule_prompt_box() -> ui::Style {
+  css_kept("w=Full pt=S1")
+}
+
 let job_summary_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, max_lines=2, w=.Full)
 
 /// Its pulse: capsules 4 by 12, 3 apart, 8 under the line over them; nothing new's at its words' ink at 14%.

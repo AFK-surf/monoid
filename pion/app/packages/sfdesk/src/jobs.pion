@@ -68,6 +68,12 @@ pub fn pick_job(id : String) -> Unit {
 }
 
 ///|
+/// A watch's or schedule's second view (配置与日志) shown in the 任务 tab (a screen's fixture).
+pub fn show_job_config() -> Unit {
+  jobs_own_here().config.set(true)
+}
+
+///|
 /// The job opened in the popover (a screen's fixture).
 pub fn open_job_pop(id : String) -> Unit {
   jobs_own_here().open.set(id)
@@ -79,6 +85,28 @@ pub fn open_job_pop(id : String) -> Unit {
 fn job_stopping(src : sfbase::Source, station : String, job : Option[codec::Json]) -> (Bool, Option[String]) {
   let on = [("station", station), ("id", settings::text(job, "id"))]
   (sfbase::core_doing(src, ["job.stop"], on), sfbase::core_failed(src, ["job.stop"], on))
+}
+
+///|
+/// A schedule's call from the page (`job.trigger`, `job.pause`, `job.resume`): under way while asked wherever it was (the
+/// core's `doing`), a red mark a few seconds where it failed; as `job_stop`, refused while its chat moves.
+fn job_scheduling(src : sfbase::Source, station : String, job : Option[codec::Json], call : String) -> (Bool, Option[String]) {
+  let on = [("station", station), ("id", settings::text(job, "id"))]
+  (sfbase::core_doing(src, [call], on), sfbase::core_failed(src, [call], on))
+}
+
+fn job_schedule_call(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef], call : String) -> Unit {
+  if signals::untracked(fn() { job_chat_moving(src, chat) }) {
+    sfbase::moving_refused_said()
+    return
+  }
+  let name = [("name", settings::text(job, "name"))]
+  let what = match call {
+    "job.trigger" => sf::t("web-main.jobs.runNowWhat", args=name)
+    "job.pause" => sf::t("web-main.jobs.pauseWhat", args=name)
+    _ => sf::t("web-main.jobs.resumeWhat", args=name)
+  }
+  sfbase::act(src, what, "", call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(job, "id")))])))
 }
 
 ///|

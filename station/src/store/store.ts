@@ -30,7 +30,8 @@ import {
   byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
-import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary } from "./job-runs.ts";
+import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary, fireSchedule, pauseSchedule, scheduleOver, scheduleRunWaking, schedulesPausedOf, JOBS_HELD_MOST, scheduleRunsAdopt, scheduleRunsCarried, moveJobStopIn, moveJobStopSaid, scheduleWakesUntold, type CarriedRun, resumeSchedule, scheduleNextDue, scheduleRunExited, scheduleRunSkipped, scheduleRunsCutOff, scheduleUnreadable, schedulesDue, SCHEDULES_FIRED_MOST, setSchedule, stopSchedule, stopSchedulesOf, triggerSchedule, updateSchedule, type ScheduleFired } from "./job-runs.ts";
+import { dueSlot, scheduleOfJson } from "./job-schedule.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
@@ -6423,8 +6424,9 @@ export class Store {
     });
   }
 
-  insertJob(job: JobRow): void {
+  insertJob(job: JobRow, opts: { heldMost?: boolean } = {}): void {
     this.#with((changes) => {
+      if (opts.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
       const ranAt = job.state === "running" && job.queued !== true && job.pgid !== null ? job.startedAt : null;
       this.#run(
         "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -6662,6 +6664,229 @@ export class Store {
   reportJobRun(id: string, outcome: string, summary: string, cli = false): boolean {
     return this.#with((changes) => {
       const done = this.#atomic("report_job_run", () => reportJobRun(this.db, id, outcome, summary, this.now(), cli));
+      if (done) this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// A job on its own schedule kept whole in one write (its row, schedule, summary, and what a move brought: its slot,
+  /// paused, its runs), or not at all; `over`, a once whose time passed on a move's way, exited 0. Where a job of its id
+  /// is here already (job-runs.ts `scheduleHere`): one of another chat or kind refused; one running or paused taken as it
+  /// is (`kept`: a move asked again); one stopped taken up again with all this says where `restore` (`restored`: it moved
+  /// back or a move of it was undone), else refused. A chat's 20 counted in the same write (`heldMost`).
+  insertSchedule(job: JobRow, specJson: string, prompt: string, nextRunAt: number | null, more: { summary?: string; paused?: boolean; lastSlot?: string | null; runCount?: number; runs?: CarriedRun[]; over?: boolean; restore?: boolean; heldMost?: boolean; moveLease?: string | null } = {}): "made" | "kept" | "restored" {
+    return this.#with((changes) => {
+      const made = this.#atomic("insert_schedule", (): "made" | "kept" | "restored" => {
+        const here = this.#one("SELECT session_key, kind, state FROM jobs WHERE id = ?", job.id) as { session_key: string; kind: string | null; state: string } | undefined;
+        if (here !== undefined) {
+          if (here.session_key !== job.sessionKey || here.kind !== "schedule") throw new Error(`a job ${job.id} is here already`);
+          if (here.state === "running" || here.state === "paused") return "kept";
+          if (here.state !== "stopped" || more.restore !== true) throw new Error(`job ${job.id} is ${here.state} here`);
+          if (more.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
+          this.#run(
+            "UPDATE jobs SET name = ?2, command = ?3, cwd = ?4, state = 'running', ended_at = NULL, exit_code = NULL, pgid = NULL, watch = 1 WHERE id = ?1",
+            job.id, job.name, job.command, job.cwd,
+          );
+        } else {
+          if (more.heldMost === true && this.jobsHeldFull(job.sessionKey)) throw new Error("this chat has 20 jobs already");
+          this.#run(
+            "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, queued, screen, size, small, ran_at) VALUES (?, ?, ?, ?, ?, NULL, ?, 'running', NULL, NULL, ?, NULL, 0, ?, 1, 0, 0, NULL, 0, NULL)",
+            job.id, job.sessionKey, job.name, job.command, job.cwd, job.token, job.startedAt, job.log,
+          );
+        }
+        setSchedule(this.db, job.id, specJson, prompt, nextRunAt);
+        if ((more.summary ?? "") !== "") setJobSummary(this.db, job.id, more.summary ?? "");
+        this.#run("UPDATE jobs SET last_slot = ?, move_lease = ? WHERE id = ?", more.lastSlot ?? null, (more.moveLease ?? "") !== "" ? (more.moveLease ?? null) : null, job.id);
+        if ((more.runs ?? []).length > 0 || (more.runCount ?? 0) > 0) scheduleRunsAdopt(this.db, job.id, more.runCount ?? 0, more.runs ?? [], this.now());
+        if (more.paused === true) pauseSchedule(this.db, job.id);
+        else if (more.over === true) scheduleOver(this.db, job.id, this.now());
+        return here !== undefined ? "restored" : "made";
+      });
+      if (made !== "kept") {
+        changes.push({ type: "session", key: job.sessionKey });
+        changes.push({ type: "job", id: job.id });
+        changes.push({ type: "workload" });
+      }
+      return made;
+    });
+  }
+
+  /// The wakes of schedules opened but handed to no turn yet (job-runs.ts `scheduleWakesUntold`).
+  scheduleWakesUntold(): ScheduleFired[] {
+    return scheduleWakesUntold(this.db);
+  }
+
+  /// Schedule `id`'s newest runs as a move carries them.
+  scheduleRunsCarried(id: string): CarriedRun[] {
+    return scheduleRunsCarried(this.db, id);
+  }
+
+  /// Job `id` made a schedule (job-runs.ts `setSchedule`): kept running and watched, with no process of its own.
+  setJobSchedule(id: string, specJson: string, prompt: string, nextRunAt: number | null): void {
+    this.#with((changes) => {
+      if (this.#atomic("set_schedule", () => setSchedule(this.db, id, specJson, prompt, nextRunAt))) this.#jobChanged(id, changes);
+    });
+  }
+
+  /// Schedule `id` paused, resumed (next at `nextRunAt`), changed or stopped (job-runs.ts). False where it is not one
+  /// that could.
+  pauseSchedule(id: string): boolean {
+    return this.#jobWrite(id, "pause_schedule", () => pauseSchedule(this.db, id));
+  }
+  resumeSchedule(id: string, nextRunAt: number | null): boolean {
+    return this.#jobWrite(id, "resume_schedule", () => resumeSchedule(this.db, id, nextRunAt, this.now()));
+  }
+  updateSchedule(id: string, specJson: string | null, prompt: string | null, nextRunAt: number | null): boolean {
+    return this.#jobWrite(id, "update_schedule", () => updateSchedule(this.db, id, specJson, prompt, nextRunAt));
+  }
+  stopSchedule(id: string): boolean {
+    return this.#jobWrite(id, "stop_schedule", () => stopSchedule(this.db, id, this.now()));
+  }
+  scheduleOver(id: string): boolean {
+    return this.#jobWrite(id, "schedule_over", () => scheduleOver(this.db, id, this.now()));
+  }
+
+  /// Schedule `id` of `session` stopped for move back `op`, what it was (`snapshot` of its row) kept beside in the one
+  /// write (`move_job_stops`), or that stop's snapshot where `op` stopped it already (`replayed`: nothing stopped again,
+  /// the same id may run here again since); `gone` where it is not up here. A write that fails changes nothing, thrown.
+  stopScheduleForMove(session: string, id: string, op: string, snapshot: (job: JobRow) => unknown): { kind: "stopped" | "replayed"; job: unknown } | { kind: "gone"; state?: string } {
+    return this.#with((changes) => {
+      const done = this.#atomic("stop_schedule_for_move", (): { kind: "stopped" | "replayed"; job: unknown } | { kind: "gone"; state?: string } => {
+        if (op !== "") {
+          const said = moveJobStopSaid(this.db, op, session, id);
+          if (said !== null) return { kind: "replayed", job: JSON.parse(said) };
+        }
+        const j = this.getJob(id);
+        if (j === null || j.sessionKey !== session || j.kind !== "schedule") return { kind: "gone" };
+        if (j.state !== "running" && j.state !== "paused") return { kind: "gone", state: j.state };
+        if (op !== "" && (j.moveLease ?? "") !== "" && j.moveLease !== op) return { kind: "gone", state: j.state };
+        const snap = snapshot(j);
+        if (!moveJobStopIn(this.db, op, session, id, JSON.stringify(snap), this.now())) return { kind: "gone", state: j.state };
+        return { kind: "stopped", job: snap };
+      });
+      if (done.kind === "stopped") this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// Job `id`'s schedule as kept (null: none).
+  scheduleOf(id: string): { scheduleJson: string; prompt: string; nextRunAt: number | null; lastSlot: string | null; paused: boolean; summary: string; runCount: number } | null {
+    const r = this.#one("SELECT schedule_json, prompt, next_run_at, last_slot, paused, summary, run_count FROM jobs WHERE id = ? AND kind = 'schedule'", id);
+    return r === undefined ? null : { scheduleJson: r.schedule_json ?? "", prompt: r.prompt ?? "", nextRunAt: r.next_run_at ?? null, lastSlot: r.last_slot ?? null, paused: r.paused === 1, summary: r.summary ?? "", runCount: Number(r.run_count ?? 0) };
+  }
+
+  /// Whether session `key` has its 20 jobs up already: its running ones (the bounded read of what runs) and its paused
+  /// schedules (job-runs.ts `schedulesPausedOf`), so pausing makes no room (host_sessions `chat_jobs_full`).
+  jobsHeldFull(key: string): boolean {
+    return this.runningJobsAtLeast(key, JOBS_HELD_MOST - schedulesPausedOf(this.db, key));
+  }
+
+  /// The slot a moved schedule took last where it ran before (null: none).
+  adoptScheduleSlot(id: string, slot: string | null): void {
+    if (slot !== null) this.#run("UPDATE jobs SET last_slot = ? WHERE id = ? AND kind = 'schedule'", slot, id);
+  }
+
+  /// The paused schedules of sessions `keys` (null: every one), which a move carries beside what is up (`jobsUpOf`).
+  pausedSchedulesOf(keys: readonly string[] | null): JobRow[] {
+    return (keys === null
+      ? this.#all("SELECT * FROM jobs WHERE kind = 'schedule' AND state = 'paused' LIMIT 1000")
+      : keys.flatMap((k) => this.#all("SELECT * FROM jobs WHERE session_key = ? AND kind = 'schedule' AND state = 'paused' LIMIT 100", k))).map(toJob);
+  }
+
+  /// The schedules of session `key` stopped (its chat archived or deleted): their ids.
+  stopSchedulesOf(key: string): string[] {
+    return this.#with((changes) => {
+      const ids = this.#atomic("stop_schedules", () => stopSchedulesOf(this.db, key, this.now()));
+      for (const id of ids) this.#jobChanged(id, changes);
+      return ids;
+    });
+  }
+
+  /// When the next running schedule is due (null: none is): the station's one timer for schedules.
+  scheduleNextDue(): number | null {
+    return scheduleNextDue(this.db);
+  }
+
+  /// The schedules due now fired, each for the newest slot due, its run opened (job-schedule.ts `dueSlot`); one whose
+  /// schedule cannot be read let go of its next run.
+  /// `held`: schedules held back (their last command's group still made to end): left due, their slot not taken, the
+  /// ones after them looked at all the same (a page at a time, till SCHEDULES_FIRED_MOST were). `failed`: those whose
+  /// fire could not be written; `full`: more not held are due still.
+  fireSchedulesDue(held: ReadonlySet<string> = new Set()): { fired: ScheduleFired[]; failed: string[]; full: boolean } {
+    return this.#with((changes) => {
+      const now = this.now();
+      const fired: ScheduleFired[] = [];
+      const failed: string[] = [];
+      let looked = 0;
+      let full = false;
+      let after: { at: number; row: number } | null = null;
+      pages: for (;;) {
+        const page = schedulesDue(this.db, now, after);
+        for (const d of page) {
+          after = { at: d.nextRunAt, row: d.row };
+          if (held.has(d.jobId)) continue;
+          if (looked >= SCHEDULES_FIRED_MOST) {
+            full = true;
+            break pages;
+          }
+          looked += 1;
+          const spec = scheduleOfJson(d.specJson);
+          const slot = spec !== null ? dueSlot(spec, now, d.nextRunAt) : null;
+          if (spec === null || slot === null || (slot.next === null && spec.type !== "once")) {
+            this.#atomic("schedule_unreadable", () => scheduleUnreadable(this.db, d.jobId));
+            continue;
+          }
+          // (each its own write: one that fails leaves those fired before it fired, told as ever)
+          let f: ScheduleFired | null = null;
+          try {
+            f = this.#atomic("fire_schedule", () => fireSchedule(this.db, d.jobId, d.nextRunAt, slot.slot, slot.next, now));
+          } catch (e) {
+            console.error("schedule not fired:", d.jobId, e);
+            failed.push(d.jobId);
+          }
+          if (f !== null) {
+            fired.push(f);
+            this.#jobChanged(f.jobId, changes);
+          }
+        }
+        if (page.length < SCHEDULES_FIRED_MOST) break;
+      }
+      if (fired.length > 0) changes.push({ type: "workload" });
+      return { fired, failed, full };
+    });
+  }
+
+  /// Schedule `id` run once now by hand (null: no schedule running or paused).
+  triggerSchedule(id: string): ScheduleFired | null {
+    return this.#with((changes) => {
+      const f = this.#atomic("trigger_schedule", () => triggerSchedule(this.db, id, this.now()));
+      if (f !== null) this.#jobChanged(id, changes);
+      return f;
+    });
+  }
+
+  /// Run `runId` of schedule `id`'s command ended `exitCode`, or never started (`skipped`: `outcome` and why).
+  scheduleRunExited(id: string, runId: string, exitCode: number, summary: string): void {
+    this.#jobWrite(id, "schedule_run_exited", () => scheduleRunExited(this.db, runId, exitCode, summary, this.now()));
+  }
+  /// Run `runId` of schedule `id`'s command with a prompt ended 0: its code kept, the run left for the turn it wakes.
+  scheduleRunWaking(id: string, runId: string): void {
+    this.#jobWrite(id, "schedule_run_waking", () => (scheduleRunWaking(this.db, runId, this.now()), true));
+  }
+  scheduleRunSkipped(id: string, runId: string, outcome: string, summary: string): void {
+    this.#jobWrite(id, "schedule_run_skipped", () => (scheduleRunSkipped(this.db, runId, outcome, summary, this.now()), true));
+  }
+
+  /// The runs of schedules' commands the last process left under way: failed, cut off by its restart.
+  scheduleRunsCutOff(): void {
+    this.#with((changes) => {
+      for (const id of this.#atomic("schedule_runs_cut_off", () => scheduleRunsCutOff(this.db, this.now()))) this.#jobChanged(id, changes);
+    });
+  }
+
+  #jobWrite(id: string, name: string, write: () => boolean): boolean {
+    return this.#with((changes) => {
+      const done = this.#atomic(name, write);
       if (done) this.#jobChanged(id, changes);
       return done;
     });

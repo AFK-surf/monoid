@@ -874,6 +874,21 @@ export const routes = (tools: Tools): Route[] => {
           return ok(await shown(s, job));
         }),
     },
+    // A job on its own schedule paused, resumed or run now from the pages, as its agent's job_manage does.
+    {
+      method: "POST",
+      pattern: /^\/*jobs\/+([^/]+)\/+(pause|resume|trigger)(?:\/.*)?$/,
+      handle: (r, [id, action]) =>
+        write(async (s, a) => {
+          const row = s.getJob(segment(id!));
+          if (row === null) throw new Refused(404, "no such job");
+          if (row.kind !== "schedule") throw new Refused(400, "this job runs on no schedule");
+          if (row.state !== "running" && row.state !== "paused") throw new Refused(409, `this job is ${row.state}`);
+          const job = a.jobs.manageSchedule(row.id, action as "pause" | "resume" | "trigger");
+          log.info("admin", "schedule changed from the admin page", { job: job.id, action, by: r.viewer.email });
+          return ok(await shown(s, job));
+        }),
+    },
     // A person's message in a chat on the pages, with its files and quotes.
     {
       method: "POST",

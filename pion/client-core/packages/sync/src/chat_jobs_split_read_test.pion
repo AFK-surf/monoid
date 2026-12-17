@@ -1,11 +1,13 @@
 import "base_codec"
 import "effect"
+import "present"
 import "protocol"
 import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
 import "views"
+import "wire"
 
 fn split_chat(db : sql::Sql, st : String, keys : Array[String]) -> Unit {
   let agents : Array[base_codec::Json] = []
@@ -168,5 +170,33 @@ test "split reads preserve unrelated cards across SSE, listing and rollback" {
   ts_must(store::session_jobs(db, st, "a").unwrap_or([]).is_empty(), "replace detail")
   mt_run(db, "DELETE FROM session WHERE key='a'")
   ts_must(store::session_jobs(db, st, "a").is_none() && connect("a") == "", "delete")
+  sh.dispose()
+}
+
+test "a schedule's prompt and what woke its runs a station's job event carried never reach the chat's jobs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-prompt")
+  let db = core.db
+  let st = core.station
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?1,'z',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?1,'z','{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail_jobs(station,key,jobs) VALUES (?1,'z','[]')", params=[base_codec::json_str(st)])
+  split_chat(db, st, ["z"])
+  // (what the topic makes of the chat's agents' jobs: `answer_collected_chat_jobs`, before its shape)
+  let answer = fn() -> String {
+    match views::collect_chat_jobs(db, st, 7, [], summary=false) {
+      sql::SqlResult::Ok(jobs) => base_codec::json_stringify(present::chat_jobs_of(jobs, core.station_clock()).0)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let _ = answer()
+  let job = "{\"id\":\"j1\",\"session\":\"z\",\"state\":\"running\",\"startedAt\":1,\"kind\":\"schedule\",\"prompt\":\"beta\",\"runs\":[{\"id\":\"r1\",\"triggerKind\":\"schedule\",\"at\":1,\"outcome\":\"running\",\"triggerText\":\"alpha\"}],\"schedule\":{\"type\":\"interval\",\"everySec\":3600,\"atMs\":1,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":false}}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ name: "job", data: job, id: Some("p.1") }])
+  let _ = rt.run_ready()
+  db.invalidate_caches()
+  let shown = answer()
+  ts_must(shown.contains("\"j1\""), "the job listed: " + shown)
+  ts_must(!shown.contains("alpha") && !shown.contains("beta"), "neither its prompt nor what woke a run in the list: " + shown)
   sh.dispose()
 }

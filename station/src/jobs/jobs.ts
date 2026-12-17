@@ -8,12 +8,14 @@
 // Push, not poll: a job this station started is followed by its exit event; one an earlier station started (not its
 // child) by its exit file appearing (a watch on jobs/exit), with a look at its leader once a second for the one end
 // that writes no file (its shell killed) — Node has no exit event for a process that is not its child.
-import { JOB_RUN_OUTCOMES } from "../store/job-runs.ts";
+import { JOB_RUN_OUTCOMES, type ScheduleFired, scheduleFailedText, scheduleWakeText } from "../store/job-runs.ts";
+import { nextRunAfter, parseSchedule, scheduleJson, scheduleOfJson } from "../store/job-schedule.ts";
+import type { CarriedSchedule } from "../replica/carry.ts";
 import { randomBytes } from "node:crypto";
 import { type FSWatcher, mkdirSync, readFileSync, watch } from "node:fs";
-import { access, appendFile, lstat, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { Clock, Effect, Exit, FiberSet, Schedule, Scope } from "effect";
+import { access, appendFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
+import { Clock, Effect, Exit, Fiber, FiberSet, Schedule, Scope } from "effect";
 import { startEnv } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
 import { liveClock } from "../ops/fibers.ts";
@@ -110,6 +112,10 @@ export type JobsOptions = {
   /// How this machine's jobs are fenced in memory-capped cgroup scopes (linux-cgroup.ts `jobFence`, probed once); null:
   /// not at all.
   fence?: () => Promise<Fence | null>;
+  /// Overrides for process-group termination / liveness checks (tests).
+  endGroup?: (pgid: number, graceMs: number) => Effect.Effect<void, Error>;
+  groupAlive?: (pgid: number) => boolean;
+  stillOurs?: (entry: ProcessRow) => Promise<boolean>;
 };
 
 /// What the program knows the jobs' shell by (as it knows an actor by its session).
@@ -126,6 +132,7 @@ export function jobJson(j: JobRow): Json {
     ...(j.queued === true ? { queued: true } : {}),
     ...(j.screen === true ? { screen: true } : {}),
     ...(j.small === true ? { small: true } : {}),
+    ...(j.kind === "schedule" ? { kind: "schedule" } : {}),
   };
 }
 
@@ -164,6 +171,15 @@ function heldClaims(path: string): Json[] {
 }
 
 /// How a job is named to its agent.
+/// What a schedule's command's group is recorded as (`processes.label`, a job's): its schedule told by it alone, so
+/// a restart ends it before its schedule runs again (`relaunch`), and the jobs program's own sweep leaves it be.
+const SCHEDULE_GROUP = "schedule: ";
+/// How long a schedule still due after its look waits to be looked at again (`SCHEDULE_RETRY_MS`).
+const SCHEDULE_RETRY_MS = 1000;
+const scheduleGroupLabel = (jobId: string): string => `${SCHEDULE_GROUP}${jobId}`;
+const scheduleGroupJob = (p: Pick<ProcessRow, "runtime" | "label">): string | null =>
+  p.runtime === "job" && p.label.startsWith(SCHEDULE_GROUP) ? p.label.slice(SCHEDULE_GROUP.length) : null;
+
 export function named(job: Pick<JobRow, "id" | "name" | "port">): string {
   return job.port !== null ? `Service "${job.name}" (${job.id}, port ${job.port})` : `Job "${job.name}" (${job.id})`;
 }
@@ -228,11 +244,26 @@ export class Jobs {
   private colabJobIds = new Set<string>();
   private running = new Map<string, Running>();
   private closing = false;
+  /// The one wait for the next schedule due (store/job-schedule.ts), armed again as schedules change and fire.
+  private scheduleWait: Fiber.Fiber<void> | null = null;
+  private clock: Clock.Clock | undefined;
+  /// The schedules whose command runs now (by job): its group and run, one at a time each.
+  private scheduled = new Map<string, { pgid: number; runId: string; aborted?: boolean }>();
+  /// Schedules whose command's group (a run of the process before, or one stopped here) is still being made to end:
+  /// none of them runs again before it is gone (`runFired`).
+  private endingGroups = new Map<string, Promise<void>>();
+  /// Schedules whose last command group failed to exit after SIGKILL: kept blocked from starting a second run until cleared.
+  private failedGroups = new Set<string>();
+  /// Schedules whose last fire could not be written, by when each is looked at again (`fireDue`).
+  private scheduleBackoff = new Map<string, number>();
   private scope: Scope.Closeable;
   /// Runs an effect as a fiber of these jobs' (a followed job's end): they end with it.
   private run: (effect: Effect.Effect<void>) => Promise<void>;
   /// Runs an effect on the jobs' clock but apart from them (a stop's grace goes on through a shutdown).
-  private timed: (effect: Effect.Effect<void>) => Promise<void>;
+  private timed: (effect: Effect.Effect<void, Error>) => Promise<void>;
+  private readonly endGroupFn: (pgid: number, graceMs: number) => Effect.Effect<void, Error>;
+  private readonly groupAliveFn: (pgid: number) => boolean;
+  private readonly stillOursFn: (entry: ProcessRow) => Promise<boolean>;
   /// What waits for an exit file to appear, by job id; the watch on jobs/exit that tells them.
   private exitHeard = new Map<string, () => void>();
   private exitWatch: FSWatcher | null = null;
@@ -280,7 +311,11 @@ export class Jobs {
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);
     this.run = Effect.runSync(options.clock ? runtime.pipe(Effect.provideService(Clock.Clock, options.clock)) : runtime);
     const clock = options.clock;
+    this.clock = clock;
     this.timed = (effect) => Effect.runPromise(clock ? effect.pipe(Effect.provideService(Clock.Clock, clock)) : effect);
+    this.endGroupFn = options.endGroup ?? endGroup;
+    this.groupAliveFn = options.groupAlive ?? groupAlive;
+    this.stillOursFn = options.stillOurs ?? stillOurs;
     this.machine = options.machine ?? liveMachine;
     const given = options.program ?? null;
     const program = given ?? ActorsProgram.open(options.data, clock ?? liveClock);
@@ -402,14 +437,19 @@ export class Jobs {
         if (entry) {
           if (await stillOurs(entry)) {
             log.warn("jobs", "ending a job an earlier station left running", { job: b, pgid: entry.pgid });
-            await this.timed(endGroup(entry.pgid, STOP_GRACE_MS));
+            try {
+              await this.timed(this.endGroupFn(entry.pgid, STOP_GRACE_MS));
+            } catch (error) {
+              log.warn("jobs", "left-behind job group did not exit", { job: b, pgid: entry.pgid, error: (error as Error).message });
+              return null;
+            }
           }
           this.store.forgetProcess(entry.pgid);
         }
         return null;
       }
       case "node.recordedGroups": {
-        const recorded = this.store.listProcesses().filter((p) => p.runtime === "job");
+        const recorded = this.store.listProcesses().filter((p) => p.runtime === "job" && scheduleGroupJob(p) === null);
         // Each group asked after together, none waited on (stillOurs starts a process).
         return await Promise.all(recorded.map(async (p) => ({ pgid: p.pgid, label: p.label, ours: await stillOurs(p) })));
       }
@@ -427,7 +467,9 @@ export class Jobs {
     if (f === "log") {
       const [level, message, fields] = args;
       (level === "warn" ? log.warn : level === "error" ? log.error : log.info)("jobs", message, fields ?? {});
-    } else if (f === "node.endGroup") void this.timed(endGroup(args[0], STOP_GRACE_MS));
+    } else if (f === "node.endGroup") {
+      void this.timed(this.endGroupFn(args[0], STOP_GRACE_MS)).catch((e) => log.warn("jobs", "endGroup failed", { pgid: args[0], error: (e as Error).message }));
+    }
   }
 
   /// Starts a job for `session`: `command` run by sh in `cwd`; a web service when it has a port. `checked`: its caller
@@ -483,7 +525,8 @@ export class Jobs {
       ...(queue?.small === true ? { small: true } : {}),
       ...(sandbox !== null ? { sandbox } : {}),
     };
-    this.store.insertJob(job);
+    // (a chat's 20, its schedules paused or not among them, counted in the write that keeps it: never one past)
+    this.store.insertJob(job, { heldMost: true });
     return job;
   }
 
@@ -569,7 +612,9 @@ export class Jobs {
       }
       // Its shell ended, and what it started and left running in its group was told to end (the program's SIGTERM):
       // what does not is made to, as a stop does. Left, they went on as orphans of nobody's (ppid 1) for good.
-      if (!this.closing && groupAlive(running.pgid)) await this.timed(endGroup(running.pgid, STOP_GRACE_MS));
+      if (!this.closing && this.groupAliveFn(running.pgid)) {
+        await this.timed(this.endGroupFn(running.pgid, STOP_GRACE_MS)).catch((e) => log.warn("jobs", "endGroup failed", { job: id, pgid: running.pgid, error: (e as Error).message }));
+      }
       const job = this.store.getJob(id);
       if (job !== null) await this.capLog(job.log);
       const sb = job?.sandbox !== undefined ? this.sandboxes(job.sandbox.sandbox, job.sandbox.workspace) : null;
@@ -831,6 +876,8 @@ export class Jobs {
 
   /// Stops a job: its process group asked to end, then made to.
   async stop(id: string): Promise<JobRow> {
+    const own = this.store.getJob(id);
+    if (own?.kind === "schedule") return await this.endSchedule(id);
     const job = await this.call("stop", [id]);
     return (job ?? this.store.getJob(id)) as JobRow;
   }
@@ -890,7 +937,312 @@ export class Jobs {
   /// running and is gone without a word (the machine restarted, or an older station ended it) runs again, and its agent
   /// is told; a service waiting to start again starts. Groups of jobs no longer running are ended.
   async relaunch(): Promise<void> {
+    // (the groups of schedules' commands the process before left running: ended, no run of theirs again till gone)
+    for (const p of this.store.listProcesses()) {
+      const id = scheduleGroupJob(p);
+      if (id === null) continue;
+      if (!(await this.stillOursFn(p))) {
+        this.store.forgetProcess(p.pgid);
+        continue;
+      }
+      log.warn("jobs", "ending a schedule's command an earlier station left running", { job: id, pgid: p.pgid });
+      void this.endingGroup(id, p.pgid).catch((e) => log.warn("jobs", "leftover schedule group did not exit", { job: id, pgid: p.pgid, error: (e as Error).message }));
+    }
     await this.call("relaunch", []);
+    // (what the process before ran of a schedule's command ended with it: its runs failed, cut off; then the next due)
+    this.store.scheduleRunsCutOff();
+    // (the wakes it opened and never told, it ending first: told now, each once by its run)
+    for (const f of this.store.scheduleWakesUntold()) {
+      try {
+        this.notify(f.session, scheduleWakeText(f.name, f.jobId, f.prompt, f.manual), f.runId);
+      } catch (error) {
+        log.warn("jobs", "a schedule's wake not told again", { job: f.jobId, error: (error as Error).message });
+      }
+    }
+    this.rearmSchedules();
+  }
+
+  // ── schedules (store/job-schedule.ts): no process between runs, one wait for the next due ──
+
+  /// A job on its own schedule (`job_start` with `schedule`): `command` run once at each time ("" none: its agent woken
+  /// with `prompt`). Refused, saying why, where its schedule cannot be read.
+  startSchedule(session: string, name: string, command: string, cwd: string, schedule: string, tz: string, prompt: string, summary = ""): JobRow {
+    if (this.closing) throw new Error("the station is stopping");
+    if (this.store.jobsHeldFull(session)) throw new Error("this chat has 20 jobs already");
+    const now = this.store.now();
+    // (a command of blanks is none: a wake, as every read of it says)
+    command = command.trim();
+    const spec = parseSchedule(schedule, tz, command === "" ? "wake" : "command", now);
+    if ("error" in spec) throw new Error(spec.error);
+    const next = nextRunAfter(spec, now);
+    if (next === null) throw new Error("that schedule never runs");
+    // (named by what it is for, else its schedule: never its prompt, which no list of jobs carries)
+    const shownName = name.trim() !== "" ? name : summary.trim() !== "" ? [...summary.trim()].slice(0, 40).join("") : schedule.trim() || "schedule";
+    const job = this.scheduleRow(session, shownName, command, cwd, `job_${hex(4)}`);
+    this.store.insertSchedule(job, scheduleJson(spec), prompt, next, { summary, heldMost: true });
+    this.rearmSchedules();
+    return this.store.getJob(job.id) ?? job;
+  }
+
+  /// A schedule a move brought here (move/jobs.ts, `CarriedJob.schedule`): kept as it was there, by its id there where
+  /// that is free here (store `insertSchedule`: one running or paused here of it taken as it is, a move asked again; one
+  /// stopped here taken up again with what it brings where `restore`, it moving back or a move undone), its runs and slot
+  /// with it, its next run the next time to come from now, paused where it was; a once whose time passed on its way
+  /// over, never run at once.
+  adoptSchedule(session: string, name: string, command: string, cwd: string, carried: CarriedSchedule): JobRow {
+    const spec = scheduleOfJson(carried.json);
+    if (spec === null) throw new Error("its schedule cannot be read here");
+    const now = this.store.now();
+    const next = nextRunAfter(spec, now);
+    const job = this.scheduleRow(session, name, command.trim(), cwd, carried.id ?? `job_${hex(4)}`);
+    this.store.insertSchedule(job, scheduleJson(spec), carried.prompt, next, {
+      summary: carried.summary, paused: carried.paused, lastSlot: carried.lastSlot, runCount: carried.runCount, runs: carried.runs, over: next === null,
+      restore: carried.restore === true, heldMost: true, moveLease: carried.lease ?? null,
+    });
+    this.rearmSchedules();
+    return this.store.getJob(job.id) ?? job;
+  }
+
+  /// A schedule's row as it is first kept (`made`'s, with no process).
+  private scheduleRow(session: string, name: string, command: string, cwd: string, id: string): JobRow {
+    return {
+      log: join(this.dir, "logs", `${id}.log`), id, sessionKey: session, name: [...name.trim()].slice(0, 60).join("") || "schedule", command, cwd, port: null,
+      token: hex(16), state: "running", pgid: null, exitCode: null, startedAt: this.store.now(), endedAt: null, restarts: 0, watch: true,
+    };
+  }
+
+  /// Schedule `id` paused, resumed, run now (`trigger`) or changed (`update`: a new schedule, zone, prompt), as its
+  /// agent's job_manage or a person's page asks. Throws why not.
+  manageSchedule(id: string, action: "pause" | "resume" | "trigger" | "update", change: { schedule?: string; tz?: string; prompt?: string } = {}): JobRow {
+    const job = this.store.getJob(id);
+    if (job === null) throw new Error(`no job ${id}`);
+    if (job.kind !== "schedule") throw new Error(`${named(job)} runs on no schedule`);
+    if (job.state !== "running" && job.state !== "paused") throw new Error(`${named(job)} is ${job.state}`);
+    const now = this.store.now();
+    const kept = this.store.scheduleOf(id);
+    const spec = scheduleOfJson(kept?.scheduleJson);
+    if (action === "pause") {
+      if (job.state === "paused") return job;
+      this.store.pauseSchedule(id);
+    } else if (action === "resume") {
+      if (job.state === "running") return job;
+      this.store.resumeSchedule(id, spec !== null ? nextRunAfter(spec, now) : null);
+    } else if (action === "trigger") {
+      const fired = this.store.triggerSchedule(id);
+      if (fired !== null) this.runFired(fired);
+    } else {
+      let json: string | null = null;
+      let next: number | null = null;
+      if (change.schedule === undefined && change.tz !== undefined && spec !== null && spec.type !== "cron") {
+        // (a zone alone for an interval or a time once: the same instants, read in it)
+        const zoned = parseSchedule("every 1d", change.tz, spec.mode, now);
+        if ("error" in zoned) throw new Error(zoned.error);
+        const made = { ...spec, tz: zoned.tz };
+        json = scheduleJson(made);
+        next = nextRunAfter(made, now);
+      } else if (change.schedule !== undefined || change.tz !== undefined) {
+        const given = change.schedule ?? (spec?.type === "cron" ? spec.expr : "");
+        if (given.trim() === "") throw new Error("give the schedule anew with its zone");
+        const made = parseSchedule(given, change.tz ?? spec?.tz ?? "UTC", job.command.trim() === "" ? "wake" : "command", now);
+        if ("error" in made) throw new Error(made.error);
+        json = scheduleJson(made);
+        next = nextRunAfter(made, now);
+      }
+      if (change.prompt !== undefined && change.prompt.trim() === "" && job.command.trim() === "") throw new Error("a wake schedule requires a prompt");
+      this.store.updateSchedule(id, json, change.prompt ?? null, next);
+    }
+    this.rearmSchedules();
+    return this.store.getJob(id) ?? job;
+  }
+
+  /// Schedule `id` stopped (`job_stop`, a person's page, its chat archived): its command's run, if one runs, ended.
+  private async endSchedule(id: string): Promise<JobRow> {
+    this.store.stopSchedule(id);
+    await this.drainScheduled(id);
+    return this.store.getJob(id) as JobRow;
+  }
+
+  /// Ends schedule `id`'s active command group (and any restart-leftover group) without writing a stop to the store
+  /// (already committed by `stopScheduleForMove`). Verifies `stillOurs` before signalling persisted PGIDs and propagates
+  /// group-termination failures (never swallows).
+  async drainScheduled(id: string): Promise<void> {
+    await this.endScheduled(id);
+    const leftover = this.endingGroups.get(id);
+    if (leftover !== undefined) await leftover;
+    for (const p of this.store.listProcesses()) {
+      if (scheduleGroupJob(p) !== id) continue;
+      if (!(await this.stillOursFn(p))) {
+        this.store.forgetProcess(p.pgid);
+        continue;
+      }
+      if (this.groupAliveFn(p.pgid)) await this.endingGroup(id, p.pgid, true);
+      else this.store.forgetProcess(p.pgid);
+    }
+    this.failedGroups.delete(id);
+    this.rearmSchedules();
+  }
+
+  /// The schedules of session `key` stopped (its chat archived or deleted).
+  async endSchedulesOf(key: string): Promise<void> {
+    for (const id of this.store.stopSchedulesOf(key)) {
+      await this.endScheduled(id).catch((e) => log.warn("jobs", "schedule group did not exit", { job: id, error: (e as Error).message }));
+    }
+    this.rearmSchedules();
+  }
+
+  /// Whether a run's stop was asked while it ran (read again after an await: never narrowed away).
+  private scheduledAborted(entry: { aborted?: boolean }): boolean {
+    return entry.aborted === true;
+  }
+
+  /// Schedule `id`'s command's run, if one is under way, ended: one not started yet never starts (`aborted`), one
+  /// started its group ended (never a group of none: pgid 0 would be the station's own).
+  private async endScheduled(id: string): Promise<void> {
+    const running = this.scheduled.get(id);
+    if (running === undefined) return;
+    running.aborted = true;
+    if (running.pgid > 0) await this.endingGroup(id, running.pgid, false);
+  }
+
+  /// Schedule `id`'s command's group `pgid` made to end, the schedule run again by no fire till it is gone; forgotten as
+  /// a job's process only once confirmed exited (`forget`). Rejects if termination fails or the group remains alive.
+  private endingGroup(id: string, pgid: number, forget = true): Promise<void> {
+    const before = this.endingGroups.get(id) ?? Promise.resolve();
+    const ending = before.catch(() => undefined).then(() => this.timed(this.endGroupFn(pgid, STOP_GRACE_MS))).then(
+      () => {
+        if (forget) this.store.forgetProcess(pgid);
+        this.failedGroups.delete(id);
+      },
+      (err) => {
+        this.failedGroups.add(id);
+        throw err;
+      },
+    );
+    void ending.catch(() => undefined).finally(() => {
+      if (this.endingGroups.get(id) === ending) {
+        this.endingGroups.delete(id);
+        // (what came due meanwhile, held back, fired now)
+        this.rearmSchedules();
+      }
+    });
+    this.endingGroups.set(id, ending);
+    return ending;
+  }
+
+  /// The one wait for the next schedule due, armed again: none where none is; at least `retry` where one is due already
+  /// (a look left it due: its write failed, so it is never looked at again at once).
+  rearmSchedules(retry = 0): void {
+    const old = this.scheduleWait;
+    this.scheduleWait = null;
+    if (old !== null) Effect.runFork(Fiber.interrupt(old));
+    if (this.closing) return;
+    const at = this.store.scheduleNextDue();
+    if (at === null) return;
+    // timer: next scheduled job wall-clock trigger
+    const wait = Effect.sleep(Math.max(at <= this.store.now() ? retry : 0, at - this.store.now())).pipe(Effect.andThen(Effect.sync(() => this.fireDue())));
+    this.scheduleWait = Effect.runFork(this.clock ? wait.pipe(Effect.provideService(Clock.Clock, this.clock)) : wait);
+  }
+
+  private fireDue(): void {
+    this.scheduleWait = null;
+    if (this.closing) return;
+    let full = false;
+    try {
+      // (held back: one whose last command's group is still made to end, its time taken as it ends: `endingGroup`; one
+      // whose last fire could not be written, till its retry, the others due fired meanwhile)
+      const now = this.store.now();
+      const held = new Set([...this.endingGroups.keys(), ...this.failedGroups]);
+      for (const [id, at] of this.scheduleBackoff) {
+        if (at > now) held.add(id);
+        else this.scheduleBackoff.delete(id);
+      }
+      const look = this.store.fireSchedulesDue(held);
+      for (const id of look.failed) this.scheduleBackoff.set(id, now + SCHEDULE_RETRY_MS);
+      full = look.full;
+      for (const f of look.fired) this.runFired(f);
+    } catch (error) {
+      log.warn("jobs", "schedules not fired", { error: (error as Error).message });
+    }
+    // (more due than one look fires: looked at again at once; one still due held back or its write failed: after
+    // SCHEDULE_RETRY_MS, never at once)
+    this.rearmSchedules(full ? 0 : SCHEDULE_RETRY_MS);
+  }
+
+  /// What a fire started: its agent woken with the prompt, its run handed to the turn it wakes (`wake`); or its command
+  /// run once, never two at a time (`command`).
+  private runFired(f: ScheduleFired): void {
+    if (f.mode === "wake") {
+      this.notify(f.session, scheduleWakeText(f.name, f.jobId, f.prompt, f.manual), f.runId);
+      return;
+    }
+    // (never two at a time: nor while the group of the one before is still being made to end or failed SIGKILL)
+    if (this.scheduled.has(f.jobId) || this.endingGroups.has(f.jobId) || this.failedGroups.has(f.jobId)) {
+      this.store.scheduleRunSkipped(f.jobId, f.runId, "noop", "its run before is still under way");
+      return;
+    }
+    const job = this.store.getJob(f.jobId);
+    if (job === null) return;
+    void this.runScheduled(job, f).catch((error) => {
+      this.scheduled.delete(f.jobId);
+      const why = (error as Error).message;
+      this.store.scheduleRunSkipped(f.jobId, f.runId, "failed", why);
+      // (its command could not start, its directory gone or the like: its agent told, as of a failed run)
+      if (this.store.getJob(f.jobId)?.state !== "stopped") this.notify(f.session, scheduleFailedText(f.name, f.jobId, 1, why));
+    });
+  }
+
+  /// Schedule `job`'s command run once for `f`, in a group of its own, writing to its log: its run said `ok` as it
+  /// exits 0 (its agent woken only where it has a prompt), `failed` with its output's end otherwise, its agent told.
+  private async runScheduled(job: JobRow, f: ScheduleFired): Promise<void> {
+    const entry: { pgid: number; runId: string; aborted?: boolean } = { pgid: 0, runId: f.runId };
+    this.scheduled.set(job.id, entry);
+    await (await open(job.log, "a")).close();
+    const env: NodeJS.ProcessEnv = { ...platform.prependPath(startEnv(), join(this.dir, "bin")) };
+    await applyJobGitIdentity(this.data, this.store, job.sessionKey, env, this.homeWorkspace());
+    env.STILLFAIL_JOB_ID = job.id;
+    env.STILLFAIL_JOB_TOKEN = job.token;
+    env.STILLFAIL_JOB_NOTIFY = this.notifyUrl;
+    const sh = await platform.posixShellSoon(env);
+    // (its command a shell's own, as a job's: never its words or its log as the command's arguments; fenced in a
+    // memory-capped scope as a job's is where the station can, linux-cgroup.ts)
+    // (the shape of a job's own shell, `-c <script> <name> <command> <exit> <log>`, which a fence wraps: its exit file
+    // written only where its scope was killed, its code read off its process)
+    const exitAt = join(this.dir, "exit", `${job.id}.run`);
+    await mkdir(dirname(exitAt), { recursive: true });
+    await rm(exitAt, { force: true });
+    const shell: [string, string[]] = [sh, ["-c", 'exec >>"$3" 2>&1; /bin/sh -c "$1"', JOB_COMMAND_NAME, job.command, exitAt, job.log]];
+    const fence = await this.fence();
+    const started = fence !== null ? fencedShell(shell, fence, this.scopeFile(job.id)) : shell;
+    // (stopped, or the station stopping, while it was being made ready, after its last wait: never started; from here
+    // to its group kept nothing waits)
+    if (this.scheduledAborted(entry) || this.closing || this.store.getJob(job.id)?.state === "stopped") {
+      this.scheduled.delete(job.id);
+      this.store.scheduleRunSkipped(job.id, f.runId, "failed", "stopped before it started");
+      return;
+    }
+    const child = startLasting(...niced(...started), { cwd: job.cwd, env, stdio: "ignore" });
+    child.on("error", () => {});
+    const pgid = child.pid;
+    if (pgid === undefined) throw new Error("its command ended before it started");
+    entry.pgid = pgid;
+    // (its group kept as its schedule's: one a restart finds left behind is ended before it runs again, `relaunch`)
+    this.store.recordProcess(pgid, this.store.now(), "job", scheduleGroupLabel(job.id));
+    const code = await new Promise<number>((resolve) => child.once("exit", (c, signal) => resolve(c ?? (signal !== null ? 128 : 1))));
+    // (what its shell left running in its group made to end, as a job's end does, before it may run again)
+    if (groupAlive(pgid)) await this.endingGroup(job.id, pgid, false);
+    this.store.forgetProcess(pgid);
+    await rm(exitAt, { force: true });
+    this.scheduled.delete(job.id);
+    const stopped = this.scheduledAborted(entry) || this.store.getJob(job.id)?.state === "stopped";
+    const said = code === 0 ? "" : await tail(job.log, 8).catch(() => "");
+    // (a run stopped wakes nobody, whatever its command said as it ended)
+    if (code === 0 && f.prompt.trim() !== "" && !stopped) {
+      this.store.scheduleRunWaking(job.id, f.runId);
+      this.notify(job.sessionKey, scheduleWakeText(job.name, job.id, f.prompt, f.manual), f.runId);
+      return;
+    }
+    this.store.scheduleRunExited(job.id, f.runId, code, code === 0 ? "" : said);
+    if (code !== 0 && !stopped) this.notify(job.sessionKey, scheduleFailedText(job.name, job.id, code, said));
   }
 
   /// The station stops: its jobs go on (the next station takes them up); what followed them and the services' restart
@@ -898,6 +1250,7 @@ export class Jobs {
   async shutdown(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
+    this.rearmSchedules();
     this.releaseNotifyWait();
     // (what is let go of let go of even where the program could not be asked: a program of its own left running else)
     try {

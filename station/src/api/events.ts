@@ -2239,8 +2239,9 @@ export class Events {
         this.rowsChanged(change.viewer, (change.type === "pins" && change.session !== undefined) || (change.type === "dismissed" && (change.card !== undefined || change.kept !== undefined)));
         break;
       case "job":
-        // A job as GET /jobs/:id answers it, so a client holding it puts it in place without reading anything again.
-        this.whenRead(this.deps.readers.read("job", { id: change.id }, "zh", TOLD).then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`), () => {}));
+        // A job as a list carries it (`listed`: a schedule's prompt and what woke each run are its own read's alone,
+        // `GET /jobs/:id`), so a client holding it puts it in place without reading anything again.
+        this.whenRead(this.deps.readers.read("job", { id: change.id, listed: true }, "zh", TOLD).then((text) => this.emit("job", JSON.parse(text), { sees: { job: change.id } }, `job\0${change.id}`), () => {}));
         break;
       case "jobRemoved":
         this.emit("job-removed", { id: change.id, session: change.session }, { sees: { session: change.session } }, `job\0${change.id}`);

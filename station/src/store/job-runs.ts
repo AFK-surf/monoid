@@ -23,20 +23,40 @@ export const JOB_RUNS_SCHEMA: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_job ON job_runs (job_id, started_at DESC)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_turn ON job_runs (turn_id) WHERE turn_id IS NOT NULL AND outcome = 'running'",
+  // (what each move back's stop of a schedule did here, by the `op` its asker keeps: `moveJobStopSaid`)
+  "CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT PRIMARY KEY, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL)",
 ];
 
 const has = (db: DatabaseSync, table: string, column: string): boolean =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
 
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
-/// kept are its newest JOB_RUNS_KEEP alone) (a store from before has none of them).
+/// kept are its newest JOB_RUNS_KEEP alone), and its schedule (`schedule_json`, `prompt`, `paused`, `next_run_at`,
+/// `last_slot`, `jobs_schedule_due`) (a store from before has none of them).
 export function installJobRuns(db: DatabaseSync): void {
   for (const s of JOB_RUNS_SCHEMA) db.exec(s);
   if (!has(db, "job_runs", "bound_at")) db.exec("ALTER TABLE job_runs ADD COLUMN bound_at INTEGER");
   if (!has(db, "jobs", "kind")) db.exec("ALTER TABLE jobs ADD COLUMN kind TEXT");
   if (!has(db, "jobs", "summary")) db.exec("ALTER TABLE jobs ADD COLUMN summary TEXT");
   if (!has(db, "jobs", "run_count")) db.exec("ALTER TABLE jobs ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0");
+  // (a job's own schedule: job-schedule.ts)
+  if (!has(db, "jobs", "schedule_json")) db.exec("ALTER TABLE jobs ADD COLUMN schedule_json TEXT");
+  if (!has(db, "jobs", "prompt")) db.exec("ALTER TABLE jobs ADD COLUMN prompt TEXT");
+  if (!has(db, "jobs", "paused")) db.exec("ALTER TABLE jobs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+  if (!has(db, "jobs", "next_run_at")) db.exec("ALTER TABLE jobs ADD COLUMN next_run_at INTEGER");
+  if (!has(db, "jobs", "last_slot")) db.exec("ALTER TABLE jobs ADD COLUMN last_slot TEXT");
+  if (!has(db, "jobs", "move_lease")) db.exec("ALTER TABLE jobs ADD COLUMN move_lease TEXT");
+  db.exec(JOBS_DUE_INDEX);
+  db.exec(JOBS_PAUSED_INDEX);
 }
+
+/// The index the station's one timer for schedules reads the next due by (`JOBS_DUE_INDEX`), and that read.
+export const JOBS_DUE_INDEX =
+  "CREATE INDEX IF NOT EXISTS jobs_schedule_due ON jobs (next_run_at) WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL";
+/// The index a chat's paused schedules are counted by (`JOBS_PAUSED_INDEX`).
+export const JOBS_PAUSED_INDEX = "CREATE INDEX IF NOT EXISTS jobs_schedule_paused ON jobs (session_key) WHERE kind = 'schedule' AND state = 'paused'";
+export const JOBS_NEXT_DUE =
+  "SELECT MIN(next_run_at) AS at FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL";
 
 export const JOB_RUN_OPEN =
   "INSERT INTO job_runs (id, job_id, trigger_kind, started_at, ended_at, outcome, summary, trigger_text) VALUES (lower(hex(randomblob(8))), ?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id";
@@ -262,4 +282,272 @@ function firstSentence(line: string): string {
     }
   }
   return end >= 0 ? line.slice(0, end) : line;
+}
+
+// ── a job's own schedule (job_runs `schedule_store.pion`: the same statements) ──
+
+/// How many due schedules one look fires at most (`SCHEDULES_FIRED_MOST`).
+export const SCHEDULES_FIRED_MOST = 32;
+
+/// What a fire (or a run asked by hand) started (`ScheduleFired`).
+export type ScheduleFired = { jobId: string; session: string; name: string; mode: "wake" | "command"; prompt: string; command: string; runId: string; manual: boolean };
+
+// A once's last fire: a wake's job over at once; a command's left running till its command ends (`ONCE_OVER`).
+const ONCE_OVER = "state = CASE WHEN COALESCE(command, '') = '' THEN 'exited' ELSE state END, ended_at = CASE WHEN COALESCE(command, '') = '' THEN ?4 ELSE ended_at END, exit_code = CASE WHEN COALESCE(command, '') = '' THEN 0 ELSE exit_code END";
+
+// Whether a once fired at its own time: the slot of its `atMs` taken (one of a schedule it had before is not).
+const ONCE_FIRED = "COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0)";
+
+// A once's command run for its time (fired: the slot of its own time taken, no next) ended `?2`: its job over with it, in the write
+// that settles its run, paused meanwhile or not (`ONCE_SETTLE`).
+const ONCE_SETTLE = "UPDATE jobs SET state = 'exited', ended_at = ?3, exit_code = ?2, paused = 0 WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') AND next_run_at IS NULL AND json_extract(schedule_json, '$.type') = 'once' AND last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT)";
+// (only a run its time fired, never one asked by hand)
+const RUN_JOB = "SELECT job_id FROM job_runs WHERE id = ?1 AND trigger_kind = 'schedule'";
+function onceSettle(db: DatabaseSync, runId: string, exitCode: number, now: number): void {
+  const r = db.prepare(RUN_JOB).get(runId) as { job_id: string } | undefined;
+  if (r !== undefined) db.prepare(ONCE_SETTLE).run(r.job_id, exitCode, now);
+}
+
+const FIRED_COLUMNS = "id, session_key, name, COALESCE(command, '') AS command, COALESCE(prompt, '') AS prompt, COALESCE(schedule_json, '') AS schedule_json";
+type FiredRow = { id: string; session_key: string; name: string; command: string; prompt: string };
+const firedOf = (r: FiredRow, runId: string, manual: boolean): ScheduleFired => ({
+  jobId: r.id, session: r.session_key, name: r.name, mode: r.command.trim() === "" ? "wake" : "command", prompt: r.prompt, command: r.command, runId, manual,
+});
+const optText = (s: string): string | null => (s === "" ? null : s);
+
+/// How many jobs a chat may have up at once, its schedules (paused ones too) among them (`JOBS_HELD_MOST`).
+export const JOBS_HELD_MOST = 20;
+
+/// How many paused schedules session `session` has, counted at most JOBS_HELD_MOST (`schedules_paused_of`): what a
+/// chat's jobs up count beside its running ones (store.ts `jobsHeldFull`), a pause making no room.
+export function schedulesPausedOf(db: DatabaseSync, session: string): number {
+  const r = db.prepare(SCHEDULES_PAUSED_SQL).get(session, JOBS_HELD_MOST) as { n: number };
+  return Number(r.n);
+}
+export const SCHEDULES_PAUSED_SQL = "SELECT COUNT(*) AS n FROM (SELECT 1 FROM jobs INDEXED BY jobs_schedule_paused WHERE session_key = ?1 AND kind = 'schedule' AND state = 'paused' LIMIT ?2)";
+
+/// Job `jobId` (its row kept already) made a schedule (`schedule_set_in_tx`).
+export function setSchedule(db: DatabaseSync, jobId: string, specJson: string, prompt: string, nextRunAt: number | null): boolean {
+  return Number(db.prepare("UPDATE jobs SET kind = 'schedule', schedule_json = ?2, prompt = ?3, paused = 0, next_run_at = ?4, watch = 1 WHERE id = ?1").run(jobId, specJson, optText(prompt), nextRunAt).changes) > 0;
+}
+
+/// Schedule `jobId` over, exited 0, no next run (`schedule_over_in_tx`: a once whose time passed on a move's way).
+export function scheduleOver(db: DatabaseSync, jobId: string, now: number): boolean {
+  return Number(db.prepare("UPDATE jobs SET state = 'exited', ended_at = ?2, exit_code = 0, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'").run(jobId, now).changes) > 0;
+}
+
+/// Schedule `jobId` paused (`schedule_pause_in_tx`).
+export function pauseSchedule(db: DatabaseSync, jobId: string): boolean {
+  return Number(db.prepare("UPDATE jobs SET state = 'paused', watch = 0, paused = 1, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'").run(jobId).changes) > 0;
+}
+
+/// Schedule `jobId` going on, next at `nextRunAt` (`schedule_resume_in_tx`). With none: a once fired already goes on
+/// running till its command's end settles it (its code kept); one whose time passed unfired is over, exited 0.
+export function resumeSchedule(db: DatabaseSync, jobId: string, nextRunAt: number | null, now: number): boolean {
+  const r = nextRunAt !== null
+    ? db.prepare("UPDATE jobs SET state = 'running', watch = 1, paused = 0, next_run_at = ?2 WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'").run(jobId, nextRunAt)
+    : db.prepare(`UPDATE jobs SET state = CASE WHEN ${ONCE_FIRED} THEN 'running' ELSE 'exited' END, watch = CASE WHEN ${ONCE_FIRED} THEN 1 ELSE watch END, paused = 0, next_run_at = NULL, ended_at = CASE WHEN ${ONCE_FIRED} THEN ended_at ELSE ?2 END, exit_code = CASE WHEN ${ONCE_FIRED} THEN exit_code ELSE 0 END WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'`).run(jobId, now);
+  return Number(r.changes) > 0;
+}
+
+/// Schedule `jobId` with a new schedule, prompt or both (`schedule_update_in_tx`).
+export function updateSchedule(db: DatabaseSync, jobId: string, specJson: string | null, prompt: string | null, nextRunAt: number | null): boolean {
+  let n = 0;
+  if (specJson !== null) {
+    // (a new rule's slots are its own: the last of the one before let go; the same rule in another zone keeps it, a
+    // once fired keeping its own time's)
+    n += Number(db.prepare("UPDATE jobs SET last_slot = CASE WHEN json_remove(schedule_json, '$.tz') = json_remove(?2, '$.tz') THEN last_slot ELSE NULL END, schedule_json = ?2, next_run_at = CASE WHEN state = 'running' THEN ?3 ELSE NULL END WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')").run(jobId, specJson, nextRunAt).changes);
+  }
+  if (prompt !== null) n += Number(db.prepare("UPDATE jobs SET prompt = ?2 WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')").run(jobId, optText(prompt)).changes);
+  return n > 0;
+}
+
+/// Schedule `jobId` stopped (`schedule_stop_in_tx`).
+export function stopSchedule(db: DatabaseSync, jobId: string, now: number): boolean {
+  return Number(db.prepare("UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')").run(jobId, now).changes) > 0;
+}
+
+/// The schedules of session `session` stopped (`schedules_stop_of_session_in_tx`): the ids stopped.
+export function stopSchedulesOf(db: DatabaseSync, session: string, now: number): string[] {
+  return (db.prepare("UPDATE jobs SET state = 'stopped', ended_at = ?2, paused = 0, next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state IN ('running', 'paused') RETURNING id").all(session, now) as { id: string }[]).map((r) => r.id);
+}
+
+/// When the next running schedule is due (`schedule_next_due`; null: none is).
+export function scheduleNextDue(db: DatabaseSync): number | null {
+  const r = db.prepare(JOBS_NEXT_DUE).get() as { at: number | null } | undefined;
+  return r?.at ?? null;
+}
+
+/// The running schedules due by `now` (`schedules_due`), a page at a time after `after` (their order: when due, then
+/// as kept).
+export function schedulesDue(db: DatabaseSync, now: number, after: { at: number; row: number } | null = null): { jobId: string; nextRunAt: number; specJson: string; row: number }[] {
+  return (db.prepare("SELECT id, rowid AS row, next_run_at, COALESCE(schedule_json, '') AS schedule_json FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?1 AND (next_run_at > ?2 OR (next_run_at = ?2 AND rowid > ?3)) ORDER BY next_run_at, rowid LIMIT ?4").all(now, after?.at ?? -1, after?.row ?? -1, SCHEDULES_FIRED_MOST) as { id: string; row: number; next_run_at: number; schedule_json: string }[])
+    .map((r) => ({ jobId: r.id, nextRunAt: Number(r.next_run_at), specJson: r.schedule_json, row: Number(r.row) }));
+}
+
+/// Schedule `jobId` due as of `dueAt` fired for `slot` (`schedule_fire_in_tx`): null where it was taken or changed.
+export function fireSchedule(db: DatabaseSync, jobId: string, dueAt: number, slot: string, next: number | null, now: number): ScheduleFired | null {
+  const took = (next !== null
+    ? db.prepare(`UPDATE jobs SET last_slot = ?2, next_run_at = ?5 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND next_run_at <= ?4 AND COALESCE(last_slot, '') <> ?2 RETURNING ${FIRED_COLUMNS}`).all(jobId, slot, dueAt, now, next)
+    : db.prepare(`UPDATE jobs SET last_slot = ?2, next_run_at = NULL, ${ONCE_OVER} WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND next_run_at <= ?4 AND COALESCE(last_slot, '') <> ?2 RETURNING ${FIRED_COLUMNS}`).all(jobId, slot, dueAt, now)) as FiredRow[];
+  if (took.length === 0) {
+    // (its slot taken already, as a clock set back or a move bringing it says: on to its next, never due again at once)
+    if (next !== null) db.prepare("UPDATE jobs SET next_run_at = ?4 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND last_slot = ?2").run(jobId, slot, dueAt, next);
+    else db.prepare(`UPDATE jobs SET next_run_at = NULL, ${ONCE_OVER} WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?3 AND last_slot = ?2`).run(jobId, slot, dueAt, now);
+    return null;
+  }
+  const fired = firedOf(took[0], "", false);
+  return { ...fired, runId: openJobRun(db, jobId, "schedule", now, fired.prompt) };
+}
+
+/// A due schedule whose next run cannot be read any more: its next run let go (`schedule_unreadable_in_tx`).
+export function scheduleUnreadable(db: DatabaseSync, jobId: string): void {
+  db.prepare("UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'").run(jobId);
+}
+
+/// Schedule `jobId` run once now by hand (`schedule_trigger_in_tx`): null where it is no schedule running or paused.
+export function triggerSchedule(db: DatabaseSync, jobId: string, now: number): ScheduleFired | null {
+  const r = db.prepare(`SELECT ${FIRED_COLUMNS} FROM jobs WHERE id = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')`).get(jobId) as FiredRow | undefined;
+  if (r === undefined) return null;
+  const fired = firedOf(r, "", true);
+  return { ...fired, runId: openJobRun(db, jobId, "manual", now, fired.prompt) };
+}
+
+/// Run `runId` of a schedule's command ended `exitCode` (`schedule_run_exited_in_tx`), unless a report said first; a
+/// once's job over with it in the same write.
+export function scheduleRunExited(db: DatabaseSync, runId: string, exitCode: number, summary: string, now: number): boolean {
+  const n = Number(db.prepare("UPDATE job_runs SET outcome = ?2, summary = ?3, exit_code = ?4, ended_at = ?5 WHERE id = ?1 AND outcome = 'running'").run(runId, exitCode === 0 ? "ok" : "failed", jobRunSummaryOf(summary, JOB_RUN_SUMMARY_MOST), exitCode, now).changes);
+  if (n === 0) db.prepare("UPDATE job_runs SET exit_code = COALESCE(exit_code, ?2) WHERE id = ?1").run(runId, exitCode);
+  onceSettle(db, runId, exitCode, now);
+  return n > 0;
+}
+
+/// Run `runId` of a schedule's command with a prompt ended 0 (`schedule_run_waking_in_tx`): its agent to be woken, the
+/// run left `running` for the turn it wakes, its code kept so a restart before that tells it again
+/// (`scheduleWakesUntold`); a once's job over with it in the same write.
+export function scheduleRunWaking(db: DatabaseSync, runId: string, now: number): void {
+  db.prepare("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'").run(runId);
+  onceSettle(db, runId, 0, now);
+}
+
+/// Run `runId` of a schedule's command not started (`schedule_run_skipped_in_tx`): a once's job over with it (1 a
+/// failed start, 0 one skipped).
+export function scheduleRunSkipped(db: DatabaseSync, runId: string, outcome: string, summary: string, now: number): void {
+  db.prepare("UPDATE job_runs SET outcome = ?2, summary = ?3, ended_at = ?4 WHERE id = ?1 AND outcome = 'running'").run(runId, outcome, jobRunSummaryOf(summary, JOB_RUN_SUMMARY_MOST), now);
+  // (a once's own time skipped as a run asked by hand was under way: over, never left running with no time to come)
+  onceSettle(db, runId, outcome === "failed" ? 1 : 0, now);
+}
+
+/// The runs of schedules' commands a restart cut off, their command not ended (a 0 with a prompt waits to be told:
+/// `scheduleWakesUntold`): failed, a once's job over with them, exited -1 (`schedule_runs_cut_off_in_tx`). The jobs
+/// whose runs were.
+export function scheduleRunsCutOff(db: DatabaseSync, now: number): string[] {
+  const rows = db.prepare("UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND job_id IN (SELECT id FROM jobs WHERE kind = 'schedule' AND COALESCE(command, '') <> '') RETURNING job_id, trigger_kind").all(now) as { job_id: string; trigger_kind: string }[];
+  const jobs = [...new Set(rows.map((r) => r.job_id))];
+  for (const j of new Set(rows.filter((r) => r.trigger_kind === "schedule").map((r) => r.job_id))) db.prepare(ONCE_SETTLE).run(j, -1, now);
+  return jobs;
+}
+
+/// What a schedule's agent is told as it is woken (`schedule_wake_text`).
+export function scheduleWakeText(name: string, jobId: string, prompt: string, manual: boolean): string {
+  return `Job "${name}" (${jobId})${manual ? " was run by hand: " : " is due: "}${prompt}`;
+}
+
+/// What a schedule's agent is told as its command failed (`schedule_failed_text`).
+export function scheduleFailedText(name: string, jobId: string, exitCode: number, tail: string): string {
+  return `Job "${name}" (${jobId}) failed (exit ${exitCode})${tail.trim() === "" ? "." : `:\n${tail.trim()}`}`;
+}
+
+/// How many of a schedule's runs a move carries (`SCHEDULE_RUNS_CARRIED`): all it keeps, newest first, within
+/// SCHEDULE_RUNS_CARRIED_BYTES of what they say (a move's message is one line of the mesh's at most a MiB).
+export const SCHEDULE_RUNS_CARRIED = JOB_RUNS_KEEP;
+export const SCHEDULE_RUNS_CARRIED_BYTES = 256 * 1024;
+
+/// A run as a move carries it (`schedule_runs_carried`): all a run says, so the panel there reads as here.
+export type CarriedRun = {
+  id: string; triggerKind: string; startedAt: number; endedAt: number | null; outcome: string; summary: string; exitCode: number | null;
+  triggerText?: string; turnId?: string | null; boundAt?: number | null; historyEntry?: number | null; messageSeq?: number | null;
+};
+
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
+/// Schedule `jobId`'s runs as a move carries them, newest first (`schedule_runs_carried`).
+export function scheduleRunsCarried(db: DatabaseSync, jobId: string): CarriedRun[] {
+  const rows = db.prepare("SELECT id, trigger_kind, started_at, ended_at, outcome, summary, exit_code, trigger_text, turn_id, bound_at, history_entry, message_seq FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT ?2").all(jobId, SCHEDULE_RUNS_CARRIED) as Record<string, unknown>[];
+  const out: CarriedRun[] = [];
+  let bytes = 0;
+  for (const r of rows) {
+    const run: CarriedRun = {
+      id: String(r.id), triggerKind: String(r.trigger_kind), startedAt: Number(r.started_at), endedAt: numOrNull(r.ended_at), outcome: String(r.outcome),
+      summary: String(r.summary), exitCode: numOrNull(r.exit_code), triggerText: String(r.trigger_text ?? ""), turnId: (r.turn_id as string | null) ?? null,
+      boundAt: numOrNull(r.bound_at), historyEntry: numOrNull(r.history_entry), messageSeq: numOrNull(r.message_seq),
+    };
+    bytes += Buffer.byteLength(JSON.stringify(run));
+    if (bytes > SCHEDULE_RUNS_CARRIED_BYTES) break;
+    out.push(run);
+  }
+  return out;
+}
+
+/// What a move brought of schedule `jobId`'s runs kept with it here (`schedule_runs_adopt_in_tx`): by their own ids,
+/// once however often they come; one under way there said cut off by its move; its newest JOB_RUNS_KEEP kept.
+export function scheduleRunsAdopt(db: DatabaseSync, jobId: string, runCount: number, runs: readonly CarriedRun[], now: number): void {
+  const put = db.prepare("INSERT OR IGNORE INTO job_runs (id, job_id, trigger_kind, started_at, ended_at, outcome, summary, exit_code, trigger_text, turn_id, bound_at, history_entry, message_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)");
+  for (const r of runs) {
+    if (typeof r?.id !== "string" || r.id === "") continue;
+    const running = r.outcome === "running";
+    put.run(
+      r.id, jobId, r.triggerKind, r.startedAt, running ? now : r.endedAt, running ? "failed" : r.outcome, running ? "cut off by its move" : r.summary, r.exitCode,
+      r.triggerText ?? "", r.turnId ?? null, r.boundAt ?? null, r.historyEntry ?? null, r.messageSeq ?? null,
+    );
+  }
+  db.prepare("UPDATE jobs SET run_count = MAX(run_count, ?2) WHERE id = ?1").run(jobId, runCount);
+  db.prepare(JOB_RUNS_TRIM).run(jobId, JOB_RUNS_KEEP);
+}
+
+/// How many runs one page of `scheduleWakesUntold` reads (`SCHEDULE_WAKES_PAGE`).
+export const SCHEDULE_WAKES_PAGE = 200;
+
+/// The runs of schedules to wake their agent, opened but handed to no turn yet (`schedule_wakes_untold`): a wake's, and
+/// a command's ended 0 with a prompt; each with the words it woke with (`trigger_text`, as it fired, not as the
+/// schedule's prompt reads since), every one, a page at a time.
+export function scheduleWakesUntold(db: DatabaseSync): ScheduleFired[] {
+  const page = db.prepare("SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2");
+  const out: ScheduleFired[] = [];
+  let after = 0;
+  for (;;) {
+    const rows = page.all(after, SCHEDULE_WAKES_PAGE) as (Omit<FiredRow, "prompt"> & { n: number; run_id: string; trigger_kind: string; trigger_text: string })[];
+    for (const r of rows) out.push(firedOf({ ...r, prompt: r.trigger_text }, r.run_id, r.trigger_kind === "manual"));
+    if (rows.length < SCHEDULE_WAKES_PAGE) return out;
+    after = Number(rows[rows.length - 1].n);
+  }
+}
+
+// ── a move back's stop of a schedule (`move_job_stops`, schedule_store.pion the same) ──
+
+/// How many move backs' stops are kept, the newest (`MOVE_JOB_STOPS_KEPT`).
+export const MOVE_JOB_STOPS_KEPT = 4096;
+
+/// What the stop of move back `op` of schedule `jobId` of `session` kept (its snapshot), null where it made none
+/// (`move_job_stop_said`).
+export function moveJobStopSaid(db: DatabaseSync, op: string, session: string, jobId: string): string | null {
+  const r = db.prepare("SELECT snapshot FROM move_job_stops WHERE op = ?1 AND session_key = ?2 AND job_id = ?3").get(op, session, jobId) as { snapshot: string } | undefined;
+  return r?.snapshot ?? null;
+}
+
+/// Schedule `jobId` of `session` stopped for move back `op` with `snapshot` kept beside, in the one write: false
+/// (nothing written) where it is no schedule of that chat running or paused (`move_job_stop_in_tx`). The newest
+/// MOVE_JOB_STOPS_KEPT kept.
+export function moveJobStopIn(db: DatabaseSync, op: string, session: string, jobId: string, snapshot: string, now: number): boolean {
+  const n = Number(
+    db.prepare(
+      "UPDATE jobs SET state = 'stopped', ended_at = ?3, paused = 0, next_run_at = NULL WHERE id = ?1 AND session_key = ?2 AND kind = 'schedule' AND state IN ('running', 'paused') AND (?4 = '' OR move_lease IS NULL OR move_lease = '' OR move_lease = ?4)",
+    ).run(jobId, session, now, op).changes,
+  );
+  if (n === 0) return false;
+  if (op !== "") {
+    db.prepare("INSERT INTO move_job_stops (op, session_key, job_id, snapshot, created_at) VALUES (?1, ?2, ?3, ?4, ?5)").run(op, session, jobId, snapshot, now);
+    db.prepare("DELETE FROM move_job_stops WHERE rowid IN (SELECT rowid FROM move_job_stops ORDER BY rowid DESC LIMIT -1 OFFSET ?1)").run(MOVE_JOB_STOPS_KEPT);
+  }
+  return true;
 }

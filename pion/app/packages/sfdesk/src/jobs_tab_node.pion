@@ -237,6 +237,9 @@ fn jobs_tab_row(row : view::View, job : () -> Option[codec::Json], end : () -> S
 fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, job : () -> Option[codec::Json], tips : sf::TipLayer, foot_card : () -> ui::Style, own : JobsOwn) -> Unit {
   let station = r.station
   let running = fn() { settings::text(job(), "state") == "running" }
+  // (a job on its own schedule, and one of those paused)
+  let scheduled = fn() { settings::text(job(), "kind") == "schedule" }
+  let paused = fn() { settings::text(job(), "state") == "paused" }
   let open : signals::Signal[Array[String]] = signals::signal([])
   let folds : signals::Signal[Array[String]] = signals::signal([])
   let kind = fn() { sfpages::job_kind_of(job()) }
@@ -285,7 +288,35 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
         .min_width(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         .allow_ellipsis(.Is(true), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         |> ignore
-        h.show(running, fn(s) {
+        // (a schedule's own keys before its stop: run it now, pause or resume it; each a quiet round key, its doing mark
+        // in its place while asked)
+        h.show(fn() { scheduled() && (running() || paused()) }, fn(keys) {
+          sf::style_node(keys, fn() { job_detail_keys() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+          let owner = fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }
+          let key = fn(call : () -> String, icon : () -> String, words : () -> String) {
+            let doing = fn() { job_scheduling(src, station, job(), call()) }
+            sf::action_box_node(keys, words, disabled=fn() { job_chat_moving(src, owner()) }, fn(_) {
+              if !signals::untracked(doing).0 {
+                job_schedule_call(src, station, signals::untracked(job), signals::untracked(owner), signals::untracked(call))
+              }
+            }, fn(b) {
+              sf::style_node(b, fn() { job_detail_key() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+              sf::tip_node(tips, b, words) |> ignore
+              b.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
+                if busy {
+                  sfpages::doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips, size=job_stop_mark)
+                } else {
+                  sf::icon_node(k, "", job_stop_icon, .By(fn() { if sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+                  |> ignore
+                }
+              }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+            }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+            |> ignore
+          }
+          key(fn() { "job.trigger" }, fn() { "zap" }, fn() { sf::t("web-main.jobs.runNow") })
+          key(fn() { if paused() { "job.resume" } else { "job.pause" } }, fn() { if paused() { "play" } else { "pause" } }, fn() { if paused() { sf::t("web-main.jobs.resume") } else { sf::t("web-main.jobs.pause") } })
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        h.show(fn() { running() || (scheduled() && paused()) }, fn(s) {
           s.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
           let doing = fn() { job_stopping(src, station, job()) }
           let owner = fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }
@@ -331,10 +362,18 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
     card.pick(said_shown, fn(p, said) {
       p.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
       if !said {
-        p.show(fn() { runs_first() && settings::text(job(), "command") != "" }, fn(c) {
+        // (a schedule's rule, zone and way, what it is woken with or runs; another's command)
+        p.show(scheduled, fn(c) {
+          sfpages::job_schedule_config_node(c, src, station, id, job, tips=tips, at=fn() { job_detail_config() })
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+        p.show(fn() { !scheduled() && runs_first() && settings::text(job(), "command") != "" }, fn(c) {
           sfpages::job_command_node(c, fn() { settings::text(job(), "command") }, tips=tips, at=fn() { job_detail_config() })
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        job_output_node(p, src, station, id)
+        // (a schedule that wakes its agent runs no command: no output to show)
+        p.show(fn() { !(scheduled() && settings::text(settings::field(job(), "scheduleView"), "mode") != "command") }, fn(o) {
+          o.grow(.Is(1.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
+          job_output_node(o, src, station, id)
+        }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
       } else {
         p.box(fn(n) {
           sf::style_node(n, fn() { job_detail_notices() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
@@ -346,7 +385,8 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
           }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
         |> ignore
-        p.box(fn(l) {
+        // (what it wrote last: none for a schedule that wakes its agent, which runs no command)
+        p.show(fn() { !(scheduled() && settings::text(settings::field(job(), "scheduleView"), "mode") != "command") }, fn(l) {
           sf::style_node(l, fn() { job_detail_last() }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           l.shrink(.Is(0.0), loc="src/sfdesk/jobs_tab_node.pion@stillfail") |> ignore
           let log = fn() {
@@ -355,7 +395,6 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
           let said = fn() { if log() is Some(codec::Json::Object(_)) { settings::text(log(), "said") } else { settings::text(job(), "outputSaid") } }
           sfpages::job_last_bar_node(l, said, fn() { settings::text(log(), "last") }, to_output)
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-        |> ignore
       }
     }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
   }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")

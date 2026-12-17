@@ -18,6 +18,7 @@
 // A station has a million files under `sessions/`: none of it is one object. Each session's files are a list of their
 // own on disk (a line each), and what goes along is an index of the lists (`CarryIndex`); the main thread reads the
 // index and streams the lists, and what goes between the two stations is a list's piece at a time (retire.ts).
+import type { CarriedRun } from "../store/job-runs.ts";
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -47,7 +48,21 @@ export type CarriedSession = { key: string; workspace: string; room: string | nu
 /// go to, as one runs again after its station restarted (jobs.ts `relaunch`): where it ran, its port (a web service),
 /// whether it is a watch (retire.ts `#startJobs`). One gathered by a station from before has only its name and command,
 /// and is not started again there (its agent is told it did not move).
-export type CarriedJob = { session: string; name: string; command: string; cwd?: string; port?: number | null; watch?: boolean };
+/// A job on its own schedule says it (`schedule`: its kept schedule, prompt, whether paused, its slot taken last and what
+/// it is for), and goes on there from its next time to come (jobs.ts `adoptSchedule`), never here after.
+export type CarriedJob = {
+  session: string; name: string; command: string; cwd?: string; port?: number | null; watch?: boolean;
+  schedule?: CarriedSchedule;
+};
+/// `id` the job's there (kept here where free, so it is the same job wherever it runs: a move asked again finds it),
+/// `runCount` and `runs` its history (store/job-runs.ts `CarriedRun`, its newest few).
+/// `restore`: one stopped here of that id (left as it moved away, then moved back or rolled back) is taken up again with
+/// what this carries, never one of another chat or kind; else only one running or paused here is taken as it is (the
+/// same move asked again).
+export type CarriedSchedule = {
+  json: string; prompt: string; paused: boolean; lastSlot: string | null; summary: string;
+  id?: string; runCount?: number; runs?: CarriedRun[]; restore?: boolean; lease?: string | null;
+};
 /// What of a workspace's agent home goes along (its MEMORY.md, presets.json and the skills people or agents made: not
 /// the station's own, nor those of the deployment linked beside them): where it is on the station gathered on, and its
 /// list as a session's (retire.ts merges it into the agent home there, agent-carry.ts).

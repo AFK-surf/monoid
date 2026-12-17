@@ -1058,6 +1058,18 @@ fn job_detail_stop() -> ui::Style {
   })
 }
 
+/// A schedule's keys before its stop (run now, pause or resume): 4 apart, each its stop's size, quiet till the pointer is
+/// on it (the window's faint ground), its mark muted then lit.
+fn job_detail_keys() -> ui::Style {
+  css_kept("row gap=S1 align=ACenter")
+}
+
+fn job_detail_key() -> ui::Style {
+  style_kept("job_detail_key", fn() {
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), hovered=ui::patch(bg=.A(.Fg, .Exact(0.06))), pressed=ui::patch(bg=.A(.Fg, .Exact(0.10))), radius=sf::icon_key_radius()))
+  })
+}
+
 /// The stop's red ground at rest, under the pointer, pressed; its mark.
 let job_stop_share : Double = 0.08
 

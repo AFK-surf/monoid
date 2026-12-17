@@ -106,6 +106,25 @@ fn parse_persisted_job(text : String) -> Option[JobRecord] {
 }
 
 pub fn JobManager::detach_all_for_handover(self : JobManager) -> Unit {
+  // (a schedule's command run once cannot be taken up by the next process: ended here, its run cut off there)
+  for e in self.once_runs.keys() {
+    match self.once_runs.get(e) {
+      Some(r) => {
+        if r.pgid > 0 { let _ = (self.backend.kill_pid)(r.pgid, station_sys::SIG_KILL, true) }
+        let _ = (self.backend.close_handle)(r.child)
+      }
+      None => ()
+    }
+  }
+  self.once_runs.clear()
+  // (and the groups being made to end, those of their runs before among them: made to at once, no next to end them)
+  for g in self.ending_group_pgids {
+    if g > 0 && self.ending_groups.contains(g) { let _ = (self.backend.kill_pid)(g, station_sys::SIG_KILL, true) }
+  }
+  self.ending_groups.clear()
+  self.ending_group_pgids = []
+  self.kill_failed_pgids.clear()
+  self.once_ending.clear()
   let keys = self.active_by_job.keys()
   for i in 0..<keys.length() {
     let k = keys[i]
@@ -523,15 +542,22 @@ pub fn JobManager::tick_stops(self : JobManager, now_ms : Int64) -> Array[String
       Some(deadline) => {
         if (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) != 0 {
           self.ending_groups.remove(pgid)
+          self.kill_failed_pgids.remove(pgid)
         } else if now_ms >= deadline {
           let _ = (self.backend.kill_pid)(pgid, station_sys::SIG_KILL, true)
-          self.ending_groups.remove(pgid)
+          if (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) != 0 {
+            self.ending_groups.remove(pgid)
+            self.kill_failed_pgids.remove(pgid)
+          } else {
+            self.kill_failed_pgids.set(pgid, true)
+            kept_pgids.push(pgid)
+          }
           escalated.push("pgid:" + pgid.to_string())
         } else {
           kept_pgids.push(pgid)
         }
       }
-      None => ()
+      None => self.kill_failed_pgids.remove(pgid)
     }
   }
   self.ending_group_pgids = kept_pgids

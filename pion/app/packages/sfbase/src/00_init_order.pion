@@ -7061,13 +7061,23 @@ let words_keys : String =
 "web-main.jobs.outcome.ok\u{1e}" +
 "web-main.jobs.outcome.running\u{1e}" +
 "web-main.jobs.output\u{1e}" +
+"web-main.jobs.pause\u{1e}" +
+"web-main.jobs.pauseWhat\u{1e}" +
 "web-main.jobs.progress\u{1e}" +
 "web-main.jobs.queued\u{1e}" +
 "web-main.jobs.quiet\u{1e}" +
 "web-main.jobs.restarting\u{1e}" +
 "web-main.jobs.restarts\u{1e}" +
+"web-main.jobs.resume\u{1e}" +
+"web-main.jobs.resumeWhat\u{1e}" +
 "web-main.jobs.runCount\u{1e}" +
+"web-main.jobs.runNow\u{1e}" +
+"web-main.jobs.runNowWhat\u{1e}" +
 "web-main.jobs.runs\u{1e}" +
+"web-main.jobs.schedule.mode\u{1e}" +
+"web-main.jobs.schedule.prompt\u{1e}" +
+"web-main.jobs.schedule.rule\u{1e}" +
+"web-main.jobs.schedule.zone\u{1e}" +
 "web-main.jobs.scope.mine\u{1e}" +
 "web-main.jobs.scope.others\u{1e}" +
 "web-main.jobs.seeAll\u{1e}" +
@@ -12745,13 +12755,23 @@ let en_packed : String =
 "Done\u{1e}" +
 "Running\u{1e}" +
 "Output\u{1e}" +
+"Pause\u{1e}" +
+"Pause \"{name}\"\u{1e}" +
 "Progress\u{1e}" +
 "Queued\u{1e}" +
 "No output for {span}\u{1e}" +
 "Restarting\u{1e}" +
 "Restarted {n} times\u{1f}Restarted once\u{1e}" +
+"Resume\u{1e}" +
+"Resume \"{name}\"\u{1e}" +
 "{n} runs\u{1f}1 run\u{1e}" +
+"Run now\u{1e}" +
+"Run \"{name}\" now\u{1e}" +
 "Runs\u{1e}" +
+"Runs as\u{1e}" +
+"Wake prompt\u{1e}" +
+"Schedule\u{1e}" +
+"Time zone\u{1e}" +
 "Mine\u{1e}" +
 "Others\u{1e}" +
 "View all background jobs\u{1e}" +
@@ -18417,13 +18437,23 @@ let ja_packed : String =
 "完了\u{1e}" +
 "実行中\u{1e}" +
 "出力\u{1e}" +
+"一時停止\u{1e}" +
+"「{name}」を一時停止\u{1e}" +
 "進捗\u{1e}" +
 "待機中\u{1e}" +
 "{span} 出力なし\u{1e}" +
 "再起動中\u{1e}" +
 "{n} 回再起動\u{1e}" +
+"再開\u{1e}" +
+"「{name}」を再開\u{1e}" +
 "{n} 回実行\u{1e}" +
+"今すぐ実行\u{1e}" +
+"「{name}」を今すぐ実行\u{1e}" +
 "実行履歴\u{1e}" +
+"実行方法\u{1e}" +
+"起動プロンプト\u{1e}" +
+"スケジュール\u{1e}" +
+"タイムゾーン\u{1e}" +
 "自分\u{1e}" +
 "他のメンバー\u{1e}" +
 "すべてのバックグラウンドジョブを表示\u{1e}" +
@@ -24089,13 +24119,23 @@ let ko_packed : String =
 "완료\u{1e}" +
 "실행 중\u{1e}" +
 "출력\u{1e}" +
+"일시 중지\u{1e}" +
+"「{name}」 일시 중지\u{1e}" +
 "진행\u{1e}" +
 "대기 중\u{1e}" +
 "{span} 출력 없음\u{1e}" +
 "다시 시작 중\u{1e}" +
 "{n}회 다시 시작\u{1e}" +
+"재개\u{1e}" +
+"「{name}」 재개\u{1e}" +
 "{n}회 실행\u{1e}" +
+"지금 실행\u{1e}" +
+"「{name}」 지금 실행\u{1e}" +
 "실행 기록\u{1e}" +
+"실행 방식\u{1e}" +
+"깨우기 프롬프트\u{1e}" +
+"일정\u{1e}" +
+"시간대\u{1e}" +
 "내 작업\u{1e}" +
 "다른 멤버\u{1e}" +
 "모든 백그라운드 작업 보기\u{1e}" +
@@ -29761,13 +29801,23 @@ let zh_packed : String =
 "已完成\u{1e}" +
 "运行中\u{1e}" +
 "输出\u{1e}" +
+"暂停\u{1e}" +
+"暂停「{name}」\u{1e}" +
 "进度\u{1e}" +
 "排队中\u{1e}" +
 "已 {span}无输出\u{1e}" +
 "正在重启\u{1e}" +
 "重启 {n} 次\u{1e}" +
+"恢复\u{1e}" +
+"恢复「{name}」\u{1e}" +
 "{n} 次运行\u{1e}" +
+"立即运行\u{1e}" +
+"立即运行「{name}」\u{1e}" +
 "执行记录\u{1e}" +
+"方式\u{1e}" +
+"唤醒 Prompt\u{1e}" +
+"触发规则\u{1e}" +
+"时区\u{1e}" +
 "我的\u{1e}" +
 "其他成员\u{1e}" +
 "查看全部后台任务\u{1e}" +
@@ -35433,13 +35483,23 @@ let zh_tw_packed : String =
 "已完成\u{1e}" +
 "執行中\u{1e}" +
 "輸出\u{1e}" +
+"暫停\u{1e}" +
+"暫停「{name}」\u{1e}" +
 "進度\u{1e}" +
 "排隊中\u{1e}" +
 "已 {span}無輸出\u{1e}" +
 "正在重新啟動\u{1e}" +
 "重新啟動 {n} 次\u{1e}" +
+"恢復\u{1e}" +
+"恢復「{name}」\u{1e}" +
 "{n} 次執行\u{1e}" +
+"立即執行\u{1e}" +
+"立即執行「{name}」\u{1e}" +
 "執行記錄\u{1e}" +
+"方式\u{1e}" +
+"喚醒 Prompt\u{1e}" +
+"觸發規則\u{1e}" +
+"時區\u{1e}" +
 "我的\u{1e}" +
 "其他成員\u{1e}" +
 "查看全部背景任務\u{1e}" +

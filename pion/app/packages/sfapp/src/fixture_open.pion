@@ -122,6 +122,8 @@ pub fn open_fixture(mode : String) -> Unit {
       sfdesk::letters_to_list(r)
       dui.letters_held.set(r.station + "\u{1}" + r.session, 7.0)
     }
+    // (a schedule's 配置与日志 beside the chat)
+    "chat-jobs-schedule-config-side" => sfdesk::show_job_config()
     "chat-model-pop" | "chat-model-pop-acp" => sfpages::open_triple(r.station, "session:s-c1")
     "chat-model-accounts" => sfpages::open_triple_accounts(r.station, "session:s-c1")
     // (what is typed is looked for as the bar is first drawn)
@@ -239,6 +241,10 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     "chat-job-reflect" => {
       dui.job_tab = 0
       open_job(src, r, "j-reflect")
+    }
+    "chat-job-schedule" | "chat-job-schedule-paused" | "chat-job-schedule-config" => {
+      dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
+      open_job(src, r, "j-sched")
     }
     _ => ()
   }
@@ -1154,7 +1160,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "chat-handoff", "chat-handoff-pick", "chat-handoff-confirm", "chat-handoff-busy", "chat-handoff-refused",
     // (its agent at work: what the history's head shows only then, #6246's stop among its keys)
     "chat-history-side-working", "chat-info", "chat-info-bare", "chat-job",
-    "chat-jobs", "chat-jobs-pop", "chat-jobs-side", "chat-letters", "chat-letters-info", "chat-letters-open",
+    "chat-jobs", "chat-jobs-pop", "chat-jobs-side", "chat-jobs-schedule-side", "chat-jobs-schedule-paused-side", "chat-jobs-schedule-config-side", "chat-job-schedule", "chat-job-schedule-paused", "chat-job-schedule-config", "chat-letters", "chat-letters-info", "chat-letters-open",
     "chat-letters-pop", "chat-letters-side", "chat-things", "chat-things-side", "chat-info-pulls", "chat-link-menu", "chat-loading", "chat-login", "chat-long", "chat-md",
     "chat-model-pop", "chat-model-accounts", "chat-need", "chat-peek", "chat-pick", "chat-preview-apk", "chat-preview-audio",
     "chat-preview-code", "chat-preview-csv", "chat-preview-html", "chat-preview-image", "chat-preview-md",
