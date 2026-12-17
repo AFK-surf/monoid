@@ -15,9 +15,9 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 51e85ddbdbc6b9e4 | stepsMax": 1361,
   "chatMarks | station | 3151ed7eb1245907 | steps": 5708,
   "chatMarks | station | 3151ed7eb1245907 | stepsMax": 5708,
-  "searchChatList | station | * | pages": 703,
-  "searchChatList | station | 867cc0924f3ede2c | steps": 199516,
-  "searchChatList | station | 867cc0924f3ede2c | stepsMax": 199516,
+  "searchChatList | station | * | pages": 701,
+  "searchChatList | station | b14dc74d01d8dea6 | steps": 82514,
+  "searchChatList | station | b14dc74d01d8dea6 | stepsMax": 82514,
   "searchChatList | station | 0b50e3cfe3d60dc6 | steps": 9006,
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 9006,
@@ -56,11 +56,11 @@ export const KNOWN_TEN: Record<string, number> = {
   "internalCardMessagePage | station | a5616f5e4815ea8e | fullscan": 18,
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
   "searchChatList | station | * | pages": 2339,
-  "searchChatList | station | 867cc0924f3ede2c | fullscan": 4999,
+  "searchChatList | station | b14dc74d01d8dea6 | fullscan": 4999,
   "searchChatList | station | 0b50e3cfe3d60dc6 | fullscan": 4999,
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 4999,
-  "searchChatList | station | 867cc0924f3ede2c | steps": 665016,
-  "searchChatList | station | 867cc0924f3ede2c | stepsMax": 665016,
+  "searchChatList | station | b14dc74d01d8dea6 | steps": 275014,
+  "searchChatList | station | b14dc74d01d8dea6 | stepsMax": 275014,
   "searchChatList | station | 0b50e3cfe3d60dc6 | steps": 30006,
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 30006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 30006,
@@ -91,7 +91,7 @@ export const FULLSCAN: Record<string, number> = {
   "chats | station | 3151ed7eb1245907 | fullscan": 149,
   "internalCardMessagePage | station | a5616f5e4815ea8e | fullscan": 18,
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
-  "searchChatList | station | 867cc0924f3ede2c | fullscan": 1499,
+  "searchChatList | station | b14dc74d01d8dea6 | fullscan": 1499,
   "searchChatList | station | 0b50e3cfe3d60dc6 | fullscan": 1499,
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 1499,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 1499,
@@ -128,8 +128,8 @@ export const WHY: Record<string, string> = {
     "Reads entries, page whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ade3d86c9f7aedc3":
     "Scans thread_state once and looks up each row in merged by thread and said_n. In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "867cc0924f3ede2c":
-    "searchChatList's scan: each chat in scope once, its narrow keys and its title words, latest and first words (merged), in no order and with no members, the matched ordered in memory. A search matches the words of every chat, so it reads threads and merged whole (a full scan); its steps a run grow with the station. Mender: the database performance line, with an index of the words searched.",
+  "b14dc74d01d8dea6":
+    "searchChatList's scan of every workspace: each chat once, its narrow keys and its title words, latest and first words read from their messages (no `merged`, no home session; the few edits laid over after), in no order and with no members, the matched ordered in memory. A search matches the words of every chat, so it reads threads and their messages whole (a full scan); its steps a run grow with the station. Mender: the database performance line, with an index of the words searched.",
   "0b50e3cfe3d60dc6":
     "searchChatList's session titles, read whole once to match a search of every chat (sessions): two scans joined in memory cost less than a lookup of each member. Mender: the database performance line, with an index of the words searched.",
   "3b4b61bd4ea98ad7":
