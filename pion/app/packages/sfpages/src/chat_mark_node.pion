@@ -20,9 +20,10 @@ import "view"
 /// second line led by the breathing waiting arc), so a waiting ring stands still and is not read out (one waiting image,
 /// one thing breathing, per row). One that comes while it shows fades in over @sf.dur_ms (140 ms Out, no scale); one
 /// there as it is made does not.
-pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false) -> Unit {
+pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : Bool, echoed? : () -> Bool, touch_row~ : Bool = false, task_icon~ : Bool = false) -> Unit {
   let dot = if touch_row { 9.5 } else { chat_mark_dot }
   let ring = if touch_row { 1.75 } else { chat_mark_ring }
+  let comma_side = if touch_row { 16.0 } else { state_icon }
   let filled_done = match filled_done { Some(v) => v, None => false }
   let echoed = match echoed { Some(f) => f, None => fn() { false } }
   let pop = motion::NodeWay::new(1.0)
@@ -49,13 +50,14 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
     }), loc="src/sfpages/chat_mark_node.pion@stillfail")
     |> ignore
     m.pick(fn() {
+      let comma = task_icon && sf::comma_look() && !filled_done
       match tone() {
-        "wait" => 1
-        "done" => if filled_done { 1 } else { 4 }
-        "alert" => 2
-        "busy" => 3
+        "wait" => if comma { 11 } else { 1 }
+        "done" => if filled_done { 1 } else if comma { 14 } else { 4 }
+        "alert" => if comma { 12 } else { 2 }
+        "busy" => if comma { 13 } else { 3 }
         "waiting" => if echoed() { 6 } else { 5 }
-        "stalled" => 7
+        "stalled" => if comma { 17 } else { 7 }
         _ => 0
       }
     }, fn(k, which) {
@@ -88,6 +90,11 @@ pub fn chat_mark_node(parent : view::View, tone : () -> String, filled_done? : B
         .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.pion@stillfail")
         .edge(.By(fn() { (ring, sf::theme().p.muted) }), loc="src/sfpages/chat_mark_node.pion@stillfail")
         |> ignore
+        11 => sf::comma_task_status_node(k, "wait", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        12 => sf::comma_task_status_node(k, "alert", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        13 => sf::comma_task_status_node(k, "busy", comma_side, spins=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        14 => sf::comma_task_status_node(k, "done", comma_side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        17 => sf::icon_node(k, "unplug", comma_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         _ => ()
       }
     }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -208,10 +215,11 @@ fn state_line_content(p : view::View, which : String, tips : sf::TipLayer, text 
         sf::style_node_and(slot, fn() { if !out_mark() { state_slot() } else if sf::pointer_rests() { folder_row_mark } else { folder_row_mark_finger } }, label, fn(name) {
           slot.says(.Is(Some(view::said(.Image, label=name))), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
         }, in_row=true, loc="src/sfpages/chat_mark_node.pion@stillfail")
+        let icon_centred = fn() { out_mark() || sf::comma_look() }
         if icon == "static" {
-          lead_icon_static_node(slot, icon_kind, ink, centred_now=out_mark)
+          lead_icon_static_node(slot, icon_kind, ink, centred_now=icon_centred)
         } else {
-          lead_icon_node(slot, icon, ink, centred_now=out_mark)
+          lead_icon_node(slot, icon, ink, centred_now=icon_centred)
         }
         sf::tip_node(tips, slot, label, within=true) |> ignore
       }, loc="src/sfpages/chat_mark_node.pion@stillfail")
@@ -279,19 +287,25 @@ fn lead_icon_node(parent : view::View, lead : String, ink : () -> Int64, centred
       // (its arcs lit after its dot; its dot beating over them, its dot at rest under the one that beats: the icon
       // read whole)
       "watch" => {
-        ui::icon_group(b)
-        part(b, [0]) |> ignore
-        for k, d in watch_delays {
-          lead_look(part(b, [2 * k + 1, 2 * k + 2]), d, lead_lit)
-        }
-        b.box(fn(o) {
-          o.over(.Is(true), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-          // (scaled as it is laid out, not by a look: a look scales what was drawn at its own size, its edge blurred
-          // and off by a fraction of a pixel from the dot drawn at the size it beats to)
-          let dot = sf::icon_parts_node(o, name, [0], side, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail")
-          dot.scale(.By(fn() { if ui::reduced_motion() { 1.0 } else { lead_beat(motion::resident_cycle(dot, lead_loop_ms)) } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+        b.pick(at_once=true, fn() { sf::comma_look() }, fn(w, is_comma) {
+          if is_comma {
+            sf::comma_task_status_node(w, "watch", side, spins=false, loc="src/sfpages/chat_mark_node.pion@stillfail")
+          } else {
+            ui::icon_group(w)
+            part(w, [0]) |> ignore
+            for k, d in watch_delays {
+              lead_look(part(w, [2 * k + 1, 2 * k + 2]), d, lead_lit)
+            }
+            w.box(fn(o) {
+              o.over(.Is(true), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+              // (scaled as it is laid out, not by a look: a look scales what was drawn at its own size, its edge blurred
+              // and off by a fraction of a pixel from the dot drawn at the size it beats to)
+              let dot = sf::icon_parts_node(o, name, [0], side, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail")
+              dot.scale(.By(fn() { if ui::reduced_motion() { 1.0 } else { lead_beat(motion::resident_cycle(dot, lead_loop_ms)) } }), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/chat_mark_node.pion@stillfail")
+            |> ignore
+          }
         }, loc="src/sfpages/chat_mark_node.pion@stillfail")
-        |> ignore
       }
       _ => sf::icon_node(b, name, side, .By(ink), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
     }
