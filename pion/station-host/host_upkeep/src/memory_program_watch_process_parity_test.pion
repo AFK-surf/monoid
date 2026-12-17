@@ -438,7 +438,8 @@ test "process_watch: runner_name_sessions bounded index wiring across 40/400 ses
       }
     }
     // EXPLAIN QUERY PLAN must use sandbox_name_lookup index (no full-table SCAN sessions).
-    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + RUNNER_SESSION_CANDIDATES_SQL, [base_codec::json_str(builders_legacy::sandbox_name(builders_legacy::key_part(target_key)))]) {
+    let names = base_codec::json_arr([base_codec::json_str(builders_legacy::sandbox_name(builders_legacy::key_part(target_key)))])
+    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + RUNNER_SESSION_CANDIDATES_SQL, [base_codec::json_str(base_codec::json_stringify(names))]) {
       Ok(r) => r
       Err(e) => panic("explain: " + e.message)
     }
