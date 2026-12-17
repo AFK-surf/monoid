@@ -1042,8 +1042,7 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String, marked_only 
     let row = shared_object_of_text(json)
     let worded = views::reword_station_chat_row(row, shared_object_of_text(named), quoted_only, local_admin, lang).as_json()
     if !protocol::json_equal(row, worded) {
-      match b.run_typed(store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), params=[
-        sql::SqlParam::Text(base_codec::json_stringify(worded)),
+      match put_chat_edit(b, station, id, 0, worded, store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), [
         sql::SqlParam::Text(station),
         sql::SqlParam::Text(id),
       ]) {
@@ -1162,8 +1161,7 @@ fn shared_reword_page(d : sql::Sql, n : Int, lang : String, updated : Map[String
     }
     let worded = views::reword_station_chat_row(row, named, quoted_only, local_admin, lang).as_json()
     if !protocol::json_equal(row, worded) {
-      match d.run_typed(store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), params=[
-        sql::SqlParam::Text(base_codec::json_stringify(worded)),
+      match put_chat_edit(sql::Burst::in_step(d), station, id, 0, worded, store::sql_chat_json_put("", "station = ?2 AND archived = 0 AND id = ?3"), [
         sql::SqlParam::Text(station),
         sql::SqlParam::Text(id),
       ]) {

@@ -129,7 +129,7 @@ fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
     self.pending.remove(k)
     let entry = p.entry
     if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.dirty_targets.length() > 0 ||
-    db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
+    db.table_generation("chat_opened") != entry.opened_gen || db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
     db.table_generation("workspace") != p.ws_gen || db.soon_rollback_count() != p.losses { continue }
     let prefix : Array[base_codec::Json] = []
     for sig in entry.raw_prefix {
@@ -203,7 +203,7 @@ fn ClientCore::read_opened_pack(
   if asked.length() != ats.length() { return None }
   let dirty = match store::opened_pack_dirty(self.db, key) { Some(d) => d; None => return None }
   let entry = OpenedKeptEntry::{
-    id: 0L, station, parent_key, raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
+    id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened"), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),
     asked, places: Map::new(), items_by_idx: [], ranks_by_idx: [], dirty_targets: dirty,
     items: [], items_json: base_codec::json_null(),

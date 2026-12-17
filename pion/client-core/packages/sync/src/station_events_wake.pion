@@ -1257,6 +1257,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// Reset all in-memory stream state (`sessions`, `jobs`, `dirty_threads`, `last_event_id`)
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
+  self.rd.hot_chats.texts.clear()
   self.stream_epoch += 1L
   self.end_live_stream()
   self.handoff.restored_shared_pending = false

@@ -39,6 +39,7 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "slack_said(station,session,i,k,out,at,dest,text) VALUES(?,'s',1,0,0,0,'d','msg')",
     "slack_who VALUES(?,'u',1,'who',1)",
     "moved(station,session,there_station) VALUES(?,'s','ws/st2')",
+    "chat_opened VALUES(?,'c',0,'[]')",
     "shared_sidecar(station,id,digest) VALUES(?,'c','d')",
     "thread_digest VALUES(?,1,'d')",
     "shared_meta(station,me,selves,lang) VALUES(?,'me','[]','en')",

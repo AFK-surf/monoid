@@ -691,9 +691,13 @@ test "chat_opened_stations: where each opened chat is now, as chat_opened_entrie
   let stations = core.chat_opened_stations(CO_ST, parent)
   om_must(stations.join(",") == entries.join(","), stations.join(",") + " vs " + entries.join(","))
   om_must(stations[2] == "ws/b" && stations[4] == "ws/b" && stations[0] == CO_ST, "moved and named: " + stations.join(","))
+  let mut arrays = 0
   for i in from..<s.ran.length() {
-    om_must(!s.ran[i].contains("FROM chat") && !s.ran[i].contains("JOIN chat") && !s.ran[i].contains("chat_opened_named"), "no chat read: " + s.ran[i])
+    let stmt = s.ran[i]
+    if stmt.contains("FROM chat_opened WHERE station=? AND id=?") { arrays += 1 }
+    om_must(!stmt.contains("FROM chat ") && !stmt.contains("JOIN chat ") && !stmt.contains("chat_opened_named"), "no chat read: " + stmt)
   }
+  om_must(arrays <= 1, "at most one array point lookup")
   // (the sub-chats' searches: one a station, of where each is now, no chat read for them)
   let topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str("子会话"))] }
   let at = s.ran.length()

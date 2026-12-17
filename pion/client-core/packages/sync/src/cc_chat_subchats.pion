@@ -171,7 +171,8 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
   }
   let named_ids : Array[(String, String)] = []
-  let opened = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
+  let raw_opened = self.chat_opened_raw(pst, parent)
+  let opened = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids), source=Some(raw_opened))
   let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
   for e in opened {
     let at = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
@@ -228,7 +229,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       children.push(pair)
     }
   }
-  for item in present::cj_arr(parent, "opened") {
+  for item in raw_opened {
     let osk = j_str(item, "session")
     if osk.length() > 0 {
       let raw_ost = j_str(item, "station")

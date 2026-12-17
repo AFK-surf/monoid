@@ -17,6 +17,7 @@ struct OpenedKeptEntry {
   station : String
   parent_key : String
   mut raw_prefix : Array[(String, Option[String], String, Bool)]
+  mut opened_gen : Int64
   mut chat_gen : Int64
   moved_gen : Int64
   workspace_gen : Int64
@@ -454,7 +455,7 @@ fn ClientCore::opened_entry_valid(
   moved_gen : Int64,
   workspace_gen : Int64,
 ) -> Bool {
-  if entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen || entry.workspace_gen != workspace_gen {
+  if entry.opened_gen != self.db.table_generation("chat_opened") || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen || entry.workspace_gen != workspace_gen {
     return false
   }
   for auth in entry.dep_station_auth {
@@ -545,6 +546,19 @@ fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : 
   }
 }
 
+fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_codec::Json) -> Array[base_codec::Json] {
+  match base_codec::json_get(row, "opened") {
+    Some(base_codec::Json::Arr(xs)) => return xs
+    _ => ()
+  }
+  if !j_has(row, "~opened") || views::opened_counts(row).0 == 0 { return [] }
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(j_str(row, "id")), sql::SqlParam::Int(chat_archive_key(row))]
+  match store::row_typed(self.db, "SELECT json FROM chat_opened WHERE station=? AND id=? ORDER BY archived=? DESC LIMIT 1", params, fn(r : sql::SqlRow) -> base_codec::Json { parse_lineage_json(r.col_text(0)) }) {
+    sql::SqlResult::Ok(Some(base_codec::Json::Arr(xs))) => xs
+    _ => []
+  }
+}
+
 fn ClientCore::chat_opened_cached(
   self : ClientCore,
   station : String,
@@ -552,7 +566,7 @@ fn ClientCore::chat_opened_cached(
   lang : String,
   draw : Option[DrawReads] = None,
 ) -> (Array[base_codec::Json], base_codec::Json) {
-  let raw = present::hw_arr(row, "opened")
+  let raw = self.chat_opened_raw(station, row)
   if raw.length() == 0 {
     return ([], base_codec::json_arr([]))
   }
@@ -586,6 +600,8 @@ fn ClientCore::chat_opened_cached(
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
   match cached {
     Some(entry) => {
+      // The fresh array proved the entire signature equal, even if a conditional UPSERT wrote no rows.
+      if exact { entry.opened_gen = self.db.table_generation("chat_opened") }
       if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
         if entry.dirty_targets.length() == 0 {
           self.opened_kept.touch(key)
@@ -976,7 +992,7 @@ fn ClientCore::chat_opened_cached(
   let items_by_idx = deps.items
   let ranks_by_idx = deps.ranks
   let (next_items, next_json) = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
-    let _ = self.chat_opened_entries(station, row, lang, false, places=true, draw=draw, deps=Some(deps))
+    let _ = self.chat_opened_entries(station, row, lang, false, places=true, draw=draw, deps=Some(deps), source=Some(raw))
     let ordered = present::opened_ordered_ranked(items_by_idx, ranks_by_idx)
     let j = base_codec::json_arr(ordered)
     match prev_opt {
@@ -993,7 +1009,7 @@ fn ClientCore::chat_opened_cached(
       station,
       parent_key,
       raw_prefix: raw_sigs,
-      chat_gen: cur_chat_gen,
+      opened_gen: self.db.table_generation("chat_opened"), chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
       workspace_gen: cur_ws_gen,
       dirty: false,
@@ -1035,7 +1051,7 @@ pub fn ClientCore::chat_opened(self : ClientCore, station : String, row : base_c
 /// with no record of theirs read.
 pub fn ClientCore::chat_opened_stations(self : ClientCore, station : String, row : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
-  let raw = present::hw_arr(row, "opened")
+  let raw = self.chat_opened_raw(station, row)
   if raw.length() == 0 {
     return out
   }
@@ -1070,9 +1086,10 @@ pub fn ClientCore::chat_opened_entries(
   draw : Option[DrawReads] = None,
   found_ids : Option[Array[(String, String)]] = None,
   deps : Option[OpenedEntriesDeps] = None,
+  source : Option[Array[base_codec::Json]] = None,
 ) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
   let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
-  let raw = present::hw_arr(row, "opened")
+  let raw = match source { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
   if raw.length() == 0 {
     return entries
   }

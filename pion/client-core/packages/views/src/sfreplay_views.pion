@@ -330,7 +330,7 @@ pub fn project_chat_row_of_record(
     }
     if j_bool(raw, "ownsSession") && ws_role != "viewer" {
       extra.push(("deletable", base_codec::json_bool(true)))
-      if j_arr(raw, "opened").length() > 0 {
+      if opened_counts(raw).0 > 0 {
         extra.push(("hasOpened", base_codec::json_bool(true)))
       }
     }
