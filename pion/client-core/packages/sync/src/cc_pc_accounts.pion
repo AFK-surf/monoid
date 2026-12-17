@@ -126,6 +126,7 @@ pub struct PcState {
   /// Warm station rows and their per-profile digests, published together after commit.
   station_gens : Map[String, (Int, Int64, Bool)]
   profile_sums : Map[String, Map[String, (base_codec::Json, String)]]
+  mut profile_generation : Int64
   /// Per-workspace index of station addresses currently cached in `station_slices` / `station_gens` / `profile_sums`.
   ws_cached_stations : Map[String, Map[String, Bool]]
   /// How many dirty stations were short-circuited in this run.
@@ -174,6 +175,7 @@ pub fn PcState::new() -> PcState {
     station_slices: Map::new(),
     station_gens: Map::new(),
     profile_sums: Map::new(),
+    profile_generation: 0L,
     ws_cached_stations: Map::new(),
     slice_skips: 0,
     soon_pending: false,
@@ -252,6 +254,15 @@ fn PcState::forget_parsed_all(self : PcState) -> Unit {
   self.station_gens.clear()
   self.profile_sums.clear()
   self.ws_cached_stations.clear()
+}
+
+fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
+  let generation = self.db.table_generation("pc_profile")
+  if self.pc.profile_generation != generation {
+    self.pc.profile_sums.clear()
+    self.pc.whole.clear()
+    self.pc.profile_generation = generation
+  }
 }
 
 /// Profile `pid` of station `address` as parsed here, none where it is not.
