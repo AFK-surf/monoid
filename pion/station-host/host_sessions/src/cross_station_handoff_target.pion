@@ -87,8 +87,7 @@ fn handoff_submit_verify_prepared(db : sql_db::Db, data : String, owner : TurnOw
     (Some(p), Some(pl)) => (p, pl)
     _ => return false
   }
-  let cloud = match failover_disk_json(None, data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let here = field(cloud, "station")
+  let here = owner.failover.handoff_here
   if here == "" { return false }
   let meta = match handoff_read_json(handoff_in_path(data, session_key)) { Some(m) => m; None => return false }
   let ws = field(meta, "workspace")
@@ -303,7 +302,7 @@ fn handoff_handle_prepare(
   }
   let rt_in = { let r = field(sess, "runtime"); if r != "" { r } else { "claude" } }
   let model_opt = optional(field(sess, "model"))
-  let cfg = match failover_disk_json(w_opt, data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let cfg = base_codec::json_obj(read_config_fields_local(data))
   let home = failover_home_ws(w_opt, data)
   // TOCTOU defense + P2-8 station session cap check before any DB write.
   let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws)?

@@ -173,6 +173,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.handoff_pool = Some(connect_pool)
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
+    owner.failover.handoff_here = field(remoting.cloud_state(), "station")
     owner.cmft.pool = Some(connect_pool); owner.cmft.mcp_pool = Some(cmft_mcp_pool); owner.cmft.mcp_call_pool = Some(cmft_mcp_call_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     let sayer = StationSayer::{ stop, pool: Some(connect_pool), plane, stands: Some(remoting.connect_stands) }
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) }); let slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = Some(fn(cid : String, ws : String, ch : String, tts : String, act : SlackLiveAction) -> Unit { submit_local_slack_live(connect_pool,waits,data,cid,ws,Some(remoting.connect_stands),ch,tts,act) })
@@ -874,7 +875,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
                 let cloud_here_rc = field(remoting.cloud_state(), "station")
-                if cloud_here_rc != "" { maybe_submit_handoff_recover(data, cloud_here_rc, owner, owner.mono_ms()) }
+                if cloud_here_rc != "" {
+                  owner.failover.handoff_here = cloud_here_rc
+                  maybe_submit_handoff_recover(data, cloud_here_rc, owner, owner.mono_ms())
+                }
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L
                   owner.failover.handoff_sweep_next_mono = 0L

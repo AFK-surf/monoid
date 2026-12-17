@@ -532,7 +532,7 @@ fn try_submit_cross_station_handoff(
   if reason == "manual" && owner.active.contains(key) { return Err("session is currently running a turn") }
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => return Err("handoff pool unavailable") }
   let plane = match owner.failover.handoff_plane { Some(p) => p; None => return Err("mesh plane unavailable") }
-  let cloud = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let cloud = match w_opt { Some(w) => read_cloud_doc(w, owner.data); None => base_codec::json_obj([]) }
   let here = field(cloud, "station")
   if here == "" { return Err("station identity unavailable") }
   let here_name = { let n = field(cloud, "name"); if n != "" { n } else { here } }

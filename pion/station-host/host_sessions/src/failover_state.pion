@@ -102,6 +102,7 @@ struct FailoverState {
   mut handoff_pool : Option[WaitPool]
   mut handoff_plane : Option[host_mesh::PlaneInbox]
   mut handoff_plugins : Option[host_plugins::PluginTools]
+  mut handoff_here : String
   mut handoff_recover_running : Bool
   mut handoff_recover_next_mono : Int64
   mut handoff_recover_backoff_ms : Int64
@@ -172,6 +173,7 @@ fn FailoverState::new() -> FailoverState {
     handoff_pool: None,
     handoff_plane: None,
     handoff_plugins: None,
+    handoff_here: "",
     handoff_recover_running: false,
     handoff_recover_next_mono: 0L,
     handoff_recover_backoff_ms: 0L,
