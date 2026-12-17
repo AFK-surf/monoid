@@ -6836,6 +6836,9 @@ let pl_name : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.
 // origin: profiles_list.mbt:1652:1:35:35
 let pl_name_off : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
 
+// (an account's name in Comma's look: its words' own ink, the subtle grey reading as one turned off there)
+let pl_name_comma : ui::TextStyle = ui::text_style(size=.Body, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
 // origin: profiles_list.mbt:1656:1:30:30
 fn pl_sub_row() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ACenter")
