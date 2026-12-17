@@ -326,7 +326,6 @@ fn ClientCore::chat_place_workspace(self : ClientCore, station : String) -> Stri
 struct ChatPlaces {
   seen : Map[String, Bool]
   order : Array[String]
-  workspaces : Map[String, WorkspacePlaces]
 }
 
 fn ClientCore::note_chat_place(self : ClientCore, pk : String) -> Unit {
@@ -356,14 +355,6 @@ fn ClientCore::note_chat_place(self : ClientCore, pk : String) -> Unit {
   }
 }
 
-// The 256-entry LRU tracks first-use migration independently of the complete
-// workspace snapshot. Evicting one LRU entry must never make a saved place absent.
-struct WorkspacePlaces {
-  db : sql::Sql
-  mut gen : Int64
-  entries : Option[Map[String, Option[(Int, Option[Double])]]]
-}
-
 fn parse_chat_place(raw : String) -> Option[(Int, Option[Double])] {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => match proto_int(j, "at") {
@@ -377,39 +368,13 @@ fn parse_chat_place(raw : String) -> Option[(Int, Option[Double])] {
   }
 }
 
-fn ClientCore::workspace_places(self : ClientCore, ws : String) -> Option[Map[String, Option[(Int, Option[Double])]]] {
-  let db = self.db
-  if db.is_closed() || !store::row_cache_trusted(db) { return None }
-  let gen = db.table_generation("workspace_pref")
-  match self.chat_places.workspaces.get(ws) {
-    Some(p) if physical_equal(p.db, db) && p.gen == gen => return p.entries
-    _ => ()
-  }
-  let rows = match store::list_chat_places(db, ws) {
-    sql::SqlResult::Ok(rs) => rs
-    _ => return None
-  }
-  if db.is_closed() || !store::row_cache_trusted(db) || gen != db.table_generation("workspace_pref") { return None }
-  let entries : Option[Map[String, Option[(Int, Option[Double])]]] = if rows.length() > 512 { None } else {
-    let m : Map[String, Option[(Int, Option[Double])]] = Map::new()
-    for row in rows { m.set(row.key, parse_chat_place(row.json)) }
-    Some(m)
-  }
-  if self.chat_places.workspaces.length() >= 8 { self.chat_places.workspaces.clear() }
-  self.chat_places.workspaces.set(ws, WorkspacePlaces::{ db, gen, entries })
-  entries
-}
-
 pub fn ClientCore::chat_place_for(self : ClientCore, station : String, thread : Option[Int]) -> (Option[Int], Option[Double]) {
   let th = match thread { Some(t) => t; None => return (None, None) }
   let ws = self.chat_place_workspace(station)
   let key = chat_place_pref_key(station, th)
-  let loaded = match self.workspace_places(ws) {
-    Some(m) => m.get(key).unwrap_or(None)
-    None => match store::get_workspace_pref(self.db, ws, key) {
-      sql::SqlResult::Ok(Some(raw)) => parse_chat_place(raw)
-      _ => None
-    }
+  let loaded = match store::get_workspace_pref(self.db, ws, key) {
+    sql::SqlResult::Ok(Some(raw)) => parse_chat_place(raw)
+    _ => None
   }
   let pk = station + "\u{01}" + th.to_string()
   if !self.chat_places.seen.contains(pk) {
@@ -462,7 +427,6 @@ fn ClientCore::set_chat_place_mem(
   }
   let ws = self.chat_place_workspace(station)
   let dk = chat_place_pref_key(station, thread)
-  let before = self.db.table_generation("workspace_pref")
   let result = match seq_opt {
     None => {
       self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -485,21 +449,7 @@ fn ClientCore::set_chat_place_mem(
       })
     }
   }
-  if result is sql::SqlResult::Err(_) { self.chat_places.workspaces.remove(ws); return }
-  let entry = match seq_opt { Some(seq) => Some((seq, eff_off)); None => None }
-  self.note_chat_place(pk)
-  let after = self.db.table_generation("workspace_pref")
-  match self.chat_places.workspaces.get(ws) {
-    Some(p) if physical_equal(p.db, self.db) && !self.db.is_closed() && store::row_cache_trusted(self.db) &&
-    p.gen == before && after == before + 1L => match p.entries {
-      Some(m) => {
-        if entry.is_none() { m.remove(dk) } else { m.set(dk, entry) }
-        if m.length() <= 512 { p.gen = after } else { self.chat_places.workspaces.remove(ws) }
-      }
-      None => ()
-    }
-    _ => ()
-  }
+  if result is sql::SqlResult::Ok(_) { self.note_chat_place(pk) }
 }
 
 /// Configure the cloud origin used by `auth.begin` (e.g. `"https://app.still.fail"`).

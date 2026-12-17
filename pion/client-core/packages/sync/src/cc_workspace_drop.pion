@@ -264,7 +264,6 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     self.composers.clear_station(st)
     self.marks_let_go(st)
   }
-  self.chat_places.workspaces.remove(ws)
   if station_set.length() > 0 {
     purge_map_by_station_colon(self.viewer_marks.reads, station_set, colon_prefixes)
     purge_map_by_station_colon(self.viewer_marks.pins, station_set, colon_prefixes)
