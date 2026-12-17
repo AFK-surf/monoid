@@ -172,8 +172,8 @@ fn ClientCore::choose_lent_drop(self : ClientCore, key : String) -> Unit {
 }
 
 /// `#pick` as `save`, `repick` and `borrow` read it: its value, refused where not known yet.
-fn ClientCore::choose_pick_now(self : ClientCore, station : String, of_name : String) -> Result[base_codec::Json, protocol::CoreError] {
-  match self.choose_pick_view(station, of_name) {
+fn ClientCore::choose_pick_now(self : ClientCore, station : String, of_name : String, full : Bool = true) -> Result[base_codec::Json, protocol::CoreError] {
+  match self.choose_pick_view(station, of_name, full=full) {
     Ok(Some(v)) => Ok(v)
     Ok(None) => Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.no_options_yet")))
     Err(e) => Err(e)
@@ -204,7 +204,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       Err(e) => return Err(e)
     }
   }
-  let mut v = match self.choose_pick_now(station, of_name) {
+  let mut v = match self.choose_pick_now(station, of_name, full=false) {
     Ok(x) => x
     Err(e) => return Err(e)
   }
@@ -254,7 +254,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      v = match self.choose_pick_now(station, of_name) {
+      v = match self.choose_pick_now(station, of_name, full=false) {
         Ok(x) => x
         Err(e) => return Err(e)
       }
@@ -350,26 +350,33 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   }
   let saved = match o {
     present::ChooseOf::New => {
-      let keep_auto = match self.choose_online(scope_ws) {
-        Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
-        Err(_) => false
-      }
-      let p : Array[(String, base_codec::Json)] = []
-      if !keep_auto {
-        p.push(("station", base_codec::json_str(present::choose_station_id(station))))
-      }
-      p.push(("model", present::cj_at(next, "model")))
-      p.push(("runtime", present::cj_at(next, "runtime")))
-      p.push(("effort", text_of("effort")))
-      p.push(("profile", text_of("profile")))
-      p.push(("profiles", present::cj_at(next, "profiles")))
-      p.push(("fast", present::cj_at(next, "fast")))
-      p.push(("speed", present::cj_at(next, "speed")))
-      if explicit_new_mode {
-        p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
-      }
-      p.push(("context", present::cj_at(next, "context")))
-      match self.choose_pick_new(scope_ws, base_codec::json_obj(p)) {
+      // Auto placement reads online stations twice. Share fit reads until the next write.
+      match self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] {
+        let keep_auto = match self.choose_online(scope_ws) {
+          Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
+          Err(_) => false
+        }
+        let p : Array[(String, base_codec::Json)] = []
+        if !keep_auto {
+          p.push(("station", base_codec::json_str(present::choose_station_id(station))))
+        }
+        p.push(("model", present::cj_at(next, "model")))
+        p.push(("runtime", present::cj_at(next, "runtime")))
+        p.push(("effort", text_of("effort")))
+        p.push(("profile", text_of("profile")))
+        p.push(("profiles", present::cj_at(next, "profiles")))
+        p.push(("fast", present::cj_at(next, "fast")))
+        p.push(("speed", present::cj_at(next, "speed")))
+        if explicit_new_mode {
+          p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
+        }
+        p.push(("context", present::cj_at(next, "context")))
+        match self.choose_pick_new(scope_ws, base_codec::json_obj(p)) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        Ok(())
+      }) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
@@ -585,7 +592,7 @@ fn ClientCore::choose_repick(self : ClientCore, station : String, of_name : Stri
     Ok(x) => x
     Err(e) => return Err(invalid_params(e))
   }
-  let v = match self.choose_pick_now(station, of_name) {
+  let v = match self.choose_pick_now(station, of_name, full=false) {
     Ok(x) => x
     Err(e) => return Err(e)
   }
@@ -669,7 +676,7 @@ fn choose_repick_said(lang : String, answer : base_codec::Json, was : Option[Str
 /// of that station: the request, and how the model was picked in the panel.
 fn ClientCore::choose_borrow(self : ClientCore, station : String, of_name : String) -> Result[(base_codec::Json, base_codec::Json), protocol::CoreError] {
   let lang = self.lang
-  let v = match self.choose_pick_now(station, of_name) {
+  let v = match self.choose_pick_now(station, of_name, full=false) {
     Ok(x) => x
     Err(e) => return Err(e)
   }
