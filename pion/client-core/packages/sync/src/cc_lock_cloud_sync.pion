@@ -437,7 +437,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
   w.again = false
   // (what this write writes and was asked under: each answer settled by its own write alone, true only to those who
   // pinned the root it writes)
-  let snap = w.latest.copy()
+  let snap = clone_codec_json_array(w.latest)
   let snap_fp = person_lock_entries_fingerprint(snap)
   let snap_root = person_chain_root(snap)
   let written_root = if w.deleting { "" } else { snap_root }
