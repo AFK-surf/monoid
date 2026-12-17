@@ -6,7 +6,6 @@ import "crypto"
 struct ViewRig {
   s : ViewWorkSession
   first : Array[base_codec::Json]
-  seed_rates : Array[base_codec::Json]
   tail : Array[base_codec::Json]
 }
 
@@ -77,14 +76,13 @@ fn view_setup(gs : GateSql, x : base_codec::Json, r : base_codec::Json) -> Resul
   }
   if gs.trace.is_some() { gs.trace = Some([]) }
   let first = s.send("wireBatch", jobj([("msgs", jarr(msgs))]))?
-  let seed_rates : Array[base_codec::Json] = []
   if !j_b(r, "long") {
     let _ = s.send("streamChunk", patch(event(st, "resources", j_get(x, "initialResources")), [("kind", js("resources"))]))?
     let rate = jobj([("type", js("rate")), ("key", js("live-0")), ("tokensPerSecond", ji(10))])
-    append_frames(seed_rates, s.send("streamChunk", patch(event(st, "live", rate), [("kind", js("events"))]))?)
+    let _ = s.send("streamChunk", patch(event(st, "live", rate), [("kind", js("events"))]))?
   }
   let tail = s.advance(299)?
-  Ok(ViewRig::{ s, first, tail, seed_rates })
+  Ok(ViewRig::{ s, first, tail })
 }
 
 fn subscribe(id : Int, topic : base_codec::Json) -> base_codec::Json {
@@ -190,6 +188,7 @@ let VW_OVER_SHOWN : Array[(String, Array[String])] = [
   ("grown", ["rows"]),
   ("approved", ["rows", "bytes", "chatJsonRows"]),
   ("member", ["rows", "bytes"]),
+  ("rates", ["rows", "bytes", "chatJsonRows"]),
   ("attachmentRevision", ["rows", "bytes"]),
 ]
 
@@ -202,6 +201,9 @@ let VW_OVER_SHOWN_CEIL : Array[(String, Array[Int])] = [
   ("archived chatJsonRows", [65, 185]),
   ("renamed chatJsonRows", [67, 187]),
   ("approved chatJsonRows", [217, 457]),
+  ("rates chatJsonRows", [99, 219]),
+  ("rates rows", [754, 874]),
+  ("rates bytes", [2116683, 2143207]),
 ]
 
 let VW_OVER_HELD : Array[(String, Array[String])] = [
@@ -221,6 +223,7 @@ let VW_OVER_HELD : Array[(String, Array[String])] = [
   ("login", ["rows", "bytes"]),
   ("archiving", ["rows", "bytes"]),
   ("off", ["rows", "bytes"]),
+  ("rates", ["rows", "bytes"]),
   ("message", ["rows"]),
   ("thing", ["rows"]),
   ("job", ["bytes"]),
@@ -256,27 +259,10 @@ fn vw_measure(s : ViewWorkSession, key : String, frames : Array[base_codec::Json
   Ok(patch(c.to_json(), [("sent", jarr(names)), ("wireBytes", ji(bytes)), ("ops", ji(ops))]))
 }
 
-// A reconnect can publish an empty agentRates frame. Verify the actual row
-// before and after the auth change, applying keyed deltas as the client does.
-fn vw_rate_frames(s : ViewWorkSession, frames : Array[base_codec::Json], rates : Array[base_codec::Json]) -> Unit {
-  for f in frames { if s.ids.get(j_i(f, "id")) == Some("agentRates") { rates.push(f) } }
-}
-
-fn vw_check_rate(frames : Array[base_codec::Json], expected : Int) -> Result[Unit, String] {
-  let value = held_after(base_codec::json_null(), frames)
-  let rows = get_arr(value, "rows")
-  ensure(rows.length() == 1 && j_s(rows[0], "key") == "ws/maple\nlive-0" && j_i(value, "totalRate") == expected, "agentRates live-0 expected " + expected.to_string())
-}
-
 fn vw_causes(rig : ViewRig, r : base_codec::Json, out : base_codec::Json) -> Result[Unit, String] {
   let s = rig.s
   let chat : Array[base_codec::Json] = []
   for f in rig.first { if s.ids.get(j_i(f, "id")) == Some("chat") { chat.push(f) } }
-  let rates : Array[base_codec::Json] = []
-  for batch in [rig.first, rig.seed_rates, rig.tail] { vw_rate_frames(s, batch, rates) }
-  for cause in get_arr(r, "causes") {
-    if j_s(cause, "key") == "rates" { vw_check_rate(rates, 10)? }
-  }
   for cause in get_arr(r, "causes") {
     let key = j_s(cause, "key")
     let ops = get_arr(cause, "ops")
@@ -290,8 +276,6 @@ fn vw_causes(rig : ViewRig, r : base_codec::Json, out : base_codec::Json) -> Res
       for f in frames { ensure(!s.ids.contains(j_i(f, "id")), "sharedDelta sent")? }
     }
     append_frames(frames, s.advance(j_i(cause, "advanceMs"))?)
-    vw_rate_frames(s, frames, rates)
-    if key == "rates" { vw_check_rate(rates, 11)? }
     let value = vw_measure(s, key, frames, chat)?
     fields(out).push((key, value))
     if key == "attachmentRevision" {

@@ -1354,7 +1354,6 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     // (a new one opening in its place let go of with it: the next opened asks for what is wanted now, from where this
     // one was, and what it held is told again on it)
     self.handoff_drop()
-    self.legacy_rates = false
     // (none open now: `link.ts` `link.viaHub = false` as it ends)
     self.hub_live = false
     if self.stopped || effect::is_interrupted() {

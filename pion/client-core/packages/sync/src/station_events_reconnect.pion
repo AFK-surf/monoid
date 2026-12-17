@@ -429,7 +429,7 @@ fn StationEvents::watch_health_recovery_in_wait_k(
 
 // A station without rates cannot benefit from a full subscription. A legacy
 // station that reports rates only for followed sessions needs one handoff.
-// A disconnect clears the decision so a replacement station can opt in.
+// Keep this decision across reconnects until the station build changes.
 fn StationEvents::accept_rates(self : StationEvents, path : String, headers : Array[(String, String)]) -> Bool {
   let supported = header_said(headers, "stillfail-live-rates") == Some("1")
   if self.wants_rates && path.contains("&rates=1") {

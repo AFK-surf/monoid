@@ -932,10 +932,11 @@ test "station rates: a station with live rates but no spare rates falls back onc
   core.start()
   let _ = rt.run_ready()
   rs_must(st.streams.length() == 1 && st.streams[0].path.contains("spare=1&rates=1"), "try sparse rates first")
+  let legacy = [(BUILD_HEADER, "15000"), ("stillfail-live-rates", "1")]
   for i in 0..<2 {
     let stream = st.streams[i]
-    (stream.on_headers)([("stillfail-live-rates", "1")])
-    (stream.on_chunk)("event: overview\ndata: {}\n\n".to_bytes())
+    (stream.on_headers)(legacy)
+    (stream.on_chunk)(("id: abcdef." + (i + 1).to_string() + "\nevent: overview\ndata: {}\n\n").to_bytes())
     let _ = rt.run_ready()
     rs_must(st.streams.length() == 2, "only one replacement")
   }
@@ -952,13 +953,30 @@ test "station rates: a station with live rates but no spare rates falls back onc
   let _ = rt.run_ready()
   rt.advance(3000)
   let _ = rt.run_ready()
-  rs_must(st.streams.length() == 3, "reconnect after station upgrade")
-  let fresh = st.streams[2]
-  rs_must(fresh.path.contains("spare=1&rates=1&open=kept"), "probe sparse rates with current selection: " + fresh.path)
-  (fresh.on_headers)([("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
-  (fresh.on_chunk)("event: overview\ndata: {}\n\n".to_bytes())
+  rs_must(st.streams.length() == 3, "ordinary reconnect")
+  let same = st.streams[2]
+  rs_must(!same.path.contains("spare=1"), "do not probe a known legacy station again")
+  (same.on_headers)(legacy)
+  (same.on_chunk)("id: abcdef.3\nevent: overview\ndata: {}\n\n".to_bytes())
   let _ = rt.run_ready()
-  rs_must(st.streams.length() == 3 && !core.events.legacy_rates, "upgrade keeps the new stream")
+  rs_must(st.streams.length() == 3 && core.events.legacy_rates, "same build stays on one full stream")
+  (same.k)(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  rt.advance(reconnect_backoff_1based_ms(2))
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 4, "reconnect before learning the new build")
+  let upgraded = st.streams[3]
+  rs_must(!upgraded.path.contains("spare=1"), "last known build still needs a full stream")
+  (upgraded.on_headers)([(BUILD_HEADER, "16000"), ("stillfail-live-rates", "1")])
+  (upgraded.on_chunk)("id: abcdef.4\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 5, "new build probes sparse rates after the first cursor")
+  let fresh = st.streams[4]
+  rs_must(fresh.path.contains("spare=1&rates=1&open=kept"), "probe sparse rates with current selection: " + fresh.path)
+  (fresh.on_headers)([(BUILD_HEADER, "16000"), ("stillfail-live-rates", "1"), ("stillfail-spare-rates", "1")])
+  (fresh.on_chunk)("id: abcdef.5\nevent: overview\ndata: {}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  rs_must(st.streams.length() == 5 && !core.events.legacy_rates, "upgrade keeps the new stream")
   core.detach_station_transport(station)
   let _ = rt.run_ready()
 }
