@@ -97,6 +97,11 @@ let rainbow_seeded : signals::Ref[Bool] = signals::ref_new(false)
 // origin: app_frame.mbt:291:1:39:51
 let accent_preview_owner : signals::Ref[Int] = signals::ref_new(0)
 
+// monoid-process-global: the device palette is shared, only its current drag owner may restore it.
+let comma_preview_owner : signals::Ref[Int] = signals::ref_new(0)
+// monoid-process-global: the same device theme drives every window during a drag.
+let comma_preview : signals::Signal[Option[sf::CommaStudio]] = signals::signal(None, same=fn(a, b) { a == b })
+
 // origin: app_frame.mbt:351:1:37:56
 let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 
