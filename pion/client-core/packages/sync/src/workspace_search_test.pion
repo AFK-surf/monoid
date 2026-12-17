@@ -248,3 +248,16 @@ test "workspace search widens filtered requests and excludes archived and unknow
   ss_must(ss_gets(station).join("|") == "GET /search?q=deploy&limit=50|GET /search?q=deploy&limit=6", "default request")
   core.stop()
 }
+
+test "workspace search finishes local messages while the station still reads" {
+  let rt = effect::Runtime::new()
+  let core = swc_core(rt, SimAccountDb::new(rt), HeldStation::new(), 2000)
+  let first = ws_search(core, 1, "deploy")
+  ss_must(present::cj_true(first, "localReading"), "message walk pending: " + dp_s(first))
+  rt.advance(150)
+  ss_walk(core, rt)
+  let done = swc_value(ws_search_pushed(core, 1))
+  ss_must(present::cj_arr(done, "messages").length() > 0 && !dp_s(done).contains("\"localReading\""), "walk finished: " + dp_s(done))
+  ss_must(present::cj_true(present::cj_at(done, "wait"), "reading"), "station pending: " + dp_s(done))
+  core.stop()
+}
