@@ -546,9 +546,12 @@ fn comma_apply_index_rows(
   let stats_rows : Array[(String, String, String)] = []
   let task_rows : Array[(String, String, String)] = []
   let spent_by : Array[String] = []
+  // (each station's rows let go as they are taken: the build holds one copy of them while it writes)
   for s in stations {
     for r in s.stats { stats_rows.push(r) }
     for r in s.tasks { task_rows.push(r) }
+    s.stats.clear()
+    s.tasks.clear()
     if s.spent { spent_by.push(s.station.unwrap_or("")) }
   }
   let stats = RevIndex::open(idb, "stats_index")?

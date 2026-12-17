@@ -61,11 +61,11 @@ test "memory trend: both byte limits leave 15% for growth with full-width number
     turns_active: count, runners_warm: count, jobs_in_memory: count,
   })
   let bytes = line.length().to_int64() + 1L
-  debug_assert(TREND_MOST_BYTES >= TREND_MOST_LINES.to_int64() * bytes * 115L / 100L, "24 h limit too small, bytes per line: " + bytes.to_string())
-  debug_assert(TREND_KEEP_BYTES >= TREND_KEEP_LINES.to_int64() * bytes * 115L / 100L, "12 h limit too small, bytes per line: " + bytes.to_string())
+  debug_assert(TREND_MOST_BYTES >= TREND_MOST_LINES.to_int64() * bytes * 115L / 100L, "72 h limit too small, bytes per line: " + bytes.to_string())
+  debug_assert(TREND_KEEP_BYTES >= TREND_KEEP_LINES.to_int64() * bytes * 115L / 100L, "36 h limit too small, bytes per line: " + bytes.to_string())
 }
 
-test "memory trend: a line says each field, appends across processes, and is cut to its newest 1440 past 2880" (w : World) {
+test "memory trend: a line says each field, appends across processes, and is cut to its newest 4320 past 8640" (w : World) {
   station_sys::set_world(w)
   let dir = mt_dir("rotate")
   let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L, phys=3145728L))
@@ -90,34 +90,35 @@ test "memory trend: a line says each field, appends across processes, and is cut
     None => panic("an older line not read")
   }
 
-  // Short lines, so the line bound comes first.
+  // Short lines, so the line bound comes first; the bulk appended as the station does (O_APPEND), not rewritten whole.
+  let fast = fn(path : String, text : String) -> Bool { fs_append(w, path, text) is Ok(_) }
   let short = fn(pid : Int, k : Int) -> String { "{\"tsMs\":" + k.to_string() + ",\"pid\":" + pid.to_string() + "}" }
   let first = MemoryTrendLog::new(dir)
   for k in 0..<10 { debug_assert(first.append(short(1, k), mt_append) is Ok(_), "append") }
   // The next process (a hand-over) counts what is there and goes on in the same file.
   let second = MemoryTrendLog::new(dir)
-  for k in 10..<2880 { debug_assert(second.append(short(2, k), mt_append) is Ok(_), "append 2") }
-  debug_assert(read_memory_trend(dir).length() == 2880 && second.lines == 2880, "both kept: " + read_memory_trend(dir).length().to_string())
-  debug_assert(second.append(short(2, 2880), mt_append) is Ok(_), "append past the bound")
+  for k in 10..<8640 { debug_assert(second.append(short(2, k), fast) is Ok(_), "append 2") }
+  debug_assert(read_memory_trend(dir).length() == 8640 && second.lines == 8640, "both kept: " + read_memory_trend(dir).length().to_string())
+  debug_assert(second.append(short(2, 8640), mt_append) is Ok(_), "append past the bound")
   let kept = read_memory_trend(dir)
-  debug_assert(kept.length() == 1440, "cut to 1440: " + kept.length().to_string())
-  debug_assert(kept[0] == short(2, 1441) && kept[kept.length() - 1] == short(2, 2880), "the newest kept, in order")
-  debug_assert(second.lines == 1440, "counted anew")
+  debug_assert(kept.length() == 4320, "cut to 4320: " + kept.length().to_string())
+  debug_assert(kept[0] == short(2, 4321) && kept[kept.length() - 1] == short(2, 8640), "the newest kept, in order")
+  debug_assert(second.lines == 4320, "counted anew")
 
-  // Eight lines just over 512 KiB exceed 4 MiB. Only three fit in 2 MiB.
+  // Twenty-four lines just over 512 KiB exceed 12 MiB. Only eleven fit in 6 MiB.
   let dir2 = mt_dir("bytes")
   let big = MemoryTrendLog::new(dir2)
   let pad = StringBuilder()
   for _ in 0..<524288 { pad.write_string("x") }
-  for k in 0..<8 { let _ = big.append("{\"tsMs\":" + k.to_string() + ",\"pid\":1,\"pad\":\"" + pad.to_string() + "\"}", mt_append) }
+  for k in 0..<24 { let _ = big.append("{\"tsMs\":" + k.to_string() + ",\"pid\":1,\"pad\":\"" + pad.to_string() + "\"}", fast) }
   let left = read_memory_trend(dir2)
   debug_assert(big.bytes <= TREND_KEEP_BYTES, "bounded in bytes: " + big.bytes.to_string())
-  debug_assert(big.lines == 3 && left.length() == big.lines, "three lines after the cut: " + big.lines.to_string())
-  debug_assert(left[left.length() - 1].starts_with("{\"tsMs\":7,"), "the newest kept")
+  debug_assert(big.lines == 11 && left.length() == big.lines, "eleven lines after the cut: " + big.lines.to_string())
+  debug_assert(left[left.length() - 1].starts_with("{\"tsMs\":23,"), "the newest kept")
   debug_assert(trend_keep_latest("a\nbb\nccc\n", 9, 7L) == "bb\nccc\n", "at most 7 bytes, newest first")
   debug_assert(trend_keep_latest("a\nbb\nccc\n", 1, 100L) == "ccc\n", "at most 1 line")
   match station_sys::read_file_strict(dir2 + "/" + TREND_FILE) {
-    Ok(b) => debug_assert(b.length().to_int64() <= TREND_KEEP_BYTES, "file within 2 MiB after the cut")
+    Ok(b) => debug_assert(b.length().to_int64() <= TREND_KEEP_BYTES, "file within 6 MiB after the cut")
     Err(_) => panic("trend file")
   }
   debug_assert(big.append("x", fn(_ : String, _ : String) -> Bool { false }) is Err(_), "a failed append is said, never thrown")
