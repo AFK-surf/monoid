@@ -152,7 +152,8 @@ fn rgp_done(home : String) -> Unit {
   let _ = wqu_run_sync("/bin/rm", ["-rf", home], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "a partial clone missing a tree its own commit names is rolled up without a gc: packs bounded, no object lost, promisor objects still in promisor packs, no loose left" {
+test "a partial clone missing a tree its own commit names is rolled up without a gc: packs bounded, no object lost, promisor objects still in promisor packs, no loose left" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-partial")
   let repo = rgp_partial_clone(home, 30, 25)
   let (all0, promisor0) = rgp_objects(home, repo)
@@ -173,7 +174,8 @@ test "a partial clone missing a tree its own commit names is rolled up without a
   rgp_done(home)
 }
 
-test "a roll-up whose new pack cannot be marked a promisor pack removes none of the old ones" {
+test "a roll-up whose new pack cannot be marked a promisor pack removes none of the old ones" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-promisor")
   let repo = rgp_partial_clone(home, 3, 0)
   let (_, promisor0) = rgp_objects(home, repo)
@@ -210,7 +212,8 @@ test "a roll-up whose new pack cannot be marked a promisor pack removes none of 
   rgp_done(home)
 }
 
-test "a roll-up whose new pack bears an old one's name keeps it" {
+test "a roll-up whose new pack bears an old one's name keeps it" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-samename")
   let repo = rgp_whole_clone(home, 3)
   let _ = rgp_git(home, repo, ["repack", "-q", "-a", "-d"])
@@ -230,7 +233,8 @@ test "a roll-up whose new pack bears an old one's name keeps it" {
   rgp_done(home)
 }
 
-test "a roll-up takes only whole packs with no .keep and not cruft, removes a multi-pack-index with what it removes, and leaves a pack it could not remove" {
+test "a roll-up takes only whole packs with no .keep and not cruft, removes a multi-pack-index with what it removes, and leaves a pack it could not remove" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-taken")
   let repo = rgp_whole_clone(home, 7)
   let packs = rgp_packs(repo)
@@ -269,7 +273,8 @@ test "a roll-up takes only whole packs with no .keep and not cruft, removes a mu
   rgp_done(home)
 }
 
-test "a roll-up past the pack limit still, its packs in use, is a failure" {
+test "a roll-up past the pack limit still, its packs in use, is a failure" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-stuck")
   let repo = rgp_whole_clone(home, 52)
   let fs = station_jobs::FsPort::{
@@ -282,7 +287,8 @@ test "a roll-up past the pack limit still, its packs in use, is a failure" {
   rgp_done(home)
 }
 
-test "a git whose pack-objects takes no --stdin-packs removes nothing and says the git needed" {
+test "a git whose pack-objects takes no --stdin-packs removes nothing and says the git needed" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-oldgit")
   let repo = rgp_whole_clone(home, 3)
   let packs = rgp_packs(repo)
@@ -307,7 +313,8 @@ fn rgp_incompressible_bytes(seed : Int64, len : Int) -> Bytes {
   out
 }
 
-test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume" {
+test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit splits into multiple packs and marks every promisor volume" (w : World) {
+  station_sys::set_world(w)
   for as_promisor in [false, true] {
     let home = wqu_tmp_dir(if as_promisor { "gc-multivol-prom" } else { "gc-multivol" })
     let repo = home + "/data/repos/demo"
@@ -346,7 +353,8 @@ test "P0: roll_up_packs preserves all output volumes when pack.packSizeLimit spl
   }
 }
 
-test "P1: real git partial clone detection handles promisor=yes, partialclonefilter-only, and config error fail-closed" {
+test "P1: real git partial clone detection handles promisor=yes, partialclonefilter-only, and config error fail-closed" (w : World) {
+  station_sys::set_world(w)
   let cases = [
     ("promisor-yes", "remote.origin.promisor", "yes"),
     ("filter-only", "remote.origin.partialclonefilter", "blob:none"),
@@ -383,7 +391,8 @@ test "P1: real git partial clone detection handles promisor=yes, partialclonefil
   rgp_done(seed)
 }
 
-test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin cleanly" {
+test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin cleanly" (w : World) {
+  station_sys::set_world(w)
   let stop = host_runtime::CancelToken::new()
   let fd = host_runtime::subscribe(stop)
   debug_assert(fd >= 0, "subscribe cancel token")
@@ -418,7 +427,8 @@ test "P1: command_with_stdin and run_repo_git_captured pass non-empty stdin clea
   rgp_done(home)
 }
 
-test "P2 (R4): remove_pack rolls back .idx when .pack rename fails, keeping old pack whole for retry (and reports partial if rollback fails)" {
+test "P2 (R4): remove_pack rolls back .idx when .pack rename fails, keeping old pack whole for retry (and reports partial if rollback fails)" (w : World) {
+  station_sys::set_world(w)
   // 1. `.pack` rename fails, `.idx` rollback succeeds -> old pack kept whole, zero `.sf-stale-pack-*` left
   let home1 = wqu_tmp_dir("gc-r4-rollback")
   let repo1 = rgp_whole_clone(home1, 3)
@@ -460,7 +470,8 @@ test "P2 (R4): remove_pack rolls back .idx when .pack rename fails, keeping old 
   rgp_done(home2)
 }
 
-test "P2 (R4): quarantined .sf-stale-pack-* files survive unlink failure, daily sweep reclaims only .sf-stale-pack-* and never touches same-named public pack-*.*" {
+test "P2 (R4): quarantined .sf-stale-pack-* files survive unlink failure, daily sweep reclaims only .sf-stale-pack-* and never touches same-named public pack-*.*" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-orphan")
   let repo = rgp_whole_clone(home, 3)
   let victim = rgp_packs(repo)[0]
@@ -495,7 +506,8 @@ test "P2 (R4): quarantined .sf-stale-pack-* files survive unlink failure, daily 
   rgp_done(home)
 }
 
-test "P0 (R2): daily sweep never deletes an ordinary pack-*.pack missing .idx so unique objects stay recoverable via git index-pack" {
+test "P0 (R2): daily sweep never deletes an ordinary pack-*.pack missing .idx so unique objects stay recoverable via git index-pack" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-r2-p0-noidx")
   let repo = rgp_whole_clone(home, 1)
   let payload = "unique-recoverable-payload-pion\n"
@@ -529,7 +541,8 @@ test "P0 (R2): daily sweep never deletes an ordinary pack-*.pack missing .idx so
   rgp_done(home)
 }
 
-test "P1 (R2): roll_up_packs keeps promisor marking when group 1 output matches an existing non-promisor pack name" {
+test "P1 (R2): roll_up_packs keeps promisor marking when group 1 output matches an existing non-promisor pack name" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("gc-r2-p1-crossgroup")
   let repo = home + "/data/repos/demo"
   debug_assert(station_sys::mkdir_p(repo), "dir")
@@ -571,7 +584,8 @@ test "P1 (R2): roll_up_packs keeps promisor marking when group 1 output matches 
   rgp_done(home)
 }
 
-test "P1 (R2): win32 exit code mapping distinguishes exit 1 (missing config key -> whole clone) from exit 128/ENOENT (fail-closed)" {
+test "P1 (R2): win32 exit code mapping distinguishes exit 1 (missing config key -> whole clone) from exit 128/ENOENT (fail-closed)" (w : World) {
+  station_sys::set_world(w)
   let (ok_val, out_val) = map_win32_repo_git_result(Ok("remote.origin.promisor true\n"))
   debug_assert(ok_val && out_val == "remote.origin.promisor true\n", "Ok passes through")
   let (ok1, out1) = map_win32_repo_git_result(Err("exit 1"))

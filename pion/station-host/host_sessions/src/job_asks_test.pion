@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sessions_remote"
 import "station_jobs"
@@ -6,7 +7,8 @@ import "station_jobs"
 // requester's spec (`with_task_asks`), the running station's check and queue (`spec_resources`, `task_queue`), the
 // job's record (`keep_job_asks`), a restart (`hydrate_job_asks`), the queue's slots (`job_slots`) and its fence
 // (`job_fence_of`).
-test "a task's asks reach its job's scope and its slots, and outlive a restart of the station" {
+test "a task's asks reach its job's scope and its slots, and outlive a restart of the station" (w : World) {
+  station_sys::set_world(w)
   let num = fn(n : Double) -> base_codec::Json { base_codec::json_num(n) }
   let args = base_codec::json_obj([("require", base_codec::json_obj([("cpus", num(4.0)), ("memoryMaxBytes", num(4294967296.0))]))])
   let spec = sessions_remote::with_task_asks(base_codec::json_obj([("command", base_codec::json_str("make"))]), args)

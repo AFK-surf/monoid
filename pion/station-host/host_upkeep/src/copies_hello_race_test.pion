@@ -1,9 +1,11 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "station_replica"
 import "host_runtime"
 
-test "copies hello race: heard(accept=false) and out-of-order hello(false) block stale hello(true)" {
+test "copies hello race: heard(accept=false) and out-of-order hello(false) block stale hello(true)" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("copies-hello-race")
   let ws = "ws-race"
   let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

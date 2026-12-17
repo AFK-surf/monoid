@@ -113,6 +113,7 @@ fn rw8_restart_pass(root : String, chats : Int, tag : String) -> (Map[String, In
 }
 
 test "w8 builders-replica: a restarted exporter reads what it asked row by row once, its statements not growing with the station" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w8-restart")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
@@ -131,6 +132,7 @@ test "w8 builders-replica: a restarted exporter reads what it asked row by row o
 }
 
 test "w8 builders-replica: a restarted exporter after changes leaves export.db as one starting from nothing" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w8-restart-changed")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -213,6 +215,7 @@ fn rw8_faults(raw : String) -> Option[builders_replica::TestFaults] {
 }
 
 test "w8 builders-replica: a transcript budget ending in the first workspace looks at none after it, behind-cursor paths dropped or kept as before" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w8-lazy")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

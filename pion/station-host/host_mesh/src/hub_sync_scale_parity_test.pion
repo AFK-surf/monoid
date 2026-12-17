@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity test for `station/test/hub-sync-scale.test.ts`:
 // 100 real `Plane` instances connected through an in-process Hub frame router,
 // verifying N=100 connections, O(N) frames per state change (1 state.put + 99 state.event,
@@ -185,7 +186,8 @@ fn HssHub::pump(self : HssHub, stations : Array[Plane], now : Int64, secs : Int6
   }
 }
 
-test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per change and 0 frames for local mirror reads" {
+test "parity(hub-sync-scale): 100 stations through one hub cost O(N) frames per change and 0 frames for local mirror reads" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let n = 100
   let ids : Array[String] = []

@@ -1,7 +1,8 @@
 import "host_runtime"
 import "station_sys"
 
-test "an expired machine file walk stops at its deadline and reports more" {
+test "an expired machine file walk stops at its deadline and reports more" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir()
   let dir = root + "/sf-walk-exp-" + station_sys::proc_ppid().to_string()
   let _ = remove_tree_under_root(root, dir)
@@ -17,7 +18,8 @@ test "an expired machine file walk stops at its deadline and reports more" {
   let _ = remove_tree_under_root(root, dir)
 }
 
-test "a file whose device is not its directory's is found, and a directory on another device is not walked into" {
+test "a file whose device is not its directory's is found, and a directory on another device is not walked into" (w : World) {
+  station_sys::set_world(w)
   // (overlayfs: a file made in a new directory says another device than the directory; Node's walkBounded compares
   // devices only before going into a directory)
   let root = station_sys::tmpdir()
@@ -38,7 +40,8 @@ test "a file whose device is not its directory's is found, and a directory on an
   let _ = remove_tree_under_root(root, dir)
 }
 
-test "search walk resolves directories only and excludes protected paths through aliases" {
+test "search walk resolves directories only and excludes protected paths through aliases" (w : World) {
+  station_sys::set_world(w)
   let dir = fs_tmp("resolve")
   let root = real(dir).unwrap_or(dir)
   let protected_dir = root + "/private"

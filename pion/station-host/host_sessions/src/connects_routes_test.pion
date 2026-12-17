@@ -96,7 +96,8 @@ test "a Comma line read as commaLine reads it" {
   debug_assert(comma_line("comma https://c short").is_none() && comma_line("slack https://c tokentoken").is_none() && comma_line("comma ftp://c tokentoken").is_none(), "bad lines")
 }
 
-test "a single-session connect pointed at a session of its workspace, on the store's real schema" {
+test "a single-session connect pointed at a session of its workspace, on the store's real schema" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "the store's schema")
   let data = station_sys::tmpdir() + "/host-sessions-bind-" + host_shim::pid().to_string()
@@ -121,7 +122,8 @@ test "a single-session connect pointed at a session of its workspace, on the sto
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a single-session connect's new chat is refused for its model whether its bind picked an account or fell back" {
+test "a single-session connect's new chat is refused for its model whether its bind picked an account or fell back" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "the store's schema")
   let data = station_sys::tmpdir() + "/host-sessions-bind-model-" + host_shim::pid().to_string()
@@ -150,7 +152,8 @@ test "another station's connect.list: by the secret's fingerprint, of that works
   debug_assert(ask("w2","feishu","{\"appId\":\"cli_x\"}") && !ask("w2","feishu","{\"appId\":\"cli_y\"}"), "a joined workspace's by its app")
 }
 
-test "feishu registration keeps polled credentials across consecutive write failures and saves on recovery" {
+test "feishu registration keeps polled credentials across consecutive write failures and saves on recovery" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-retry-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -189,7 +192,8 @@ test "feishu registration keeps polled credentials across consecutive write fail
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "feishu registration preserves pending credentials when directory is 0000 (read+lstat fail) and saves after 0700" {
+test "feishu registration preserves pending credentials when directory is 0000 (read+lstat fail) and saves after 0700" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-0000-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -224,7 +228,8 @@ test "feishu registration preserves pending credentials when directory is 0000 (
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "feishu registration: Feishu's accounts begin a Lark scan, asking the tenant's brand; Lark's page confirms it" {
+test "feishu registration: Feishu's accounts begin a Lark scan, asking the tenant's brand; Lark's page confirms it" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-lark-begin-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -247,7 +252,8 @@ test "feishu registration: Feishu's accounts begin a Lark scan, asking the tenan
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "feishu registration: an app given with Lark's brand in the same answer is Lark's, kept so through a failed write" {
+test "feishu registration: an app given with Lark's brand in the same answer is Lark's, kept so through a failed write" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-feishu-lark-poll-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   debug_assert(station_sys::mkdir_p(data), "data dir")
@@ -319,7 +325,8 @@ test "claim_relay_slot matches workspace-suffixed surfaces, blocks concurrent du
   db.close()
 }
 
-test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json" {
+test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThreads, /new fresh, bot open_id mentions, code==0 cache, and corrupt feishu-threads.json" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-feishu-threads-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "dir")

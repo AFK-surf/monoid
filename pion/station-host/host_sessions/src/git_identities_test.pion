@@ -19,7 +19,8 @@ fn tool(data : String, db : sql_db::Db, key : String, args : String) -> Result[S
   git_identity_tool(data,db,Some("home-ws"),key,match base_codec::json_parse(args) { Ok(v) => v; Err(e) => panic(e) },1000L)
 }
 
-test "git_identity keeps a member's commit identity in Node's v2 file, by workspace, and jobs carry it" {
+test "git_identity keeps a member's commit identity in Node's v2 file, by workspace, and jobs carry it" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity")
   let db = git_store()
   match tool(data,db,"mine","{}") {
@@ -56,7 +57,8 @@ test "git_identity keeps a member's commit identity in Node's v2 file, by worksp
   db.close()
 }
 
-test "/git-identities: a member's own, a manager's of others, nothing for one who reads only" {
+test "/git-identities: a member's own, a manager's of others, nothing for one who reads only" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity-routes")
   let lin = member("lin@example.com","member")
   let put = fn(viewer : Option[host_mesh::Viewer], body : String) -> Int {
@@ -124,7 +126,8 @@ fn gi_run_git(eid : Int64, args : Array[String], cwd : String, env : Array[Strin
   (code, out.to_string())
 }
 
-test "parity(git-identity): two members commit in one repo via job_git_env without modifying ~/.gitconfig" {
+test "parity(git-identity): two members commit in one repo via job_git_env without modifying ~/.gitconfig" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("git-identity-real-commit")
   let home = data + "/home"
   let repo = data + "/repo"

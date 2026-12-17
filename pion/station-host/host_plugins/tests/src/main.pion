@@ -174,6 +174,7 @@ fn run(world : World) -> Result[String, String] {
 }
 
 pub fn main(world : World) -> Int {
+  station_sys::set_world(world)
   host_shim::set_world(world)
   // (the claims and the connect run on experimental points: on for this run, as `STILLFAIL_PLUGIN_ALPHA=1` turns them on)
   host_plugins::set_station_alpha_for_test(Some(true))

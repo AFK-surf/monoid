@@ -1,3 +1,4 @@
+import "station_sys"
 // The local half of archive deletion uses a real SQLite database and no network.
 import "base_codec"
 import "host_runtime"
@@ -10,7 +11,8 @@ fn empty_catalog_replay(_ : station_replica::NormalizedS3Target, _ : String, _ :
   CatalogReplay::{sync:fn(_,_,_){ Ok(()) },stage:fn(_){ () }, observe:fn(_) { Ok(()) }, submit:fn() { Ok(()) } }
 }
 
-test "backup removal: a stale replay cannot advance a pin or remove a new session" {
+test "backup removal: a stale replay cannot advance a pin or remove a new session" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cfg = ca_backup_cfg(true, false, 15, "kept")
@@ -55,7 +57,8 @@ test "backup removal: a stale replay cannot advance a pin or remove a new sessio
   ca_cleanup(rig.root)
 }
 
-test "backup removal: legacy station names allow only the original manifest read" {
+test "backup removal: legacy station names allow only the original manifest read" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let t = ca_backup_cfg(true, true, 15, "kept").s3[0]
@@ -84,7 +87,8 @@ test "backup removal: legacy station names allow only the original manifest read
   ca_cleanup(rig.root)
 }
 
-test "backup removal: process more than one page even if the first batch fails" {
+test "backup removal: process more than one page even if the first batch fails" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   cb_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) " +
@@ -112,7 +116,8 @@ test "backup removal: process more than one page even if the first batch fails" 
   ca_cleanup(rig.root)
 }
 
-test "backup removal: drain 513 queued deletions in two bounded passes over live archives" {
+test "backup removal: drain 513 queued deletions in two bounded passes over live archives" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let send = rig.bucket.send("kept")
@@ -149,7 +154,8 @@ test "backup removal: drain 513 queued deletions in two bounded passes over live
   ca_cleanup(rig.root)
 }
 
-test "backup removal: manual cleanup checks the target again before it runs" {
+test "backup removal: manual cleanup checks the target again before it runs" (w : World) {
+  station_sys::set_world(w)
   let cfg = ca_backup_cfg(true, true, 15, "kept")
   let rig = CaRig::new()
   let db = rig.db
@@ -184,7 +190,8 @@ fn renamed_target(t : station_replica::NormalizedS3Target) -> station_replica::N
   }
 }
 
-test "backup removal: keep a removed Live destination and reject a new bucket with its name" {
+test "backup removal: keep a removed Live destination and reject a new bucket with its name" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cfg = ca_backup_cfg(true, false, 15, "original")
@@ -227,7 +234,8 @@ test "backup removal: keep a removed Live destination and reject a new bucket wi
   ca_cleanup(rig.root)
 }
 
-test "backup removal: only an eligible short conversation gets an expiry bucket" {
+test "backup removal: only an eligible short conversation gets an expiry bucket" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   debug_assert(db.exec(
@@ -249,7 +257,8 @@ test "backup removal: only an eligible short conversation gets an expiry bucket"
   ca_cleanup(rig.root)
 }
 
-test "backup removal: only an authenticated ledger page schedules session cleanup" {
+test "backup removal: only an authenticated ledger page schedules session cleanup" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let objects : Map[String, Bytes] = Map::new()
@@ -285,7 +294,8 @@ test "backup removal: only an authenticated ledger page schedules session cleanu
   ca_cleanup(rig.root)
 }
 
-test "backup removal: read a cold upload from the same target during pending replay" {
+test "backup removal: read a cold upload from the same target during pending replay" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -329,7 +339,8 @@ test "backup removal: read a cold upload from the same target during pending rep
   ca_cleanup(rig.root)
 }
 
-test "backup removal: offline upload transfers survive queue migration and reopening" {
+test "backup removal: offline upload transfers survive queue migration and reopening" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let path = rig.root+"/stillfail.db"
   let (_,old_file,_) = rig.add_archived("first",1L,1000L,"rt-first")
@@ -370,7 +381,8 @@ test "backup removal: offline upload transfers survive queue migration and reope
   ca_cleanup(rig.root)
 }
 
-test "backup removal: an admin request waits for deletion, retirement and receipt recovery" {
+test "backup removal: an admin request waits for deletion, retirement and receipt recovery" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let archive = rig.cloud()
@@ -475,7 +487,8 @@ test "backup removal: an admin request waits for deletion, retirement and receip
   ca_cleanup(rig.root)
 }
 
-test "backup removal: verify two pages before a bounded replay and retry after an interruption" {
+test "backup removal: verify two pages before a bounded replay and retry after an interruption" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let store = station_store::Store::{db:db, path:rig.root + "/stillfail.db", schema_version:0, tracker:station_store::TimedTracker::new(), efforts_index:false}

@@ -248,7 +248,8 @@ fn disp_sys_runner(next_ev : Array[Int64], spawned_pids : Option[Array[Int]] = N
   DisplayRunner::{ run_adb: run_adb, spawn_adb: spawn_adb }
 }
 
-test "parity(adb-displays): a display made on the phone in the grant's adb server, held while used, closed when idle" {
+test "parity(adb-displays): a display made on the phone in the grant's adb server, held while used, closed when idle" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-displays-" + hd_self_pid().to_string() + "-" + nonce
@@ -403,7 +404,8 @@ test "parity(adb-displays): a display made on the phone in the grant's adb serve
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(adb-displays): continuous socket drain handles streaming frames, detects peer EOF, and phone_use entry opens display" {
+test "parity(adb-displays): continuous socket drain handles streaming frames, detects peer EOF, and phone_use entry opens display" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-disp-drain-" + hd_self_pid().to_string() + "-" + nonce
@@ -653,7 +655,8 @@ test "parity(adb-displays): continuous socket drain handles streaming frames, de
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(adb-displays): revoke cleanup runs am stack remove over station adb before tearing down stream" {
+test "parity(adb-displays): revoke cleanup runs am stack remove over station adb before tearing down stream" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "windows" { return }
   let nonce = station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let dir = station_sys::tmpdir() + "/sf-adb-disp-rev-" + hd_self_pid().to_string() + "-" + nonce

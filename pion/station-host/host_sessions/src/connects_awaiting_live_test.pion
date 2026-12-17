@@ -41,7 +41,8 @@ fn caw_said(db : sql_db::Db) -> Array[String] {
   out
 }
 
-test "a connect whose chat is on its way keeps what it hears, begins no chat for it, and takes it in order once the chat is here" {
+test "a connect whose chat is on its way keeps what it hears, begins no chat for it, and takes it in order once the chat is here" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = caw_station("live")
   // (as `connect.take` left it: waiting for the chat it came before)
   sched_must(host_upkeep::awaiting_add(dir, "connect-team", ["chat:k1"]) == Ok(true), "waits for chat:k1")
@@ -66,7 +67,8 @@ test "a connect whose chat is on its way keeps what it hears, begins no chat for
   db.close()
 }
 
-test "a Slack stop kept for a chat on its way is taken as a stop once the chat is here, never as its thread's message" {
+test "a Slack stop kept for a chat on its way is taken as a stop once the chat is here, never as its thread's message" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = caw_station("stop")
   sched_must(host_upkeep::awaiting_add(dir, "connect-team", ["chat:k1"]) == Ok(true), "waits for chat:k1")
   let one = caw_event("one", "100.1", Channel::new(1))
@@ -89,7 +91,8 @@ test "a Slack stop kept for a chat on its way is taken as a stop once the chat i
   db.close()
 }
 
-test "what Node's station kept for a chat on its way is taken here once it comes; a line not JSON is passed over, never what came after" {
+test "what Node's station kept for a chat on its way is taken here once it comes; a line not JSON is passed over, never what came after" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, owner) = caw_station("node")
   // (Node's awaiting.json and its `JSON.stringify(event)` lines, by Node's file name for the connect)
   sched_must(station_sys::mkdir_p(dir + "/replica/awaiting") && station_sys::write_file_atomic(dir + "/replica/awaiting.json", "{\"connect-team\":[\"chat:n1\"]}".to_bytes(), 384), "Node's awaiting.json")
@@ -109,7 +112,8 @@ test "what Node's station kept for a chat on its way is taken here once it comes
   db.close()
 }
 
-test "a kept message is written as Node's ChatEvent and read back the same, both ways" {
+test "a kept message is written as Node's ChatEvent and read back the same, both ways" (w : World) {
+  station_sys::set_world(w)
   let (db, dir, _owner) = caw_station("codec")
   let ev = host_connects::ConnectInboundEvent::{ ..caw_event("hi", "300.2", Channel::new(1)), thread_ts: "300.1", files_json: "[{\"id\":\"F1\",\"name\":\"a.png\",\"size\":3,\"url\":null}]", explicit_runtime: "codex", explicit_model: "gpt", from_bot: true, is_mention: false }
   let line = base_codec::json_stringify(chat_event_of(ev))

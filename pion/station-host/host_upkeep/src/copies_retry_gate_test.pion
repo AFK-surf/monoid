@@ -59,7 +59,8 @@ test "retry gate: the S3 fingerprint is the Node station's, byte for byte, and c
   debug_assert(s3_retry_fingerprint(station_replica::NormalizedS3Target::{ ..t, id: "other", name: "renamed" }) == RG_FP, "id and name are not bound")
 }
 
-test "retry gate: a backoff is kept across restarts, doubling to RETRY_MOST_MS, and forgotten as the place goes well" {
+test "retry gate: a backoff is kept across restarts, doubling to RETRY_MOST_MS, and forgotten as the place goes well" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate")
   let mut gate = RetryGate::load(data, RG_T0)
   let waits : Array[Int64] = []
@@ -82,7 +83,8 @@ test "retry gate: a backoff is kept across restarts, doubling to RETRY_MOST_MS, 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: a target set anew is tried at once and no secret is written" {
+test "retry gate: a target set anew is tried at once and no secret is written" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-fp")
   let gate = RetryGate::load(data, RG_T0)
   let _ = gate.note_failure(RG_S3, RG_FP, RG_T0)
@@ -99,7 +101,8 @@ test "retry gate: a target set anew is tried at once and no secret is written" {
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: a wait read back is never longer than RETRY_MOST_MS from now, the clock stepped forward or back" {
+test "retry gate: a wait read back is never longer than RETRY_MOST_MS from now, the clock stepped forward or back" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-clock")
   let gate = RetryGate::load(data, RG_T0)
   for _ in 0..<8 { let _ = gate.note_failure(RG_S3, RG_FP, RG_T0) }
@@ -115,7 +118,8 @@ test "retry gate: a wait read back is never longer than RETRY_MOST_MS from now, 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: a missing, broken or foreign file is an empty table; while every place goes well nothing is written" {
+test "retry gate: a missing, broken or foreign file is an empty table; while every place goes well nothing is written" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-bad")
   let gate = RetryGate::load(data, RG_T0)
   debug_assert(gate.get(RG_S3, RG_FP, RG_T0) is None, "none kept")
@@ -136,7 +140,8 @@ test "retry gate: a missing, broken or foreign file is an empty table; while eve
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: at most RETRY_GATE_MOST entries, the soonest due going first, and none a day past" {
+test "retry gate: at most RETRY_GATE_MOST entries, the soonest due going first, and none a day past" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-cap")
   let gate = RetryGate::load(data, RG_T0)
   for i in 0..<(RETRY_GATE_MOST + 3) { let _ = gate.note_failure("ws\nstation:" + i.to_string(), "", RG_T0 + i.to_int64()) }
@@ -149,7 +154,8 @@ test "retry gate: at most RETRY_GATE_MOST entries, the soonest due going first, 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: the file is the Node station's, byte for byte, read and written" {
+test "retry gate: the file is the Node station's, byte for byte, read and written" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-node")
   // (replica-retry-gate.test.ts reads this as Node writes it)
   let node = "{\"v\":1,\"entries\":{\"ws1\\ns3:r2\":{\"tries\":3,\"nextAtMs\":" + (RG_T0 + 20000L).to_string() + ",\"fp\":\"" + RG_FP +
@@ -167,7 +173,8 @@ test "retry gate: the file is the Node station's, byte for byte, read and writte
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "retry gate: the S3 worker takes up a kept backoff on its monotonic clock, and a retirement does not cut it short" {
+test "retry gate: the S3 worker takes up a kept backoff on its monotonic clock, and a retirement does not cut it short" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-s3")
   let gate = RetryGate::load(data, RG_T0)
   let t = rg_target()
@@ -221,7 +228,8 @@ fn rg_level(c : Copies, ws : String, peer : String, now : Bool, at : Int64) -> U
   )
 }
 
-test "retry gate: a keeper failing is waited for across restarts as it was, and tried at once once it says it is up" {
+test "retry gate: a keeper failing is waited for across restarts as it was, and tried at once once it says it is up" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("retry-gate-keep")
   let ws = RW3_HOME
   let peers = [RW3_ORIGIN, "1111111111111111111111111111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222", "3333333333333333333333333333333333333333333333333333333333333333"]

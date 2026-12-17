@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for Track Test-Matrix-F (`job-ended-time-bounded`, `job-ends-bounded`,
 // `job-name-first-index`, `job-name-first-bounded`, `job-workspace-up`).
 // Uses real SQLite via `sql_db` + `station_store::init_schema` and production SQL constants.
@@ -233,7 +234,8 @@ fn jp_drop_job_ends(db : sql_db::Db) -> Unit {
   )
 }
 
-test "job-ended-time-bounded parity: small immediate populate, large 64-row backfill, every write form, and production EQP" {
+test "job-ended-time-bounded parity: small immediate populate, large 64-row backfill, every write form, and production EQP" (w : World) {
+  station_sys::set_world(w)
   // 1. Small file-backed store (<= 64 jobs) populates immediately at install and persists across reopen
   let small_dir = scratch("job-ended-small")
   let small_path = small_dir + "/stillfail.db"
@@ -558,7 +560,8 @@ test "job-name-first-bounded parity: >64 peers returns 503 pending until prepare
   db.close()
 }
 
-test "job-workspace-up parity: home/joined workspace isolation, dropped sessions_ws, unusual keys, snapshot, legacy schema" {
+test "job-workspace-up parity: home/joined workspace isolation, dropped sessions_ws, unusual keys, snapshot, legacy schema" (w : World) {
+  station_sys::set_world(w)
   let db = jp_open_mem()
   jp_add_session(db, "visible", Some("A"))
   jp_add_session(db, "home", None)

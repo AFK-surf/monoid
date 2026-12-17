@@ -264,7 +264,8 @@ test "after a trim the slab classes line up 32..2048 and sum to the allocator's 
   }
 }
 
-test "heap_request_at writes all 13 allocator fields and the slab classes in pion-heap.json" {
+test "heap_request_at writes all 13 allocator fields and the slab classes in pion-heap.json" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["heap.request", "heap.answer"] {

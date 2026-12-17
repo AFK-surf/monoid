@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests closing remaining assertions of:
 // - `station/test/hub-serverless-sleep.test.ts`
 // - `station/test/hub-configuration.test.ts`
@@ -133,7 +134,8 @@ fn hp_reply_pop(rq : ReplyQueue) -> Option[PeerReply] {
   }
 }
 
-test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch delivering missed msg & replaced kicks without reconnect" {
+test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch delivering missed msg & replaced kicks without reconnect" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(1)
   let id_b = hss_hex_id(2)
@@ -252,7 +254,8 @@ test "parity(hub-serverless-sleep): wake-on-mailbox-tell spawns later epoch deli
   hp_must(b2.hub.opening == 0L && b2.hub.handle.is_none(), "B2 stayed disconnected after tick")
 }
 
-test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized JWT invalidation, and locked/non-allowlisted refusal" {
+test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized JWT invalidation, and locked/non-allowlisted refusal" (w : World) {
+  station_sys::set_world(w)
   let ws_open = "ws-open"
   let ws_locked = "ws-locked"
   let ws_off = "ws-off"
@@ -359,7 +362,8 @@ test "parity(hub-configuration): dynamic Cloud hub announce/remove, unauthorized
   hp_must(p.hub.settings.is_none(), "admin disable cleared Hub settings")
 }
 
-test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs strict NoLink, deleted cursor epoch floor, and wake list" {
+test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs strict NoLink, deleted cursor epoch floor, and wake list" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(21)
   let id_b = hss_hex_id(22)
@@ -451,7 +455,8 @@ test "parity(hub-transport): ask/reply round-trip, disconnected iroh fallback vs
   }
 }
 
-test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memory conflict merge, and missed-event state.sync head repair" {
+test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memory conflict merge, and missed-event state.sync head repair" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(31)
   let id_b = hss_hex_id(32)
@@ -550,7 +555,8 @@ test "parity(hub-sync): roster-becomes-current re-announce, two-station CAS memo
   hp_must(b.hub.heads.get(ws) == Some(3L), "head advanced to 3 after state.sync.ok")
 }
 
-test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches MeshDir per-peer <-> HUB_PEER and marks_sync P2P failover" {
+test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches MeshDir per-peer <-> HUB_PEER and marks_sync P2P failover" (w : World) {
+  station_sys::set_world(w)
   let ws = MD_WS
   let st_dir = md_station(51, "hub_bidir")
   let id_me = st_dir.dir.id
@@ -648,7 +654,8 @@ test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches
   st_dir.dir.db.close()
 }
 
-test "parity(hub-transport): oversized hub reply emits explicit size error instead of silent drop and triggers iroh fallback" {
+test "parity(hub-transport): oversized hub reply emits explicit size error instead of silent drop and triggers iroh fallback" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(31)
   let id_b = hss_hex_id(32)
@@ -692,7 +699,8 @@ test "parity(hub-transport): oversized hub reply emits explicit size error inste
   hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on oversized hub reply")
 }
 
-test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbound Hub still admits legacy replica.hello and replica.drop" {
+test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbound Hub still admits legacy replica.hello and replica.drop" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZY"
   let id_a = hss_hex_id(33)
   let id_b = hss_hex_id(34)
@@ -761,7 +769,8 @@ test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbo
   hp_must(p_frames.length() == 1 && hub_text(p_frames[0], "error") == "peer not admitted on this Hub", "inbound Hub still rejects replica.put")
 }
 
-test "parity(hub-transport): work asked of a station by name wakes it, though its method alone would not" {
+test "parity(hub-transport): work asked of a station by name wakes it, though its method alone would not" (w : World) {
+  station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(1)
   let id_b = hss_hex_id(2)

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "form"
@@ -233,7 +234,8 @@ test "lock-events parity: workspace lock pin/extend/reset, moved force_word chan
   debug_assert(le_is_null_field(dj_r, "head"), "reset lock event carries head: null")
 }
 
-test "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push" {
+test "GET /lock and GET /lock/person serves 1:1 parity with Node (including rootout, told, unconditional builds) and Plane MemberQueue push" (w : World) {
+  station_sys::set_world(w)
   let st_seed = lp_seed(1131)
   let st_id = lp_pub_hex(st_seed)
   let (_, store) = le_store_two_ws(st_seed, st_id)
@@ -309,7 +311,8 @@ test "GET /lock and GET /lock/person serves 1:1 parity with Node (including root
   debug_assert(pevs[0].3 == "person\u{0}" + pgen, "person event key")
 }
 
-test "R2 regressions: joined CLI reset reload, POST /lock/person partial-write event, join_completed baseline, moved email force_word" {
+test "R2 regressions: joined CLI reset reload, POST /lock/person partial-write event, join_completed baseline, moved email force_word" (w : World) {
+  station_sys::set_world(w)
   let st_seed = lp_seed(1141)
   let st_id = lp_pub_hex(st_seed)
   let (fs, store) = le_store_two_ws(st_seed, st_id)

@@ -37,7 +37,8 @@ fn hpsp_sorted(xs : Array[String]) -> Array[String] {
   out
 }
 
-test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills, and site_skills/link_site_skills" {
+test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills, and site_skills/link_site_skills" (w : World) {
+  station_sys::set_world(w)
   // 1) unlink_agent_home removes legacy symlinks (including via alias & dangling per-skill) and leaves user files alone.
   let root = hpsp_tmp("unlink")
   let agent = root + "/agent"
@@ -334,7 +335,8 @@ test "parity(hub-parts): pool 5h/weekly urgency spread, compaction-cost cheap_to
   cdb.close()
 }
 
-test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod 000 and multi-home relative profile sync" {
+test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod 000 and multi-home relative profile sync" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("hub-parts-p15-p16")
   let parent = root + "/locked-parent"
   let skills = parent + "/skills"

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "crypto"
 import "host_shim"
@@ -288,7 +289,8 @@ test "mesh leaf events: deduplicates identical credential pings and pushes on re
   debug_assert(plane.members.leaves.streams.length() == 0, "leaf stream removed on member_close")
 }
 
-test "P1-1: member hello advertises meshLeaf only when directory and native endpoint are both available" {
+test "P1-1: member hello advertises meshLeaf only when directory and native endpoint are both available" (w : World) {
+  station_sys::set_world(w)
   let ws = "leaf-tests"
   let origin = "https://example.invalid"
   let st_seed = leaf_test_fill(32, 41)

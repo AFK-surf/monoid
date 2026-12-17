@@ -245,7 +245,8 @@ test "comma-stats-age: candidates retain rowid order and whole keys across dirty
   db.close()
 }
 
-test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orphans, bounds oversized rows, and skips removed bodies" {
+test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orphans, bounds oversized rows, and skips removed bodies" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-stats-age")
   let path = dir + "/stats.db"
   let db = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -339,7 +340,8 @@ test "comma-stats-age: bounded rebuild follows old writers, cleans REPLACE orpha
   db3.close()
 }
 
-test "comma-stats-age-fair: build finishes under concurrent old-writer bursts and bounded 1024-row burst" {
+test "comma-stats-age-fair: build finishes under concurrent old-writer bursts and bounded 1024-row burst" (w : World) {
+  station_sys::set_world(w)
   for changes in [1, 64, 65, 512] {
     let dir = age_test_tmp("comma-stats-fair")
     let path = dir + "/stats.db"
@@ -427,7 +429,8 @@ test "comma-stats-age-fair: build finishes under concurrent old-writer bursts an
   age_test_rm(dir2)
 }
 
-test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and VACUUM INTO recovery" {
+test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and VACUUM INTO recovery" (w : World) {
+  station_sys::set_world(w)
   for use_vacuum in [true, false] {
     for during in [true, false] {
       let db = age_mem_db()
@@ -519,7 +522,8 @@ test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and
   age_test_rm(dir)
 }
 
-test "comma-stats-build-bounded: parity with baseline, cancel/resume, concurrent old writer, busy retry, and malformed-row rollback" {
+test "comma-stats-build-bounded: parity with baseline, cancel/resume, concurrent old writer, busy retry, and malformed-row rollback" (w : World) {
+  station_sys::set_world(w)
   let dir = age_test_tmp("comma-stats-bounded")
   let orig_path = dir + "/original.db"
   let prep_path = dir + "/prepared.db"

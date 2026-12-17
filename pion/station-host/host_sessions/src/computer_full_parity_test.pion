@@ -46,7 +46,8 @@ test "parity(computer): point_in, point_unit scaling/bounds, desktop_button, des
   debug_assert(key_modifier("enter") is None, "non-modifier returns None")
 }
 
-test "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only" {
+test "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only" (w : World) {
+  station_sys::set_world(w)
   let views = host_connects::ScreenViews::new()
   // Open a human controlling view on desktop.
   let reader = host_connects::ScreenReader::{ name: "Alice", device: "d1", client: "desktop", app: "still.fail", self_id: "" }

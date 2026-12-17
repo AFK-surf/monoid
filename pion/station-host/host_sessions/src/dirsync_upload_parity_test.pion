@@ -67,6 +67,7 @@ fn ds_drain_mesh_wakes(h : DsHarness) -> Int {
 }
 
 test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single MESH_WAKE, exact .part. FD bound, distinct-seed atomic replace" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-up-r7-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
@@ -362,6 +363,7 @@ test "dirsync upload parity: remote Colab routing, WaitPool I/O barrier, single 
 }
 
 test "P2-5: overloaded WaitPool rejection settles local upload token once with zero leak and no double callback on stop" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/sf-ds-p2-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   ds_rm_rf(tmp)

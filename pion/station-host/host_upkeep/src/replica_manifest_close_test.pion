@@ -50,6 +50,7 @@ fn rmc_make_transcript_station(tag : String) -> (String, String, String, String)
 }
 
 test "replica-manifest(:1383,:1416): gc_manifests preserves grace across OS readdir EACCES and grants 10-min orphan grace on restart" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data, db_path, tr_path) = rmc_make_transcript_station("rmc-gc-eio")
   let shell_dir = data + "/shell"
@@ -124,7 +125,8 @@ test "replica-manifest(:1383,:1416): gc_manifests preserves grace across OS read
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cleanup" {
+test "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cleanup" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = rw3_tmp("rmc-dual-drop")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -196,7 +198,8 @@ test "replica-manifest(:1380): dual-field manifest+inline union and kept_drop cl
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles on unchanged manifest while dropping deleted attachment and pending drop page" {
+test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles on unchanged manifest while dropping deleted attachment and pending drop page" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("rm-known-cache")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN

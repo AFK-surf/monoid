@@ -467,7 +467,8 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   db.close()
 }
 
-test "R3: connect.call edit/cardEnded propagate CancelToken to abort immediately when cancelled" {
+test "R3: connect.call edit/cardEnded propagate CancelToken to abort immediately when cancelled" (w : World) {
+  station_sys::set_world(w)
   let cancelled_tok = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_tok)
 

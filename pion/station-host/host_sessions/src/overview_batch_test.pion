@@ -1,10 +1,12 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_store"
 
-test "overview batch: two devices share one view but keep their own event history" {
+test "overview batch: two devices share one view but keep their own event history" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
   let owner = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",
@@ -59,7 +61,8 @@ test "overview batch: two devices share one view but keep their own event histor
   db.close()
 }
 
-test "overview batch: only an unchanged login file reuses its displayed email" {
+test "overview batch: only an unchanged login file reuses its displayed email" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("login-email")
   let path = root + "/.claude.json"
   let reads : Array[String] = []
@@ -81,7 +84,8 @@ test "overview batch: only an unchanged login file reuses its displayed email" {
   debug_assert(read_profile_email(Some(gone), path, true, read) is Null && gone.current.length() == 0, "forget deleted accounts")
 }
 
-test "overview batch: reconnects to one workspace keep the other workspace's file stamps" {
+test "overview batch: reconnects to one workspace keep the other workspace's file stamps" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("workspace-emails")
   let a = root + "/a"
   let b = root + "/b"
@@ -138,7 +142,8 @@ test "overview batch: profile deltas keep the exact delivered baseline for each 
   }
 }
 
-test "overview batch: model makers see a replaced catalog without exposing other models" {
+test "overview batch: model makers see a replaced catalog without exposing other models" (w : World) {
+  station_sys::set_world(w)
   let dir = ds_tmp("maker-catalog")
   let path = dir + "/model-catalog.json"
   let catalog = "{\"models\":{\"small\":{\"maker\":\"one\"},\"other\":{\"maker\":\"hidden\"},\"provider/small\":{\"maker\":\"exact\"}}}"
@@ -153,7 +158,8 @@ test "overview batch: model makers see a replaced catalog without exposing other
   debug_assert(base_codec::json_stringify(catalog_model_makers(dir, profiles)) == "{}", "no stale catalog")
 }
 
-test "overview batch: a disconnected member never starts or resumes an event stream" {
+test "overview batch: a disconnected member never starts or resumes an event stream" (w : World) {
+  station_sys::set_world(w)
   let inbox = host_mesh::PlaneInbox::new()
   let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",

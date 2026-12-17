@@ -129,7 +129,8 @@ test "classification writes a known project and tag changes to the admitted thre
   db.close()
 }
 
-test "session.file binary mode serves 1 MiB raw PeerAnswer bytes while omitting binary preserves legacy 256 KiB base64" {
+test "session.file binary mode serves 1 MiB raw PeerAnswer bytes while omitting binary preserves legacy 256 KiB base64" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("peer-file-binary")
   let room = root + "/room"
   let uploads = room + "/uploads"

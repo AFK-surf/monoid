@@ -55,7 +55,8 @@ fn plc_store(root : String, ws : String) -> sql_db::Db {
   db
 }
 
-test "projects-live-cache: a second ask runs no statement and gives its own copy" {
+test "projects-live-cache: a second ask runs no statement and gives its own copy" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-plc-hit-" + station_sys::random_hex(6).unwrap_or("x")
   let ws = "ws-hit"
   let db = plc_store(root,ws)
@@ -85,7 +86,8 @@ test "projects-live-cache: a second ask runs no statement and gives its own copy
   clone_rm_rf(root)
 }
 
-test "projects-live-cache: writes that cannot change the answer keep it" {
+test "projects-live-cache: writes that cannot change the answer keep it" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-plc-keep-" + station_sys::random_hex(6).unwrap_or("x")
   let ws = "ws-keep"
   let db = plc_store(root,ws)
@@ -108,7 +110,8 @@ test "projects-live-cache: writes that cannot change the answer keep it" {
   clone_rm_rf(root)
 }
 
-test "projects-live-cache: writes that can change the answer let it go at once" {
+test "projects-live-cache: writes that can change the answer let it go at once" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-plc-drop-" + station_sys::random_hex(6).unwrap_or("x")
   let ws = "ws-drop"
   let db = plc_store(root,ws)
@@ -151,7 +154,8 @@ test "projects-live-cache: writes that can change the answer let it go at once" 
   clone_rm_rf(root)
 }
 
-test "projects-live-cache: a transaction reads its own writes and keeps nothing; :memory: keeps nothing" {
+test "projects-live-cache: a transaction reads its own writes and keeps nothing; :memory: keeps nothing" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-plc-tx-" + station_sys::random_hex(6).unwrap_or("x")
   let ws = "ws-tx"
   let db = plc_store(root,ws)

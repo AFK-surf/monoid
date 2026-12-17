@@ -68,7 +68,8 @@ test "parity(model-servers): supervise_with reconnects on lost connection, retri
   box.stop()
 }
 
-test "parity(model-servers): scan_model_server_runners_with listeningSoon filter and missing startedAt" {
+test "parity(model-servers): scan_model_server_runners_with listeningSoon filter and missing startedAt" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-runner-scan")
   let live_pid = station_sys::proc_ppid()
   let sock_live = dir + "/run/model-runners/live.sock"
@@ -112,7 +113,8 @@ test "parity(model-servers): scan_model_server_runners_with listeningSoon filter
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardcoded language rendering" {
+test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardcoded language rendering" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-hub-e2e")
   let db = sched_db()
   let owner = wt_test_owner(dir)
@@ -319,7 +321,8 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): async QueryUsers/UsersReply derives live active and warm users without sync (Node 1393)" {
+test "parity(model-servers): async QueryUsers/UsersReply derives live active and warm users without sync (Node 1393)" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-query-users")
   let owner = wt_test_owner(dir)
   let ms_box_res : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(32)
@@ -416,7 +419,8 @@ test "parity(model-servers): async QueryUsers/UsersReply derives live active and
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): handover TakeUpGate queues concurrent EnsureAsync and UseBegin onto adopted server with zero duplicate spawns" {
+test "parity(model-servers): handover TakeUpGate queues concurrent EnsureAsync and UseBegin onto adopted server with zero duplicate spawns" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-handover-gate")
   let now : Array[Int64] = [1000L]
   let spawns : Array[Int] = [0]
@@ -524,7 +528,8 @@ test "parity(model-servers): Close/cancel during TakeUp aborts gated and unread 
   sbox.stop()
 }
 
-test "parity(model-servers): close() settles starting_waiters already past TakeUpGate exactly once and detaches starting process" {
+test "parity(model-servers): close() settles starting_waiters already past TakeUpGate exactly once and detaches starting process" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-close-starting-waiters")
   let fake = FakeMsProc::new()
   let recipe = ModelServerRecipe::{

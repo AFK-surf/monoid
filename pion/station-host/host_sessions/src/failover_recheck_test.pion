@@ -13,7 +13,8 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no CheckAny, API key check-only, and bg ok/signedOut/HostSaid preserve restricted" {
+test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no CheckAny, API key check-only, and bg ok/signedOut/HostSaid preserve restricted" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-fr-gen-" + station_sys::random_hex(6).unwrap_or("0")
   let home_cc = dir + "/homes/cc1"
   let home_api = dir + "/homes/api1"

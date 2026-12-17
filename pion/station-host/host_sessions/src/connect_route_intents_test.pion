@@ -126,7 +126,8 @@ fn it_first(ack : Channel[Bool]) -> Option[Bool] {
   match ack.recv_timeout(1000L) { Ok(Some(v)) => Some(v); _ => None }
 }
 
-test "a connect's message is told taken once written, again for a ts kept already, refused when not kept" {
+test "a connect's message is told taken once written, again for a ts kept already, refused when not kept" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("inbound-taken")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")

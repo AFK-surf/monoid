@@ -94,7 +94,8 @@ fn agy_hooks_test_assert_stillfail(
   }
 }
 
-test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks with release Node resolution" {
+test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks with release Node resolution" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-fresh")
   let home = root + "/home"
   let assets = root + "/app/station"
@@ -150,7 +151,8 @@ test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks wit
   }
 }
 
-test "existing custom hooks are preserved while legacy/disabled stillfail hooks and malformed files are upgraded" {
+test "existing custom hooks are preserved while legacy/disabled stillfail hooks and malformed files are upgraded" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-merge")
   let home = root + "/home"
   let assets = root + "/assets"
@@ -211,7 +213,8 @@ test "existing custom hooks are preserved while legacy/disabled stillfail hooks 
   )
 }
 
-test "repeated install_agy_hook calls are byte-for-byte idempotent without rewriting hooks.json" {
+test "repeated install_agy_hook calls are byte-for-byte idempotent without rewriting hooks.json" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-idempotent")
   let home = root + "/home"
   let assets = root + "/assets"
@@ -242,7 +245,8 @@ test "repeated install_agy_hook calls are byte-for-byte idempotent without rewri
   debug_assert(first_stat == second_stat, "hooks.json inode/mtime unchanged on idempotent repeat install")
 }
 
-test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profile and scrubs/silences STILLFAIL_REPO_RULES" {
+test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profile and scrubs/silences STILLFAIL_REPO_RULES" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-launch")
   let agy_home = root + "/agy-profile"
   let claude_home = root + "/claude-profile"

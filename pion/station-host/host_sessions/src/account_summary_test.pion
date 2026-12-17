@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 // `describe.scheduling.accountSummary` as account_summary.pion counts it, over made-up accounts.
@@ -125,7 +126,8 @@ fn summary_cfg() -> base_codec::Json {
     "]}")
 }
 
-test "the station counts its usable accounts for each workspace from config.json and what it knows of them, the workspace's policy folded in" {
+test "the station counts its usable accounts for each workspace from config.json and what it knows of them, the workspace's policy folded in" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
@@ -178,7 +180,8 @@ test "the station counts its usable accounts for each workspace from config.json
   db.close()
 }
 
-test "two profiles of one subscription are one account in the summary: one cap, the sessions of both" {
+test "two profiles of one subscription are one account in the summary: one cap, the sessions of both" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("summary-one-account")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
@@ -276,7 +279,8 @@ fn summary_copy(share : String, more : String) -> String {
   "{\"id\":\"" + share + "\",\"runtime\":\"claude\",\"home\":\"homes/" + share + "\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8" + more + ",\"share\":{\"id\":\"" + share + "\",\"borrowed\":true,\"host\":\"station-b\",\"workspaces\":[\"w1\"]}}"
 }
 
-test "a copy lent here that may not run here is no account of this station's in its summary, nor one its policy picks" {
+test "a copy lent here that may not run here is no account of this station's in its summary, nor one its policy picks" (w : World) {
+  station_sys::set_world(w)
   // This station egresses through the east. Five copies: one of the east, one whose host said it has no group, one
   // of the west, one whose host said nothing (a station from before), and one of the east its host's workspace says
   // is not to be borrowed (by the id it has on its host).
@@ -333,7 +337,8 @@ fn summary_same_account(db : sql_db::Db, ids : Array[String]) -> Unit {
   }
 }
 
-test "an account's sessions are one count, over the whole station and once for those elsewhere: what the summary says is what the pick does" {
+test "an account's sessions are one count, over the whole station and once for those elsewhere: what the summary says is what the pick does" (w : World) {
+  station_sys::set_world(w)
   // One subscription under two profiles: the first serves w1 alone, the second w2 alone.
   let split = sched_j("{\"profiles\":[" +
     "{\"id\":\"acct-w1\",\"runtime\":\"claude\",\"home\":\"homes/acct-w1\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"withheld\":[\"w2\"]}," +
@@ -399,7 +404,8 @@ test "an account's sessions are one count, over the whole station and once for t
   db4.close()
 }
 
-test "profiles of one account that differ are each said, with the account's sessions, the same whatever their order" {
+test "profiles of one account that differ are each said, with the account's sessions, the same whatever their order" (w : World) {
+  station_sys::set_world(w)
   let one = fn(id : String, more : String) -> String { "{\"id\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"}" + more + "}" }
   let both = fn(first : String, second : String) -> base_codec::Json { sched_j("{\"profiles\":[" + first + "," + second + "]}") }
   let said = fn(tag : String, cfg : base_codec::Json, turns : Int) -> String {
@@ -451,7 +457,8 @@ test "profiles of one account that differ are each said, with the account's sess
   sched_must(caps == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":8,\"activeSessions\":3}]", "alike but for the cap: one account, the larger cap, " + caps)
 }
 
-test "a full account that takes any model but one it turned off is refused for that model, never spilled as full" {
+test "a full account that takes any model but one it turned off is refused for that model, never spilled as full" (w : World) {
+  station_sys::set_world(w)
   // The main station's one account lists no models, turned model-off off, and runs 8 of 8. The rule spills over on
   // capacity alone.
   let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"main\",\"labels\":{\"role\":\"main\"}},{\"name\":\"standby\",\"labels\":{\"role\":\"standby\"}}],\"rules\":[{\"id\":\"main-first\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"main\",\"pool\":\"main\"},{\"name\":\"standby\",\"pool\":\"standby\"}],\"spilloverOn\":[\"capacity\"]}]}")
@@ -506,7 +513,8 @@ test "config.json's scheduling may cap the station's sessions" {
   sched_must(host_upkeep::validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
 }
 
-test "usable_accounts resolves Codex auth.json account_key for spent check without check_json.account" {
+test "usable_accounts resolves Codex auth.json account_key for spent check without check_json.account" (w : World) {
+  station_sys::set_world(w)
   let cfg = sched_j("{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"cx2\",\"runtime\":\"codex\",\"home\":\"homes/cx2\",\"access\":{\"kind\":\"subscription\"}}]}")
   let (db, owner) = summary_station("summary-spent-codex", cfg)
   let now : Int64 = 1700000000000L
@@ -525,7 +533,8 @@ test "usable_accounts resolves Codex auth.json account_key for spent check witho
   db.close()
 }
 
-test "model allowlists with no effective models are absent from scheduling" {
+test "model allowlists with no effective models are absent from scheduling" (w : World) {
+  station_sys::set_world(w)
   let cfg = sched_j("{\"profiles\":[" +
     "{\"id\":\"off\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"openai/gpt-oss-120b\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[]}," +
     "{\"id\":\"on\",\"runtime\":\"claude\",\"home\":\"homes/api\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"openai/gpt-oss-120b\",\"groq/gpt-oss-120b\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"openai/gpt-oss-120b\"]}]}")

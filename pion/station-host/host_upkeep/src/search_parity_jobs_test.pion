@@ -14,7 +14,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, seek/lookup bounds, exact pagination ties, move abort, and cancel" {
+test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, seek/lookup bounds, exact pagination ties, move abort, and cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("job-bounded")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = spd_open_mem()
@@ -161,7 +162,8 @@ test "parity(search-job-bounded): production SQL EXPLAIN, <=256 batch bound, see
   host_native::release_shell()
 }
 
-test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL ws suffixes, old NUL audit recovery, two-conn move, X'FF' cursor, and run_local_search_with multi-batch audit" {
+test "parity(search-job-workspace): smallJobScope 64-session bound, EXPLAIN, NUL ws suffixes, old NUL audit recovery, two-conn move, X'FF' cursor, and run_local_search_with multi-batch audit" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("job-workspace")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
 

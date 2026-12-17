@@ -402,6 +402,7 @@ fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]
 }
 
 pub fn main(w : World) -> Int {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   hc_ignore_sigpipe()
   hc_disable_adb_if_unset()

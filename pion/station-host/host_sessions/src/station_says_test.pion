@@ -123,7 +123,8 @@ fn ss_station_entries() -> Array[(String, Int)] {
   out
 }
 
-test "the station's own entries are written through station_says_in_tx, but for those listed" {
+test "the station's own entries are written through station_says_in_tx, but for those listed" (w : World) {
+  station_sys::set_world(w)
   // Each listed with why it is not said through the entry point:
   // - lead_notice.pion, machine_sessions.pion: in a still.fail chat alone (`lead_here`; a chat continued on the machine).
   // - relay.pion: the opening and the word back are posted first and kept with their platform `ts` (relay.ts).

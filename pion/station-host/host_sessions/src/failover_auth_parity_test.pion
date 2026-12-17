@@ -64,7 +64,8 @@ fn fo_notices(db : sql_db::Db, key : String) -> Array[(String, String)] {
   out
 }
 
-test "parity(api-key-priority): spend_profile_plan 402 strike debounce, note_turn_succeeded reset, failover, and 15m cooldown expiry" {
+test "parity(api-key-priority): spend_profile_plan 402 strike debounce, note_turn_succeeded reset, failover, and 15m cooldown expiry" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("akp-402")
   let mut now = 1000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -125,7 +126,8 @@ test "parity(api-key-priority): spend_profile_plan 402 strike debounce, note_tur
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(api-key-priority): overage subscription stays usable ahead of API key, stays spent on rate_limit, and posts overage notice once after switch across restarts" {
+test "parity(api-key-priority): overage subscription stays usable ahead of API key, stays spent on rate_limit, and posts overage notice once after switch across restarts" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("akp-overage")
   let mut now = 1700000000000L
   let db_path = dir + "/stillfail.db"
@@ -206,7 +208,8 @@ test "parity(api-key-priority): overage subscription stays usable ahead of API k
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(codex-model-failover): switch_unsupported_plan negative cache by accountKey, stale vs converged check, custom model, pinned fail-fast, 10m TTL, and failure_notice_coded" {
+test "parity(codex-model-failover): switch_unsupported_plan negative cache by accountKey, stale vs converged check, custom model, pinned fail-fast, 10m TTL, and failure_notice_coded" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("cmf")
   let mut now = 1700000000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -509,7 +512,8 @@ test "parity(codex-model-failover): switch_unsupported_plan negative cache by ac
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted" {
+test "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("fb39-68")
   let now = 1000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -564,7 +568,8 @@ test "parity(fb39 & fb68): auth_failure_plan short-circuits on dead/pinned, skip
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(multi-account): subset non-leakage and cross-runtime spend" {
+test "parity(multi-account): subset non-leakage and cross-runtime spend" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("ma-subset")
   let now = 1000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -607,7 +612,8 @@ test "parity(multi-account): subset non-leakage and cross-runtime spend" {
 // host could not lend another, so its check reads `failed`) is never moved before its turn to a profile that only
 // signs in, its week used up, to wait days for that refill: here such a profile is no candidate
 // (`select_profile_with_config`), so it waits for its own host; one able to run it now takes it.
-test "parity(borrowed-host-away): pre-turn failover never moves to a signed-in but spent profile" {
+test "parity(borrowed-host-away): pre-turn failover never moves to a signed-in but spent profile" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("host-away")
   let now = 1765440000000L
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -642,7 +648,8 @@ test "parity(borrowed-host-away): pre-turn failover never moves to a signed-in b
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(profile-spent-persist): spent cooldowns persist across restart and back off monthly unsupported-quota limits" {
+test "parity(profile-spent-persist): spent cooldowns persist across restart and back off monthly unsupported-quota limits" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-persist")
   let mut now = 1765440000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -744,7 +751,8 @@ fn fo_spent_row(db : sql_db::Db, account : String, group : String) -> Option[Map
   }
 }
 
-test "parity(profile-spent-persist): a pinned account's monthly limit is waited out to its cooldown's end, not retried sooner" {
+test "parity(profile-spent-persist): a pinned account's monthly limit is waited out to its cooldown's end, not retried sooner" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-refill")
   let now = 1765440000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -775,7 +783,8 @@ test "parity(profile-spent-persist): a pinned account's monthly limit is waited 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(profile-spent-persist): an Antigravity model group's mark Node kept spends that group alone, and clearing it leaves the other" {
+test "parity(profile-spent-persist): an Antigravity model group's mark Node kept spends that group alone, and clearing it leaves the other" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-scope")
   let now = 1765440000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -808,7 +817,8 @@ test "parity(profile-spent-persist): an Antigravity model group's mark Node kept
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(profile-spent-persist): a turn clears only its own account's marks, a credit cooldown only when begun after it, and an API key's other 429 backs off as a subscription's" {
+test "parity(profile-spent-persist): a turn clears only its own account's marks, a credit cooldown only when begun after it, and an API key's other 429 backs off as a subscription's" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-guard")
   let mut now = 1700000000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -854,7 +864,8 @@ test "parity(profile-spent-persist): a turn clears only its own account's marks,
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(profile-spent-persist): strikes outlive the cooldown and are deleted 24h past it, and a lost table is made again" {
+test "parity(profile-spent-persist): strikes outlive the cooldown and are deleted 24h past it, and a lost table is made again" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-decay")
   let now = 1765440000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -883,7 +894,8 @@ test "parity(profile-spent-persist): strikes outlive the cooldown and are delete
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(profile-spent-bounded): load_spent purges decayed rows by profile_spent_until and bounds active reads to 1000" {
+test "parity(profile-spent-bounded): load_spent purges decayed rows by profile_spent_until and bounds active reads to 1000" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("spent-bounded")
   let now = 1765440000000L
   let cutoff = now - station_drivers::SPENT_STRIKE_DECAY_MS

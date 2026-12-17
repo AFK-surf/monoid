@@ -64,7 +64,8 @@ fn br_ok_status_json(id : String, checked_at : Int64) -> String {
   ]))
 }
 
-test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for concurrent same-profile asks, QuotaChecked release, and DB writeback" {
+test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for concurrent same-profile asks, QuotaChecked release, and DB writeback" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb98-cap")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -140,7 +141,8 @@ test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for 
   db.close()
 }
 
-test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-host timestamp guard, explicit recovery, and restricted notice" {
+test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-host timestamp guard, explicit recovery, and restricted notice" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb68-hostsaid")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

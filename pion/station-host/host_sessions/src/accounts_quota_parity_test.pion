@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_upkeep"
@@ -216,7 +217,8 @@ test "parity(accounts-routes): borrowed pause preservation and manager-only fiel
   }
 }
 
-test "parity(accounts-quota): Claude OAuth RefreshLock inode takeover safety, Kiro bonuses, and Agy CLI output classification" {
+test "parity(accounts-quota): Claude OAuth RefreshLock inode takeover safety, Kiro bonuses, and Agy CLI output classification" (w : World) {
+  station_sys::set_world(w)
   let words_en = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let words_zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
   let now = host_shim::wall_ms()

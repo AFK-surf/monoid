@@ -1,3 +1,4 @@
+import "station_sys"
 // A v13 store whose `usage_cache_dirty` holds its session alone (a make from before #12844) is upgraded in place by
 // the usage maintenance: refused while a hot handover holds the write lock, done once it is let go, and no write at
 // all once current.
@@ -20,7 +21,8 @@ fn uch_usage(db : sql_db::Db, id : String, session : String, at : Int64) -> Unit
   }
 }
 
-test "usage_cache_host_upgrade: maintenance upgrades a v13 store's one-column usage_cache_dirty after a hot handover's write lock, then writes nothing" {
+test "usage_cache_host_upgrade: maintenance upgrades a v13 store's one-column usage_cache_dirty after a hot handover's write lock, then writes nothing" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-cache-host-upgrade")
   let path = dir + "/stillfail.db"
   let t0 = 1795860000000L

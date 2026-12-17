@@ -35,7 +35,8 @@ fn hub_test_last(p : Plane) -> station_mesh::HubFrame {
   }
 }
 
-test "Hub token response must name the active Hub" {
+test "Hub token response must name the active Hub" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub.handle = None
   p.hub.cloud_managed = true
@@ -51,7 +52,8 @@ test "Hub token response must name the active Hub" {
   }
 }
 
-test "Hub mailbox sends the workspace and its own message ID" {
+test "Hub mailbox sends the workspace and its own message ID" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let request = base_codec::json_obj([("method", base_codec::json_str("ways.put"))])
   p.hub_peer_tell(HubAsk::{
@@ -64,7 +66,8 @@ test "Hub mailbox sends the workspace and its own message ID" {
   debug_assert(hub_text(frame, "msgId").length() == 32, "the mailbox ID is an independent generated ID")
 }
 
-test "Hub and direct door replay the same keyed write" {
+test "Hub and direct door replay the same keyed write" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let headers = "{\"idempotency-key\":\"hub-first\"}"
   let st = hub_test_member(p, 1L, 200L, "POST")
@@ -84,7 +87,8 @@ test "Hub and direct door replay the same keyed write" {
   debug_assert(match hub_test_last(p).payload { Res(meta, b) => meta.status == 400 && b.to_string() == "{\"error\":\"direct answer\"}"; _ => false }, "the Hub replays the direct answer")
 }
 
-test "an idle Pion Hub event stream expires without a cloud change" {
+test "an idle Pion Hub event stream expires without a cloud change" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "GET", priority=station_mesh::HUB_SSE)
   p.hub_result(st, 200, "text/event-stream", "", false, true)
@@ -96,7 +100,8 @@ test "an idle Pion Hub event stream expires without a cloud change" {
   debug_assert(!p.hub.streams.contains(1L) && !p.hub.members.contains(st.token), "the deadline removes the stream")
 }
 
-test "Hub requests share the direct door budget and release it on cancel" {
+test "Hub requests share the direct door budget and release it on cancel" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let direct = MEMBERS_BUFFERED - 8
   p.members.buffered = direct
@@ -113,7 +118,8 @@ test "Hub requests share the direct door budget and release it on cancel" {
   debug_assert(p.members.buffered == direct, "cancelling returns both reservations without touching the direct door")
 }
 
-test "Hub checks queued body data against credit issued before its arrival" {
+test "Hub checks queued body data against credit issued before its arrival" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "POST")
   st.unpack_call = -100L
@@ -126,14 +132,16 @@ test "Hub checks queued body data against credit issued before its arrival" {
   debug_assert(p.members.buffered == 0, "the refused stream returns all credit on its body budget")
 }
 
-test "a Hub refusal before registering the member sends its HTTP status" {
+test "a Hub refusal before registering the member sends its HTTP status" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub_res(1L, 0, 403, "application/json", "{\"error\":\"floor\"}".to_bytes(), true, early=true)
   let frame = hub_test_last(p)
   debug_assert(frame.flags == station_mesh::HUB_FIN && match frame.payload { Res(meta, _) => meta.status == 403; _ => false }, "a pre-registration denial reaches its caller")
 }
 
-test "Hub cancellation holds the decoder's memory until the shell answers" {
+test "Hub cancellation holds the decoder's memory until the shell answers" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   let st = hub_test_member(p, 1L, 200L, "POST")
   let call = -200L
@@ -151,7 +159,8 @@ test "Hub cancellation holds the decoder's memory until the shell answers" {
   debug_assert(again.size == 0 && again.inbound_size == 0, "a reused stream ID never receives the old result")
 }
 
-test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
+test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" (w : World) {
+  station_sys::set_world(w)
   let plain = base_codec::json_stringify(base_codec::json_obj(hub_ws_open_args("wss://hub.example/v1/hub/ws", None)))
   debug_assert(!plain.contains("\"dscp\""), plain)
   debug_assert(plain.contains("\"maxFrames\":2048") && HUB_OUTBOX_FRAMES == 2048, plain)
@@ -169,7 +178,8 @@ test "Hub ws.open carries STILLFAIL_MESH_DSCP and refuses invalid DSCP values" {
   debug_assert(p.hub.opening == 0L, "invalid DSCP must refuse to open an unmarked Hub socket")
 }
 
-test "a connector mailbox delivery retries twice then advances the cursor without closing the Hub" {
+test "a connector mailbox delivery retries twice then advances the cursor without closing the Hub" (w : World) {
+  station_sys::set_world(w)
   let p = hub_test_plane()
   p.hub.announced = ["w1"]
   p.hub.machine.welcomed = true
@@ -195,7 +205,8 @@ test "a connector mailbox delivery retries twice then advances the cursor withou
   debug_assert(queue.try_take().is_none(), "the delivery is finished")
 }
 
-test "a connector upload owns its file until the Plane handles cancellation" {
+test "a connector upload owns its file until the Plane handles cancellation" (w : World) {
+  station_sys::set_world(w)
   let path = spool_scratch("connector-cancel") + "/upload"
   debug_assert(station_sys::write_file_atomic(path, Bytes::new(station_mesh::HUB_WINDOW.to_int() + 1)), "made upload")
   let p = hub_test_plane()
@@ -225,7 +236,8 @@ test "a connector upload owns its file until the Plane handles cancellation" {
   let _ = station_sys::unlink(path)
 }
 
-test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay" {
+test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and disconnects Busy connector events for mailbox replay" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/hub-unit", "st-peer", true)
   p.hub.handle = Some(1)
   p.hub.sending = 1L
@@ -294,7 +306,8 @@ test "hub_peer_dispatch separates Busy, Closed, and Unsupported semantics and di
   debug_assert(p.hub.machine.inbox.acked == 1L && p.hub.machine.inbox.seen().contains("ev-busy"), "ACKed only after handler delivery")
 }
 
-test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top" {
+test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and full seq 1..65 replay preserves ordering and ack_top" (w : World) {
+  station_sys::set_world(w)
   let p = stream_test_plane("/hub-unit", "st-peer", true)
   p.hub.handle = Some(1)
   p.hub.sending = 1L
@@ -365,7 +378,8 @@ test "global 64-slot inbound saturation disconnects Hub without ACK/seen, and fu
   debug_assert(ev_queue.try_take().is_none(), "completed duplicate seq 65 not delivered twice")
 }
 
-test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic" {
+test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in either order), and concurrent hub_peer_tick timeouts do not panic" (w : World) {
+  station_sys::set_world(w)
   // Part A-1: Handler receives event -> ConnectorRetry -> hub_disconnect -> offline ticks -> reconnect replay.
   let p = stream_test_plane("/hub-unit-retry-then-lost", "st-peer", true)
   p.hub.handle = Some(1)
@@ -438,7 +452,8 @@ test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in 
   debug_assert(q2.try_take().is_some(), "retry work delivered during same tick")
 }
 
-test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output/RPCs, and enforces the fail-open drain cap" {
+test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output/RPCs, and enforces the fail-open drain cap" (w : World) {
+  station_sys::set_world(w)
   // Part 1: two SSE streams reset on workspace lock drain both RSTs in order before closing.
   let p0 = stream_test_plane("/hub-reconf-drain", "st-peer", true)
   let p = Plane::{ ..p0, hub: HubRuntime::new("/hub-reconf-drain", "/hub-reconf-drain/config.json", "wss://hub.example/v1/hub/ws", p0.client.store.fs, 0L) }
@@ -551,7 +566,8 @@ test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output
   debug_assert(slow.hub.handle.is_none() && slow.hub.reconfigure_by == 0L, "fail-open fires once full post-reload drain window elapses")
 }
 
-test "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata" {
+test "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata" (w : World) {
+  station_sys::set_world(w)
   // 1. Positional begin/api connect.call and connect.route CAS (station/test/hub-connector.test.ts:97-114).
   let p = hub_test_plane()
   p.hub.machine.welcomed = true
@@ -747,7 +763,8 @@ fn hub_meta_header(meta : station_mesh::HubResMeta, name : String) -> Option[Str
   None
 }
 
-test "Plane::hub_result sets content-length on uncompressed whole responses, preserves explicit, and omits when content-encoding is set" {
+test "Plane::hub_result sets content-length on uncompressed whole responses, preserves explicit, and omits when content-encoding is set" (w : World) {
+  station_sys::set_world(w)
   // 1) Small whole response (<= HUB_CHUNK_MAX)
   let p1 = hub_test_plane()
   let st1 = hub_test_member(p1, 10L, 200L, "GET")
@@ -804,7 +821,8 @@ test "Plane::hub_result sets content-length on uncompressed whole responses, pre
   }
 }
 
-test "Hub refuses device-proved vault writes as direct-iroh-only and carries their reads (hub-stream-bridge.ts)" {
+test "Hub refuses device-proved vault writes as direct-iroh-only and carries their reads (hub-stream-bridge.ts)" (w : World) {
+  station_sys::set_world(w)
   for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks", "/admin/api/vault/joins?x=1", "/admin/api/vault/joins/dismiss"] {
     let p = hub_test_plane()
     p.hub.announced = ["w1"]

@@ -2,7 +2,8 @@ import "base_codec"
 import "station_jobs"
 import "station_sys"
 
-test "job clock delay distinguishes adopted records, stop waiters, an empty follow set and through" {
+test "job clock delay distinguishes adopted records, stop waiters, an empty follow set and through" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-clock-delay")
   let jobs = activity_test_jobs(dir)
   let schedule = JobSchedule::new()
@@ -29,7 +30,8 @@ test "job clock delay distinguishes adopted records, stop waiters, an empty foll
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "job clock maintenance lease respects exact session, symlink changes and deadline-only room users" {
+test "job clock maintenance lease respects exact session, symlink changes and deadline-only room users" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("job-clock-lease")
   let db = wt_setup_db(dir)
   let owner = wt_test_owner(dir)

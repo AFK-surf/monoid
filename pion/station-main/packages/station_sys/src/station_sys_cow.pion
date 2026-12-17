@@ -2,7 +2,6 @@ extern "C" fn sts_stage_clone(src : Ptr, dst : Ptr) -> Int
 extern "C" fn sts_sync_dir(path : Ptr, batch : Int) -> Int
 extern "C" fn sts_rename_excl(src : Ptr, dst : Ptr) -> Int
 extern "C" fn sts_entry_info(path : Ptr, info : Ptr) -> Int
-extern "C" fn sts_flock_shared_nofollow(path : Ptr) -> Int64
 
 pub struct EntryInfo {
   // 0 missing, -1 error, 1 file, 2 directory, 3 symlink, 4 other.
@@ -23,12 +22,6 @@ pub fn entry_info(path : String) -> EntryInfo {
   }
   sts_free(buf)
   info
-}
-
-pub fn flock_shared_nofollow(path : String) -> Option[FlockHandle] {
-  let handle = sts_flock_shared_nofollow(path.as_cstr())
-  let _ = path.length()
-  if handle > 0L { Some(FlockHandle::{ handle }) } else { None }
 }
 
 pub fn stage_clone(src : String, dst : String) -> Int {

@@ -1,9 +1,11 @@
+import "station_sys"
 import "host_plugins"
 import "host_shim"
 import "base_codec"
 import "host_mesh"
 
-test "member watermark: a mark's reply and its idempotent replay carry the original event head" {
+test "member watermark: a mark's reply and its idempotent replay carry the original event head" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("mark-head")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -30,7 +32,8 @@ test "member watermark: a mark's reply and its idempotent replay carry the origi
   db.close()
 }
 
-test "member watermark: shared acknowledgements follow their own diff and cancellation never strands an answer" {
+test "member watermark: shared acknowledgements follow their own diff and cancellation never strands an answer" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("shared-head")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)

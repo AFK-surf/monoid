@@ -215,7 +215,8 @@ fn rjc_ended_ids(n : Int) -> Array[String] {
   ids
 }
 
-test "remote_jobs_ends cache: ended jobs asked again are answered with 0 SQL and 0 lane jobs, same bytes as a read" {
+test "remote_jobs_ends cache: ended jobs asked again are answered with 0 SQL and 0 lane jobs, same bytes as a read" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("hit")
   let ids = rjc_ended_ids(20)
   for i in 0..<20 {
@@ -238,7 +239,8 @@ test "remote_jobs_ends cache: ended jobs asked again are answered with 0 SQL and
   rig.done()
 }
 
-test "remote_jobs_ends cache: a running job among kept ones alone is read, never kept, and kept once it ended" {
+test "remote_jobs_ends cache: a running job among kept ones alone is read, never kept, and kept once it ended" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("mixed")
   let ids = rjc_ended_ids(19)
   for id in ids { rig.insert(id, "exited", Some(500L)) }
@@ -264,7 +266,8 @@ test "remote_jobs_ends cache: a running job among kept ones alone is read, never
   rig.done()
 }
 
-test "remote_jobs_ends cache: live JobManager jobs answer with 0 SQL; with notices a running one is read until it ends" {
+test "remote_jobs_ends cache: live JobManager jobs answer with 0 SQL; with notices a running one is read until it ends" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("live")
   rig.insert("j-live", "running", None)
   debug_assert(station_store::add_job_notice(rig.db, "j-live", 10L, "started").is_ok(), "notice")
@@ -312,7 +315,8 @@ test "remote_jobs_ends cache: live JobManager jobs answer with 0 SQL; with notic
   rig.done()
 }
 
-test "remote_jobs_ends cache: an id the store lacks is never kept as absent" {
+test "remote_jobs_ends cache: an id the store lacks is never kept as absent" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("absent")
   let sql = [0]
   let (v1, n1) = rig.ask(["j-late"], false, sql)
@@ -325,7 +329,8 @@ test "remote_jobs_ends cache: an id the store lacks is never kept as absent" {
   rig.done()
 }
 
-test "remote_jobs_ends cache: a deleted job row drops what was kept, by prune or any delete" {
+test "remote_jobs_ends cache: a deleted job row drops what was kept, by prune or any delete" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("deleted")
   let day = 86400000L
   let now = 1800000000000L
@@ -359,7 +364,8 @@ test "remote_jobs_ends cache: a deleted job row drops what was kept, by prune or
   rig.done()
 }
 
-test "remote_jobs_ends cache: a read a delete or a notice overtook is answered but not kept" {
+test "remote_jobs_ends cache: a read a delete or a notice overtook is answered but not kept" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("overtaken")
   let ids = rjc_ended_ids(5)
   for id in ids { rig.insert(id, "stopped", Some(9L)) }
@@ -449,7 +455,8 @@ fn rjc_jobs_ends_by_maps(db : sql_db::Db, ids : Array[base_codec::Json], ready :
   base_codec::json_stringify(base_codec::json_obj(out))
 }
 
-test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, byte for byte" {
+test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, byte for byte" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("stream", full=false)
   let empty = base_codec::json_obj([("ids", base_codec::json_arr([])), ("withNotices", base_codec::json_bool(true))])
   match readops_core::jobs_ends(rig.db, empty) {
@@ -510,7 +517,8 @@ test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, by
   rig.done()
 }
 
-test "jobs_ends probes both primary keys directly and saves at least a quarter of the VM steps" {
+test "jobs_ends probes both primary keys directly and saves at least a quarter of the VM steps" (w : World) {
+  station_sys::set_world(w)
   let rig = rjc_rig("plan")
   let db = rig.db
   let ids : Array[base_codec::Json] = []
@@ -606,7 +614,8 @@ test "remote jobs ends cache: a notice's text counts its UTF-8 bytes" {
   debug_assert(jobs_ends_notice_units(base_codec::json_obj([("state", base_codec::json_str("exited"))])) == 32, "no notice: the entry alone")
 }
 
-test "remote jobs ends cache: kept again in its place at the full bound, the old counted no more; past it, cleared or not kept" {
+test "remote jobs ends cache: kept again in its place at the full bound, the old counted no more; past it, cleared or not kept" (w : World) {
+  station_sys::set_world(w)
   let r = rjc_rig("units-full")
   let room = TERMINAL_NOTICE_UNITS_MOST - 48
   rjc_keep(r.desk, r.jobs, "a", rjc_text(room - 100))

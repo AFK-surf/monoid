@@ -1,7 +1,8 @@
 import "base_codec" as b
 import "station_sys"
 
-test "MAR Codex renewal replaces a 0600 access file and returns only account and expiry" {
+test "MAR Codex renewal replaces a 0600 access file and returns only account and expiry" (w : World) {
+  station_sys::set_world(w)
   let home = wqu_tmp_dir("mar")
   let path = home+"/mar-codex.token"
   for access in ["first","second"] {

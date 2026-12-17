@@ -17,7 +17,8 @@ test "telegram tokens are checked by shape before Telegram is asked" {
   debug_assert(!tg_token_shape(""), "empty")
 }
 
-test "telegram pairing codes are eight characters of the alphabet" {
+test "telegram pairing codes are eight characters of the alphabet" (w : World) {
+  station_sys::set_world(w)
   for _ in 0..<20 {
     let code = match tg_new_code() { Ok(c) => c; Err(e) => panic(e) }
     debug_assert(code.length() == 8, "length: " + code)
@@ -114,7 +115,8 @@ test "a connect that is moving is refused with its words, wherever the check is 
   debug_assert(tg_moving(false, "my-bot") is Ok(_), "not moving")
 }
 
-test "a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right" {
+test "a pairing code the station cannot keep is refused with what to do next, and made once the state file is put right" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("telegram-pairing-unkept")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
   sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{garbage".to_bytes(), 384), "a state file that cannot be read")
@@ -147,7 +149,8 @@ test "a create whose bot this workspace connected meanwhile reuses that connect 
   debug_assert(tg_own_bot_connect(mine, cfg, "123456") == "my-bot" && tg_own_bot_connect(mine, cfg, "999") == "", "its own workspace's connect for the bot")
 }
 
-test "a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written" {
+test "a pairing code whose write fails is refused and leaves no code; the next one is kept once the file can be written" (w : World) {
+  station_sys::set_world(w)
   let dir = sched_scratch("telegram-pairing-write-fails")
   sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"mybot\",\"kind\":\"telegram\",\"workspace\":\"wsA\",\"telegram\":{\"botId\":\"1\",\"username\":\"b\",\"users\":[]}}]}".to_bytes(), 384), "config.json")
   sched_must(station_sys::write_file_atomic(dir + "/telegram-state.json", "{\"v\":1,\"bots\":{},\"pairings\":[]}".to_bytes(), 384), "a state file that reads")

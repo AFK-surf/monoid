@@ -64,7 +64,8 @@ fn fb44_drain_login_notice_stations(pool : WaitPool) -> Array[String] {
   out
 }
 
-test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upgraded host, mark_login_expired, mark_borrow_unavailable, and local recheck/429" {
+test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upgraded host, mark_login_expired, mark_borrow_unavailable, and local recheck/429" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("fb44-rev")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -213,7 +214,8 @@ test "parity(fb44-accounts-revoked): borrowed old-host stale ok suppression, upg
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick" {
+test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("fb44-fo")
   let now = 1700000000000L
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }

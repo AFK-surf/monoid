@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for station/test/traces.test.ts: W3C traceparent, route redaction, tail-only/slowMs/alwaysKeep,
 // OTLP batch formatting (keys + exact stringValues), scheduled 3s flush/retry/drop/10-min rate limit, and internal root spans.
 import "base_codec"
@@ -47,7 +48,8 @@ test "parity(traces): a traceparent is read as W3C says" {
   }
 }
 
-test "parity(traces): spans only when on and sampled" {
+test "parity(traces): spans only when on and sampled" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   debug_assert(Traces::new(false).start(parent).is_none(), "disabled traces returns None")
   let on = Traces::new(true)
@@ -82,7 +84,8 @@ test "parity(traces): routes hide ids" {
   debug_assert(trace_route("/admin/api/sessions/slack:T1:C1/files?name=a.pdf") == "/admin/api/sessions/:id/files", "session id hidden")
 }
 
-test "parity(traces): where only the tail is kept: a failed or slow span, never a quick one that did not fail" {
+test "parity(traces): where only the tail is kept: a failed or slow span, never a quick one that did not fail" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let tail = Traces::new(true, tail_only=true, mono_ns=fn() -> Int64 { clk.ns })
@@ -112,7 +115,8 @@ test "parity(traces): where only the tail is kept: a failed or slow span, never 
   off.close()
 }
 
-test "parity(traces): a batch sent is not said; one that fails once goes at the next flush" {
+test "parity(traces): a batch sent is not said; one that fails once goes at the next flush" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -141,7 +145,8 @@ test "parity(traces): a batch sent is not said; one that fails once goes at the 
   tr.close()
 }
 
-test "parity(traces): a batch that fails again is dropped, said once in 10 min; a 4xx is not sent again" {
+test "parity(traces): a batch that fails again is dropped, said once in 10 min; a 4xx is not sent again" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -251,7 +256,8 @@ test "parity(traces): an OTLP batch says what describes the station, an empty on
   debug_assert(attr_str(attrs[3]) == ("os.type", "darwin"), "attr 3 exact key+value")
 }
 
-test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect tailOnly + alwaysKeep + slowMs, and no-op when off" {
+test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect tailOnly + alwaysKeep + slowMs, and no-op when off" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000L }
   let off = Traces::new(false, mono_ns=fn() -> Int64 { clk.ns })
   debug_assert(off.start_root().is_none(), "off start_root is None")
@@ -328,7 +334,8 @@ test "parity(traces): internal root spans omit parentSpanId, set kind=1, respect
   tail.close()
 }
 
-test "parity(traces): Comma provider skips trace export with zero HTTP requests; Stillfail posts signed OTLP to /v1/telemetry/traces" {
+test "parity(traces): Comma provider skips trace export with zero HTTP requests; Stillfail posts signed OTLP to /v1/telemetry/traces" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir() + "/stillfail-traces-prov-" + trace_unique_hex(8)
   let mesh_dir = tmp + "/mesh"
   debug_assert(station_sys::mkdir_p(mesh_dir), "mkdir mesh dir")
@@ -386,7 +393,8 @@ test "parity(traces): Comma provider skips trace export with zero HTTP requests;
   let _ = station_sys::rmdir(tmp)
 }
 
-test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -1 when idle or closed" {
+test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -1 when idle or closed" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000000000L }
   let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns })
   debug_assert(tr.next_flush_delay_ms() == -1L, "idle returns -1")
@@ -406,7 +414,8 @@ test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -
   debug_assert(tr.next_flush_delay_ms() == -1L, "closed returns -1")
 }
 
-test "parity(traces): Traces close drops pending spans without flushing when stopped" {
+test "parity(traces): Traces close drops pending spans without flushing when stopped" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000L }
   let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns })
   let mut calls = 0
@@ -419,7 +428,8 @@ test "parity(traces): Traces close drops pending spans without flushing when sto
   debug_assert(!tr.flush_if_due() && calls == 0, "closed traces does not flush waiting batch")
 }
 
-test "parity(traces): buffer overflow during backoff is reported in drop log" {
+test "parity(traces): buffer overflow during backoff is reported in drop log" (w : World) {
+  station_sys::set_world(w)
   let parent = parse_parent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
   let clk = TestClockNs::{ ns: 1000L }
   let drops : Array[TraceDropLog] = []
@@ -440,7 +450,8 @@ test "parity(traces): buffer overflow during backoff is reported in drop log" {
   tr.close()
 }
 
-test "parity(traces): replica.level payloads keep only allowed enums, flags and counts, in order, tail-sampled at slowMs" {
+test "parity(traces): replica.level payloads keep only allowed enums, flags and counts, in order, tail-sampled at slowMs" (w : World) {
+  station_sys::set_world(w)
   let clk = TestClockNs::{ ns: 1000L }
   let tr = Traces::new(true, tail_only=true, mono_ns=fn() -> Int64 { clk.ns })
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

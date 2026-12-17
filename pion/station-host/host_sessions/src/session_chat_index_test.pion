@@ -151,7 +151,8 @@ test "session-chat-index: installing name ordering keeps an older station's copy
   db.close()
 }
 
-test "session-chat-index: another connection's writes between reads and preparation are never missed" {
+test "session-chat-index: another connection's writes between reads and preparation are never missed" (w : World) {
+  station_sys::set_world(w)
   let (st, writer, dir) = sci_file_store("sci-writers")
   let db = st.db
   let reqs : Array[String] = []

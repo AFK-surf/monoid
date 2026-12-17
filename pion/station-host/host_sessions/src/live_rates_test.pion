@@ -58,7 +58,8 @@ fn lr_events(name : String) -> MemberEvents {
   open_member_events(dir, events_db(dir), None)
 }
 
-test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and nothing left once the turn ends" {
+test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and nothing left once the turn ends" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("live-rates")
   let (m, _) = lr_local(ev)
   let _ = lr_told(m)
@@ -123,7 +124,8 @@ test "parity(live.ts rate): output counted is told as a rate, 0 once quiet, and 
   debug_assert(lr_told(m).length() == 0, "no rate told after the turn")
 }
 
-test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rates, with each session's rate now" {
+test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rates, with each session's rate now" (w : World) {
+  station_sys::set_world(w)
   let ev = lr_events("live-rates-open")
   let (pool, box) = test_events_pool_box()
   attach_test_lane(ev, pool, box)

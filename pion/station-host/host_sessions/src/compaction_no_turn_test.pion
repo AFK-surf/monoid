@@ -47,7 +47,8 @@ fn cnt_notices(db : sql_db::Db) -> Array[String] {
   out
 }
 
-test "a compaction that ends keeps no turn: the chat's state stands, the session idle, its context's mark let go, the chat told once" {
+test "a compaction that ends keeps no turn: the chat's state stands, the session idle, its context's mark let go, the chat told once" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("compaction-no-turn-ok")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -66,7 +67,8 @@ test "a compaction that ends keeps no turn: the chat's state stands, the session
   engine.close()
 }
 
-test "a compaction that fails keeps no turn and says why, never as a turn that failed" {
+test "a compaction that fails keeps no turn and says why, never as a turn that failed" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("compaction-no-turn-failed")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -83,7 +85,8 @@ test "a compaction that fails keeps no turn and says why, never as a turn that f
   engine.close()
 }
 
-test "a compaction a person stops keeps no turn, is said stopped and lets its context's mark go" {
+test "a compaction a person stops keeps no turn, is said stopped and lets its context's mark go" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("compaction-no-turn-stopped")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -106,7 +109,8 @@ test "a compaction a person stops keeps no turn, is said stopped and lets its co
   engine.close()
 }
 
-test "a compaction under way is handed over as compacting with no turn, and taken up so" {
+test "a compaction under way is handed over as compacting with no turn, and taken up so" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("compaction-no-turn-handover")
   let run_dir = dir + "/run"
   let runners_dir = run_dir + "/runners"

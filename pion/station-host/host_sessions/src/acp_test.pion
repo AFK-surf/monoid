@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 
 test "a permission the runtime asks is taken once, else cancelled (acp.ts permit)" {
@@ -306,7 +307,8 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
   debug_assert(g_pw.stall_deadline_at == Some(10_000L + (station_drivers::ACP_STALL_MS - 600_000L)), "adopted passive bg wait keeps 15m ceiling minus 10m elapsed")
 }
 
-test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" {
+test "trailing declared-turn silent stall preserves declared state and handle_turn_read clears stale declared state" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-acp-trailing-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)

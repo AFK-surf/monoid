@@ -46,7 +46,8 @@ fn hr_range_send(objects : Map[String, Bytes], r : HrRanges) -> (String, String,
   }
 }
 
-test "cloud hardening: a large chat and file come back a range at a time, never in one answer" {
+test "cloud hardening: a large chat and file come back a range at a time, never in one answer" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let r = HrRanges::{ asked: 0, change_after: 0 }
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], hr_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
@@ -59,7 +60,8 @@ test "cloud hardening: a large chat and file come back a range at a time, never 
   f.db.close()
 }
 
-test "cloud hardening: an object written over while its ranges are read is refused, nothing put back or half-written" {
+test "cloud hardening: an object written over while its ranges are read is refused, nothing put back or half-written" (w : World) {
+  station_sys::set_world(w)
   let f = cb_fixture()
   let r = HrRanges::{ asked: 0, change_after: 1 }
   match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], hr_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
@@ -73,7 +75,8 @@ test "cloud hardening: an object written over while its ranges are read is refus
   f.db.close()
 }
 
-test "cloud hardening: a missing manifest marks its receipt stale and is sealed again" {
+test "cloud hardening: a missing manifest marks its receipt stale and is sealed again" (w : World) {
+  station_sys::set_world(w)
   for mode in ["refused", "offline", "missing"] {
     let rig = CaRig::new()
     let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -123,7 +126,8 @@ fn hr_preview_png(small : Bool = false) -> Bytes {
   png
 }
 
-test "cold 4K PNG serves WebP parts without reading the payload again" {
+test "cold 4K PNG serves WebP parts without reading the payload again" (w : World) {
+  station_sys::set_world(w)
   let png = hr_preview_png()
   let rig = CaRig::new()
   let (_, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -164,11 +168,13 @@ test "cold 4K PNG serves WebP parts without reading the payload again" {
   ca_cleanup(rig.root)
 }
 
-test "archive preview checks a fresh fence and the local receipt for every part" {
+test "archive preview checks a fresh fence and the local receipt for every part" (w : World) {
+  station_sys::set_world(w)
   hr_preview_workspace(false)
 }
 
-test "archive preview uses the explicit workspace outside the home workspace" {
+test "archive preview uses the explicit workspace outside the home workspace" (w : World) {
+  station_sys::set_world(w)
   hr_preview_workspace(true)
 }
 
@@ -280,7 +286,8 @@ fn hr_preview_workspace(explicit : Bool) -> Unit {
   ca_cleanup(rig.root)
 }
 
-test "cloud eviction checks a shared attachment bundle with one range" {
+test "cloud eviction checks a shared attachment bundle with one range" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (_, _, workspace) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   for i in 0..<20 {
@@ -323,7 +330,8 @@ test "cloud eviction checks a shared attachment bundle with one range" {
   ca_cleanup(rig.root)
 }
 
-test "cloud eviction asks for a missing catalog root once and keeps the fence" {
+test "cloud eviction asks for a missing catalog root once and keeps the fence" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (transcript, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let cfg = rig.cloud().cfg
@@ -357,7 +365,8 @@ test "cloud eviction asks for a missing catalog root once and keeps the fence" {
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: the last check of its target and the eviction's transaction run under the config's lock" {
+test "cloud hardening: the last check of its target and the eviction's transaction run under the config's lock" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let held : Array[String] = []
@@ -387,7 +396,8 @@ test "cloud hardening: the last check of its target and the eviction's transacti
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: receipts found again only from a listing read whole, the newest origin's archive standing" {
+test "cloud hardening: receipts found again only from a listing read whole, the newest origin's archive standing" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   // (sealed by the station before last, then, gone on, by the last one, which let it go)
@@ -422,7 +432,8 @@ test "cloud hardening: receipts found again only from a listing read whole, the 
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: uploads take the backup's one shared rate" {
+test "cloud hardening: uploads take the backup's one shared rate" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let taken : Array[Int] = []
@@ -445,7 +456,8 @@ test "cloud hardening: uploads take the backup's one shared rate" {
   ca_cleanup(rig.root)
 }
 
-test "cloud hardening: one manifest not read holds up no other receipt, and an archive older than what is kept is none" {
+test "cloud hardening: one manifest not read holds up no other receipt, and an archive older than what is kept is none" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let _ = rig.add_archived("s2", 2L, 1001L, "rt-2")
@@ -481,7 +493,8 @@ test "cloud hardening: one manifest not read holds up no other receipt, and an a
   ca_cleanup(rig2.root)
 }
 
-test "cloud hardening: a newer archive by a clock ahead that lacks what is kept stands in front of no older one that holds it" {
+test "cloud hardening: a newer archive by a clock ahead that lacks what is kept stands in front of no older one that holds it" (w : World) {
+  station_sys::set_world(w)
   // (sealed first by a station whose clock ran ahead, the conversation then went on and was sealed and let go by one
   // whose clock is right: restored knowing both, the right one's archive is found though the other's says it is newer)
   let rig = CaRig::new()

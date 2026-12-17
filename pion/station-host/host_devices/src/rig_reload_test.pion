@@ -1,3 +1,4 @@
+import "station_sys"
 import "crypto"
 import "form"
 import "host_native"
@@ -336,7 +337,8 @@ test "chain.retire Phase 1 (Astra R5 P1-2): host_devices advance_person_chain & 
   store.close()
 }
 
-test "chain.retire Phase 1 (Astra R7 P1): mesh person-chains.json & set_rig_person_chain revoke grants, open mode, rig_mod, active tunnels, emit rig.changed, and align on cold start" {
+test "chain.retire Phase 1 (Astra R7 P1): mesh person-chains.json & set_rig_person_chain revoke grants, open mode, rig_mod, active tunnels, emit rig.changed, and align on cold start" (w : World) {
+  station_sys::set_world(w)
   let tmp_dir = "/tmp/host-devices-mesh-retire-" + os_self_pid().to_string()
   let rig_dir = tmp_dir + "/rig"
   let mesh_dir = tmp_dir + "/mesh"

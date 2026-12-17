@@ -18,7 +18,8 @@ fn slg_changed(b : ShareNode, sid : String, host : String) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-test "a lend in flight stands through its host's share.changed, and is refused once the login is taken away" {
+test "a lend in flight stands through its host's share.changed, and is refused once the login is taken away" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

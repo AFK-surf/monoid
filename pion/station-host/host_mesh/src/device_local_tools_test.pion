@@ -102,7 +102,8 @@ fn dt_assert_err(resp : base_codec::Json, code : String, label : String) -> Unit
   debug_assert(got == code, label + ": expected code=" + code + ", got " + got + " (" + base_codec::json_stringify(resp) + ")")
 }
 
-test "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle" {
+test "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("access")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -131,7 +132,8 @@ test "device local tools: access levels (off/read/full), workspace mismatch, and
   dt_rm_tree(root)
 }
 
-test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request" {
+test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("exec")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -253,7 +255,8 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
   dt_rm_tree(root)
 }
 
-test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found" {
+test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("fs")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -323,7 +326,8 @@ test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list 
   dt_rm_tree(root)
 }
 
-test "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings" {
+test "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("protect")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -385,7 +389,8 @@ test "device local tools: path protection blocks station data, symlinks, travers
   dt_rm_tree(root)
 }
 
-test "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs" {
+test "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("probe")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -442,7 +447,8 @@ test "device local tools: runtime.probe discovers runtimes, versions, signed_in,
   dt_rm_tree(root)
 }
 
-test "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability" {
+test "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("sessions")
   let home = root + "/home"
   let data = home + "/.stillfail"

@@ -102,7 +102,8 @@ fn agf_make_req(id : String, session : String, owner : String, reason : String, 
   }
 }
 
-test "parity(adb-grants): internal owner grant read expires stale grants in own workspace without triggering unseen title notify" {
+test "parity(adb-grants): internal owner grant read expires stale grants in own workspace without triggering unseen title notify" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("expire-unseen")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -170,7 +171,8 @@ test "parity(adb-grants): internal owner grant read expires stale grants in own 
   let _ = station_sys::unlink(path2)
 }
 
-test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle, card options, and link transitions" {
+test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle, card options, and link transitions" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("ws-title-link")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -271,7 +273,8 @@ test "parity(adb-grants): workspace isolation, chatTitle + lastUsedAt lifecycle,
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): session archive ends granted & denies pending, blocks archived approval, agent hand-back by owner, and 1h idle / 8h fixed expiry" {
+test "parity(adb-grants): session archive ends granted & denies pending, blocks archived approval, agent hand-back by owner, and 1h idle / 8h fixed expiry" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("archive-release-idle")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -381,7 +384,8 @@ test "parity(adb-grants): session archive ends granted & denies pending, blocks 
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat fallback when original chat gone, and reask after card closed" {
+test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat fallback when original chat gone, and reask after card closed" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("reuse-reask")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L
@@ -466,7 +470,8 @@ test "parity(adb-grants): pending request reuse avoids latest scan, joined-chat 
   let _ = station_sys::unlink(path)
 }
 
-test "parity(adb-grants): CMFT channel-connect session posts phone card atomically on still.fail home thread" {
+test "parity(adb-grants): CMFT channel-connect session posts phone card atomically on still.fail home thread" (w : World) {
+  station_sys::set_world(w)
   let (store, path) = agf_setup_store("cmft-channel-card")
   let t0 = 1800000000000L
   let s0 = t0 / 1000L

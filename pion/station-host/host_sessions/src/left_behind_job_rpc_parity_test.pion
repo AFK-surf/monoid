@@ -12,7 +12,8 @@ import "station_sessions_host"
 import "station_store"
 import "station_sys"
 
-test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" {
+test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" (w : World) {
+  station_sys::set_world(w)
   let vm_by_scale : Array[Int] = []
   for unrelated in [40, 400] {
     let sdb = sbp_open_store()
@@ -56,7 +57,8 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
   debug_assert(vm_by_scale[0] == vm_by_scale[1], "RPC getJob + endLeftBehind vm_steps must be invariant across 40 vs 400 rows: " + vm_by_scale[0].to_string() + " vs " + vm_by_scale[1].to_string())
 }
 
-test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" {
+test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" (w : World) {
+  station_sys::set_world(w)
   let sdb = sbp_open_store()
   let _ = sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-run','t1','s1','running','r','','',100,NULL,'')", [])?
@@ -173,7 +175,8 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
   debug_assert(remote_store_jobs_ends(sdb, jobs, asked).is_err(), "closed DB must return Err")
 }
 
-test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" {
+test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -290,7 +293,8 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" {
+test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -529,7 +533,8 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" {
+test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"

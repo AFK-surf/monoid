@@ -8,7 +8,8 @@ import "station_sys"
 // expiry.pion beside station/src/passwords/passwords.ts `#letGo`: a request whose day ends is let go with no read,
 // its card's outcome queued and its agent told.
 
-test "host_passwords: a request let go as its day ends, with no read, queues its outcome and tells its agent" {
+test "host_passwords: a request let go as its day ends, with no read, queues its outcome and tells its agent" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/sf-host-pw-due-" + station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -40,7 +41,8 @@ test "host_passwords: a request let go as its day ends, with no read, queues its
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(password-card-deadline): startup quiet expiry vs post-start notification" {
+test "parity(password-card-deadline): startup quiet expiry vs post-start notification" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/sf-host-pw-quiet-" + station_sys::random_hex(6).unwrap_or("2")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"

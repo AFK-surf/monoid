@@ -62,7 +62,8 @@ test "connects_there leaves internal chat/ember/stillfail connects unmapped whil
 
 // handover.ts `accountsOf` / `pastLeft`: the accounts a chat runs on, keeps to and ran on go; one it only ran on before
 // that cannot go (this machine's own login) is no need of it (`nowhere`), said in no `machines`; its own one now is.
-test "a hand-over names every account its chat runs on, keeps to or ran on, one only run on before that cannot go as nowhere" {
+test "a hand-over names every account its chat runs on, keeps to or ran on, one only run on before that cannot go as nowhere" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts")
   let cfg = "{\"profiles\":[" +
   "{\"id\":\"green\",\"name\":\"Green\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-B\"}}," +
@@ -92,7 +93,8 @@ test "a hand-over names every account its chat runs on, keeps to or ran on, one 
 // station.ts `accounts.of`: an account removed here since its runtime session ran goes as the identity
 // `move/accounts-known.json` kept of it (and as nowhere here), so the station taking the chat finds its own account of
 // that share.
-test "a hand-over sends an account removed here as the identity kept of it, which the taker finds as its own" {
+test "a hand-over sends an account removed here as the identity kept of it, which the taker finds as its own" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts-known")
   let cfg = "{\"profiles\":[{\"id\":\"green\",\"name\":\"Green\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-B\"}}]}"
   ho_check(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "config")
@@ -115,7 +117,8 @@ test "a hand-over sends an account removed here as the identity kept of it, whic
   ch_upkeep_cleanup(data)
 }
 
-test "a hand-over whose chat's rows cannot be read fails, never sends no accounts" {
+test "a hand-over whose chat's rows cannot be read fails, never sends no accounts" (w : World) {
+  station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("accounts-err")
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   ho_check(accounts_of(data, "st-a", db, ["s1"]) is Err(_), "no tables: an error")

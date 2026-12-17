@@ -17,7 +17,8 @@ fn cw_set(data : String, key : String, value : Bool, write : Bool) -> Result[Uni
   })
 }
 
-test "config written: listeners told after a write, not after a change that writes nothing, and no longer once off" {
+test "config written: listeners told after a write, not after a change that writes nothing, and no longer once off" (w : World) {
+  station_sys::set_world(w)
   let data = cw_dir()
   let wake = host_runtime::WakeBell::new()
   let id = on_config_written(wake)
@@ -28,7 +29,8 @@ test "config written: listeners told after a write, not after a change that writ
   debug_assert(cw_set(data, "autoUpdate", true, true) is Ok(_) && !wake.take_pending(), "off: not told")
 }
 
-test "config written: the updates' door is woken by a write from anywhere in the process" {
+test "config written: the updates' door is woken by a write from anywhere in the process" (w : World) {
+  station_sys::set_world(w)
   let data = cw_dir()
   let door = UpdatesDoor::new()
   debug_assert(door.recv(0L) is Err(_), "nothing yet")

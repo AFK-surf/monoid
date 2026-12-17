@@ -34,7 +34,8 @@ test "a folder's change: the first look taken as told, a change said once, leavi
   debug_assert(quiet.0 == "" && quiet.1[0] == "C", "from none to none: nothing said")
 }
 
-test "a chat's folder: its home chat's, else the first thread it joined's; its prompt read from PROJECTS.jsonl" {
+test "a chat's folder: its home chat's, else the first thread it joined's; its prompt read from PROJECTS.jsonl" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-folder-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir + "/agent")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -66,7 +67,8 @@ test "a chat opened with a project named is kept there from agents; a preset's d
 }
 
 // Twin of arc-folders.test.ts' "a chat's project_rev".
-test "a chat's project_rev: one more each time its project is written, by one chat or many, none for the same again; said as projectRev" {
+test "a chat's project_rev: one more each time its project is written, by one chat or many, none for the same again; said as projectRev" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-rev")
   let home = dir + "/agent"
   let rev_of = fn(r : host_http::Reply) -> (Int, Bool) {

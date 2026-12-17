@@ -14,7 +14,8 @@ fn cmft_iso_seed_db() -> sql_db::Db {
   db
 }
 
-test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .stillfail-instructions.md, <workspace-projects>, fail-closed cloud.json, and post-delivery commit" {
+test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .stillfail-instructions.md, <workspace-projects>, fail-closed cloud.json, and post-delivery commit" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-iso-parity")
   let _ = station_sys::mkdir_p(dir + "/agent/skills/team-build")
   let _ = station_sys::mkdir_p(dir + "/mesh")
@@ -265,7 +266,8 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
   db.close()
 }
 
-test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-pinning, effort retention, and fail-closed handover session_mcp hydration" {
+test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-pinning, effort retention, and fail-closed handover session_mcp hydration" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-v2-parity")
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-1\",\"name\":\"gt1\"}".to_bytes(), mode=420)
@@ -396,7 +398,8 @@ fn drain_comma_notices(ch : Channel[host_connects::CommaOutboundCmd]) -> Array[(
   out
 }
 
-test "parity(comma-cmft-v2): CmftState::live draft isolation filtering and CMFT_DRAFT_HEARTBEAT_MS 2-minute heartbeat" {
+test "parity(comma-cmft-v2): CmftState::live draft isolation filtering and CMFT_DRAFT_HEARTBEAT_MS 2-minute heartbeat" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-draft-hb")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)

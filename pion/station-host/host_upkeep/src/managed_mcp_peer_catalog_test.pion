@@ -50,7 +50,8 @@ test "a peer's kept schema is normalized once and reads as normalizing it again 
   debug_assert(mounted.length() == 1 && base_codec::json_stringify(mounted[0].input_schema) == base_codec::json_stringify(once), "and so does a mount")
 }
 
-test "a reachable peer, an unchanged digest and the catalog's reads change and write nothing" {
+test "a reachable peer, an unchanged digest and the catalog's reads change and write nothing" (w : World) {
+  station_sys::set_world(w)
   let tmp = cat_tmp("quiet")
   let m = snap_manager(tmp)
   let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{}}")
@@ -107,7 +108,8 @@ test "a reachable peer, an unchanged digest and the catalog's reads change and w
   cat_done(tmp)
 }
 
-test "mcp-catalog.json is the bytes json_stringify gives its document, and a reload writes them again" {
+test "mcp-catalog.json is the bytes json_stringify gives its document, and a reload writes them again" (w : World) {
+  station_sys::set_world(w)
   let tmp = cat_tmp("bytes")
   let m1 = snap_manager(tmp)
   let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"description\":\"a \\\"quoted\\\" \\u0001 line\\n\"}}}")
@@ -134,7 +136,8 @@ test "mcp-catalog.json is the bytes json_stringify gives its document, and a rel
   cat_done(tmp)
 }
 
-test "a digest dropping a peer's last server forgets the peer, fetches what it names and writes no empty entry" {
+test "a digest dropping a peer's last server forgets the peer, fetches what it names and writes no empty entry" (w : World) {
+  station_sys::set_world(w)
   let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{}}")
   let ha = tools_catalog_hash([ta])
   for h in ["", "h2"] {

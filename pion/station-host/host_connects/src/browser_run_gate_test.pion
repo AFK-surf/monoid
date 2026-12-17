@@ -1,9 +1,11 @@
+import "station_sys"
 // Unit tests for browser_run_cmd quoting/absolute path resolution and Gate OOPIF takeover enforcement.
 
 import "base_codec"
 import "station_common"
 
-test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolute path when app is empty or dot" {
+test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolute path when app is empty or dot" (w : World) {
+  station_sys::set_world(w)
   let posix_cmd = browser_run_cmd_for("/opt/my app/it's here", false)
   debug_assert(
     posix_cmd.contains("'/opt/my app/it'\\''s here/station/browser-run.mjs'"),

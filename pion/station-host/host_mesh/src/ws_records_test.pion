@@ -51,7 +51,8 @@ fn wsr_ids(read : String) -> String {
   out.join(",")
 }
 
-test "the file is made by the statements the Node station makes it with: WAL, version 1" {
+test "the file is made by the statements the Node station makes it with: WAL, version 1" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(61, 62, "schema")
   let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
   let mode = match db.all("PRAGMA journal_mode", []) { Ok(rows) => hub_text(base_codec::json_obj([("m", sql_db::row_val(rows[0], "journal_mode"))]), "m"); Err(e) => panic(e.message) }
@@ -67,7 +68,8 @@ test "the file is made by the statements the Node station makes it with: WAL, ve
   p.hub.records.store.close()
 }
 
-test "a member's batch kept and read back; read-only refused; a refusal said with its code" {
+test "a member's batch kept and read back; read-only refused; a refusal said with its code" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(63, 64, "routes")
   let ana = wsr_viewer("member", "Ana@X")
   let (status, said) = p.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("f1", " Mine ", "personal") + "," + wsr_folder("t1", "Team", "team") + "]}")
@@ -101,7 +103,8 @@ test "a member's batch kept and read back; read-only refused; a refusal said wit
   p.hub.records.store.close()
 }
 
-test "two stations brought level by asking: digest, the rows wanted, the rows given" {
+test "two stations brought level by asking: digest, the rows wanted, the rows given" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(65, 66, "level-a")
   let b = wsr_plane(66, 65, "level-b")
   let ana = wsr_viewer("member", "ana@x")
@@ -136,7 +139,8 @@ test "two stations brought level by asking: digest, the rows wanted, the rows gi
   b.hub.records.store.close()
 }
 
-test "through a hub that keeps records: one state.put a row, and taken on the other side as a peer's row" {
+test "through a hub that keeps records: one state.put a row, and taken on the other side as a peer's row" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(67, 68, "hub-a")
   let b = wsr_plane(68, 67, "hub-b")
   a.hub.machine.records = true
@@ -180,7 +184,8 @@ fn wsr_big(station : String, prefix : String) -> Array[base_codec::Json] {
   out
 }
 
-test "two stations brought level past what one answer carries (200 KiB): asked and given a part at a time till all are" {
+test "two stations brought level past what one answer carries (200 KiB): asked and given a part at a time till all are" (w : World) {
+  station_sys::set_world(w)
   let a = wsr_plane(69, 70, "big-a")
   let b = wsr_plane(70, 69, "big-b")
   match a.hub.records.store.merge(WSR_WS, wsr_big("sa", "a")) { Ok((n, _)) => wsr_must(n == 400, "a's rows"); Err(e) => panic(e) }
@@ -236,7 +241,8 @@ test "peer_sync_unavailable: every refusal for good, not found only where asked,
   }
 }
 
-test "a station refusing the records for good is level: asked once, no retry, not asked again" {
+test "a station refusing the records for good is level: asked once, no retry, not asked again" (w : World) {
+  station_sys::set_world(w)
   for why in PEER_SYNC_REFUSALS {
     let a = wsr_plane(67, 68, "refused")
     let ana = wsr_viewer("member", "ana@x")
@@ -261,7 +267,8 @@ test "a station refusing the records for good is level: asked once, no retry, no
   }
 }
 
-test "records: 35 peers each get one digest when the first 32 fill the slots" {
+test "records: 35 peers each get one digest when the first 32 fill the slots" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(90, 91, "records-many")
   let p = rig.plane
   let peers = [rig.me]
@@ -285,7 +292,8 @@ test "records: 35 peers each get one digest when the first 32 fill the slots" {
   st.store.close()
 }
 
-test "records: a write during a digest needs one more sync" {
+test "records: a write during a digest needs one more sync" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(91, 92, "records-write")
   let p = rig.plane
   let st = p.hub.records
@@ -308,7 +316,8 @@ test "records: a write during a digest needs one more sync" {
   st.store.close()
 }
 
-test "records: digest and publication to a hub already level read only metadata" {
+test "records: digest and publication to a hub already level read only metadata" (w : World) {
+  station_sys::set_world(w)
   let p = wsr_plane(93, 94, "records-metadata")
   p.hub.machine.records = true
   srs_row(p)
@@ -330,7 +339,8 @@ test "records: digest and publication to a hub already level read only metadata"
   st.store.close()
 }
 
-test "records: a reply from before a hub change cannot clear a new request for the same peer" {
+test "records: a reply from before a hub change cannot clear a new request for the same peer" (w : World) {
+  station_sys::set_world(w)
   let rig = srs_rig(95, 96, "records-generation")
   let p = rig.plane
   let st = p.hub.records

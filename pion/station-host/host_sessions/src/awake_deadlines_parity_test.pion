@@ -410,7 +410,8 @@ test "awake deadlines parity: recursive_triggers OFF/ON replacement, 3-seed fuzz
   db_u.close()
 }
 
-test "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates" {
+test "awake deadlines parity: non-blocking legacy install and two-connection upgrade while old writer mutates" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("awake-deadlines-upgrade")
   let path = dir + "/station.db"
   let db = match sql_db::Db::create(path) {
@@ -478,7 +479,8 @@ test "awake deadlines parity: non-blocking legacy install and two-connection upg
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill" {
+test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running_db, and ReadIndexBuilder AwakeWaits backfill" (w : World) {
+  station_sys::set_world(w)
   // 1. P2-3: active_count == 0 but DB sessions.running == 1 holds awake and short-circuits jobs.
   let db_run = ad_open_fresh(":memory:")
   ad_seed_session(db_run, "r1", "tok-r1")
@@ -581,7 +583,8 @@ test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running
   }
 }
 
-test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot" {
+test "awake deadlines parity: mid-backfill behind-cursor mutation, NULL/failed/unended waits, and single-statement WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1. awake-waits-index.test.ts:26-43: seed pre-install DB, backfill in slices of 2, mutate behind-cursor ('a','aa') + ahead ('c','d')
   let db1 = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create db1: " + e.message) }
   debug_assert(station_store::init_schema(db1, wait_ms=5000, now_ms=1000L).is_ok(), "init db1")

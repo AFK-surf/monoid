@@ -110,6 +110,7 @@ fn cr_state_count(res : base_codec::Json) -> Int {
 }
 
 test "parity(cold-readers): compressed .jsonl.zst transcript stays discoverable and continues tailing after restore" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let home = cr_tmp("tail")
   let proj_x = home + "/projects/x"
@@ -159,6 +160,7 @@ test "parity(cold-readers): compressed .jsonl.zst transcript stays discoverable 
 }
 
 test "parity(cold-readers): compressed history keeps usage offsets and subagent discovery across pack and restore" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let root = cr_tmp("usage")
   let sub_dir = root + "/session/subagents"
@@ -208,6 +210,7 @@ test "parity(cold-readers): compressed history keeps usage offsets and subagent 
 }
 
 test "parity(cold-readers): locate::Finder discovers home/projects/* compressed transcript and multi-frame seekable zstd.segments reads via tail_read and read_from" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let home = cr_tmp("finder-seg")
   let proj_x = home + "/projects/x"

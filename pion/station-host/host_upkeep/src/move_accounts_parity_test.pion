@@ -101,7 +101,8 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   debug_assert(needs.contains("repos repo-1"), "non-account need preserved")
 }
 
-test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, unlend restoration, and borrow receiver guards" {
+test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, unlend restoration, and borrow receiver guards" (w : World) {
+  station_sys::set_world(w)
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"

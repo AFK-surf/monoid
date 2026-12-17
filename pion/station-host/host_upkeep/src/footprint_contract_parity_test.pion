@@ -87,7 +87,8 @@ fn fc_int_field(ans : base_codec::Json, key : String) -> Int64 {
   }
 }
 
-test "parity(reader-contract-footprint): POSIX mkfifo CACHEDIR.TAG and pyvenv.cfg (direct & symlink) refused without blocking vs regular" {
+test "parity(reader-contract-footprint): POSIX mkfifo CACHEDIR.TAG and pyvenv.cfg (direct & symlink) refused without blocking vs regular" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return
   }

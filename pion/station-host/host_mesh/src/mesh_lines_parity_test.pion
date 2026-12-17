@@ -1,3 +1,4 @@
+import "station_sys"
 // Full parity tests for `station/test/mesh-lines.test.ts` (both tests) against
 // production `Plane::member_line`, `Plane::member_actions`, and `Plane::member_close`
 // (`host_mesh/src/member.pion` + `mesh_door::DoorConn`).
@@ -13,7 +14,8 @@ fn ml_jwk(seed : Bytes, kid : String) -> base_codec::Json {
   base_codec::json_obj([("kid", base_codec::json_str(kid)), ("x", base_codec::json_str(x))])
 }
 
-test "parity(mesh-lines): admitted member connection logs connect and end with device and traceparent trace" {
+test "parity(mesh-lines): admitted member connection logs connect and end with device and traceparent trace" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(31)
   let jwk = ml_jwk(sk, "k1")
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
@@ -105,7 +107,8 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   debug_assert(saw_email, "expected client connected with email=a@x and without bogus ways=")
 }
 
-test "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once" {
+test "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once" (w : World) {
+  station_sys::set_world(w)
   let sk1 = seed_of(41)
   let sk2 = seed_of(81)
   let jwk1 = ml_jwk(sk1, "k1")
@@ -202,7 +205,8 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
   debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused", "expected exact 'connection ended error=credential_refused', got " + ended_lines.join(", "))
 }
 
-test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" {
+test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" (w : World) {
+  station_sys::set_world(w)
   let sk = seed_of(51)
   let jwk = ml_jwk(sk, "k1")
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"

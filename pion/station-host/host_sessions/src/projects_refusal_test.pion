@@ -39,7 +39,8 @@ fn refusal_rig(name : String) -> (String, sql_db::Db, MemberEvents) {
   (dir, db, open_member_events(dir,db,None))
 }
 
-test "project routes' refusals: a chat's classification and the tags carry their code beside the words" {
+test "project routes' refusals: a chat's classification and the tags carry their code beside the words" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-classify")
   let home = dir + "/agent"
   let path = "/threads/7/classification"
@@ -70,7 +71,8 @@ test "project routes' refusals: a chat's classification and the tags carry their
   db.close()
 }
 
-test "project routes' refusals: PUT /projects/info carries its code; GET stays text alone" {
+test "project routes' refusals: PUT /projects/info carries its code; GET stays text alone" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-info")
   let home = dir + "/agent"
   let put = fn(body : String) -> Option[host_http::Reply] { projects_route(db,events,home,"w1","PUT","/projects/info",body,1000L) }
@@ -91,7 +93,8 @@ test "project routes' refusals: PUT /projects/info carries its code; GET stays t
   db.close()
 }
 
-test "project routes' refusals: a proposal's note or ref that is refused carries its code" {
+test "project routes' refusals: a proposal's note or ref that is refused carries its code" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-resolve")
   let home = dir + "/agent"
   let r1 = resolve_proposal_route(db,events,home,"w1","a@example.com","u1","7","1","{\"action\":\"accept\",\"name\":\"p\",\"note\":\"" + fill("n",4001) + "\"}",1000L)
@@ -103,7 +106,8 @@ test "project routes' refusals: a proposal's note or ref that is refused carries
   db.close()
 }
 
-test "project routes' refusals: rename and merge carry their code in the body the member door answers" {
+test "project routes' refusals: rename and merge carry their code in the body the member door answers" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, events) = refusal_rig("projects-refusal-rename")
   let home = dir + "/agent"
   let locks = KeyedLocks::new()

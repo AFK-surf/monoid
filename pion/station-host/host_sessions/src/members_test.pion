@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_vault"
@@ -7,7 +8,8 @@ fn viewer_of(ws : String, home : Bool, role : String) -> host_mesh::Viewer {
   host_mesh::Viewer::{ managed_by_org: false, sub: "alice", email: "alice@example.com", name: "Alice", role: role, workspace: ws, device: "d", home: home, lock_base: None, lock_proof: None }
 }
 
-test "a member reaches the chats of their own workspace alone, never another's on the same station" {
+test "a member reaches the chats of their own workspace alone, never another's on the same station" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("members")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT)", [])

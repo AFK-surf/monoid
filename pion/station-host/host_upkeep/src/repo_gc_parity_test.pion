@@ -42,7 +42,8 @@ test "parity(repo-branch-cleanup): summarize_git_error redacts Unix/Windows path
   debug_assert(non_ascii.contains("<path>:12:34") && !non_ascii.contains("secretuser"), "line:col preserved: " + non_ascii)
 }
 
-test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips failed until daily, emits sanitized on_warn, and advances GC round budget cursor" {
+test "parity(repo-branch-cleanup): Upkeep runs gc daily or past >50 packs, skips failed until daily, emits sanitized on_warn, and advances GC round budget cursor" (w : World) {
+  station_sys::set_world(w)
   let data = rgc_make_temp("sf-rgc-upkeep")
   let repo = rgc_make_clone(data, "demo")
   let fs = station_jobs::sys_fs()

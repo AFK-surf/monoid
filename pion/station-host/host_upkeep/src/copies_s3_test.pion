@@ -30,7 +30,8 @@ fn test_s3_open(key : Bytes, logical : String, sealed : Bytes) -> Bytes {
   match station_replica::sfb1_open(key,ctx,sealed) { Ok(b) => b; Err(e) => panic(e) }
 }
 
-test "S3 uploads authenticated ciphertext and resumes missing objects after paginated listing" {
+test "S3 uploads authenticated ciphertext and resumes missing objects after paginated listing" (w : World) {
+  station_sys::set_world(w)
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let root = station_sys::tmpdir() + "/host-upkeep-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
@@ -141,7 +142,8 @@ test "S3 uploads authenticated ciphertext and resumes missing objects after pagi
   }
 }
 
-test "S3 publishes a head with unavailable attachments but requires transcript chunks" {
+test "S3 publishes a head with unavailable attachments but requires transcript chunks" (w : World) {
+  station_sys::set_world(w)
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let root = station_sys::tmpdir() + "/host-upkeep-s3-missing-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())

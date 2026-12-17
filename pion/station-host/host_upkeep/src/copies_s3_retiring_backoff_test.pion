@@ -1,3 +1,4 @@
+import "station_sys"
 // A failing S3 target with old generations to retire, and a backup config read anew (`station/test/replica-s3.test.ts`
 // "a failing S3 target with old generations to retire keeps its backoff…", "a healthy S3 target publishes an ordinary
 // export at once…"): a pending retirement skips a healthy target's coalescing wait, never a failed one's backoff; and
@@ -35,7 +36,8 @@ test "a failing S3 target with old generations to retire keeps its backoff; a he
   srb_must(syncs <= 8, "tried " + syncs.to_string() + " times in ten minutes")
 }
 
-test "a backup config read anew starts every handover's backoff over" {
+test "a backup config read anew starts every handover's backoff over" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("s3-retiring-config")
   let c = rsc_make_copies(data, ORIGIN, "w1", [ORIGIN])
   let key = "w1\n" + ORIGIN

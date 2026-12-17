@@ -86,7 +86,8 @@ fn cx_wrap_frames(
   }
 }
 
-test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew" {
+test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer, warm reuse, options change, compact, unsolicited -32601, and renew" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-actor-full")
   let home = dir + "/home"
@@ -273,7 +274,8 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   rl_rm_tree(dir)
 }
 
-test "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal" {
+test "parity(codex): production steer capability, steer confirmation timings (accepted, rejected, completed race), spawn-failure cleanup, and text-only MCP refusal" (w : World) {
+  station_sys::set_world(w)
   // 1. Production `is_steerable_runtime` enables Codex for normal turns and disables for compact.
   debug_assert(is_steerable_runtime(station_drivers::RuntimeKind::Codex, "codex", false), "Codex must be steerable")
   debug_assert(!is_steerable_runtime(station_drivers::RuntimeKind::Codex, "codex", true), "compact turn must not be steerable")
@@ -491,7 +493,8 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   rl_rm_tree(dir)
 }
 
-test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown" {
+test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, turn/interrupt cancel, init failure, and EOF teardown" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-actor-recovery")
   let home = dir + "/home"

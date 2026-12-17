@@ -53,7 +53,8 @@ fn pcx_text(db : sql_db::Db, q : String) -> String {
   }
 }
 
-test "connect plugin (4, 5): an external user's message begins a chat that is nobody's; the same message again is one" {
+test "connect plugin (4, 5): an external user's message begins a chat that is nobody's; the same message again is one" (w : World) {
+  station_sys::set_world(w)
   let db = pcx_db()
   let data = station_sys::tmpdir() + "/host-sessions-plugin-connect-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
@@ -146,7 +147,8 @@ fn pcx_wire(sent : Array[String]) -> host_plugins::Wire {
   }
 }
 
-test "connect plugin: end to end on the real module: a message out there is a chat here, the chat's reply goes out" {
+test "connect plugin: end to end on the real module: a message out there is a chat here, the chat's reply goes out" (w : World) {
+  station_sys::set_world(w)
   let wasm = pcx_file(["host_plugins/testdata/connect_echo_demo.wasm"])
   let m = match proto::parse_manifest(pcx_file(["../plugin_sdk/examples/connect_echo_demo/manifest.json"]).to_string()) { Ok(m) => m; Err(_) => panic("manifest") }
   let db = pcx_db()
@@ -176,7 +178,8 @@ test "connect plugin: end to end on the real module: a message out there is a ch
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "connect plugin (P0-2): an external user's chat is told no memory of the workspace, a station or a person" {
+test "connect plugin (P0-2): an external user's chat is told no memory of the workspace, a station or a person" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-plugin-launch-" + clock_monotonic_us().to_string()
   let (data, ws, agent) = (dir + "/data", dir + "/ws", dir + "/data/agent")
   for d in [ws, data + "/mesh", agent + "/skills/machines", agent + "/skills/people"] {
@@ -208,7 +211,8 @@ test "connect plugin (P0-2): an external user's chat is told no memory of the wo
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "connect plugin (R3 P0): an external user's chat is launched on Claude Code with no shell or file tool, another runtime refused" {
+test "connect plugin (R3 P0): an external user's chat is launched on Claude Code with no shell or file tool, another runtime refused" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-plugin-nolocal-" + clock_monotonic_us().to_string()
   let (data, cwd, home) = (dir + "/data", dir + "/ws", dir + "/home")
   for d in [data, cwd, home] {

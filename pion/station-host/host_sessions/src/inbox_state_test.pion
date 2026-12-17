@@ -1,4 +1,6 @@
-test "inbox state is a person's own, LWW merged per key, bounded, and notifies only its sub" {
+import "station_sys"
+test "inbox state is a person's own, LWW merged per key, bounded, and notifies only its sub" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("inbox_state")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)
@@ -153,7 +155,8 @@ fn ib_long_kept(actor : String, shift : Int) -> String {
   "{\"state\":{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{" + fields.join(",") + "},\"keptCtx\":{\"" + actor + "\":256}}}"
 }
 
-test "the chats kept: three devices' 256 long keys merge under the body a station takes, and a PUT after is taken too" {
+test "the chats kept: three devices' 256 long keys merge under the body a station takes, and a PUT after is taken too" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("inbox_state_long")
   let db = settings_db()
   let ev = open_member_events(dir, db, None)

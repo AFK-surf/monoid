@@ -132,7 +132,8 @@ fn ucp_ctx_models(db : sql_db::Db, session : String, limit : Int) -> String {
   out
 }
 
-test "usage-compact-write: keeping main call recent context adds zero WAL pages and follows model changes with positional trigger adaptation" {
+test "usage-compact-write: keeping main call recent context adds zero WAL pages and follows model changes with positional trigger adaptation" (w : World) {
+  station_sys::set_world(w)
   // 1. WAL size equality between 100 main calls and 100 subagent calls
   let measure_wal = fn(subagent : Bool) -> Int64 {
     let dir = uc_tmp_dir(if subagent { "compact-wal-sub" } else { "compact-wal-main" })
@@ -194,7 +195,8 @@ test "usage-compact-write: keeping main call recent context adds zero WAL pages 
   uc_rm_rf(dir2)
 }
 
-test "usage-compact-write: incremental old totals, edited context recovery, and saved context tie/late-call invariants" {
+test "usage-compact-write: incremental old totals, edited context recovery, and saved context tie/late-call invariants" (w : World) {
+  station_sys::set_world(w)
   // 1. Incremental old total with positional aggregate_add trigger retains context across grow
   let dir = uc_tmp_dir("compact-inc")
   let path = dir + "/station.db"
@@ -522,7 +524,8 @@ test "transcript cache TTL ends on a model, profile or runtime switch even at th
   }
 }
 
-test "cold delivery restores old AGY identity and rechecks the latest committed call under the write lock" {
+test "cold delivery restores old AGY identity and rechecks the latest committed call under the write lock" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("cold-atomic")
   let path = dir + "/station.db"
   let db = ucp_open(path)

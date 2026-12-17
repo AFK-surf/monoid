@@ -21,7 +21,8 @@ fn events_db(dir : String) -> sql_db::Db {
 fn to(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
 fn sees(k : String, v : base_codec::Json) -> base_codec::Json { to([("sees", to([(k, v)]))]) }
 
-test "what is told reaches a member's stream only within their workspace, as its target says" {
+test "what is told reaches a member's stream only within their workspace, as its target says" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -42,7 +43,8 @@ test "what is told reaches a member's stream only within their workspace, as its
   db.close()
 }
 
-test "Node's handed over log goes on here, numbered on, and is handed on with what this station does not make" {
+test "Node's handed over log goes on here, numbered on, and is handed on with what this station does not make" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-handover")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
@@ -73,7 +75,8 @@ test "Node's handed over log goes on here, numbered on, and is handed on with wh
   db.close()
 }
 
-test "the overviews Node had told are handed back as none told, its other words handed on as they came" {
+test "the overviews Node had told are handed back as none told, its other words handed on as they came" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-handover-overviews")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
@@ -96,7 +99,8 @@ test "the overviews Node had told are handed back as none told, its other words 
   db.close()
 }
 
-test "a stream coming back is told again only what was for its workspace; what was told to no workspace only if it says nothing" {
+test "a stream coming back is told again only what was for its workspace; what was told to no workspace only if it says nothing" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-replay")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run made")
@@ -123,7 +127,8 @@ test "a stream coming back is told again only what was for its workspace; what w
 
 fn to2(fields : Array[(String, base_codec::Json)]) -> base_codec::Json { base_codec::json_obj(fields) }
 
-test "R12 P1: terminals SSE event is workspace-scoped and never leaks across workspaces" {
+test "R12 P1: terminals SSE event is workspace-scoped and never leaks across workspaces" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-terminals")
   let db = events_db(dir)
   let m = open_member_events(dir, db, None)
@@ -145,7 +150,8 @@ test "R12 P1: terminals SSE event is workspace-scoped and never leaks across wor
   db.close()
 }
 
-test "a member's stream coming back is told its viewer's overview as it is now; a fresh one is not" {
+test "a member's stream coming back is told its viewer's overview as it is now; a fresh one is not" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-overview")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -171,7 +177,8 @@ test "an overview follows the connection's admitted role when the same device re
   debug_assert(overview_key(member,"en") != overview_key(watcher,"en"),"overview request privileges follow the connection")
 }
 
-test "lock and person SSE events enforce workspace and sub isolation including ?since= replay" {
+test "lock and person SSE events enforce workspace and sub isolation including ?since= replay" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-lock-person")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -198,7 +205,8 @@ test "lock and person SSE events enforce workspace and sub isolation including ?
   db.close()
 }
 
-test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)" {
+test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-told-to-fail-closed")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -216,7 +224,8 @@ test "ToldTo fails closed on malformed or non-object to_json (never broadcasts)"
   db.close()
 }
 
-test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners" {
+test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-idle-linger")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -256,7 +265,8 @@ fn pop_shared_job(ev : MemberEvents) -> SharedOfJob {
   panic("expected queued SharedOfJob")
 }
 
-test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" {
+test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-shared-ws-move")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -288,7 +298,8 @@ test "shared chat moving between workspaces emits removal to old workspace and a
   db.close()
 }
 
-test "old handover without shared baseline and failed shared update both refuse resume with missed" {
+test "old handover without shared baseline and failed shared update both refuse resume with missed" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-shared-missed")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run dir")
@@ -342,7 +353,8 @@ test "old handover without shared baseline and failed shared update both refuse 
   db.close()
 }
 
-test "station handover preserves viewer display names so shared chats do not replay" {
+test "station handover preserves viewer display names so shared chats do not replay" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-handover-names")
   let db = events_db(dir)
   debug_assert(station_sys::mkdir_p(dir + "/run"), "run dir")
@@ -384,7 +396,8 @@ test "station handover preserves viewer display names so shared chats do not rep
   db.close()
 }
 
-test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, and monotonic delta ordering" {
+test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, and monotonic delta ordering" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-viewer-marks")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -438,7 +451,8 @@ test "viewer-scoped marks (read, muted, hidden, pin, dismiss, kept), chat-mark, 
   db.close()
 }
 
-test "open fails closed with 503 when async sharedOf baseline read fails" {
+test "open fails closed with 503 when async sharedOf baseline read fails" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-baseline-fail-closed")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -459,7 +473,8 @@ test "open fails closed with 503 when async sharedOf baseline read fails" {
   db.close()
 }
 
-test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale done never wedges subsequent open" {
+test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale done never wedges subsequent open" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-idle-reset-reading")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -501,6 +516,7 @@ test "idle tick past EVENTS_KEPT_MS resets in-flight shared reading so stale don
 }
 
 test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drains baseline-race dirty queue" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("events-async-waitpool")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -562,6 +578,7 @@ test "async WaitPool sharedOf drops idle changes, coalesces off-actor, and drain
 }
 
 test "open_local_async prepares shared baseline off-actor and hands over shared in events.json" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("events-local-handover")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -602,6 +619,7 @@ test "open_local_async prepares shared baseline off-actor and hands over shared 
 }
 
 test "P1-3: handover with in-flight shared refresh discards resume baseline so reconnecting cursor gets missed instead of silent drop" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("events-p1-3-handover-inflight")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -655,7 +673,8 @@ test "P1-3: handover with in-flight shared refresh discards resume baseline so r
   db.close()
 }
 
-test "P2-10: unknown workspace or failed thread lookup on delete fails closed with resync instead of broadcasting to home" {
+test "P2-10: unknown workspace or failed thread lookup on delete fails closed with resync instead of broadcasting to home" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-p2-10-delete-isolation")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -688,6 +707,7 @@ test "P2-10: unknown workspace or failed thread lookup on delete fails closed wi
 }
 
 test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes updated events.json" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("events-drain-handover")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
@@ -727,7 +747,8 @@ test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes
   db.close()
 }
 
-test "resumed filtered tail ends its replay with replay-end and no bare cursor; a fresh stream is told the bare cursor" {
+test "resumed filtered tail ends its replay with replay-end and no bare cursor; a fresh stream is told the bare cursor" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-filtered-tail")
   let db = events_db(dir)
 
@@ -759,7 +780,8 @@ test "resumed filtered tail ends its replay with replay-end and no bare cursor; 
   db.close()
 }
 
-test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" {
+test "parity(served-programs): MemberEvents automatically coalesces 4 interleaved live event streams into MoreMany/More preserving per-stream order" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-auto-coalesce")
   let db = events_db(dir)
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('sess-a','chat','sa','claude','cc','/w/a','ta',1,1,NULL),('sess-b','chat','sb','claude','cc','/w/b','tb',1,1,NULL),('sess-c','chat','sc','claude','cc','/w/c','tc',1,1,NULL)", []).is_ok(), "seed sess-a/b/c")
@@ -834,7 +856,8 @@ test "parity(served-programs): MemberEvents automatically coalesces 4 interleave
   db.close()
 }
 
-test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" {
+test "a changed session is told as its summary off the actor while a stream may come back for it, replayed to its workspace on ?since=" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-session-summary")
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
@@ -903,7 +926,8 @@ fn session_changed(key : String) -> Array[base_codec::Json] {
   [to([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])]
 }
 
-test "a reset of the shared state cancels the session read out and drops what it brings back" {
+test "a reset of the shared state cancels the session read out and drops what it brings back" (w : World) {
+  station_sys::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-reset-shell")), "acquire_shell")
   let (ev, pool, box, db, _) = session_events("events-session-reset")
   ev.changed(session_changed("home"))
@@ -919,7 +943,8 @@ test "a reset of the shared state cancels the session read out and drops what it
   db.close()
 }
 
-test "a station handing over with a session read out or waiting writes no events.json to go on from" {
+test "a station handing over with a session read out or waiting writes no events.json to go on from" (w : World) {
+  station_sys::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-handover-shell")), "acquire_shell")
   let (ev, pool, _, db, dir) = session_events("events-session-handover")
   let file = dir + "/run/events.json"
@@ -933,7 +958,8 @@ test "a station handing over with a session read out or waiting writes no events
   db.close()
 }
 
-test "a session removed while its read is out keeps its session-removed: what the read brings back is dropped" {
+test "a session removed while its read is out keeps its session-removed: what the read brings back is dropped" (w : World) {
+  station_sys::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-removed-shell")), "acquire_shell")
   let (ev, pool, box, db, _) = session_events("events-session-removed")
   ev.changed(session_changed("home"))
@@ -950,7 +976,8 @@ test "a session removed while its read is out keeps its session-removed: what th
   db.close()
 }
 
-test "a session read the read lane refuses fails the shared state closed: every stream read afresh, nothing let drift" {
+test "a session read the read lane refuses fails the shared state closed: every stream read afresh, nothing let drift" (w : World) {
+  station_sys::set_world(w)
   debug_assert(host_native::acquire_shell(scratch("events-session-refused-shell")), "acquire_shell")
   let (ev, _, _, db, _) = session_events("events-session-refused")
   // (the read lane stopping: it takes no read)
@@ -963,7 +990,8 @@ test "a session read the read lane refuses fails the shared state closed: every 
   db.close()
 }
 
-test "a thread change saying its entries is told as `thread` with them; one saying none as `chat-changed`" {
+test "a thread change saying its entries is told as `thread` with them; one saying none as `chat-changed`" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-thread-entries")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -978,7 +1006,8 @@ test "a thread change saying its entries is told as `thread` with them; one sayi
   db.close()
 }
 
-test "member events: the bytes of the overviews told follow each set, overwrite, removal and clear" {
+test "member events: the bytes of the overviews told follow each set, overwrite, removal and clear" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-told-bytes")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -1002,7 +1031,8 @@ test "member events: the bytes of the overviews told follow each set, overwrite,
   db.close()
 }
 
-test "thread events share one workspace read across viewers and unrelated writes" {
+test "thread events share one workspace read across viewers and unrelated writes" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-thread-ws")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -1024,7 +1054,8 @@ test "thread events share one workspace read across viewers and unrelated writes
   db.close()
 }
 
-test "member event joins follow local and committed peer writes and explicit invalidation" {
+test "member event joins follow local and committed peer writes and explicit invalidation" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-join-ws")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)
@@ -1083,7 +1114,8 @@ test "member event joins follow local and committed peer writes and explicit inv
   db.close()
 }
 
-test "member event joins keep across the busiest writes to sessions, threads and jobs, not across a column they read" {
+test "member event joins keep across the busiest writes to sessions, threads and jobs, not across a column they read" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("events-join-columns")
   let db = events_db(dir)
   let ev = open_member_events(dir, db, None)

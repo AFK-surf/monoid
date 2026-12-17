@@ -80,7 +80,8 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
   }
 }
 
-test "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once" {
+test "parity(built-at): overview builtAt reads <app>/BUILT_AT from release root beside <app>/station and caches once" (w : World) {
+  station_sys::set_world(w)
   let app_dir = station_sys::tmpdir() + "/stillfail-built-at-ov-" + host_shim::pid().to_string()
   let assets_dir = app_dir + "/station"
   let _ = station_sys::mkdir_p(assets_dir)

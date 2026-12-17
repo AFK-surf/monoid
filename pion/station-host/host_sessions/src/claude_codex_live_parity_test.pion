@@ -13,7 +13,8 @@ import "pieces"
 import "station_drivers"
 import "station_sys"
 
-test "parity(claude): live subprocess stream_turn_with handles init, status, rate_limit, live redaction, compact, result, oauth refresh, and stderr rate_limit_error" {
+test "parity(claude): live subprocess stream_turn_with handles init, status, rate_limit, live redaction, compact, result, oauth refresh, and stderr rate_limit_error" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("claude-live")
   let log_path = dir + "/claude-stdin.log"
@@ -150,7 +151,8 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   rl_rm_tree(dir)
 }
 
-test "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction" {
+test "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("codex-failover-live")
   let script =

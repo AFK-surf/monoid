@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -19,7 +20,8 @@ fn entries_count(db : sql_db::Db) -> Int {
   }
 }
 
-test "a watch's words and a job's end are station notices for the agent, never entries of its chat" {
+test "a watch's words and a job's end are station notices for the agent, never entries of its chat" (w : World) {
+  station_sys::set_world(w)
   let db = notices_store()
   let dir = scratch("job-notices")
   let job = station_store::JobRecord::{

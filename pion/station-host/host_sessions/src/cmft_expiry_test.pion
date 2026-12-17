@@ -144,7 +144,8 @@ fn expiry_pass_cases(world : Option[World], paged : Bool) -> Unit {
   lw_rm(dir)
 }
 
-test "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off" {
+test "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off" (w : World) {
+  station_sys::set_world(w)
   expiry_pass_cases(None, false)
   expiry_pass_cases(None, true)
 }

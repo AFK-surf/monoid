@@ -30,7 +30,8 @@ test "archived_workspace overlap uses native separators and component boundaries
   debug_assert(room_overlap("/", "/r", false), "root")
 }
 
-test "archived_workspace guards pending launches and unresolved paths" {
+test "archived_workspace guards pending launches and unresolved paths" (w : World) {
+  station_sys::set_world(w)
   let base = cs_scratch("archive-pending")
   let data = station_sys::realpath(base).unwrap_or(base)
   let db = wt_setup_db(data)

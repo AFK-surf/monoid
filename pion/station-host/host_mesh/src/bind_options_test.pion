@@ -333,7 +333,8 @@ fn calls_listen(f : FrontLink) -> Bool {
   false
 }
 
-test "a link whose streams' socket stopped while its control socket opened is no link: listened on anew, then opened" {
+test "a link whose streams' socket stopped while its control socket opened is no link: listened on anew, then opened" (w : World) {
+  station_sys::set_world(w)
   let plane = stream_test_plane("/tmp/front-link-accept-then-open", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true)
   let f = match plane.front { Some(f) => f; None => { panic("front"); return } }
   // (as `unix.listen` answered: the accept and the control socket's open both under way)
@@ -352,7 +353,8 @@ test "a link whose streams' socket stopped while its control socket opened is no
   debug_assert(plane.said.join("\n").contains("stopped taking streams: accept failed"), plane.said.join("\n"))
 }
 
-test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TLS, echoes text+binary, rejects untrusted CA, and closes late mid-dial handle on cancel" {
+test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TLS, echoes text+binary, rejects untrusted CA, and closes late mid-dial handle on cancel" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-dscp.test.ts:103-186:
   // 1) Custom-CA wss:// over DSCP=43 marked TCP fd upgrades TLS, echoes text + binary frames.
   // 2) Without trusting the test CA, TLS verification rejects the connection.

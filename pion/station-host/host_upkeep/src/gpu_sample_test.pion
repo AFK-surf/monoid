@@ -44,7 +44,8 @@ fn put_drm_card(root : String, card : String, slot : String, fields : Array[(Str
   }
 }
 
-test "Linux DRM cards keep discrete AMD measurements and skip integrated graphics" {
+test "Linux DRM cards keep discrete AMD measurements and skip integrated graphics" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-gpu-test-" + clock_monotonic_us().to_string()
   put_drm_card(root, "card0", "0000:01:00.0", [
     ("vendor","0x1002"), ("device","0x744c"), ("gpu_busy_percent","73"),

@@ -58,7 +58,8 @@ test "parity(chat-handover-told): OnceBook kept_sends remaps threads and keep_se
   }
 }
 
-test "parity(chat-handover-told): OnceBook take_up before kept_sends and keep_sends preserves kept-sends.json and the store's across restart" {
+test "parity(chat-handover-told): OnceBook take_up before kept_sends and keep_sends preserves kept-sends.json and the store's across restart" (w : World) {
+  station_sys::set_world(w)
   let now = clock_now_ms_host()
   let dir_a = station_sys::tmpdir() + "/sf-once-restart-a-" + clock_monotonic_us().to_string()
   let dir_b = station_sys::tmpdir() + "/sf-once-restart-b-" + clock_monotonic_us().to_string()

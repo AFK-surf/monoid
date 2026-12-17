@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 
@@ -155,7 +156,8 @@ test "slack-cards-batch-pending: a pending_cards read that fails keeps every car
   db.close()
 }
 
-test "telegram-shown-batch-pending: two cards followed in one thread name it once in json_each" {
+test "telegram-shown-batch-pending: two cards followed in one thread name it once in json_each" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, store) = d4_open_temp_store("tg-batch-dedup")
   let db = store.db
   let _ = d4_setup_session(store, "a")

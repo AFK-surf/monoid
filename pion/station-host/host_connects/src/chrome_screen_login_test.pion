@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 
@@ -125,7 +126,8 @@ test "parity(browser-security-boundaries): watchLogin uses isolated world stillf
   debug_assert(saw_removed, "watch(false) cleans up binding and script")
 }
 
-test "parity(browser-security-boundaries): real farview_signin_form uses random nonces, blocks plaintext http, and refuses typing on origin TOCTOU" {
+test "parity(browser-security-boundaries): real farview_signin_form uses random nonces, blocks plaintext http, and refuses typing on origin TOCTOU" (w : World) {
+  station_sys::set_world(w)
   let stop = host_runtime::CancelToken::new()
   let vals = SigninValues::{ username: "alice@example.com", password: "secret", code: "" }
 

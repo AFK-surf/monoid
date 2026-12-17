@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "sql_db"
@@ -19,7 +20,8 @@ fn rh_sql(t : RmWorld, sql : String) -> Unit {
   let _ = db.close()
 }
 
-test "rig_holds_cached: a kept answer goes with a changed add row, lock word, person chain or device expiry" {
+test "rig_holds_cached: a kept answer goes with a changed add row, lock word, person chain or device expiry" (w : World) {
+  station_sys::set_world(w)
   let t = rm_setup("holds")
   rm_vouch_rig(t)
   let store = t.s0_store

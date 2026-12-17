@@ -1,3 +1,4 @@
+import "station_sys"
 // Incremental parity tests for `station/test/mesh-announcements.test.ts`:
 // 1. Canonical workspace scope equivalence (`app.monoid.build` == `app.still.fail`, trailing slashes, negative controls).
 // 2. Global bootstrap relay validation, off-filtering, duplicate/conflict rejection, and separation from workspace announcements.
@@ -17,7 +18,8 @@ test "parity(mesh-announcements): app.monoid.build and app.still.fail share cano
   debug_assert(workspace_scope("https://app.monoid.build", "other") != still, "different workspace produces different scope")
 }
 
-test "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements" {
+test "parity(mesh-announcements): global bootstrap records validate, filter, reject conflicts, and stay out of announcements" (w : World) {
+  station_sys::set_world(w)
   let g_node = mpe_hex_rep("cd")
   let g_rec = base_codec::json_obj([
     ("node", base_codec::json_str(g_node)),
@@ -91,7 +93,8 @@ test "parity(mesh-announcements): global bootstrap records validate, filter, rej
   mep_cleanup_md_db("global-sep")
 }
 
-test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal" {
+test "parity(mesh-announcements): paged meshScopes.exchange enforces want<=16, membership, and scope removal" (w : World) {
+  station_sys::set_world(w)
   let a = md_station(52, "paged-a")
   let peer_id = md_id(md_seed(53))
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -196,7 +199,8 @@ test "parity(mesh-announcements): cross-language announcement.json fixture, tamp
   debug_assert(announcement_of(rec, sid, too_many, 0L).is_err(), ">256 allowed nodes rejected")
 }
 
-test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync" {
+test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-roster selective sync" (w : World) {
+  station_sys::set_world(w)
   // Case 1: Partial roster — A admits {A, B}; B and C admit {A, B, C}.
   let a = md_station(61, "hop-a")
   let b = md_station(62, "hop-b")
@@ -244,7 +248,8 @@ test "parity(mesh-announcements): multi-hop transit sync A<-B<-C and partial-ros
   mep_cleanup_md_db("hop-c2")
 }
 
-test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unack removal, inherited stale scope, and hydration race" {
+test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unack removal, inherited stale scope, and hydration race" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(71, "inflight")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let inherited = mpe_hex_rep("cd")
@@ -312,7 +317,8 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   mep_cleanup_md_db("stale")
 }
 
-test "parity(mesh-announcements): old front one-shot without retry, peer backoff 5s..10m vs 1s..60s, and hub-only exchange" {
+test "parity(mesh-announcements): old front one-shot without retry, peer backoff 5s..10m vs 1s..60s, and hub-only exchange" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(73, "backoff")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let peer = mpe_hex_rep("05")
@@ -399,7 +405,8 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
   mep_cleanup_md_db("hubdir")
 }
 
-test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE" {
+test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(75, "bound")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   st.dir.last_rosters = md_rosters([st.dir.id])
@@ -515,7 +522,8 @@ test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementC
   mep_cleanup_md_db("bound")
 }
 
-test "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope" {
+test "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/test/mesh-announcements.test.ts:217-248.
   let st = md_station(61, "hydr")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
@@ -549,7 +557,8 @@ test "parity(mesh-announcements): late persisted hydration cannot overwrite newe
   mep_cleanup_md_db("hydr")
 }
 
-test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237)" {
+test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237)" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(62, "hydr-live")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let node = st.dir.id
@@ -593,7 +602,8 @@ test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended di
   mep_cleanup_md_db("hydr-live")
 }
 
-test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLite write lock and batched take_announcements" {
+test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLite write lock and batched take_announcements" (w : World) {
+  station_sys::set_world(w)
   let st = md_station(63, "d158")
   let sid = workspace_scope(MD_ORIGIN, MD_WS)
   let node = st.dir.id

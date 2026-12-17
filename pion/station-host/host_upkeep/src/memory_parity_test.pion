@@ -92,7 +92,8 @@ test "memory-sync & history parity: rec_of validation, rec_descends, rec_after 1
   debug_assert(!is_held(["skills/team/"], "skills/team2/SKILL.md"), "held prefix does not match sibling")
 }
 
-test "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones" {
+test "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones" (w : World) {
+  station_sys::set_world(w)
   debug_assert(memory_followed("skills"), "skills followed")
   debug_assert(memory_followed("skills/team-a"), "team skill followed")
   debug_assert(memory_followed("workspaces"), "workspaces followed")
@@ -121,7 +122,8 @@ test "memory-follow parity: memory_followed and followed_dirs skip builtins, .gi
   debug_assert(!dirs.contains("skills/alpha/node_modules") && !dirs.contains("skills/alpha/.git") && !dirs.contains("skills/stillfail-chats") && !dirs.contains("clones"), "excluded dirs never watched")
 }
 
-test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard" {
+test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard" (w : World) {
+  station_sys::set_world(w)
   // editable_path & memory_path rules
   debug_assert(editable_path("MEMORY.md"), "MEMORY.md editable")
   debug_assert(editable_path("skills/ember/SKILL.md"), "SKILL.md editable")

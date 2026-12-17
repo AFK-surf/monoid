@@ -66,7 +66,8 @@ fn oo_insert_session(db : sql_db::Db, key : String, connect : String, ws : Optio
 
 // ── overview-count-maintained.test.ts ─────────────────────────────────────────
 
-test "parity(overview-count-maintained): new station reads maintained session counts without scanning sessions, and old DB backfills in bounded steps" {
+test "parity(overview-count-maintained): new station reads maintained session counts without scanning sessions, and old DB backfills in bounded steps" (w : World) {
+  station_sys::set_world(w)
   let db = oo_open_db()
   debug_assert(station_store::install_session_counts(db).is_ok(), "install_session_counts")
   debug_assert(oo_int(db, "SELECT complete AS n FROM session_count_meta WHERE id = 1") == 1, "empty store complete=1")
@@ -184,7 +185,8 @@ test "parity(overview-count-maintained): new station reads maintained session co
   db.close()
 }
 
-test "prewarm_session_counts readies empty/small DB before door and skips non-blocking under write lock" {
+test "prewarm_session_counts readies empty/small DB before door and skips non-blocking under write lock" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-sc-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
 
@@ -238,7 +240,8 @@ test "prewarm_session_counts readies empty/small DB before door and skips non-bl
   rl_rm_tree(dir)
 }
 
-test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit batch on first step" {
+test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit batch on first step" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-boundary-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   for n in [255, 256, 257] {
@@ -271,7 +274,8 @@ test "prewarm_session_counts 255/256/257 rowid boundary completes exact-limit ba
   rl_rm_tree(dir)
 }
 
-test "prewarm_session_counts never blocks on full sink mailbox and preserves completion notice" {
+test "prewarm_session_counts never blocks on full sink mailbox and preserves completion notice" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-prewarm-fullbox-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let p = dir + "/full.db"
@@ -333,7 +337,8 @@ test "prewarm_session_counts never blocks on full sink mailbox and preserves com
   rl_rm_tree(dir)
 }
 
-test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, reclaims disconnected slots, and matches immediate elevation payload" {
+test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, reclaims disconnected slots, and matches immediate elevation payload" (w : World) {
+  station_sys::set_world(w)
   let po = PendingOverviews::new()
   let ch_ok : Channel[host_http::Reply] = Channel::new(1)
   let ch_exp : Channel[host_http::Reply] = Channel::new(1)
@@ -403,7 +408,8 @@ test "PendingOverviews parks local GET /admin-api/overview with bounded expiry, 
 
 // ── overview-count-scope.test.ts ──────────────────────────────────────────────
 
-test "parity(overview-count-scope): counts only sessions visible in viewer's workspace, including archived and empty connect" {
+test "parity(overview-count-scope): counts only sessions visible in viewer's workspace, including archived and empty connect" (w : World) {
+  station_sys::set_world(w)
   let db = oo_open_db()
   debug_assert(station_store::install_session_counts(db).is_ok(), "install_session_counts")
   let names = ["", "a", "å", "中"]

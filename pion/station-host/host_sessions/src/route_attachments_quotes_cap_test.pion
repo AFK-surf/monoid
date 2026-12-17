@@ -9,7 +9,8 @@ import "station_ops"
 import "station_store"
 import "station_sys"
 
-test "message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20" {
+test "message_attachments takes more than 20; quotes_of and card-prep guard accept 20 quotes and reject >20" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("route-attachments-quotes-cap")
   let data = dir + "/data"
   let ws = data + "/ws"

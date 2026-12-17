@@ -84,7 +84,8 @@ fn plt_root(name : String) -> String {
   root
 }
 
-test "pool logins: only a pool signs in for its console, a lendable subscription alone" {
+test "pool logins: only a pool signs in for its console, a lendable subscription alone" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("refuse")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -109,7 +110,8 @@ test "pool logins: only a pool signs in for its console, a lendable subscription
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: one at a time, a code once by its sequence, verifying until the profile is made, never a credential said" {
+test "pool logins: one at a time, a code once by its sequence, verifying until the profile is made, never a credential said" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("flow")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -179,7 +181,8 @@ test "pool logins: one at a time, a code once by its sequence, verifying until t
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a cancel ends it and removes a new account's home; a config drives it; leaving the pool ends it" {
+test "pool logins: a cancel ends it and removes a new account's home; a config drives it; leaving the pool ends it" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("cancel")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -223,7 +226,8 @@ test "pool logins: a cancel ends it and removes a new account's home; a config d
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: an id ended within ten minutes is answered as it ended, never started again, across a restart too" {
+test "pool logins: an id ended within ten minutes is answered as it ended, never started again, across a restart too" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("recent")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -263,7 +267,8 @@ test "pool logins: an id ended within ten minutes is answered as it ended, never
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a person's sign-in over the pool's replaces it untouched; a cancel the accounts are finishing is followed on" {
+test "pool logins: a person's sign-in over the pool's replaces it untouched; a cancel the accounts are finishing is followed on" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("replaced")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -313,7 +318,8 @@ test "pool logins: a person's sign-in over the pool's replaces it untouched; a c
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a station that left the pool ends the sign-in though it came back; a put's answer says its login; one too large 413" {
+test "pool logins: a station that left the pool ends the sign-in though it came back; a put's answer says its login; one too large 413" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("left")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -357,7 +363,8 @@ test "pool logins: a station that left the pool ends the sign-in though it came 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: an Antigravity CLI profile signed in by a company's account signs in again that way (agy.ts agyCompany)" {
+test "pool logins: an Antigravity CLI profile signed in by a company's account signs in again that way (agy.ts agyCompany)" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("agy")
   let home = root + "/homes/agy-sub"
   let tok = station_drivers::agy_token_path(home, "/")
@@ -371,7 +378,8 @@ test "pool logins: an Antigravity CLI profile signed in by a company's account s
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a takeover of one past its deadline whose profile is being written is busy; past as many ended in ten minutes none starts" {
+test "pool logins: a takeover of one past its deadline whose profile is being written is busy; past as many ended in ten minutes none starts" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("takeover")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -419,7 +427,8 @@ test "pool logins: a takeover of one past its deadline whose profile is being wr
 // pool-logins.json as both stations write and read it (station/test/share-pool-login.test.ts `RECENT_FILE`).
 let PLT_RECENT_FILE : String = "{\"recent\":[{\"id\":\"plg_x\",\"runtime\":\"codex\",\"profile_id\":\"lin-example-com\",\"state\":\"done\",\"error\":null,\"started_at\":1000,\"expires_at\":901000,\"code_seq_applied\":2,\"ended_at\":5000}]}\n"
 
-test "pool logins: the ended ones read as Node writes them and written as it reads them; said again after a restart and as asked again" {
+test "pool logins: the ended ones read as Node writes them and written as it reads them; said again after a restart and as asked again" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("file")
   let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let q = host_upkeep::ShareEventQueue::new()
@@ -448,7 +457,8 @@ test "pool logins: the ended ones read as Node writes them and written as it rea
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a config's run is acted on by the role as it stands then: a station no pool now never starts it" {
+test "pool logins: a config's run is acted on by the role as it stands then: a station no pool now never starts it" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("role-now")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -464,7 +474,8 @@ test "pool logins: a config's run is acted on by the role as it stands then: a s
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: with POOL_LOGIN_RECENT_MOST ended a config's refusal is said, never kept: the first ended still answered" {
+test "pool logins: with POOL_LOGIN_RECENT_MOST ended a config's refusal is said, never kept: the first ended still answered" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("full")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -484,7 +495,8 @@ test "pool logins: with POOL_LOGIN_RECENT_MOST ended a config's refusal is said,
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: an end not written is never said: every answer is 503 until it is, then said, across a restart too" {
+test "pool logins: an end not written is never said: every answer is 503 until it is, then said, across a restart too" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("unwritten")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -531,7 +543,8 @@ test "pool logins: an end not written is never said: every answer is 503 until i
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: ended ones that cannot be read are read again, never written over, and nothing starts until they are; one not JSON set aside" {
+test "pool logins: ended ones that cannot be read are read again, never written over, and nothing starts until they are; one not JSON set aside" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("unread")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -565,7 +578,8 @@ test "pool logins: ended ones that cannot be read are read again, never written 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: an id refused while the window was full is tried again with room; a profile whose own sign-in is writing is busy" {
+test "pool logins: an id refused while the window was full is tried again with room; a profile whose own sign-in is writing is busy" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("retry")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -597,7 +611,8 @@ test "pool logins: an id refused while the window was full is tried again with r
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a takeover whose end of the one before cannot be written is 503, nothing started; a put's run so skipped never 200" {
+test "pool logins: a takeover whose end of the one before cannot be written is 503, nothing started; a put's run so skipped never 200" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("takeover-unwritten")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -636,7 +651,8 @@ test "pool logins: a takeover whose end of the one before cannot be written is 5
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: ended ones not JSON that cannot be set aside are not read: never written over, read once they can be" {
+test "pool logins: ended ones not JSON that cannot be set aside are not read: never written over, read once they can be" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("corrupt-kept")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -659,7 +675,8 @@ test "pool logins: ended ones not JSON that cannot be set aside are not read: ne
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a queued start or code from before a role leave is 409; recovered and refused snapshot errors stay in POOL_LOGIN_WORDS" {
+test "pool logins: a queued start or code from before a role leave is 409; recovered and refused snapshot errors stay in POOL_LOGIN_WORDS" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("queued-gen-words")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -699,7 +716,8 @@ test "pool logins: a queued start or code from before a role leave is 409; recov
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins: a config run whose role leaves while cancelling and persisting an older login never starts the engine" {
+test "pool logins: a config run whose role leaves while cancelling and persisting an older login never starts the engine" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("cfg-cancel-write-gen")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -730,7 +748,8 @@ test "pool logins: a config run whose role leaves while cancelling and persistin
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool browser refuses a login from another role generation or outside the active profile" {
+test "pool browser refuses a login from another role generation or outside the active profile" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("browser-guard")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()
@@ -758,7 +777,8 @@ test "pool browser refuses a login from another role generation or outside the a
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "profile and pool logins hold auto-updates while active and release when ended" {
+test "profile and pool logins hold auto-updates while active and release when ended" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("update-hold")
   let door = plt_door(root)
   let before = host_runtime::update_holds_count()
@@ -785,7 +805,8 @@ test "profile and pool logins hold auto-updates while active and release when en
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "pool logins classify structured OAuth callback errors and ignore forged CLI stdout" {
+test "pool logins classify structured OAuth callback errors and ignore forged CLI stdout" (w : World) {
+  station_sys::set_world(w)
   let root = plt_root("cb-errors")
   let door = plt_door(root)
   let q = host_upkeep::ShareEventQueue::new()

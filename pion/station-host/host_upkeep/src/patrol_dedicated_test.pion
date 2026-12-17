@@ -56,7 +56,8 @@ fn pd_seed_mbc_unit(home : String, bucket : String, unit : String, payload : Str
   upath
 }
 
-test "patrol-dedicated: personal role (default and explicit) makes 0 $HOME syscalls and never writes lastExternalCachesAt" {
+test "patrol-dedicated: personal role (default and explicit) makes 0 $HOME syscalls and never writes lastExternalCachesAt" (w : World) {
+  station_sys::set_world(w)
   let now = 1800000000000L
   let data = pd_mktemp("personal")
   let home = data + "/fake-home"
@@ -134,7 +135,8 @@ test "patrol-dedicated: personal role (default and explicit) makes 0 $HOME sysca
   pd_cleanup(data)
 }
 
-test "patrol-dedicated: dedicated upkeep_round evicts idle mbc unit, preserves fresh/flock-busy units and .lock inode, persists and throttles" {
+test "patrol-dedicated: dedicated upkeep_round evicts idle mbc unit, preserves fresh/flock-busy units and .lock inode, persists and throttles" (w : World) {
+  station_sys::set_world(w)
   let now = 1800000000000L
   let data = pd_mktemp("ded-round")
   pd_write_config(data, "{\"machine\":\"dedicated\"}")
@@ -247,7 +249,8 @@ test "patrol-dedicated: dedicated upkeep_round evicts idle mbc unit, preserves f
   pd_cleanup(data)
 }
 
-test "patrol-dedicated: relieve_if_low triggers at EXTERNAL_CACHES_PRESSURE_MS and shares no-gain backoff with upkeep_round" {
+test "patrol-dedicated: relieve_if_low triggers at EXTERNAL_CACHES_PRESSURE_MS and shares no-gain backoff with upkeep_round" (w : World) {
+  station_sys::set_world(w)
   let now = 1800000000000L
   let data = pd_mktemp("pressure-nogain")
   pd_write_config(data, "{\"machine\":\"dedicated\"}")
@@ -336,7 +339,8 @@ test "patrol-dedicated: relieve_if_low triggers at EXTERNAL_CACHES_PRESSURE_MS a
   pd_cleanup(data)
 }
 
-test "patrol-dedicated: mid-scan config flip from dedicated to personal aborts immediately" {
+test "patrol-dedicated: mid-scan config flip from dedicated to personal aborts immediately" (w : World) {
+  station_sys::set_world(w)
   let now = 1800000000000L
   let data = pd_mktemp("flip-personal")
   pd_write_config(data, "{\"machine\":\"dedicated\"}")
@@ -393,7 +397,8 @@ test "patrol-dedicated: mid-scan config flip from dedicated to personal aborts i
   pd_cleanup(data)
 }
 
-test "patrol-dedicated: upkeep-state.json read/parse/write failures fall back to in-memory timestamps without re-run loops" {
+test "patrol-dedicated: upkeep-state.json read/parse/write failures fall back to in-memory timestamps without re-run loops" (w : World) {
+  station_sys::set_world(w)
   let now = 1800000000000L
   let data = pd_mktemp("state-fallback")
   pd_write_config(data, "{\"machine\":\"dedicated\"}")

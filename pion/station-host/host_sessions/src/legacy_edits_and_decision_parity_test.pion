@@ -1,3 +1,4 @@
+import "station_sys"
 // Real-SQLite parity tests for:
 // `legacy-edits-upgrade`, `legacy-edits-startup`, `legacy-edits-build`,
 // `legacy-decision-time-startup`, and `legacy-decision-time-query`.
@@ -126,7 +127,8 @@ test "parity(legacy-edits-upgrade): switch back to native entries_edits and reje
   }
 }
 
-test "parity(legacy-edits-startup): bounded installation across 40/400 (oldIndex false/true) and writer-lock native-index race" {
+test "parity(legacy-edits-startup): bounded installation across 40/400 (oldIndex false/true) and writer-lock native-index race" (w : World) {
+  station_sys::set_world(w)
   // 1) Bounded edit-index installation across 40 vs 400 entries for oldIndex=false and oldIndex=true
   for old_idx in [false, true] {
     let mut steps_40 = -1

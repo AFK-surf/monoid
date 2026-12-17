@@ -226,7 +226,8 @@ test "legacy-people-since parity: small native, large bounded slices, i64 keys, 
   }
 }
 
-test "legacy-letter-recovery parity: headed_from and pre-letter DB migration via Store::open" {
+test "legacy-letter-recovery parity: headed_from and pre-letter DB migration via Store::open" (w : World) {
+  station_sys::set_world(w)
   let (t1, l1) = station_store::headed_from("来自 [备份](https://x/o/w/s/b)：")
   lpl_must(t1 == "备份" && l1 == Some("https://x/o/w/s/b"), "headed_from markdown zh")
   let (t2, l2) = station_store::headed_from("From <https://x/o/w/t/c|Backups>:")

@@ -29,7 +29,8 @@ fn moving_answer(inbox : host_mesh::PlaneInbox, token : Int64) -> Unit {
   debug_assert(base_codec::json_get(j,"moved").is_none(),"no redirect")
 }
 
-test "move-member: a member cannot rename a chat from acceptance, before hold" {
+test "move-member: a member cannot rename a chat from acceptance, before hold" (w : World) {
+  station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])
   let h = MoveHandle::new_inert(dir)
   let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h) }
@@ -66,7 +67,8 @@ test "move-member: a member cannot rename a chat from acceptance, before hold" {
   db.close()
 }
 
-test "move-member: an admitted attachment write survives disconnect, settles once and wakes the mover after its receipt" {
+test "move-member: an admitted attachment write survives disconnect, settles once and wakes the mover after its receipt" (w : World) {
+  station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])
   let h = MoveHandle::new_inert(dir)
   let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h) }
@@ -99,7 +101,8 @@ test "move-member: an admitted attachment write survives disconnect, settles onc
   db.close()
 }
 
-test "move-member: only the actual batch chat, its agents and jobs are read-only; gone survives restart and shown redirects" {
+test "move-member: only the actual batch chat, its agents and jobs are read-only; gone survives restart and shown redirects" (w : World) {
+  station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])
   let h = MoveHandle::new_inert(dir)
   let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h) }
@@ -136,7 +139,8 @@ test "move-member: only the actual batch chat, its agents and jobs are read-only
   db.close()
 }
 
-test "move-member: external deliveries wait for cancellation or failure without an early hold or ending a turn" {
+test "move-member: external deliveries wait for cancellation or failure without an early hold or ending a turn" (w : World) {
+  station_sys::set_world(w)
   for begun in [true,false] {
     let (dir,db,key,tid) = tc_chat([])
     let h = MoveHandle::new_inert(dir)
@@ -155,7 +159,8 @@ test "move-member: external deliveries wait for cancellation or failure without 
   }
 }
 
-test "move-member: waiting for a write keeps only this chat preparing, cancellation leaves the attachment callback live" {
+test "move-member: waiting for a write keeps only this chat preparing, cancellation leaves the attachment callback live" (w : World) {
+  station_sys::set_world(w)
   let dir = real_dir(scratch("move-film"))
   let db = letter_store()
   let h = MoveHandle::new_inert(dir)
@@ -210,7 +215,8 @@ test "move-member: waiting for a write keeps only this chat preparing, cancellat
   db.close()
 }
 
-test "move-member: home and member targets share one scoped read and database errors are transient" {
+test "move-member: home and member targets share one scoped read and database errors are transient" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("move-scope")
   let db = letter_store()
   let h = MoveHandle::new_inert(dir)
@@ -244,7 +250,8 @@ test "move-member: a queued title cannot rename after timeout even if a refused 
   db.close()
 }
 
-test "move-member: the CC result outlives the receipt and settles after storing outcomes, including shutdown" {
+test "move-member: the CC result outlives the receipt and settles after storing outcomes, including shutdown" (w : World) {
+  station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
@@ -270,7 +277,8 @@ test "move-member: the CC result outlives the receipt and settles after storing 
   db.close()
 }
 
-test "move-member: wait=false refuses a real turn but waits for admitted writes, including a wake before receiving" {
+test "move-member: wait=false refuses a real turn but waits for admitted writes, including a wake before receiving" (w : World) {
+  station_sys::set_world(w)
   let (dir,db,key,tid) = tc_chat([])
   let h = MoveHandle::new_inert(dir)
   let owner = TurnOwner::{ ..wt_test_owner(dir), moves: Some(h) }

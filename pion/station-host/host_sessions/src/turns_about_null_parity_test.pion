@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for a turn's about when all_done or waiting leave it out: Node's chat_post records none
 // (`station/src/sessions/conversations.ts`: about is what was said, else for need_human the pending card; the actor's
 // `setAbout(null)` writes all three columns NULL), never the message the post itself made.
@@ -78,7 +79,8 @@ test "parity(turns-about-null): internal chat_post and chat_state all_done or wa
   }
 }
 
-test "parity(turns-about-null): connect chat_post all_done or waiting without about leave about NULL" {
+test "parity(turns-about-null): connect chat_post all_done or waiting without about leave about NULL" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/turns-about-null-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }

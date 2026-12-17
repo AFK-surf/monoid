@@ -49,6 +49,7 @@ fn live_test_client(objects : Map[String,Bytes], pages : Array[String] = [], bef
 }
 
 test "Live restore filters deletions from an old head and keeps a neighbor and a new incarnation" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent,root) = rw3_tmp("live-restore")
   let src = root+"/src"
@@ -161,7 +162,8 @@ test "Live restore filters deletions from an old head and keeps a neighbor and a
   brd_rm_rf(root)
 }
 
-test "Live deletion scans transcripts on the first export and retries after failure" {
+test "Live deletion scans transcripts on the first export and retries after failure" (w : World) {
+  station_sys::set_world(w)
   let (_,root) = rw3_tmp("live-priority")
   let c = rsc_make_copies(root,RW3_ORIGIN,RW3_HOME,[RW3_ORIGIN])
   c.told("[{\"type\":\"sessionRemoved\",\"key\":\"chat:gone\"}]",1000L)
@@ -210,7 +212,8 @@ test "Live checks unresolved names after its listing budget runs out" {
   debug_assert(live_exists(client,"cas/empty") is Err(_),"reject empty objects")
 }
 
-test "Live checks a stored bundle directory and distinguishes damage from absence" {
+test "Live checks a stored bundle directory and distinguishes damage from absence" (w : World) {
+  station_sys::set_world(w)
   let objects : Map[String,Bytes] = Map::new()
   let client = live_test_client(objects)
   let access = CatalogAccess::{

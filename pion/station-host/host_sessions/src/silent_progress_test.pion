@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -33,7 +34,8 @@ test "a session silent in its waits is reminded as its starter asked, not before
   db.close()
 }
 
-test "active_progress_live stays off by default and steers between tool calls when duringTurn is enabled" {
+test "active_progress_live stays off by default and steers between tool calls when duringTurn is enabled" (w : World) {
+  station_sys::set_world(w)
   let db = silent_db()
   let min = 60000L
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t_live','s1','input',1000000)", []).is_ok(), "active turn")
@@ -105,7 +107,8 @@ test "active_progress_live stays off by default and steers between tool calls wh
   db.close()
 }
 
-test "active_progress_live reads nothing for streamed text, idle sessions or archived ones" {
+test "active_progress_live reads nothing for streamed text, idle sessions or archived ones" (w : World) {
+  station_sys::set_world(w)
   let db = silent_db()
   let min = 60000L
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t_live','s1','input',1000000)", []).is_ok(), "active turn")
@@ -240,7 +243,8 @@ test "progress posts: one key lookup for a present or missing author" {
   db.close()
 }
 
-test "progress posts: remember one committed post time across threads and restarts without copying history" {
+test "progress posts: remember one committed post time across threads and restarts without copying history" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("progress")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)

@@ -79,6 +79,7 @@ fn rrp_drop_remote_run_indexes(db : sql_db::Db) -> Unit {
 }
 
 test "remote-run-bounded parity: usage_history and usage_page_json_str bounded across 40 vs 2000 foreign workspace rows" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let foreign_counts : Array[Int] = [40, 2000]
   let hist_vm_seen : Array[Int] = []
@@ -242,7 +243,8 @@ test "remote-run-bounded parity: usage_history and usage_page_json_str bounded a
   let _ = station_sys::rmdir(dir)
 }
 
-test "remote-run-index parity: legacy 70-row bounded backfill survives concurrent old writes and restart" {
+test "remote-run-index parity: legacy 70-row bounded backfill survives concurrent old writes and restart" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/pion-rri-restart-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   rrp_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/stillfail.db"

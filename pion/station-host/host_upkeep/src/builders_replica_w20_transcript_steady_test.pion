@@ -96,6 +96,7 @@ fn rw20_agy(db : sql_db::Db, data : String, key : String, cid : String) -> (Stri
 }
 
 test "w20 builders-replica: a .db-wal checkpointed beside its database folds nothing whole; deleted with it, at once" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w20-wal")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -155,6 +156,7 @@ test "w20 builders-replica: a .db-wal checkpointed beside its database folds not
 }
 
 test "w20 builders-replica: transcriptSessions looks only at the sessions told; told during a sweep, after it" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w20-only")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -269,7 +271,8 @@ fn rw20_keys(told : base_codec::Json) -> Array[String] {
   json_strings(jget(told, "transcriptSessions"))
 }
 
-test "w20 copies: a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes" {
+test "w20 copies: a whole transcript sweep first, the sessions changed alone after, whole on a removal and every 30 minutes" (w : World) {
+  station_sys::set_world(w)
   let (parent, base) = rw3_tmp("w20-copies")
   let c = rw20_copies(base)
   let told : Array[base_codec::Json] = []

@@ -242,7 +242,8 @@ fn wire_legacy_pick(db : sql_db::Db, dir : String, cfg : base_codec::Json, ids :
   match station_drivers::pick_profile(wire_candidates(cfg, dir, ids), None, wire_signals(db, Map::new()), false) { Ok(p) => Ok(p.id); Err(e) => Err(e) }
 }
 
-test "a session's account is picked by the policy in force: never across egress groups, and as before with none in force" {
+test "a session's account is picked by the policy in force: never across egress groups, and as before with none in force" (w : World) {
+  station_sys::set_world(w)
   let db = sched_db()
   let dir = sched_scratch("wire-route")
   sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "this station's cloud.json")

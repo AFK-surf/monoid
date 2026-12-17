@@ -158,23 +158,28 @@ fn former_test_case(mode : String) -> Unit {
   let _ = remove_tree_under_root(rig.root,rig.root)
 }
 
-test "former Live root and exclusive attachment disappear after a complete successor publication" {
+test "former Live root and exclusive attachment disappear after a complete successor publication" (w : World) {
+  station_sys::set_world(w)
   former_test_case("complete")
 }
 
-test "former Live root in a v1 layout disappears after a complete successor publication" {
+test "former Live root in a v1 layout disappears after a complete successor publication" (w : World) {
+  station_sys::set_world(w)
   former_test_case("v1")
 }
 
-test "former Live root is kept until the successor holds the fence and publishes a complete copy" {
+test "former Live root is kept until the successor holds the fence and publishes a complete copy" (w : World) {
+  station_sys::set_world(w)
   for mode in ["unclaimed","partial","missing","new generation","same generation","v1 update"] { former_test_case(mode) }
 }
 
-test "former Live root retirement preserves an archive that shares the attachment" {
+test "former Live root retirement preserves an archive that shares the attachment" (w : World) {
+  station_sys::set_world(w)
   former_test_case("shared")
 }
 
-test "former Live root waits for the first transcript sweep before publishing" {
+test "former Live root waits for the first transcript sweep before publishing" (w : World) {
+  station_sys::set_world(w)
   let (parent,data) = rw3_tmp("former-live-transcripts")
   let copies = rsc_make_copies(data,OTHER,"w1",[OTHER])
   let target = ca_backup_cfg(true,true,15,"kept").s3[0]

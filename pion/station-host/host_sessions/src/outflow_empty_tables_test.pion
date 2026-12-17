@@ -83,7 +83,8 @@ fn oet_done(db : sql_db::Db, base : String) -> Unit {
   let _ = station_sys::rmdir(base)
 }
 
-test "outflow-empty-tables: 200 chats with no router connect or task participant walk neither table" {
+test "outflow-empty-tables: 200 chats with no router connect or task participant walk neither table" (w : World) {
+  station_sys::set_world(w)
   let base = oet_base("empty")
   let db = oet_db(200)
   let (out, ran) = oet_read(db, base)
@@ -95,7 +96,8 @@ test "outflow-empty-tables: 200 chats with no router connect or task participant
   oet_done(db, base)
 }
 
-test "outflow-empty-tables: a few chats with router connects or task participants, and wide ones, read by key alone" {
+test "outflow-empty-tables: a few chats with router connects or task participants, and wide ones, read by key alone" (w : World) {
+  station_sys::set_world(w)
   let base = oet_base("sparse")
   let db = oet_db(200)
   let put = fn(sql : String, args : Array[base_codec::Json]) -> Unit {
@@ -127,7 +129,8 @@ test "outflow-empty-tables: a few chats with router connects or task participant
 // A page's rows of `thread_people` (64 a chat), router connects (64) and task participants (128) at and around what is
 // read of a chat: under the walk's limit (4 a chat and 65 more, 265 for 50 chats) one walk of the page reads them, past
 // it the capped read; either way each chat says what it says read a chat at a time.
-test "outflow-empty-tables: top rows per chat at 63/64/65 and 127/128/129, one walk under its limit and capped past it" {
+test "outflow-empty-tables: top rows per chat at 63/64/65 and 127/128/129, one walk under its limit and capped past it" (w : World) {
+  station_sys::set_world(w)
   for wide in [false, true] {
     let base = oet_base(if wide { "top-wide" } else { "top" })
     let db = oet_db(50)

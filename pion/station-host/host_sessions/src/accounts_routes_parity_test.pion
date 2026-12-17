@@ -51,7 +51,8 @@ fn ar_ask(method : String, path : String, body : String, role : String) -> host_
   host_mesh::MemberAsk::new(viewer, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
 }
 
-test "parity(accounts-routes): apply_quota_checked strips recheck, triggers check once when ok, and recovers check on later ok quota" {
+test "parity(accounts-routes): apply_quota_checked strips recheck, triggers check once when ok, and recovers check on later ok quota" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("recheck")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc")),
@@ -98,7 +99,8 @@ test "parity(accounts-routes): apply_quota_checked strips recheck, triggers chec
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): subscription Pro <-> Free plan switching triggers recheck via modelsPlan and filters view without editing config.json" {
+test "parity(accounts-routes): subscription Pro <-> Free plan switching triggers recheck via modelsPlan and filters view without editing config.json" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("plan")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cx")),
@@ -178,7 +180,8 @@ fn ar_update_config_local(data : String, f : (Array[(String, base_codec::Json)])
   Ok(())
 }
 
-test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addModel, view filtering, and decision-capability re-probe" {
+test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addModel, view filtering, and decision-capability re-probe" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("disabled")
   let cfg_json = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Claude 1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p2\",\"name\":\"Claude 2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"ds\",\"name\":\"DeepSeek\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-test\"}}],\"connects\":[]}"
   ar_must(station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes(), mode=384), "write config.json")
@@ -311,7 +314,8 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): devices asking a profile's check while one is under way share it; one asked after it is answered checks again" {
+test "parity(accounts-routes): devices asking a profile's check while one is under way share it; one asked after it is answered checks again" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("check-share")
   let (door, db) = ar_make_door(root)
   let p = base_codec::json_obj([
@@ -354,7 +358,8 @@ test "parity(accounts-routes): devices asking a profile's check while one is und
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out (Claude subscription)" {
+test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out (Claude subscription)" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("stale")
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("cc")),
@@ -405,7 +410,8 @@ test "parity(accounts-routes): a signed-out allowance answer asks a check only a
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to sign in and never checked again" {
+test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to sign in and never checked again" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("noretry")
   let (door, db) = ar_make_door(root)
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
@@ -437,7 +443,8 @@ test "parity(accounts-routes): a signed-out Codex or Agy subscription is said to
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): model deltas keep 334 entries, reject overflow and merge distinct devices" {
+test "parity(accounts-routes): model deltas keep 334 entries, reject overflow and merge distinct devices" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("model-delta")
   let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"enabled\":false,\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}"
   if !station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384) { panic("write config.json") }
@@ -514,7 +521,8 @@ test "allowlist policy snapshots the selections of discovered Devin Fusion pairs
   }
 }
 
-test "parity(accounts-routes): devices asking a profile during a decision retry share the manager's ticket" {
+test "parity(accounts-routes): devices asking a profile during a decision retry share the manager's ticket" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("retry-order")
   let (door, db) = ar_make_door(root)
   let profile = fn(name : String) -> base_codec::Json {
@@ -595,7 +603,8 @@ test "parity(accounts-routes): devices asking a profile during a decision retry 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): unknown env and subscription checks get a decision, login and failed checks lose a cached ready result" {
+test "parity(accounts-routes): unknown env and subscription checks get a decision, login and failed checks lose a cached ready result" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("decision-state")
   let env = base_codec::json_obj([
     ("runtime", base_codec::json_str("codex")),
@@ -624,7 +633,8 @@ test "parity(accounts-routes): unknown env and subscription checks get a decisio
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-routes): Claude subscriptions share a Jev retry and keep the result across checks" {
+test "parity(accounts-routes): Claude subscriptions share a Jev retry and keep the result across checks" (w : World) {
+  station_sys::set_world(w)
   let root = ar_scratch("claude-jev")
   let (door, db) = ar_make_door(root)
   let p = sched_j("{\"id\":\"ak\",\"home\":\"homes/ak\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"JEV_API_KEY\":\"test-key\",\"TYPESAFE_BASE_URL\":\"http://127.0.0.1:1\"}}")

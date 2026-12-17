@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_search"
@@ -5,7 +6,8 @@ import "host_native"
 import "locate"
 import "sql_db"
 
-test "search prefilter: SQLite NUL, escaped names, case folding, letters, edits and job fields" {
+test "search prefilter: SQLite NUL, escaped names, case folding, letters, edits and job fields" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = spd_open_mem()
@@ -68,7 +70,8 @@ test "search prefilter: SQLite NUL, escaped names, case folding, letters, edits 
   host_native::release_shell()
 }
 
-test "search prefilter: P2 windows reduce total statements and preserve bytes across 311 threads" {
+test "search prefilter: P2 windows reduce total statements and preserve bytes across 311 threads" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-windows")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = bsw_seed()
@@ -90,7 +93,8 @@ test "search prefilter: P2 windows reduce total statements and preserve bytes ac
   host_native::release_shell()
 }
 
-test "search prefilter: an edit during P1 supersedes a later thread's prefetched body" {
+test "search prefilter: an edit during P1 supersedes a later thread's prefetched body" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-resume")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = spd_open_mem()
@@ -168,7 +172,8 @@ fn spo_run(db : sql_db::Db, dir : String, prefilter : Bool) -> (String, Array[St
   (st.pages.result_raw().join(","), rescanned, count[0])
 }
 
-test "search prefilter: a window past 256 candidate rows keeps the threads read whole before the first row left over" {
+test "search prefilter: a window past 256 candidate rows keeps the threads read whole before the first row left over" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-overflow")
   debug_assert(host_native::acquire_shell(dir), "shell")
   // (threads, threads read again on their own with batching): the scan is in thread order and stops on row 257.
@@ -213,7 +218,8 @@ test "search prefilter: a window past 256 candidate rows keeps the threads read 
   host_native::release_shell()
 }
 
-test "search prefilter: an edit index dropped mid-search fails the search rather than skip a window" {
+test "search prefilter: an edit index dropped mid-search fails the search rather than skip a window" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-dropped")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let threads : Array[(Int, Int, Int, Bool)] = []
@@ -240,7 +246,8 @@ test "search prefilter: an edit index dropped mid-search fails the search rather
   host_native::release_shell()
 }
 
-test "search prefilter: batched thread ends use indexes alone, and jobs of every port type read as unfiltered" {
+test "search prefilter: batched thread ends use indexes alone, and jobs of every port type read as unfiltered" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-jobs")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = spd_open_mem()
@@ -303,7 +310,8 @@ fn spo_page(db : sql_db::Db, dir : String, prefilter : Bool, offset : Int, write
   panic("search did not finish")
 }
 
-test "search prefilter: long threads use indexed first and next pages and retain chat times" {
+test "search prefilter: long threads use indexed first and next pages and retain chat times" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-long")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = spo_seed([(1, 300, 300, false), (2, 300, 300, true), (3, 300, 300, false), (4, 300, 300, true)])
@@ -327,7 +335,8 @@ test "search prefilter: long threads use indexed first and next pages and retain
   host_native::release_shell()
 }
 
-test "search prefilter: edit after a long thread's first page changes an unread miss into a hit" {
+test "search prefilter: edit after a long thread's first page changes an unread miss into a hit" (w : World) {
+  station_sys::set_world(w)
   let dir = spbh_tmp("prefilter-edit")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let seed = spo_seed([(1, 256, 344, false)])
@@ -348,7 +357,8 @@ test "search prefilter: edit after a long thread's first page changes an unread 
   spbh_cleanup(dir)
 }
 
-test "search prefilter: tied messages look up runtimes only for authors in the requested prefix" {
+test "search prefilter: tied messages look up runtimes only for authors in the requested prefix" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-authors")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let db = spo_seed([(1, 1200, 0, false)])
@@ -368,7 +378,8 @@ test "search prefilter: tied messages look up runtimes only for authors in the r
   host_native::release_shell()
 }
 
-test "search prefilter: pages of misses yield after 256 source messages and cancel before another read" {
+test "search prefilter: pages of misses yield after 256 source messages and cancel before another read" (w : World) {
+  station_sys::set_world(w)
   let dir = spd_tmp("prefilter-misses")
   debug_assert(host_native::acquire_shell(dir), "shell")
   let told = base_codec::json_obj([

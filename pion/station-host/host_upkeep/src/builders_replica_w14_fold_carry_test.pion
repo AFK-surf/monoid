@@ -115,6 +115,7 @@ fn rw14_lines() -> Array[String] {
 }
 
 test "w14 builders-replica: a fold writing rows and transcripts a chunk a statement reads back what one writing each line does" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w14-fold")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
@@ -230,6 +231,7 @@ fn rw14_sizes(files : builders_replica::Files, data : String, db_path : String, 
 }
 
 test "w14 builders-replica: carry reads runtime sessions 200 sessions a statement and finds each session's transcripts as one at a time" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base_tmp = station_sys::tmpdir()
   let canon_tmp = match station_sys::realpath(base_tmp) { Some(r) => r; None => base_tmp }

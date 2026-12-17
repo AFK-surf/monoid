@@ -1,6 +1,8 @@
+import "station_sys"
 import "station_jobs"
 
-test "a self move result wakes only the current turn and supersedes its original deadline" {
+test "a self move result wakes only the current turn and supersedes its original deadline" (w : World) {
+  station_sys::set_world(w)
   let data = scratch("move-result")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)

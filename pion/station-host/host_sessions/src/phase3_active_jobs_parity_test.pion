@@ -96,7 +96,8 @@ fn p3_open_legacy_jobs_db(path : String, recursive : Bool) -> sql_db::Db {
   db
 }
 
-test "parity(active-jobs-upgrade-prepare): bounded 400-row publish, remote queue prep, 400-step LCG fuzz, VACUUM+abort rollback, and NULL-id deferral" {
+test "parity(active-jobs-upgrade-prepare): bounded 400-row publish, remote queue prep, 400-step LCG fuzz, VACUUM+abort rollback, and NULL-id deferral" (w : World) {
+  station_sys::set_world(w)
   // 1. 400-row deferred publication under recursive_triggers OFF/ON with interleaved mutations
   for recursive in [false, true] {
     let dir = p3_dir("ajup-pub-" + (if recursive { "on" } else { "off" }))
@@ -365,7 +366,8 @@ test "parity(active-jobs-upgrade-prepare): bounded 400-row publish, remote queue
   p3_cleanup(dir6)
 }
 
-test "parity(feedback-notice): report_log_tail 300-line/48KiB cap, time-window and session/profile/runtime-session filtering, and POSIX/Windows home scrubbing" {
+test "parity(feedback-notice): report_log_tail 300-line/48KiB cap, time-window and session/profile/runtime-session filtering, and POSIX/Windows home scrubbing" (w : World) {
+  station_sys::set_world(w)
   let d1 = p3_dir("fb-log-filter")
   let base_ms = parse_iso_utc_ms("2026-10-19T12:00:00.000Z")
   debug_assert(base_ms > 0L, "parse_iso_utc_ms valid")
@@ -449,7 +451,8 @@ test "parity(feedback-notice): report_log_tail 300-line/48KiB cap, time-window a
   p3_cleanup(d4)
 }
 
-test "parity(active-jobs): RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN and running_jobs_at_least 20-job cap across sessions" {
+test "parity(active-jobs): RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN and running_jobs_at_least 20-job cap across sessions" (w : World) {
+  station_sys::set_world(w)
   let d = p3_dir("aj-limit")
   let db = wt_setup_db(d)
   debug_assert(station_store::install_active_watches(db).is_ok(), "install_active_watches")
@@ -478,7 +481,8 @@ test "parity(active-jobs): RUNNING_JOBS_AT_LEAST_SQL EXPLAIN QUERY PLAN and runn
   p3_cleanup(d)
 }
 
-test "parity(agy-machine): active -journal busy, corrupt DB invalid_db/unreadable, and zh/en i18n wording without leaking internals" {
+test "parity(agy-machine): active -journal busy, corrupt DB invalid_db/unreadable, and zh/en i18n wording without leaking internals" (w : World) {
+  station_sys::set_world(w)
   let d = p3_dir("agy-err")
   // Verify zh/en i18n wording for agy import errors contains no SQLite/OS internals or paths
   for key in ["station.session.agyUpdating", "station.session.agyAlreadyInProfile", "station.session.agyUnreadable"] {

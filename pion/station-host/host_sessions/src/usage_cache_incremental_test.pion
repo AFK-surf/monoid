@@ -227,7 +227,8 @@ fn uci_observed(db : sql_db::Db, s : String, now : Int64, label : String, f : (I
   }
 }
 
-test "usage-cache incremental: another table's or session's write between snapshot and write costs no retry, the session's own does" {
+test "usage-cache incremental: another table's or session's write between snapshot and write costs no retry, the session's own does" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db) = uci_file_db("uci-race")
   let s = "uci-race"
   uci_long_session(db, s, 30)

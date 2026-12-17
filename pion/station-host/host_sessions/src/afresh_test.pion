@@ -1,3 +1,4 @@
+import "station_sys"
 // A person's afresh (`clear` with `readBack`, session_context.pion `clear_session_at`, sessions_actors
 // `actor_run_afresh.pion`): never a stop. A turn under way is stopped quietly (`stop_for_afresh`) and rotated as it
 // ends: one that said no state settles as a switch does and goes on (A, `afresh_go_on`), one that said it waits ends
@@ -33,7 +34,8 @@ fn af_turn(db : sql_db::Db, id : String) -> (String, String, Int64) {
   }
 }
 
-test "afresh A: a turn at work is stopped quietly, never as the person's stop, and rotated as it ends" {
+test "afresh A: a turn at work is stopped quietly, never as the person's stop, and rotated as it ends" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-running")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -70,7 +72,8 @@ test "afresh A: a turn at work is stopped quietly, never as the person's stop, a
   engine.close()
 }
 
-test "afresh B: a turn that said it waits ends waiting, its wait kept, never said stopped" {
+test "afresh B: a turn that said it waits ends waiting, its wait kept, never said stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-waiting-open")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -95,7 +98,8 @@ test "afresh B: a turn that said it waits ends waiting, its wait kept, never sai
   engine.close()
 }
 
-test "afresh C and D: between turns rotated at once, a wait kept" {
+test "afresh C and D: between turns rotated at once, a wait kept" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-idle")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -124,7 +128,8 @@ test "afresh C and D: between turns rotated at once, a wait kept" {
   engine.close()
 }
 
-test "afresh: read_back kept in the store is read back after a restart, and let go with the next conversation" {
+test "afresh: read_back kept in the store is read back after a restart, and let go with the next conversation" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-restart")
   let (engine, db) = clear_engine(dir)
   let key = "chat:c1"
@@ -144,7 +149,8 @@ test "afresh: read_back kept in the store is read back after a restart, and let 
   engine.close()
 }
 
-test "afresh: a turn begun by a notice or a letter, with no thread of its own, goes on in the thread its session is told in" {
+test "afresh: a turn begun by a notice or a letter, with no thread of its own, goes on in the thread its session is told in" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-thread")
   let (engine, db) = clear_engine(dir)
   let key = "chat:c1"
@@ -156,7 +162,8 @@ test "afresh: a turn begun by a notice or a letter, with no thread of its own, g
   engine.close()
 }
 
-test "afresh: a place held for a login being read is no turn to stop, nothing kept" {
+test "afresh: a place held for a login being read is no turn to stop, nothing kept" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-login-hold")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -182,7 +189,8 @@ test "afresh: Node's afresh handed over keeps its Codex interrupt" {
   debug_assert(handed_afresh([snap]).get("s1") == Some("t1"), "the afresh handed")
 }
 
-test "afresh at a handover: a turn that said a state ends as it said and is rotated, one that said none is left under way" {
+test "afresh at a handover: a turn that said a state ends as it said and is rotated, one that said none is left under way" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-handover")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -211,7 +219,8 @@ test "afresh at a handover: a turn that said a state ends as it said and is rota
   engine.close()
 }
 
-test "afresh B through the turn's end: what was left of its wait goes on, and a rotated row is not warmed" {
+test "afresh B through the turn's end: what was left of its wait goes on, and a rotated row is not warmed" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-mid-left")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -236,7 +245,8 @@ fn af_fail_rotation(db : sql_db::Db) -> Unit {
   debug_assert(db.exec("CREATE TRIGGER af_no_rotate BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END").is_ok(), "rotation made to fail")
 }
 
-test "afresh: a context that cannot be rotated is never gone on with in the old one" {
+test "afresh: a context that cannot be rotated is never gone on with in the old one" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-rotate-fails")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -261,7 +271,8 @@ test "afresh: a context that cannot be rotated is never gone on with in the old 
   engine.close()
 }
 
-test "afresh at a handover: a done or a need is told as such an end is, once, a wait goes on from what was left of it" {
+test "afresh at a handover: a done or a need is told as such an end is, once, a wait goes on from what was left of it" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-handover-told")
   let (engine, db) = clear_engine(dir)
   let told : Array[String] = []
@@ -288,7 +299,8 @@ test "afresh at a handover: a done or a need is told as such an end is, once, a 
   engine.close()
 }
 
-test "afresh kept to do: what cannot be rotated as it ends is rotated before anything starts, never started in the old context" {
+test "afresh kept to do: what cannot be rotated as it ends is rotated before anything starts, never started in the old context" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-pending")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -310,7 +322,8 @@ test "afresh kept to do: what cannot be rotated as it ends is rotated before any
   engine.close()
 }
 
-test "afresh at a handover: settled once, a stale or another turn's call does nothing, a wait handed goes on from what was left of it" {
+test "afresh at a handover: settled once, a stale or another turn's call does nothing, a wait handed goes on from what was left of it" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-handover-once")
   let (engine, db) = clear_engine(dir)
   let told : Array[String] = []
@@ -357,7 +370,8 @@ test "afresh at a handover: settled once, a stale or another turn's call does no
   engine.close()
 }
 
-test "afresh owed: said in what is handed over, an idle session for it alone, and taken up as owed" {
+test "afresh owed: said in what is handed over, an idle session for it alone, and taken up as owed" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-pending-handover")
   let (engine, db) = clear_engine(dir)
   let pending : Map[String, Bool] = Map::new()
@@ -372,7 +386,8 @@ test "afresh owed: said in what is handed over, an idle session for it alone, an
   engine.close()
 }
 
-test "afresh owed: its old context is never compacted" {
+test "afresh owed: its old context is never compacted" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("afresh-pending-compact")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)

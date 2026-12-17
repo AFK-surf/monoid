@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -49,7 +50,8 @@ fn ci_follow(index : RevIndex, sync : IndexSync, copy : FakeCommaCopy) -> Array[
   resets
 }
 
-test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spares up-to-date reader, handles ahead-of-rev and clamped floor" {
+test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spares up-to-date reader, handles ahead-of-rev and clamped floor" (w : World) {
+  station_sys::set_world(w)
   // 1. Reconnecting Comma resets when another copy pruned a tombstone it missed.
   let (db, index) = ad_open("stats_index")
   let a = FakeCommaCopy::new()
@@ -115,7 +117,8 @@ test "comma-held-reconnect: pruned tombstone forces reset for stale reader, spar
   db3.close()
 }
 
-test "comma-held-reconnect: multi-page reset clears once, replacing socket protects tombstones, and mid-reset prune restarts" {
+test "comma-held-reconnect: multi-page reset clears once, replacing socket protects tombstones, and mid-reset prune restarts" (w : World) {
+  station_sys::set_world(w)
   // 1. Multi-page reset clears only on first page, even after interrupted reset.
   let (db, index) = ad_open("stats_index")
   let a = FakeCommaCopy::new()
@@ -200,7 +203,8 @@ test "comma-held-reconnect: multi-page reset clears once, replacing socket prote
   db3.close()
 }
 
-test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/custom encoder keep them, and same-body write restores non-numeric tombstones" {
+test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/custom encoder keep them, and same-body write restores non-numeric tombstones" (w : World) {
+  station_sys::set_world(w)
   let big_body = "{\"task\":\"chat\",\"title\":\"" + ad_repeat("x", 4096) + "\"}"
   for name in ["stats_index", "task_index"] {
     let (db, index) = ad_open(name)
@@ -275,7 +279,8 @@ test "comma-tombstone-body: built-in wire omits tombstone bodies, normal since/c
   }
 }
 
-test "comma-stats-keys: legacy epoch resets with NUL-free <=512B sf1 keys, multi-page reset, and handover continuity" {
+test "comma-stats-keys: legacy epoch resets with NUL-free <=512B sf1 keys, multi-page reset, and handover continuity" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("comma-stats-keys")
   let path = root + "/comma-stats.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -437,7 +442,8 @@ test "comma-stats: pruning searches only tombstones and preserves a current age 
   }
 }
 
-test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold skips DELETE without trigger, and transactional prune floor rollback/commit" {
+test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold skips DELETE without trigger, and transactional prune floor rollback/commit" (w : World) {
+  station_sys::set_world(w)
   // 1. Upgrading index while old writer holds BEGIN IMMEDIATE lock: guard_prunes returns false, hold skips DELETE (no tombstone lost), and succeeds after unlock.
   let root1 = scratch("comma-held-upgrade")
   let path1 = root1 + "/comma-stats.db"
@@ -524,7 +530,8 @@ test "comma-held-reconnect: upgrading station under BEGIN IMMEDIATE lock, hold s
   let _ = (station_jobs::sys_fs().remove_dir_all)(root2)
 }
 
-test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and external handover write retained across apply" {
+test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and external handover write retained across apply" (w : World) {
+  station_sys::set_world(w)
   // 1. Multi-page reset with 205 sessions + 800-char session key produces unique NUL-free <=512B keys and matching tombstone.
   let (db, idx) = ad_open("stats_index")
   let rows_json : Array[base_codec::Json] = []
@@ -599,7 +606,8 @@ test "comma-stats-keys: multi-page (>205 sessions + 800-char key) reset and exte
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "comma-held-reconnect: open existing index under BEGIN IMMEDIATE lock and single-snapshot floor+rows WAL interleaving" {
+test "comma-held-reconnect: open existing index under BEGIN IMMEDIATE lock and single-snapshot floor+rows WAL interleaving" (w : World) {
+  station_sys::set_world(w)
   // 1. Opening existing stats_index & task_index while old writer holds write lock succeeds; guard_prunes defers until unlocked.
   let root1 = scratch("comma-held-open-lock")
   let path1 = root1 + "/comma-stats.db"

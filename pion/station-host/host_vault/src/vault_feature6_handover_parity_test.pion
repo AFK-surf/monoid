@@ -57,7 +57,8 @@ fn f6_setup_vault_db(path : String) -> sql_db::Db {
   db
 }
 
-test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/colliding legacy grants fail-closed, recovers unique verified local & cross-workspace signers, and enforces live revocation" {
+test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/colliding legacy grants fail-closed, recovers unique verified local & cross-workspace signers, and enforces live revocation" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_carry_legacy_" + ulid(1700001000000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -232,7 +233,8 @@ test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/co
   db.close()
 }
 
-test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal via boxed_in_db in O(1) vm_steps across 40/400 other rows and deterministic sorted order" {
+test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal via boxed_in_db in O(1) vm_steps across 40/400 other rows and deterministic sorted order" (w : World) {
+  station_sys::set_world(w)
   let seed_a = test_seed32(42)
   let box_priv = test_seed32(43)
   let st_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -346,7 +348,8 @@ test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal vi
   db2.close()
 }
 
-test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes expired grants, keeps O(1) per-session lookup, and retains exhausted one-use until end_session" {
+test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes expired grants, keeps O(1) per-session lookup, and retains exhausted one-use until end_session" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_held_carry_" + ulid(1700001003000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -407,7 +410,8 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
   db.close()
 }
 
-test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_in_db recover scoped/unscoped saves via REBOX_READY_SQL PK plan and discard stale boxes" {
+test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_in_db recover scoped/unscoped saves via REBOX_READY_SQL PK plan and discard stale boxes" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_rebox_carry_" + ulid(1700001004000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -494,7 +498,8 @@ test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_i
   db.close()
 }
 
-test "parity(vault-once-handover): previousGone barrier waits on channel, unlocks on mark_previous_gone, and claim_plain_checked enforces single spend" {
+test "parity(vault-once-handover): previousGone barrier waits on channel, unlocks on mark_previous_gone, and claim_plain_checked enforces single spend" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_once_unit_" + ulid(1700001005000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -541,7 +546,8 @@ test "parity(vault-keeper): RunGrant incoming validation, scrubber raw+base64 re
   debug_assert(nul_boundary_error("echo hi\x00", empty_env).is_some(), "NUL in command refused")
 }
 
-test "parity(vault-elsewhere): locked claim_locked preserves runOn across approve and Secrets.carry, and cross-workspace request_locked persists runOn" {
+test "parity(vault-elsewhere): locked claim_locked preserves runOn across approve and Secrets.carry, and cross-workspace request_locked persists runOn" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_locked_runon_" + ulid(1700001006000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -613,7 +619,8 @@ test "parity(vault-elsewhere): locked claim_locked preserves runOn across approv
   db.close()
 }
 
-test "parity(vault-box-version-race): recover_legacy_signer strictly rejects empty, null, or non-string sourceWs on local legacy grants" {
+test "parity(vault-box-version-race): recover_legacy_signer strictly rejects empty, null, or non-string sourceWs on local legacy grants" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_strict_srcws_" + ulid(1700001007000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -665,7 +672,8 @@ test "parity(vault-box-version-race): recover_legacy_signer strictly rejects emp
   db.close()
 }
 
-test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error and late-written request never drop carried in-memory secrets or retry queue" {
+test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error and late-written request never drop carried in-memory secrets or retry queue" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_late_retry_" + ulid(1700001008000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -755,7 +763,8 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   db.close()
 }
 
-test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preserves max(uses) on once grant and list_locked uses O(1) per-session index" {
+test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preserves max(uses) on once grant and list_locked uses O(1) per-session index" (w : World) {
+  station_sys::set_world(w)
   let dir = "/tmp/f6_repeat_list_" + ulid(1700001009000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
@@ -890,7 +899,8 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
   db.close()
 }
 
-test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_carried_saves_in_db is O(1) vm_steps across 40/400 decided rows with zero SCAN" {
+test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_carried_saves_in_db is O(1) vm_steps across 40/400 decided rows with zero SCAN" (w : World) {
+  station_sys::set_world(w)
   let measure = fn(decided_count : Int) -> Int {
     let dir = "/tmp/f6_rebox_o1_" + decided_count.to_string() + "_" + ulid(1700001012000L)
     let _ = station_sys::mkdir_p(dir)

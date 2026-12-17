@@ -1,3 +1,4 @@
+import "station_sys"
 // Real member-handshake LAN & tailnet direct-dial address parity tests (`station/src/mesh/serve.ts:931-934`,
 // `station/test/lan.test.ts`): exercises `Plane::member_line(..., first=true, ...)` with multi-NIC,
 // fixed-bind, and IPv6-only bound sockets, plus live OS interface enumeration (`os_ipv4_interfaces`).
@@ -25,7 +26,8 @@ fn lan_json_str_arr(obj : base_codec::Json, key : String) -> Option[Array[String
   }
 }
 
-test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wildcard, fixed bind, and omits both on IPv6-only" {
+test "parity(lan): Plane::member_line includes lan and tailnet on multi-NIC wildcard, fixed bind, and omits both on IPv6-only" (w : World) {
+  station_sys::set_world(w)
   let grant_seed = seed_of(51)
   let grant_pub = match crypto::ed25519_public_key(grant_seed) { Ok(p) => p; Err(_) => panic("grant pub") }
   let st_seed = seed_of(52)

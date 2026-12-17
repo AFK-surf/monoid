@@ -6,7 +6,8 @@ import "station_drivers"
 import "station_ops"
 import "station_sys"
 
-test "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_with_omitted_skills, and live acp_exchange steer refresh_agy_skill_links" {
+test "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_with_omitted_skills, and live acp_exchange steer refresh_agy_skill_links" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("agy-skills-parity")
   let ws = dir + "/ws"

@@ -1,3 +1,4 @@
+import "station_sys"
 // A burst of the store's changes exported while a head is large (copies.ts `#gather`, `#burstLeft`): the next pass
 // waits what is left of EXPORT_BURST_MIN_MS since the last whole one, where a deletion, a first change after a quiet, a
 // small head, the clock gone back and a pass with `more` go as before. Node holds the same in
@@ -56,7 +57,8 @@ test "W25 copies: the burst's wait is the keepers' least, the heads estimated as
   debug_assert(estimated_peer_head_bytes(cb_head(2)) < PEER_LEVEL_COALESCE_BYTES, "small")
 }
 
-test "W25 copies: a large head, a change a second for 60 s, is exported 5 times, the first after GATHER_MS" {
+test "W25 copies: a large head, a change a second for 60 s, is exported 5 times, the first after GATHER_MS" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("large", 300)
   let told : Array[base_codec::Json] = []
   c.told(CB_READ, 0L)
@@ -71,7 +73,8 @@ test "W25 copies: a large head, a change a second for 60 s, is exported 5 times,
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W25 copies: a small head, a change a second for 60 s, is exported a second after each" {
+test "W25 copies: a small head, a change a second for 60 s, is exported a second after each" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("small", 2)
   let told : Array[base_codec::Json] = []
   let at = cb_every_second(c, 0L, 60, told)
@@ -79,7 +82,8 @@ test "W25 copies: a small head, a change a second for 60 s, is exported a second
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W25 copies: after EXPORT_BURST_MIN_MS of quiet a change goes after GATHER_MS; less quiet, what is left of it" {
+test "W25 copies: after EXPORT_BURST_MIN_MS of quiet a change goes after GATHER_MS; less quiet, what is left of it" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("quiet", 300)
   let told : Array[base_codec::Json] = []
   c.last_pass_at = 1000L
@@ -99,7 +103,8 @@ test "W25 copies: after EXPORT_BURST_MIN_MS of quiet a change goes after GATHER_
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W25 copies: a burst waiting as the clock goes back comes GATHER_MS after the next change" {
+test "W25 copies: a burst waiting as the clock goes back comes GATHER_MS after the next change" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("clock-back", 300)
   let told : Array[base_codec::Json] = []
   c.told(CB_READ, 0L)
@@ -111,7 +116,8 @@ test "W25 copies: a burst waiting as the clock goes back comes GATHER_MS after t
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W25 copies: a deletion told while a burst waits goes GATHER_MS after, and is never held" {
+test "W25 copies: a deletion told while a burst waits goes GATHER_MS after, and is never held" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("removal", 300)
   let told : Array[base_codec::Json] = []
   c.told(CB_READ, 0L)
@@ -134,7 +140,8 @@ test "W25 copies: a deletion told while a burst waits goes GATHER_MS after, and 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "W25 copies: a pass answering more goes on at once; only a whole one starts the burst's wait" {
+test "W25 copies: a pass answering more goes on at once; only a whole one starts the burst's wait" (w : World) {
+  station_sys::set_world(w)
   let (c, parent, base) = cb_copies("more", 300)
   let told : Array[base_codec::Json] = []
   c.told(CB_READ, 0L)

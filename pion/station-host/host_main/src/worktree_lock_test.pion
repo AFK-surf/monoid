@@ -4,7 +4,8 @@ import "station_cli"
 import "station_ops"
 import "station_sys"
 
-test "with_file_lock: bounded attempts time out while held and never unlink the lock file" {
+test "with_file_lock: bounded attempts time out while held and never unlink the lock file" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-file-lock-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir base")
   let path = raw_base + "/x.lock"
@@ -37,7 +38,8 @@ fn wt_lock_is_worktree_change(args : Array[String]) -> Bool {
   false
 }
 
-test "worktree-cow live: worktree add holds the common-dir lock, other git steps run outside it" {
+test "worktree-cow live: worktree add holds the common-dir lock, other git steps run outside it" (w : World) {
+  station_sys::set_world(w)
   let raw_base = station_sys::tmpdir() + "/wt-cow-live-lock-" + station_sys::random_hex(6).unwrap_or("0")
   debug_assert(station_sys::mkdir_p(raw_base), "mkdir base")
   let base = station_sys::realpath(raw_base).unwrap_or(raw_base)
@@ -85,7 +87,8 @@ test "worktree-cow live: worktree add holds the common-dir lock, other git steps
   let _ = wt_live_remove_tree(base)
 }
 
-test "worktree passthrough live: a non-CoW add and remove hold the common-dir lock" {
+test "worktree passthrough live: a non-CoW add and remove hold the common-dir lock" (w : World) {
+  station_sys::set_world(w)
   // The CI runner's /tmp is not on the repository's cloneable volume, so preflight declines CoW and native git
   // runs `worktree add` itself: it must still serialize with concurrent adds on the same lock.
   let raw_base = station_sys::tmpdir() + "/wt-pass-live-lock-" + station_sys::random_hex(6).unwrap_or("0")

@@ -72,7 +72,8 @@ fn aa_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> S
   parts.join(" | ")
 }
 
-test "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN" {
+test "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN" (w : World) {
+  station_sys::set_world(w)
   // 1. Bounded resumable batches while waits ahead of cursor change mid-backfill (no cursor reset).
   let db = aa_setup_awake_db(":memory:")
   for k in ["a", "b", "c", "d"] {

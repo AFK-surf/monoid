@@ -6,7 +6,8 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny, and preserves ok reading" {
+test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny, and preserves ok reading" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-quota")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -113,7 +114,8 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
   db.close()
 }
 
-test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto in-flight background Probe and answers ok" {
+test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto in-flight background Probe and answers ok" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-coalesce-ok")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -180,7 +182,8 @@ test "claude setup_token quota: manual POST /profiles/:id/quota coalesces onto i
   db.close()
 }
 
-test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained and answered even if forget() triggers probed_early_exit" {
+test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained and answered even if forget() triggers probed_early_exit" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-coalesce-forget")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -239,7 +242,8 @@ test "claude setup_token quota: waiter coalesced onto in-flight Probe is drained
   db.close()
 }
 
-test "claude setup_token quota: Order A - restricted stored before manual waiters arrive returns restricted directly and stale Probe does not overwrite" {
+test "claude setup_token quota: Order A - restricted stored before manual waiters arrive returns restricted directly and stale Probe does not overwrite" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-restricted-order-a")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -331,7 +335,8 @@ test "claude setup_token quota: Order A - restricted stored before manual waiter
   db.close()
 }
 
-test "claude setup_token quota: Order B - manual waiters attached before restricted stored get blocked/restricted once and DB stays restricted" {
+test "claude setup_token quota: Order B - manual waiters attached before restricted stored get blocked/restricted once and DB stays restricted" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-restricted-order-b")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -415,7 +420,8 @@ test "claude setup_token quota: Order B - manual waiters attached before restric
   db.close()
 }
 
-test "claude setup_token quota: suppress_bg_io drops background probe without leaving ghost probing so manual probe runs and answers ok" {
+test "claude setup_token quota: suppress_bg_io drops background probe without leaving ghost probing so manual probe runs and answers ok" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("claude-setup-token-suppress-bg-io")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

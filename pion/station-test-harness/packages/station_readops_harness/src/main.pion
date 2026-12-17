@@ -2,6 +2,7 @@
 // (`readops_*`, `reader_data`, `reader_serve`, `sessions_actors::actor_store`, `parse_codex` C-shim).
 // Never shipped in release bundles; built and run in `pion-station.yml` CI and local verification.
 
+import "station_sys"
 import "base_codec"
 import "host_shim"
 import "js_json"
@@ -180,6 +181,7 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
 }
 
 fn main(world : World) -> Unit {
+  station_sys::set_world(world)
   host_shim::set_world(world)
   let argv = host_shim::args()
   if argv.length() < 2 {

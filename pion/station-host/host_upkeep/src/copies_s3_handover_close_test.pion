@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_runtime"
 
 // copies.ts `#close` with `handover`: the S3 worker is aborted at once, never drained; a cold stop still waits for it.
@@ -14,7 +15,8 @@ fn s3hc_token(s3 : S3Backup) -> host_runtime::CancelToken {
   t
 }
 
-test "S3 close at a handover cancels the worker's sync at once and waits for no drain" {
+test "S3 close at a handover cancels the worker's sync at once and waits for no drain" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("s3-handover-close")
   let s3 = s3hc_backup(data)
   let token = s3hc_token(s3)
@@ -34,7 +36,8 @@ test "S3 close at a handover cancels the worker's sync at once and waits for no 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "S3 cold close still waits for the worker's drain and leaves its sync running" {
+test "S3 cold close still waits for the worker's drain and leaves its sync running" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("s3-cold-close")
   let s3 = s3hc_backup(data)
   let token = s3hc_token(s3)
@@ -55,7 +58,8 @@ fn s3hc_sample(s3 : S3Backup) -> Unit {
   UPLOAD_SAMPLER.with_lock(fn(kept) { kept.clear(); kept.push(s3) })
 }
 
-test "S3 close lets the process-wide sampler go of the worker it closed, never of a newer one" {
+test "S3 close lets the process-wide sampler go of the worker it closed, never of a newer one" (w : World) {
+  station_sys::set_world(w)
   let (parent, data) = rw3_tmp("s3-close-sampler")
   let older = s3hc_backup(data)
   let newer = s3hc_backup(data)

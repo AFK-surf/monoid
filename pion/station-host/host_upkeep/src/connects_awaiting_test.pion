@@ -20,7 +20,8 @@ fn ca_event(text : String, ts : String) -> base_codec::Json {
   base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("t1")), ("ts", base_codec::json_str(ts)), ("user", base_codec::json_str("ou_1")), ("text", base_codec::json_str(text)), ("addressed", base_codec::json_bool(true))]))])
 }
 
-test "a connect's kept messages go in Node's files, and only once the last of its chats is here, in order" {
+test "a connect's kept messages go in Node's files, and only once the last of its chats is here, in order" (w : World) {
+  station_sys::set_world(w)
   let data = ca_dir("life")
   // (Node's name for its file: sha256 of the connect's id, its first 32 hex digits)
   debug_assert(awaiting_file(data, "f1@A") == data + "/replica/awaiting/d3c7d72fce0a453a88429c389837781a.jsonl", "Node's file name: " + awaiting_file(data, "f1@A"))
@@ -45,7 +46,8 @@ test "a connect's kept messages go in Node's files, and only once the last of it
   debug_assert(awaiting_keep_event(data, "f1@A", ca_event("late", "m3")) == Ok(false) && awaiting_arrived(data, ["chat:k2"]).length() == 0, "after: taken as any, nothing again")
 }
 
-test "two connects wait apart; a line Node could not read is given as it is, the lines after it too" {
+test "two connects wait apart; a line Node could not read is given as it is, the lines after it too" (w : World) {
+  station_sys::set_world(w)
   let data = ca_dir("two")
   debug_assert(awaiting_add(data, "a", ["chat:1"]) is Ok(_) && awaiting_add(data, "b", ["chat:1", "chat:2"]) is Ok(_), "both wait")
   debug_assert(awaiting_keep_event(data, "a", ca_event("for a", "1")) == Ok(true), "a keeps")
@@ -56,7 +58,8 @@ test "two connects wait apart; a line Node could not read is given as it is, the
   debug_assert(ca_text(data + "/replica/awaiting.json") == "{\"b\":[\"chat:2\"]}", "b's left: " + ca_text(data + "/replica/awaiting.json"))
 }
 
-test "what waits is read again from disk as the next process does; Node's file is taken as it says, one not JSON waits for none" {
+test "what waits is read again from disk as the next process does; Node's file is taken as it says, one not JSON waits for none" (w : World) {
+  station_sys::set_world(w)
   let data = ca_dir("reread")
   debug_assert(awaiting_add(data, "f1@A", ["chat:k1"]) is Ok(_) && awaiting_keep_event(data, "f1@A", ca_event("kept", "m1")) == Ok(true), "waits, keeps")
   awaiting_reread(data)

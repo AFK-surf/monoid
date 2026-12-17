@@ -1,8 +1,10 @@
+import "station_sys"
 import "host_runtime"
 import "parse_mar"
 import "station_drivers" as d
 
-test "MAR wire opens, ignores recoverable faults, handles late steer, retunes only on change, compacts, cancels and recovers" {
+test "MAR wire opens, ignores recoverable faults, handles late steer, retunes only on change, compacts, cancels and recovers" (w : World) {
+  station_sys::set_world(w)
   let sid = "01M9MM82A0MM7RNDKB8F4FM54C"
   let mut seq = 0
   let mut rev = 1

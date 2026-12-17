@@ -1,9 +1,11 @@
+import "station_sys"
 import "base_codec"
 import "host_http"
 import "host_runtime"
 import "sql_db"
 
-test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and overview park use owner.mono_ms(1e12 and 100ms)" {
+test "mono-clock unification: warm/left runners, TierJob, mid-turn slide, and overview park use owner.mono_ms(1e12 and 100ms)" (w : World) {
+  station_sys::set_world(w)
   let base_mono = 1000000000000L
   let clock = ActorClock::new(1700000000000L, base_mono)
   let base_owner = wt_test_owner("/tmp/pion-mono-clock-unify")

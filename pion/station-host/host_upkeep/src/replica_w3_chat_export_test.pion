@@ -195,6 +195,7 @@ fn rw3_stdout_frame(chat_val : js_json::JValue) -> String {
 }
 
 test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("chatb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -406,6 +407,7 @@ test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and o
 }
 
 test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -527,6 +529,7 @@ test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chat
 }
 
 test "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expe2e")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")

@@ -323,7 +323,8 @@ test "parity(screens): ScreenInputQueue coalesces same-button moves and preserve
   debug_assert(q2.len() == 0 && q2.queued_bytes == 0 && !q2.at_limit(), "drain clears limit and bytes")
 }
 
-test "parity(screens): screen_drop_folder and screen_reveal_allowed enforce strict drop-root containment and reject symlinks, UNC, and ctrl chars" {
+test "parity(screens): screen_drop_folder and screen_reveal_allowed enforce strict drop-root containment and reject symlinks, UNC, and ctrl chars" (w : World) {
+  station_sys::set_world(w)
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let tag = station_sys::random_hex(6).unwrap_or("rev")
   let home = station_sys::tmpdir() + sep + "sf-reveal-" + tag

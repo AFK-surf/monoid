@@ -1,8 +1,10 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
 
-test "CMFT retention keeps old chats and remembers activity after the evidence is removed" {
+test "CMFT retention keeps old chats and remembers activity after the evidence is removed" (w : World) {
+  station_sys::set_world(w)
   for action in ["visible","hidden","old","read","job","refs","unfinished","again","race",
     "deny","malformed","fractional","out-of-range","pin","show-hide","keep","failed","waiting","replay","reuse","missing"] {
     let dir = lw_temp_dir("cmft-" + action)

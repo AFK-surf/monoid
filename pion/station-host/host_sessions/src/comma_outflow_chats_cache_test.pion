@@ -79,7 +79,8 @@ fn occ_direct(reads : sql_db::Db, dir : String, ws : String, args : String, word
 let OCC_PAGED : String = "{\"since\":0,\"limit\":2}"
 let OCC_KEYED : String = "{\"since\":0,\"threads\":[1,3]}"
 
-test "comma-outflow-chats-cache: peers asking at their own nows share one read, as read straight; another ask is its own" {
+test "comma-outflow-chats-cache: peers asking at their own nows share one read, as read straight; another ask is its own" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("fan")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -154,7 +155,8 @@ test "comma-outflow-chats-cache: keys tell apart what the ask, its pages and its
   }
 }
 
-test "comma-outflow-chats-cache: a write on another connection is read at once" {
+test "comma-outflow-chats-cache: a write on another connection is read at once" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("write")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -190,7 +192,8 @@ test "comma-outflow-chats-cache: a write on another connection is read at once" 
   occ_rm(dir)
 }
 
-test "comma-outflow-chats-cache: a people file or the config changed is read at once" {
+test "comma-outflow-chats-cache: a people file or the config changed is read at once" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("aux")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -215,7 +218,8 @@ test "comma-outflow-chats-cache: a people file or the config changed is read at 
   occ_rm(dir)
 }
 
-test "comma-outflow-chats-cache: an answer that made the chat order is not kept, nor one with nothing to keep it by" {
+test "comma-outflow-chats-cache: an answer that made the chat order is not kept, nor one with nothing to keep it by" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("made")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -245,7 +249,8 @@ test "comma-outflow-chats-cache: an answer that made the chat order is not kept,
   occ_rm(dir)
 }
 
-test "comma-outflow-chats-cache: at most its cap kept, the least used let go" {
+test "comma-outflow-chats-cache: at most its cap kept, the least used let go" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("cap")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -263,7 +268,8 @@ test "comma-outflow-chats-cache: at most its cap kept, the least used let go" {
   occ_rm(dir)
 }
 
-test "comma-capabilities: statuses the actor read answer as the store read cold, no store opened" {
+test "comma-capabilities: statuses the actor read answer as the store read cold, no store opened" (w : World) {
+  station_sys::set_world(w)
   let with_db = occ_dir("caps-db")
   let no_db = with_db + "-none"
   let _ = (station_jobs::sys_fs().remove_dir_all)(no_db)
@@ -298,7 +304,8 @@ test "comma-capabilities: statuses the actor read answer as the store read cold,
   occ_rm(with_db)
 }
 
-test "comma-outflow-chats-cache: unrelated commits share the original 15 second window" {
+test "comma-outflow-chats-cache: unrelated commits share the original 15 second window" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("ttl")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -332,7 +339,8 @@ test "comma-outflow-chats-cache: unrelated commits share the original 15 second 
   occ_rm(dir)
 }
 
-test "comma-outflow-chats-cache: reads during a transaction expire at commit" {
+test "comma-outflow-chats-cache: reads during a transaction expire at commit" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("commit")
   let writer = occ_store(dir)
   let reads = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -404,7 +412,8 @@ test "comma-outflow-chats-cache: SQLite publishes chat writes and unknown statem
   db.close()
 }
 
-test "comma-outflow-chats-cache: the busiest writes to sessions, threads and jobs keep the answer; a column it reads does not" {
+test "comma-outflow-chats-cache: the busiest writes to sessions, threads and jobs keep the answer; a column it reads does not" (w : World) {
+  station_sys::set_world(w)
   let dir = occ_dir("columns")
   let writer = occ_store(dir)
   occ_run(writer, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j','s1','job','true','/w','j','running',1,'')")

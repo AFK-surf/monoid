@@ -1,7 +1,8 @@
 import "station_jobs"
 import "station_sys"
 
-test "a home's transcripts go to the one shared place and its directory becomes a link there" {
+test "a home's transcripts go to the one shared place and its directory becomes a link there" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("transcripts-link")
   let data = dir + "/data"
   // (a profile's home of its own that its runtime wrote in before it was linked; a home no profile names any more)
@@ -22,7 +23,8 @@ test "a home's transcripts go to the one shared place and its directory becomes 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a transcript of the same name and length but its own bytes is kept aside, never taken for the shared one" {
+test "a transcript of the same name and length but its own bytes is kept aside, never taken for the shared one" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("transcripts-fork")
   let data = dir + "/data"
   let shared = data + "/transcripts/claude/p"

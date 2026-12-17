@@ -34,7 +34,8 @@ fn kl_queue_empty(pool : WaitPool) -> Bool {
   }
 }
 
-test "a Kimi token good, due, run out or signed out: what a start finds, and when it may be given the file" {
+test "a Kimi token good, due, run out or signed out: what a start finds, and when it may be given the file" (w : World) {
+  station_sys::set_world(w)
   let dir = kl_test_dir("state")
   let home = dir + "/home"
   let now = 1700000000000L
@@ -66,7 +67,8 @@ test "a Kimi token good, due, run out or signed out: what a start finds, and whe
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a start's Kimi sign-in due is asked for off the actor once, and every start held for it goes on" {
+test "a start's Kimi sign-in due is asked for off the actor once, and every start held for it goes on" (w : World) {
+  station_sys::set_world(w)
   let dir = kl_test_dir("wait")
   let base = "http://127.0.0.1:1"
   let now = 1700000000000L
@@ -129,7 +131,8 @@ test "a start's Kimi sign-in due is asked for off the actor once, and every star
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a global Kimi sign-in renews at the origin it signed in at, and its refusal is a login over" {
+test "a global Kimi sign-in renews at the origin it signed in at, and its refusal is a login over" (w : World) {
+  station_sys::set_world(w)
   let dir = kl_test_dir("global")
   let now = 1700000000000L
 
@@ -156,7 +159,8 @@ test "a global Kimi sign-in renews at the origin it signed in at, and its refusa
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "a Kimi renewal the pool refuses still tells the actor, so no start waits on an ask that never ran" {
+test "a Kimi renewal the pool refuses still tells the actor, so no start waits on an ask that never ran" (w : World) {
+  station_sys::set_world(w)
   let dir = kl_test_dir("job")
   let profile = "kimi-code"
   let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)

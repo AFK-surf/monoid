@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "host_shim"
@@ -7,7 +8,8 @@ import "host_upkeep"
 // `on_evicted`, `Request::StoreChanged`) is told as the store's changes are (`Remoting::store_told`, store.ts `cloudEvict`,
 // `cloudChatBack`): the station's own readers (`on_rows`) hear it, and no device is told `chat-changed`.
 
-test "a conversation let go to its cloud archive is told as the store's changes are, quietly" {
+test "a conversation let go to its cloud archive is told as the store's changes are, quietly" (w : World) {
+  station_sys::set_world(w)
   while host_shim::wait(0L).is_some() {}
   let root = ds_tmp("cloud-store-changed")
   let clock : Array[Int64] = [host_shim::wall_ms()]
@@ -28,7 +30,8 @@ test "a conversation let go to its cloud archive is told as the store's changes 
   debug_assert(n == 2, "its thread and its session heard by the station's own readers: " + n.to_string())
 }
 
-test "what the cloud archive tells while the actor's mailbox is full is kept, once a change, and told as it takes up any request" {
+test "what the cloud archive tells while the actor's mailbox is full is kept, once a change, and told as it takes up any request" (w : World) {
+  station_sys::set_world(w)
   while host_shim::wait(0L).is_some() {}
   let root = ds_tmp("cloud-store-changed-full")
   let clock : Array[Int64] = [host_shim::wall_ms()]

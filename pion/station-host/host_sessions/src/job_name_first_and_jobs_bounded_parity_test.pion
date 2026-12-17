@@ -58,7 +58,8 @@ fn jnf_seed_peers(db : sql_db::Db, count : Int) -> Int64 {
   1L
 }
 
-test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRST_PENDING and bounds vm_steps across 40/400/4000 peers" {
+test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRST_PENDING and bounds vm_steps across 40/400/4000 peers" (w : World) {
+  station_sys::set_world(w)
   let viewer = base_codec::json_obj([
     ("sub", base_codec::json_str("ann@x")),
     ("email", base_codec::json_str("ann@x")),
@@ -162,7 +163,8 @@ test "parity(job-name-first-bounded): answer_read_at auto-prepares JOB_NAME_FIRS
   )
 }
 
-test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_steps, and 90-day remote_runs retention" {
+test "parity(jobs): handle_screen FIFO queuing, bounded port/running-limit vm_steps, and 90-day remote_runs retention" (w : World) {
+  station_sys::set_world(w)
   // 1. JobManager::handle_screen FIFO queuing + auth + validation
   let scr_dir = station_sys::tmpdir() + "/jnf-scr-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(scr_dir)

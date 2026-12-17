@@ -129,6 +129,7 @@ fn jcli_run_cmd(
 }
 
 test "parity(job-cli): real stillfail-job notify special chars, screen/show exit codes, unset screen passthrough, and usage exit 2" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let cli = match station_sys::env_get("STILLFAIL_CLI") {

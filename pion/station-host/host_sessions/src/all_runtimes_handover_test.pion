@@ -101,7 +101,8 @@ test "a Kiro process's snapshot says its models and config options, and the next
   debug_assert(q.session == "kiro-1" && base_codec::json_stringify(q.warm.config_options) == base_codec::json_stringify(options), "taken up as it was left")
 }
 
-test "who a Hermes, Kiro, Cursor, Copilot or Pi runner runs as: its account and tools; Copilot's settings told in its open alone" {
+test "who a Hermes, Kiro, Cursor, Copilot or Pi runner runs as: its account and tools; Copilot's settings told in its open alone" (w : World) {
+  station_sys::set_world(w)
   for kind in [station_drivers::RuntimeKind::Hermes, station_drivers::RuntimeKind::Kiro, station_drivers::RuntimeKind::Cursor, station_drivers::RuntimeKind::Copilot, station_drivers::RuntimeKind::Pi] {
     let vars = identity_vars(kind)
     let rt = station_drivers::runtime_kind_to_str(kind)
@@ -197,7 +198,8 @@ test "a Codex app-server let go as the station stops hands over the turns whose 
   debug_assert(runner_ack(10L, 5L, 3L, keep=12L).contains("\"keep\":12") && !runner_ack(10L, 5L, 3L).contains("keep"), "an ack says where it keeps only where told")
 }
 
-test "the Codex app-servers a station left kept as it starts only where a turn of their profile's sessions is under way" {
+test "the Codex app-servers a station left kept as it starts only where a turn of their profile's sessions is under way" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("codex-left")
   let runners = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::mkdir_p(runners), "runners")
@@ -288,7 +290,8 @@ test "silent stalls reopen at most twice in a row and four times in all, a call'
   debug_assert(kind == "stall_retry" && progressed && !said.starts_with(ACP_STALL_PROGRESSED) && said.contains("4 minutes"), "its call's end read back: " + said)
 }
 
-test "handover stop: a Node warm switch follows its old process even when the new runtime is Codex" {
+test "handover stop: a Node warm switch follows its old process even when the new runtime is Codex" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("switch-from-warm")
   let db = hr_open_db(dir)
   let key = "chat:warm"

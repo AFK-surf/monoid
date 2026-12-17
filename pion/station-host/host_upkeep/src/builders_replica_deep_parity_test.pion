@@ -78,6 +78,7 @@ fn brd_seed_transcript_chat(db : sql_db::Db, data : String, key : String, ws : S
 }
 
 test "builders-replica deep: carry_gather and carry_place end-to-end file migration" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   // Canonicalize tmpdir so carry_gather/carry_place never fail if TMPDIR contains /../ or symlinks
   let base_tmp = station_sys::tmpdir()
@@ -167,6 +168,7 @@ test "builders-replica deep: carry_gather and carry_place end-to-end file migrat
 }
 
 test "builders-replica deep: all 7 head.json fault modes preserve batches and recover cleanly" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("corrupt-head")
   let data = root + "/data"
@@ -298,6 +300,7 @@ test "builders-replica deep: all 7 head.json fault modes preserve batches and re
 }
 
 test "builders-replica deep: compact_heads, manifest verification, hot head_cache tamper, legacy upgrade, and dual-exporter handover" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("compact-dual")
   let data = root + "/data"
@@ -478,6 +481,7 @@ test "builders-replica deep: compact_heads, manifest verification, hot head_cach
 }
 
 test "builders-replica W32: an older generation's manifest is no superseded one: manifests/ is not listed every pass once its grace would be over" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w32-older-listing")
   let data = root + "/data"
@@ -523,6 +527,7 @@ test "builders-replica W32: an older generation's manifest is no superseded one:
 }
 
 test "builders-replica W32 Stage A: a head.json this exporter wrote inline is not read back for the manifests it names; one it did not write is, once" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w32-stage-a-read")
   let data = root + "/data"

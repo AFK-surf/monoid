@@ -28,7 +28,8 @@ fn read_text_file(path : String) -> String {
   }
 }
 
-test "parity(drive-transfers): source file mutated mid-chunk restarts from scratch with exact final bytes and size" {
+test "parity(drive-transfers): source file mutated mid-chunk restarts from scratch with exact final bytes and size" (w : World) {
+  station_sys::set_world(w)
   let (base, root, data, prot) = mk_transfer_station("drv-tr-mut")
   let mut mtime = 1L
   let content = fn() -> String { if mtime == 1L { "old-old-old!" } else { "new-new-new-new!" } }
@@ -76,7 +77,8 @@ test "parity(drive-transfers): source file mutated mid-chunk restarts from scrat
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "parity(drive-transfers): mid-transfer disconnect persists progress across restart and retry completes exact bytes" {
+test "parity(drive-transfers): mid-transfer disconnect persists progress across restart and retry completes exact bytes" (w : World) {
+  station_sys::set_world(w)
   let (base, root, data, prot) = mk_transfer_station("drv-tr-resume")
   let payload = "0123456789ABCDEF0123456789abcdef"
   let mut away = true
@@ -135,7 +137,8 @@ test "parity(drive-transfers): mid-transfer disconnect persists progress across 
   let _ = remove_path_tree_strict(base, [])
 }
 
-test "parity(drive-transfers): replacement containing later source, self-replace, and truncated listing refused before mutation" {
+test "parity(drive-transfers): replacement containing later source, self-replace, and truncated listing refused before mutation" (w : World) {
+  station_sys::set_world(w)
   let (base, root, data, prot) = mk_transfer_station("drv-tr-sep")
   debug_assert(hc_mkdir_p((root + "/folder/folder").as_cstr()) == 0, "mkdir nested folder")
   debug_assert(write_atomic_bytes(root + "/folder/note.txt", "new note".to_bytes()), "write folder/note")

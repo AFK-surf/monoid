@@ -11,7 +11,8 @@ import "station_replica"
 import "station_store"
 import "station_sys"
 
-test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes orphan files" {
+test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes orphan files" (w : World) {
+  station_sys::set_world(w)
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let root = station_sys::tmpdir() + "/host-upkeep-p0-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
@@ -92,7 +93,8 @@ test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes or
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "P0-3b: switching include_transcripts=false preserves 2-level transcript_manifest root, leaf, and chunks" {
+test "P0-3b: switching include_transcripts=false preserves 2-level transcript_manifest root, leaf, and chunks" (w : World) {
+  station_sys::set_world(w)
   let target = station_replica::NormalizedS3Target::{ ..test_s3_target(), include_transcripts: false }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let root = station_sys::tmpdir() + "/monoid-p0-s3-tx-manifest-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
@@ -169,7 +171,8 @@ test "P0-3b: switching include_transcripts=false preserves 2-level transcript_ma
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "P0: an unreadable archive root protects data and a retry reclaims the deleted chat" {
+test "P0: an unreadable archive root protects data and a retry reclaims the deleted chat" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let bucket = rig.bucket
   let db = rig.db
@@ -263,7 +266,8 @@ test "P0: an unreadable archive root protects data and a retry reclaims the dele
   ca_cleanup(rig.root)
 }
 
-test "P0: a recovered survivor keeps shared content after the original anchor is erased" {
+test "P0: a recovered survivor keeps shared content after the original anchor is erased" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let bucket = rig.bucket
   let db = rig.db
@@ -351,7 +355,8 @@ fn cmft_archived_worker(rig : CaRig) -> (String, String, Int64) {
   (transcript, upload, due)
 }
 
-test "CMFT retention skips remote eviction checks and protects chats that qualify during a read" {
+test "CMFT retention skips remote eviction checks and protects chats that qualify during a read" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let (transcript, upload, _) = cmft_archived_worker(rig)
@@ -395,7 +400,8 @@ test "CMFT retention skips remote eviction checks and protects chats that qualif
   ca_cleanup(rig.root)
 }
 
-test "CMFT retention preserves the sealed evidence until expiry and reclaims its archive" {
+test "CMFT retention preserves the sealed evidence until expiry and reclaims its archive" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let (transcript, upload, due) = cmft_archived_worker(rig)
@@ -428,7 +434,8 @@ test "CMFT retention preserves the sealed evidence until expiry and reclaims its
   ca_cleanup(rig.root)
 }
 
-test "seal removes unpublished objects and restores a commit after lost PUT responses" {
+test "seal removes unpublished objects and restores a commit after lost PUT responses" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let (_, upload, workspace) = rig.add_archived("s1", 1L, 1000L, "rt-1")
@@ -568,7 +575,8 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   ca_cleanup(rig.root)
 }
 
-test "one chat deletion queues all 65 targets and drains in pages" {
+test "one chat deletion queues all 65 targets and drains in pages" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let _ = rig.add_archived("many",1L,1000L,"sid-many")
   debug_assert(rig.db.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65) INSERT INTO cloud_archives(conversation_key,target_id,ws,archive_id,manifest_key,manifest_sha256,max_archived_at,max_entry_n_json,has_chat,has_transcripts,uploaded_at) SELECT 'many','target-'||i,'ws','a','manifest-'||i,'sha',1,'{}',1,1,1 FROM n").is_ok(), "seed receipts")

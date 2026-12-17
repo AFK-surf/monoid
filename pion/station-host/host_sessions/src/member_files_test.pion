@@ -59,7 +59,8 @@ test "member session files: strict offset/length range validation for /parts" {
   }
 }
 
-test "member session files: binary fidelity, segmented parts, past-EOF, symlink and dir rejection" {
+test "member session files: binary fidelity, segmented parts, past-EOF, symlink and dir rejection" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("member-files")
   let uploads = root + "/uploads"
   let outside = root + "/outside"
@@ -134,7 +135,8 @@ test "member session files: query param decoding via http::query_params" {
   debug_assert(p.get("flag") == Some(""), "bare flag parsed as empty")
 }
 
-test "member session files: workspace and handed-over isolation via session_seen" {
+test "member session files: workspace and handed-over isolation via session_seen" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("member-files-unseen")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, workspace TEXT)", [])

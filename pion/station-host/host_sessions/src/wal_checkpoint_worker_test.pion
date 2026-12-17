@@ -54,7 +54,8 @@ fn wck_dv(db : sql_db::Db) -> Int64 {
   match stats_age_data_version(db) { Ok(v) => v; Err(e) => panic("data_version: " + e) }
 }
 
-test "wal checkpoint: the resident writer and short writers open with store.ts' pragmas" {
+test "wal checkpoint: the resident writer and short writers open with store.ts' pragmas" (w : World) {
+  station_sys::set_world(w)
   let dir = wck_dir("pragmas")
   let path = wck_store(dir)
   let primary = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("primary: " + e.message) }
@@ -71,7 +72,8 @@ test "wal checkpoint: the resident writer and short writers open with store.ts' 
   wck_clean(dir)
 }
 
-test "wal checkpoint: a step writes nothing unless another connection committed, and the whole log once one did" {
+test "wal checkpoint: a step writes nothing unless another connection committed, and the whole log once one did" (w : World) {
+  station_sys::set_world(w)
   let dir = wck_dir("step")
   let path = wck_store(dir)
   let writer = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("writer: " + e.message) }
@@ -91,7 +93,8 @@ test "wal checkpoint: a step writes nothing unless another connection committed,
   wck_clean(dir)
 }
 
-test "wal checkpoint: frames a reader's snapshot holds are written at the next step once it ends" {
+test "wal checkpoint: frames a reader's snapshot holds are written at the next step once it ends" (w : World) {
+  station_sys::set_world(w)
   let dir = wck_dir("reader")
   let path = wck_store(dir)
   let writer = match attach_primary_host_db(path) { Ok(d) => d; Err(e) => panic("writer: " + e.message) }

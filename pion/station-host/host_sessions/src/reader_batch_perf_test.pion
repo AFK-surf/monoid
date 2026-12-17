@@ -270,6 +270,7 @@ test "reader-batch-perf: cc_missing_sessions matches cc_ready on bulk (>8) and o
 }
 
 test "reader-batch-perf: bulk threads (>32) matches single thread_of byte-for-byte with O(1) queries" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = station_sys::tmpdir() + "/host-sessions-rbp-threads-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
@@ -470,6 +471,7 @@ test "reader-batch-perf: bulk threads (>32) matches single thread_of byte-for-by
 }
 
 test "reader-batch-perf: bulk outflowChats (>16) uses O(1) queries for threads/sessions/turns/first_text" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = station_sys::tmpdir() + "/host-sessions-rbp-outflow-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
@@ -620,6 +622,7 @@ test "reader-batch-perf: bulk outflowChats (>16) uses O(1) queries for threads/s
 }
 
 test "reader-batch-perf: long read history keeps VM steps bounded (no full-index unread or MAX(n) scan)" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = station_sys::tmpdir() + "/host-sessions-rbp-longhist-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
@@ -738,7 +741,8 @@ test "reader-batch-perf: long read history keeps VM steps bounded (no full-index
   let _ = station_sys::rmdir(base)
 }
 
-test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk threads parity" {
+test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk threads parity" (w : World) {
+  station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/host-sessions-rbp-i64-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")
   debug_assert(host_native::acquire_shell(base), "acquire_shell")
@@ -845,6 +849,7 @@ test "reader-batch-perf: adjacent Int64 (>2^53) thread IDs stay distinct in bulk
 }
 
 test "reader-batch-perf: out-of-scope workspace rows and >20 CC rows are not materialized" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let base = station_sys::tmpdir() + "/host-sessions-rbp-scope-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir")

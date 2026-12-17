@@ -3,11 +3,12 @@ name = "stream_contract"
 version = "0.1.0"
 
 [dependencies]
+station_sys = { path = "../../../station-main/packages/station_sys" }
 host_shim = { path = "../../../station/packages/host_shim" }
-json = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/json" }
+json = { git = "https://github.com/AFK-surf/pion.git", rev = "bff033a7a8aba95a5d756d7dba62deacdd321fab", subdir = "std/json" }
 host_runtime = { path = "../../host_runtime" }
 host_http = { path = "../../host_http" }
-proc = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/proc" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "bff033a7a8aba95a5d756d7dba62deacdd321fab", subdir = "std/proc" }
 
 [link.linux]
 c_sources = ["sockets.c"]

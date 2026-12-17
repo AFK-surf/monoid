@@ -107,7 +107,8 @@ test "parity(egress): admin_ops host_sample_cached refreshes egress and slow hos
 fn adm_look(e : host_upkeep::EgressLook) -> Unit { e.run_started(-1) }
 
 // Mirrors `station/test/profiles-service.test.ts:29-47`.
-test "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime" {
+test "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime" (w : World) {
+  station_sys::set_world(w)
   let parse = fn(s : String) -> base_codec::Json {
     match base_codec::json_parse(s) {
       Ok(v) => v

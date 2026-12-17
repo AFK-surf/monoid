@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "station_drivers"
 
@@ -48,7 +49,8 @@ test "profiles view: a Codex subscription's account is marked as the Node statio
   pva_must(with_machine_email(machine, "codex", [base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("email", base_codec::json_str(""))])]), "lin@example.com", "63be6231364b78aa", "its home's address where the machine says none")
 }
 
-test "profiles view: a login file's account and address are kept apart, each read once while the file stands" {
+test "profiles view: a login file's account and address are kept apart, each read once while the file stands" (w : World) {
+  station_sys::set_world(w)
   let root = ds_tmp("account-mark")
   let path = root + "/auth.json"
   let reads : Array[String] = []

@@ -49,7 +49,8 @@ test "actor live: each size told under its own name, only what changed, all take
   debug_assert(al_moved(before, al_empty()), "all taken back")
 }
 
-test "actor live: the sizes are those of the remoting's, the owner's and the pools' containers" {
+test "actor live: the sizes are those of the remoting's, the owner's and the pools' containers" (w : World) {
+  station_sys::set_world(w)
   if !host_shim::shell_active() { let _ = host_shim::start(station_sys::tmpdir(), false) }
   while host_shim::wait(0L).is_some() {}
   let data = ds_tmp("actor-live")

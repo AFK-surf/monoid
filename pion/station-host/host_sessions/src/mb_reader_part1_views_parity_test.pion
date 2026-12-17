@@ -377,6 +377,7 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
 }
 
 test "mb-reader-entries: entries and letters resolve edits, agentIdentity, legacy options, coded noticeCode, bad lists, bridged Slack/Comma names, and full 26-query zh/en matrix" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-entries")
@@ -477,6 +478,7 @@ test "mb-reader-entries: entries and letters resolve edits, agentIdentity, legac
 }
 
 test "mb-reader-jobs: job and jobLog handle notices, CRLF, BOM, invalid UTF-8, >64KB big log tail, lines parsing, and 404" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-jobs")

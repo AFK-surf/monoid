@@ -341,7 +341,8 @@ test "remote-task-workspace parity: EXPLAIN QUERY PLAN on WORKSPACE_UP_JOBS_SQL 
   db.close()
 }
 
-test "remote-run-backfill-worker parity: recovers missing tables and converges 96 rows across multiple batches" {
+test "remote-run-backfill-worker parity: recovers missing tables and converges 96 rows across multiple batches" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/pion-remote-backfill-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   rps_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/stillfail.db"

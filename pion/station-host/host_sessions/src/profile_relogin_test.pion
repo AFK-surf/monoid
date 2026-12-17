@@ -79,12 +79,21 @@ fn relogin_case(tag : String, old_ok : Bool, late : Bool, replace : Bool) -> Uni
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "setup token replacement after a failed recheck" { relogin_case("failed", false, false, true) }
-test "setup token replacement before a failed recheck returns" { relogin_case("late", false, true, true) }
-test "setup token replacement after a successful recheck" { relogin_case("ok", true, false, true) }
-test "an ordinary check cannot clear a refusal for the same login" { relogin_case("same", false, false, false) }
+test "setup token replacement after a failed recheck" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("failed", false, false, true) }
+test "setup token replacement before a failed recheck returns" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("late", false, true, true) }
+test "setup token replacement after a successful recheck" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("ok", true, false, true) }
+test "an ordinary check cannot clear a refusal for the same login" (w : World) {
+  station_sys::set_world(w)
+  relogin_case("same", false, false, false) }
 
-test "a machine plan change preserves the refusal and a persisted Codex refusal still applies" {
+test "a machine plan change preserves the refusal and a persisted Codex refusal still applies" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("relogin-machine")
   let (door, pool) = fb44_make_door(dir)
   let id = "machine"

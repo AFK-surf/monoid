@@ -36,7 +36,8 @@ test "parity(cold-shutdown): try_begin_close refuses busy session without wedgin
   debug_assert(!rooms.held("s"), "no leases remain")
 }
 
-test "parity(cold-shutdown): directory removal proceeds only after active archive releases lease" {
+test "parity(cold-shutdown): directory removal proceeds only after active archive releases lease" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("pack-dir")
   let rooms = RoomUses::new()
   debug_assert(rooms.start("s", true), "archive acquires room")
@@ -60,7 +61,8 @@ test "parity(cold-shutdown): an archive that fails still releases its lease so d
   debug_assert(!rooms.held("s"), "room is cleanly released")
 }
 
-test "parity(cold-shutdown): in-flight background restore blocks disposal until settled" {
+test "parity(cold-shutdown): in-flight background restore blocks disposal until settled" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("restore-dir")
   let rooms = RoomUses::new()
   let key = "s-restore-" + station_sys::random_hex(4).unwrap_or("0000")
@@ -79,7 +81,8 @@ test "parity(cold-shutdown): in-flight background restore blocks disposal until 
   RESTORES.with_lock(fn(left) { let _ = left.remove(key) })
 }
 
-test "warm unarchive skips background restore lease while cold, transcript, copy, or held rooms still schedule restore" {
+test "warm unarchive skips background restore lease while cold, transcript, copy, or held rooms still schedule restore" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("warm-unarchive")
   let db = wt_setup_db(dir)
   let room = dir + "/sessions/chat/warm-1"
@@ -155,7 +158,8 @@ test "warm unarchive skips background restore lease while cold, transcript, copy
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" {
+test "parity(cold-shutdown): single-call delete_local_session_deferred waits for active archive Release, skips queued archive, survives failed archive, and waits for background restore" (w : World) {
+  station_sys::set_world(w)
   let dir = cs_scratch("deferred-dispose")
   let db = hr_open_db(dir)
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
@@ -280,7 +284,8 @@ test "parity(cold-shutdown): worker release_room routes through actor Request::R
   box.stop()
 }
 
-test "parity(vault-once-handover): real vault_command pre-enqueue registration cancels queued run on VaultRuns::archived without cancelling other session or door.stop" {
+test "parity(vault-once-handover): real vault_command pre-enqueue registration cancels queued run on VaultRuns::archived without cancelling other session or door.stop" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("vault-cmd-pre-enqueue")
   let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
   debug_assert(

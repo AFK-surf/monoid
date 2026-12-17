@@ -64,7 +64,8 @@ test "a folder plan's body: chats and folders checked, at most 120 chats" {
   debug_assert(bad("{\"chats\":[" + many.to_string() + "]}") == "at most 120 chats are allowed", "most")
 }
 
-test "many chats classified at once: one transaction, each locked as a person set it, folders registered once" {
+test "many chats classified at once: one transaction, each locked as a person set it, folders registered once" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-batch-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir + "/agent")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -103,7 +104,8 @@ fn organize_two_workspaces(tag : String) -> (String, sql_db::Db) {
   (dir, db)
 }
 
-test "many chats classified at once: a chat of another workspace is none here, never written; `locked` as given" {
+test "many chats classified at once: a chat of another workspace is none here, never written; `locked` as given" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("batch-ws")
   let events = open_member_events(dir, db, None)
   let home = dir + "/agent"
@@ -118,7 +120,8 @@ test "many chats classified at once: a chat of another workspace is none here, n
   debug_assert(raced.body == "{\"results\":[{\"thread\":1,\"ok\":false,\"error\":\"thread 1 is in another project now\",\"skipped\":true},{\"thread\":1,\"ok\":true,\"changed\":true,\"projectRev\":4},{\"thread\":1,\"ok\":false,\"error\":\"expectProject must be a string\"}],\"appliedItems\":[{\"thread\":1,\"project\":\"\",\"locked\":false,\"prevProject\":\"Ops\",\"prevLocked\":true}]}", raced.body)
 }
 
-test "a folder plan's sessions: the chats' and the latest of the viewer's workspace alone" {
+test "a folder plan's sessions: the chats' and the latest of the viewer's workspace alone" (w : World) {
+  station_sys::set_world(w)
   let (_, db) = organize_two_workspaces("organize-ws")
   let theirs = OrganizeInput::{ folders: [], chats: [OrganizeChat::{ station: "me", thread: 2L, title: "t", snippet: "", tags: [] }] }
   let keys = fn(rows : Array[Map[String, base_codec::Json]]) -> Array[String] { let o : Array[String] = []; for r in rows { o.push(text_column(r, "key")) }; o }
@@ -126,7 +129,8 @@ test "a folder plan's sessions: the chats' and the latest of the viewer's worksp
   debug_assert(keys(organize_members(db, "me", "w2", Some("w1"), organize_viewer("w2"), theirs)) == ["b"], "its own")
 }
 
-test "POST /projects/info: a folder kept is never written over (409); one not there made (200); PUT edits as ever" {
+test "POST /projects/info: a folder kept is never written over (409); one not there made (200); PUT edits as ever" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("create-only")
   let events = open_member_events(dir, db, None)
   let home = dir + "/agent"
@@ -157,7 +161,8 @@ test "POST /projects/info: a folder kept is never written over (409); one not th
   match projects_read_lenient(home) { Ok((p, _)) => debug_assert(base_codec::json_stringify(p).contains("Edited."), "edited"); Err(e) => panic(e) }
 }
 
-test "DELETE /projects/:name `onlyIfEmpty`: refused 409 while a chat of the workspace, archived too, is in it; taken out once none is" {
+test "DELETE /projects/:name `onlyIfEmpty`: refused 409 while a chat of the workspace, archived too, is in it; taken out once none is" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("only-if-empty")
   let events = open_member_events(dir, db, None)
   let home = dir + "/agent"
@@ -176,7 +181,8 @@ test "DELETE /projects/:name `onlyIfEmpty`: refused 409 while a chat of the work
   debug_assert(gone.status == 200 && projects_read_best(home).get("Ops").is_none(), gone.body)
 }
 
-test "a chat continued in a folder of its own (`cwd`) keeps its system prompt but is told its folder's" {
+test "a chat continued in a folder of its own (`cwd`) keeps its system prompt but is told its folder's" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("cwd-folder")
   debug_assert(db.run("UPDATE threads SET project = 'Ops' WHERE id = 1", []).is_ok(), "in Ops")
   debug_assert(db.run("UPDATE sessions SET ws = NULL WHERE key = 'a'", []).is_ok(), "the home workspace's")
@@ -195,7 +201,8 @@ test "a chat continued in a folder of its own (`cwd`) keeps its system prompt bu
   debug_assert(bare == "", "no folder of a prompt: the prompt it began with alone")
 }
 
-test "a folder let go of only as it was (`if_updated_at`) is judged on the snapshot it would write over" {
+test "a folder let go of only as it was (`if_updated_at`) is judged on the snapshot it would write over" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-as-of-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir + "/agent")
   let home = dir + "/agent"
@@ -212,7 +219,8 @@ test "a folder let go of only as it was (`if_updated_at`) is judged on the snaps
   debug_assert(projects_read_best(home).get("Billing").is_none(), "let go of")
 }
 
-test "DELETE /projects/:name `onlyIfEmpty`: a thread of the home workspace with no session in it keeps it; another workspace sees none of it" {
+test "DELETE /projects/:name `onlyIfEmpty`: a thread of the home workspace with no session in it keeps it; another workspace sees none of it" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("lone-thread")
   let events = open_member_events(dir, db, None)
   let home = dir + "/agent"
@@ -225,7 +233,8 @@ test "DELETE /projects/:name `onlyIfEmpty`: a thread of the home workspace with 
   debug_assert(has_local_project(db, "w1", "Lone", Some("w1")) is Ok(true), "the home workspace's")
 }
 
-test "a folder let go of only while empty asks again just before its file is written: a chat put in it meanwhile keeps it" {
+test "a folder let go of only while empty asks again just before its file is written: a chat put in it meanwhile keeps it" (w : World) {
+  station_sys::set_world(w)
   let (dir, db) = organize_two_workspaces("last-word")
   let home = dir + "/agent"
   debug_assert(update_project_info(home, "F", Some(base_codec::json_str("Prompt.")), None, false, 1000.0, None, create_only=true).is_ok(), "made")

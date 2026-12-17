@@ -39,7 +39,8 @@ fn dt_link_opened(db : sql_db::Db, parent : String, child : String, child_statio
   )
 }
 
-test "delete_tree: single delete unbinds surviving children (led=0, no row delete), collects remote_unbound, and readops ignores tombstones" {
+test "delete_tree: single delete unbinds surviving children (led=0, no row delete), collects remote_unbound, and readops ignores tombstones" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("dt-unbind")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
@@ -94,7 +95,8 @@ test "delete_tree: single delete unbinds surviving children (led=0, no row delet
   db.close()
 }
 
-test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle guard, led=0/NULL, subchats hop>0 mode, protected" {
+test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle guard, led=0/NULL, subchats hop>0 mode, protected" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("dt-preview")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
@@ -168,7 +170,8 @@ test "delete_tree: list_subchats 3-level post-order with parent metadata, cycle 
   db.close()
 }
 
-test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot WaitPool + retiring startup cleanup, cloud_delete_queue" {
+test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot WaitPool + retiring startup cleanup, cloud_delete_queue" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("dt-cascade")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
@@ -307,7 +310,8 @@ test "delete_tree: 4 subchats + root chunking, re-parenting guard, single-slot W
   db.close()
 }
 
-test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses/resumes, and RBAC routes" {
+test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses/resumes, and RBAC routes" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("dt-rbac-pool")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")
@@ -422,7 +426,8 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
   db.close()
 }
 
-test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/maxNodes, shutdown drain, and silent parentUnbind" {
+test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/maxNodes, shutdown drain, and silent parentUnbind" (w : World) {
+  station_sys::set_world(w)
   let dir = lw_temp_dir("dt-r3-edges")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "schema")

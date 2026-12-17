@@ -23,7 +23,8 @@ fn make_test_launch_spec(kind : station_drivers::RuntimeKind, prog : String, env
   }
 }
 
-test "launch: runtimes installed via OwnNode are discoverable on session launch and after restart, behind system PATH" {
+test "launch: runtimes installed via OwnNode are discoverable on session launch and after restart, behind system PATH" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-launch-ownnode-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"

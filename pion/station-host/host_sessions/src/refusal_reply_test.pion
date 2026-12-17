@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "host_upkeep"
@@ -57,7 +58,8 @@ test "said_refusal codes a session that is gone, nothing to retry and messages p
   rr_same(said_refusal(409, "session is busy").body, "{\"error\":\"session is busy\"}")
 }
 
-test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDisabled, S15 plain error, S16 saidPassthrough, and noProfileHereCode" {
+test "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDisabled, S15 plain error, S16 saidPassthrough, and noProfileHereCode" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("refusal-routes-chats")
   let w_en = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
   let w_ja = host_upkeep::Words::{ lang: station_ops::lang_of(Some("ja")), product: station_ops::product_of("") }

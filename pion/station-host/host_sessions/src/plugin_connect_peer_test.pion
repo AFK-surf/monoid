@@ -83,7 +83,8 @@ fn pcp_asked(b : PcpStation, from : String, runs : Bool, heard : Array[String], 
   }
 }
 
-test "plugin connect between stations: drained, one holder at every step, no message taken twice, its chat going on" {
+test "plugin connect between stations: drained, one holder at every step, no message taken twice, its chat going on" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-hand-" + clock_monotonic_us().to_string()
   let (a, b) = (pcp_station(root, "st_a"), pcp_station(root, "st_b"))
   pcp_claim(a.data, "st_a", 1L)
@@ -153,7 +154,8 @@ test "plugin connect between stations: drained, one holder at every step, no mes
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect between stations: cut short before its claim is written, it is this station's as before" {
+test "plugin connect between stations: cut short before its claim is written, it is this station's as before" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-hand-cut-" + clock_monotonic_us().to_string()
   let (a, b) = (pcp_station(root, "st_a"), pcp_station(root, "st_b"))
   pcp_claim(a.data, "st_a", 1L)
@@ -197,7 +199,8 @@ test "plugin connect: what goes out of a card is its own words alone; a part's c
   }
 }
 
-test "plugin connect: a card answered in its thread is told the plugin holding it (OP_CONNECT_CARD), by a press or by its words" {
+test "plugin connect: a card answered in its thread is told the plugin holding it (OP_CONNECT_CARD), by a press or by its words" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-card-" + clock_monotonic_us().to_string()
   let a = pcp_station(root, "st_a")
   pcp_claim(a.data, "st_a", 1L)

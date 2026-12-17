@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_devices"
 import "rig_proto"
 import "rig_signed_proto"
@@ -19,6 +20,7 @@ fn read_text(w : World, path : String) -> String {
 }
 
 fn main(w : World) -> Unit {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = match env_get(w, "INTEROP_DIR") {
     Some(d) => d

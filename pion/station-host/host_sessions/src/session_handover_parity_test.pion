@@ -23,7 +23,8 @@ fn open_handover_test_db(path : String) -> sql_db::Db {
   }
 }
 
-test "parity(sessions-handover): double handover within one turn preserves turn id, notices, wait timer, and settles once" {
+test "parity(sessions-handover): double handover within one turn preserves turn id, notices, wait timer, and settles once" (w : World) {
+  station_sys::set_world(w)
   let data = make_handover_test_dir("double")
   let run = data + "/run"
   let runners = run + "/runners"
@@ -189,7 +190,8 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "parity(sessions-handover): ended-while-down turn is not aborted and missing-runner open turn is ended cut-off once" {
+test "parity(sessions-handover): ended-while-down turn is not aborted and missing-runner open turn is ended cut-off once" (w : World) {
+  station_sys::set_world(w)
   let data = make_handover_test_dir("cutoff")
   let db = open_handover_test_db(data + "/stillfail.db")
   match station_store::init_schema(db, 1) {
@@ -231,7 +233,8 @@ test "parity(sessions-handover): ended-while-down turn is not aborted and missin
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "parity(sessions-handover): ACP warm snapshot round-trip preserves session, owner, models, tools fallback, and retune" {
+test "parity(sessions-handover): ACP warm snapshot round-trip preserves session, owner, models, tools fallback, and retune" (w : World) {
+  station_sys::set_world(w)
   let empty_io = AgentIo::{
     write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
     read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },

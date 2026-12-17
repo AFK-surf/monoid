@@ -169,7 +169,8 @@ test "parity(move-reads-bounded): moved_rows skips 500 other workspaces rows and
   db.close()
 }
 
-test "parity(skills-list): every built-in station skill has valid YAML frontmatter without unquoted ': ' ambiguities" {
+test "parity(skills-list): every built-in station skill has valid YAML frontmatter without unquoted ': ' ambiguities" (w : World) {
+  station_sys::set_world(w)
   let cwd = station_sys::getcwd().unwrap_or(".")
   let candidates = [
     cwd + "/station/assets/skills",

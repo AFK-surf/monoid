@@ -35,7 +35,8 @@ fn jl_wait_exit(event_id : Int64, deadline_ms : Int64) -> Option[station_sys::Ex
   None
 }
 
-test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp then mv" {
+test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp then mv" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -98,7 +99,8 @@ test "parity(jobs-logs): lasting_job_args writes exit code atomically via .tmp t
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGKILL escalation" {
+test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGKILL escalation" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" {
     return ()
   }
@@ -202,7 +204,8 @@ test "parity(jobs-logs): real Unix PGID SIGTERM-ignored child is killed via SIGK
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/running/failed-stat files and collects expired/orphan" {
+test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/running/failed-stat files and collects expired/orphan" (w : World) {
+  station_sys::set_world(w)
   let files : Map[String, Bytes] = Map::new()
   let mtimes : Map[String, Int64] = Map::new()
   let mut failing_lstat = true
@@ -340,7 +343,8 @@ test "parity(jobs-logs): JobManager::upkeep collect retains recent/unended/runni
   jl_must(files.contains("/data/jobs/logs/running.log"), "running job kept")
 }
 
-test "parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors" {
+test "parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("jobs-logs-ends")
   let st = jno_open_mem()
   let db = st.db

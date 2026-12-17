@@ -7,7 +7,8 @@ import "station_sys"
 
 let LIVE_V1 : String = "{\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/log/abc-01234567/0000000001-0000000002-8da28525.ndjson.zst.enc\":\"U0ZCMWcF+k7a0ZaXI+ROubB7yVYAAAADAeb3B8/951aPQREfcpo33/QQt3Y=\",\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/files/8c85fa3bc674407532288401ab4cf13ef04099197f25fa60e2bdc386a63985c2.enc\":\"U0ZCMRzrzXvNuKPvA+7exlQRZCcAAAAEAcEQt9gweC6VNWMIBMBqHsvJfBtk\",\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/head/abc-01234567.enc\":\"U0ZCMQnAsUqDVO6QbQXOIA47GAsAAAJjAZF0HsVO/Vq16yVYTxvR/StrRRmwXy2OnarkeeVIUW3LKzDinVRnGeZLchlWj8+U8EV+5HkON+M/OXLlUOq+M6+W9JvLRtovJnodwq5hYDswUzOQaM4rdWUAtXTCI/4T5zHHldMzkAiQukMUdahVT5MCPGI1t6wQuqmUaP4RZo6yTR1g2cCV8DYDpKCiX+7mTKJQi477l4ISmnr+hkWqtSrYLnMAiz6SLqtWty7xFB218tkSWuUMT22oot8Nxek3xDr++Ku3FomwkUs7Q3gJiLHZ9XIzGojTGtAB9+QYAZXkTbn1DAROyREA4MJMSrI99Ejrc9npX6KqTdsliOXoxN9l5k6SVL/9x+XoME2g6cHBpfl7mzo88hffo9yLJqi2dskWBtk5RzHQ1f5tuPi0wjNxwyphWUZ5JFzfeL2T3ykyDOOFufXHk8AZ64e96GaSaG0tokVpMUYPY35ygt+LZjbzCHoLHrTsa/0JSV+5RsyDz7ZVu/SZdoWC7ZkrKCsk5Nt8mGZqQKyZPXe6r1+zmwkPOlWVsREEyZuVvyhsnVhnPlPwKjpcjqHFvN+bPHTaGSeQE/67vWGVmtfjY9DMuwLripQYieiWWmyQdCBPR6rmgbpYciZEKc8aQwFvY2uJnxaNMCtXlY+8ozHlAibD7zyUILK6eBP6AsloOfM5P2UZiuBNZ0eSKoACAuYc8VqwFfYXj7NIGfFU8MYdAo7TLzJPCMXwVPQ8aBVAykOoqQc+NSzrMwQcbF+m4vlSAypnFeAT7VBQnN46Epzte53JtwvoptlsqLn9iUY//20nE7Du8uKnCDEKHmWfnTh6INPhjo0ErA==\",\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/files/9795d775f5ba6276c28a359a59ded6f8a80456f364579e6812ee43404b090152.enc\":\"U0ZCMSNTBXaB0gkrIYqBDNu9i3MAAAAHAU+0Bt29dPph/h5rh6ZLz4bA5XMB1Swl\",\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/files/014175cbe344793aac25183da188c841e3ac292b5af0b4380cdc6eb704373e33.enc\":\"U0ZCMTK3Mv762FLe7Vn/JielQFYAAAAHAZPWTVOu6hOCOmVkDT4A0RrppWH3sAHn\",\"stillfail-backup/9df5018b5298554184aaa29364cdeb8d/bec20607685586fb6dd37586b1d20cae/files/179e1a5a3cae42f885b91892b0f676f00b6f6b2ecd9b8f8e754ec33f858a75b3.enc\":\"U0ZCMYc+7QV7DC16dH18yUgnkEgAAAAHAYkCyyoPeSMgT11Y2f8WD+BH8cKxVe4q\"}"
 
-test "Live restores a v1 transcript with one GET per chunk and retires the old objects" {
+test "Live restores a v1 transcript with one GET per chunk and retires the old objects" (w : World) {
+  station_sys::set_world(w)
   let bucket = CaBucket::new()
   let fields = match base_codec::json_parse(LIVE_V1) { Ok(base_codec::Json::Obj(f)) => f; _ => panic("fixture") }
   for f in fields {
@@ -183,7 +184,8 @@ fn V1Upgrade::check_append(self : V1Upgrade, next : station_replica::Head, reada
   debug_assert(bytes == (if readable { Some(self.payload) } else { None }),"restore the committed attachment")
 }
 
-test "Live v1 same-generation upgrade replaces a materialized attachment" {
+test "Live v1 same-generation upgrade replaces a materialized attachment" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   let path = rig.root+"/attachment"
   debug_assert(station_sys::write_file_atomic(path,rig.payload),"local attachment")
@@ -195,7 +197,8 @@ test "Live v1 same-generation upgrade replaces a materialized attachment" {
   brd_rm_rf(rig.root)
 }
 
-test "Live v1 same-generation upgrade retires an explicitly deleted attachment" {
+test "Live v1 same-generation upgrade retires an explicitly deleted attachment" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   let next = rig.next(rig.old.head,rig.old.head.gen,keep=false)
   rig.fault.set("GET",403)
@@ -205,7 +208,8 @@ test "Live v1 same-generation upgrade retires an explicitly deleted attachment" 
   brd_rm_rf(rig.root)
 }
 
-test "Live v1 same-generation upgrade preserves a remote-only attachment" {
+test "Live v1 same-generation upgrade preserves a remote-only attachment" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   rig.paths.set(rig.hash,rig.root+"/missing")
   let next = rig.next(rig.old.head,rig.old.head.gen)
@@ -223,7 +227,8 @@ test "Live v1 same-generation upgrade preserves a remote-only attachment" {
   brd_rm_rf(rig.root)
 }
 
-test "Live v1 imports across generations and retires the last attachment reference" {
+test "Live v1 imports across generations and retires the last attachment reference" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   let next = rig.next(rig.old.head,"abd-01234567")
   debug_assert(live_ok(rig.submit(next)) == 0 && rig.file_gets.length() == 1,"import from the other generation without a local path")
@@ -247,7 +252,8 @@ test "Live v1 imports across generations and retires the last attachment referen
   brd_rm_rf(rig.root)
 }
 
-test "Live v1 treats only a missing legacy object as a missing attachment" {
+test "Live v1 treats only a missing legacy object as a missing attachment" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   let next = rig.next(rig.old.head,rig.old.head.gen)
   let _ = rig.bucket.objects.remove(rig.file_key)
@@ -256,7 +262,8 @@ test "Live v1 treats only a missing legacy object as a missing attachment" {
   brd_rm_rf(rig.root)
 }
 
-test "Live v1 skips retired heads and attachment size mismatches" {
+test "Live v1 skips retired heads and attachment size mismatches" (w : World) {
+  station_sys::set_world(w)
   for retired in [false,true] {
     let rig = V1Upgrade::new()
     let gen = rig.old.head.gen
@@ -290,7 +297,8 @@ test "Live v1 skips retired heads and attachment size mismatches" {
   }
 }
 
-test "Live v1 rejects changed direct and bundled attachments before publication" {
+test "Live v1 rejects changed direct and bundled attachments before publication" (w : World) {
+  station_sys::set_world(w)
   for mode in ["local","remote","bundle"] {
     let rig = V1Upgrade::new()
     let cat = live_ok(rig.open_writer())
@@ -353,7 +361,8 @@ test "Live v1 rejects changed direct and bundled attachments before publication"
   }
 }
 
-test "Live v1 keeps its head if reading or importing the old attachment fails" {
+test "Live v1 keeps its head if reading or importing the old attachment fails" (w : World) {
+  station_sys::set_world(w)
   let rig = V1Upgrade::new()
   let next = rig.next(rig.old.head,rig.old.head.gen)
   let saved = rig.bucket.objects[rig.file_key]

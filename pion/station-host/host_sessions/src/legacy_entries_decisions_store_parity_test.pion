@@ -45,7 +45,8 @@ fn led_rm_db(dir : String, path : String) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, external writer merged parity, and stop() settlement" {
+test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, external writer merged parity, and stop() settlement" (w : World) {
+  station_sys::set_world(w)
   let dir = led_temp_dir("led-edits-coord")
   let path = dir + "/stillfail.db"
   let init = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
@@ -125,7 +126,8 @@ test "parity(legacy-edits-store): LegacyEditsCoordinator handover wait/resume, e
   led_rm_db(dir, path)
 }
 
-test "parity(legacy-login-store): close_login_cards before/after preparation with external writer and workspace isolation" {
+test "parity(legacy-login-store): close_login_cards before/after preparation with external writer and workspace isolation" (w : World) {
+  station_sys::set_world(w)
   let dir = led_temp_dir("led-login-store")
   let path = dir + "/stillfail.db"
   let st = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic("open: " + e.message) }

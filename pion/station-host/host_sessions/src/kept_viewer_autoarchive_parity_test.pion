@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity test for `station/test/kept-viewer-bounded.test.ts:42-49`:
 // Pion's autoarchive uses indexed `archive_keep_rows` (instead of scanning all `kept_chats`),
 // keeping autoarchive's kept-chat protection O(1) across 50 vs 500 unrelated `kept_chats` rows.
@@ -7,7 +8,8 @@ import "builders_core"
 import "sql_db"
 import "station_store"
 
-test "parity(kept-viewer-bounded): autoarchive uses archive_keep_rows with O(1) vm_steps across 50 vs 500 kept_chats" {
+test "parity(kept-viewer-bounded): autoarchive uses archive_keep_rows with O(1) vm_steps across 50 vs 500 kept_chats" (w : World) {
+  station_sys::set_world(w)
   let vm_by_scale : Array[Int] = []
   for other_kept in [50, 500] {
     let dir = afb_temp_dir("kvb-" + other_kept.to_string())

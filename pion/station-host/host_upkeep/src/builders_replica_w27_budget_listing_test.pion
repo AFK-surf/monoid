@@ -52,6 +52,7 @@ fn rw27_row(rep : String, path : String) -> Option[(Double, Double, Int)] {
 }
 
 test "W27 builders-replica: listing_with_stats lists as listing does, each regular file's stat as lstat says it" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-listing")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -101,6 +102,7 @@ test "W27 builders-replica: listing_with_stats lists as listing does, each regul
 }
 
 test "W27 builders-replica: a brain's files are exported with their listing's stats, none looked at again" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-brain")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -146,6 +148,7 @@ test "W27 builders-replica: a brain's files are exported with their listing's st
 }
 
 test "W27 builders-replica: chunks found written charge an eighth: one pass where writing them took several, still bounded" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-budget")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -181,7 +184,8 @@ test "W27 builders-replica: chunks found written charge an eighth: one pass wher
   host_native::release_shell()
 }
 
-test "W27 builders-replica: a transcript is read only as the regular file opened, a link at its name never followed" {
+test "W27 builders-replica: a transcript is read only as the regular file opened, a link at its name never followed" (w : World) {
+  station_sys::set_world(w)
   let (_parent, data) = rw3_tmp("w27-nofollow")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let secret = data + "/outside-secret"
@@ -212,6 +216,7 @@ test "W27 builders-replica: a transcript is read only as the regular file opened
 }
 
 test "W27 builders-replica: a pass's budget charges a tail chunk found written at least a byte, an empty file nothing, a large file whole" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-edges")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -248,6 +253,7 @@ test "W27 builders-replica: a pass's budget charges a tail chunk found written a
 }
 
 test "W27 builders-replica: a transcript changed between being found and opened is not packed under what was found" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w27-changed")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
@@ -290,6 +296,7 @@ test "W27 builders-replica: a transcript changed between being found and opened 
 }
 
 test "W27 builders-replica: a chunk past 2 GiB of a transcript, gone from chunks/, is made again from where it was" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   // (a sparse file of 2 GiB and 4 KiB: no 2 GiB written; NTFS would fill it, so not on Windows)
   if station_sys::os_name() == "win32" { return }

@@ -11,6 +11,7 @@ import "station_sys"
 import "host_shim"
 
 test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-workspace paginated sweep handovers" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-dual-sweep")
   let data = root + "/data"
@@ -232,6 +233,7 @@ test "w7 builders-replica: dual-exporter A->B->A cross-gen, same-gen, and multi-
 }
 
 test "w7 builders-replica: chunk GC shared foreign-workspace preservation, empty-ws scan skip, chmod 0555 & 0444 grace sweeps" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-chunk-gc")
   let data = root + "/data"

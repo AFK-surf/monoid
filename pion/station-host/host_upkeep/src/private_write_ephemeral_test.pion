@@ -37,7 +37,8 @@ fn pwe_clean(dir : String, names : Array[String]) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
-test "write_private without fsync: 0600, whole, over a 0644 file, no file of its own left" {
+test "write_private without fsync: 0600, whole, over a 0644 file, no file of its own left" (w : World) {
+  station_sys::set_world(w)
   let dir = pwe_dir("plain")
   let path = dir + "/health.json"
   debug_assert(station_sys::write_file_mode(path, "{\"pid\":1}".to_bytes(), mode=420), "seed 0644 health.json")
@@ -50,7 +51,8 @@ test "write_private without fsync: 0600, whole, over a 0644 file, no file of its
   pwe_clean(dir, ["health.json"])
 }
 
-test "write_private without fsync waits out a locked rename, and on a lasting one keeps what stood" {
+test "write_private without fsync waits out a locked rename, and on a lasting one keeps what stood" (w : World) {
+  station_sys::set_world(w)
   let dir = pwe_dir("locked")
   let path = dir + "/health.json"
   let base = upkeep_disk_fs(durable=false)
@@ -81,7 +83,8 @@ test "write_private without fsync waits out a locked rename, and on a lasting on
   pwe_clean(dir, ["health.json"])
 }
 
-test "write_private durable by default writes as before: 0600, whole, nothing of its own left" {
+test "write_private durable by default writes as before: 0600, whole, nothing of its own left" (w : World) {
+  station_sys::set_world(w)
   let dir = pwe_dir("durable")
   let path = dir + "/creds.json"
   let r = station_ops::write_private(upkeep_disk_fs(), path, "{\"k\":1}".to_bytes(), 42, 3)

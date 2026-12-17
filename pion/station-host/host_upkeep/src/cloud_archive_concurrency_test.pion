@@ -16,7 +16,8 @@ import "station_store"
 import "station_sys"
 import "host_shim"
 
-test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight" {
+test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr_x, _, _) = rig.add_archived("sX", 1L, 1000L, "rt-x")
   let _ = rig.add_archived("sY", 2L, 1000L, "rt-y")
@@ -87,6 +88,7 @@ test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while un
 }
 
 test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real transcript discovery and a streamed multipart upload" (w : World) {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let rig = CaRig::new()
   let ws_dir = rig.root + "/sessions/thread/s-codex/workspace"
@@ -175,7 +177,8 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
   ca_cleanup(rig.root)
 }
 
-test "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written" {
+test "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-x1")
   let cloud = rig.cloud()

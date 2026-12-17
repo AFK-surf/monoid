@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/vault-signin.test.ts` against production
 // `site_signin.pion`, `site_signin_member.pion`, `site_signin_outbox.pion`,
 // and `site_signin_save_index.pion`.
@@ -255,7 +256,8 @@ test "parity(vault-signin): active lookup and archive sweep use signin_asks_by_s
   db_err.close()
 }
 
-test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" {
+test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh ask lifecycle" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -345,7 +347,8 @@ test "parity(vault-signin): expiry, reask card-occupied guard, cancel, and fresh
   db.close()
 }
 
-test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" {
+test "parity(vault-signin): member fill, code, left, self, stuck, deny, and fill-for (Farview, plain HTTP, expiry) isolation" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   let words = vsp_words()
@@ -600,7 +603,8 @@ fn vsp_ready_req(session : String, site : String, reason : String, tab : String)
   }
 }
 
-test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" {
+test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed session during prep/inspection, and failed preparation post nothing" (w : World) {
+  station_sys::set_world(w)
   let words = vsp_words()
   let t0 = 1800000000000L
   let noop_ext = fn(_row : base_codec::Json, _target : Map[String, base_codec::Json], _ok : String) -> Result[Unit, String] { Ok(()) }
@@ -683,7 +687,8 @@ test "parity(vault-signin-latest-bounded): concurrent two-ask dedupe, removed se
   }
 }
 
-test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" {
+test "parity(vault-signin): external Slack non-card post includes screen/browser%3AT1 link without card and rolls back on failure" (w : World) {
+  station_sys::set_world(w)
   let db = vsp_db()
   let owner = vsp_owner()
   vsp_assert(db.run("UPDATE sessions SET created_by='pat@example.com' WHERE key='s1'", []).is_ok(), "set starter")

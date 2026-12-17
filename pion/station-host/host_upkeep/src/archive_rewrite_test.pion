@@ -11,7 +11,8 @@ fn archive_bundle_keys(objects : Map[String,Bytes]) -> Array[String] {
 }
 
 // Read the old snapshot before a new seal can replace it.
-test "backup removal: a shared picture keeps its bytes after the author leaves" {
+test "backup removal: a shared picture keeps its bytes after the author leaves" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -69,7 +70,8 @@ test "backup removal: a shared picture keeps its bytes after the author leaves" 
   ca_cleanup(rig.root)
 }
 
-test "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down" {
+test "backup removal: automatic upkeep compacts another bucket at twenty hours when the first is down" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let backup = ca_backup_cfg(true,true,15,"kept")
@@ -120,7 +122,8 @@ test "backup removal: automatic upkeep compacts another bucket at twenty hours w
   ca_cleanup(rig.root)
 }
 
-test "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges" {
+test "backup removal: one upkeep publishes twelve chats and restores one from bounded ranges" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let send = rig.bucket.send("kept")
@@ -161,7 +164,8 @@ test "backup removal: one upkeep publishes twelve chats and restores one from bo
   ca_cleanup(rig.root)
 }
 
-test "backup removal: a reader verifies the new pin after compaction and rejects a deleted member" {
+test "backup removal: a reader verifies the new pin after compaction and rejects a deleted member" (w : World) {
+  station_sys::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let cloud = rig.cloud()
@@ -186,7 +190,8 @@ test "backup removal: a reader verifies the new pin after compaction and rejects
   ca_cleanup(rig.root)
 }
 
-test "backup removal: replace a root, a leaf, or a stream while reading a surviving upload" {
+test "backup removal: replace a root, a leaf, or a stream while reading a surviving upload" (w : World) {
+  station_sys::set_world(w)
   for phase in [1,2,3] {
     let rig = CaRig::new()
     let db = rig.db

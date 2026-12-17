@@ -53,7 +53,8 @@ fn v13uc_cleanup(path : String) -> Unit {
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty when unlocked and never blocks a hot handover" {
+test "v13-usage-cache: open_schema_db upgrades a one-column usage_cache_dirty when unlocked and never blocks a hot handover" (w : World) {
+  station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + host_shim::pid().to_string()
   let t0 = 1795860000000L
 

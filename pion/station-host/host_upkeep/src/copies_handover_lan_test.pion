@@ -63,7 +63,8 @@ fn hlt_kept(root : String, ws : String, origin : String) -> Bool {
   !station_sys::stat_raw(root + "/" + ws + "/" + origin).is_none()
 }
 
-test "handover: a keeper off the local network ranking above this station is left out at once, the copy kept here with no backoff" {
+test "handover: a keeper off the local network ranking above this station is left out at once, the copy kept here with no backoff" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -106,7 +107,8 @@ test "handover: a keeper off the local network ranking above this station is lef
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a keeper refusing copies as it is handed one is noted so and left out at once, the next station taking the copy" {
+test "handover: a keeper refusing copies as it is handed one is noted so and left out at once, the next station taking the copy" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -146,7 +148,8 @@ test "handover: a keeper refusing copies as it is handed one is noted so and lef
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a backoff stays while the same stations should keep the copy and starts over when they change" {
+test "handover: a backoff stays while the same stations should keep the copy and starts over when they change" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -195,7 +198,8 @@ test "handover: a backoff stays while the same stations should keep the copy and
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: with acceptOthers off and every other station off the local network or refusing copies, the copy waits here with no failed try" {
+test "handover: with acceptOthers off and every other station off the local network or refusing copies, the copy waits here with no failed try" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -225,7 +229,8 @@ test "handover: with acceptOthers off and every other station off the local netw
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a keeper once off the local network let back in is asked first, a keeper not answering not dialed before it is found off again" {
+test "handover: a keeper once off the local network let back in is asked first, a keeper not answering not dialed before it is found off again" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)
@@ -267,7 +272,8 @@ test "handover: a keeper once off the local network let back in is asked first, 
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "handover: a backoff is kept per set of keepers, one flipping off and on the local network not starting the others' over, and one saying it is up clearing its own" {
+test "handover: a backoff is kept per set of keepers, one flipping off and on the local network not starting the others' over, and one saying it is up clearing its own" (w : World) {
+  station_sys::set_world(w)
   let ws = "wshome"
   let a = hlt_id(0)
   let c = hlt_id(1)

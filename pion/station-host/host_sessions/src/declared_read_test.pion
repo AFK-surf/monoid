@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 import "sql_db"
@@ -119,11 +120,13 @@ fn declared_read_claude(steer : Bool) -> Unit {
     "requesting lost wait: " + trace.join(",") + " seq=" + seq.to_string() + " declared=" + state + " seconds=" + seconds.to_string() + " timer=" + timer.to_string() + " recover=" + recover.to_string())
 }
 
-test "declared read: Claude requesting after a tool preserves the wait through completion" {
+test "declared read: Claude requesting after a tool preserves the wait through completion" (w : World) {
+  station_sys::set_world(w)
   declared_read_claude(false)
 }
 
-test "declared read: Claude consumes one notice and repeated requesting preserves the next wait" {
+test "declared read: Claude consumes one notice and repeated requesting preserves the next wait" (w : World) {
+  station_sys::set_world(w)
   declared_read_claude(true)
 }
 
@@ -247,19 +250,23 @@ fn declared_read_delivery(letter : Bool, reverse : Bool = false) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "declared read: an early status cannot consume an unwritten message" {
+test "declared read: an early status cannot consume an unwritten message" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(false)
 }
 
-test "declared read: an early status cannot consume an unwritten letter" {
+test "declared read: an early status cannot consume an unwritten letter" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(true)
 }
 
-test "declared read: a strong Read before Written releases the successor once" {
+test "declared read: a strong Read before Written releases the successor once" (w : World) {
+  station_sys::set_world(w)
   declared_read_delivery(false, reverse=true)
 }
 
-test "declared read: replay without a steer preserves need_help until a new message is consumed" {
+test "declared read: replay without a steer preserves need_help until a new message is consumed" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("read-help")
   let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -292,7 +299,8 @@ test "declared read: replay without a steer preserves need_help until a new mess
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "declared read: draining and replay keep the original turn's remaining wait" {
+test "declared read: draining and replay keep the original turn's remaining wait" (w : World) {
+  station_sys::set_world(w)
   let dir = fo_temp("read-handover")
   let db = hr_open_db(dir)
   let owner = wt_test_owner(dir)

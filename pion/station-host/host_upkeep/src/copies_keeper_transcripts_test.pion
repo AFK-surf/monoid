@@ -90,7 +90,8 @@ fn kt_has(root : String, hash : String) -> Bool { is_file_under(root, "w1/" + OR
 
 fn kt_clean(f : KtFixture) -> Unit { let _ = remove_tree_under_root(f.data, f.data) }
 
-test "a keeper gets the chats' files and whole heads; the same source's S3 target with transcripts gets the chunks" {
+test "a keeper gets the chats' files and whole heads; the same source's S3 target with transcripts gets the chunks" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   let head = kt_head(f, 2L)
   let seen : Array[String] = []
@@ -126,7 +127,8 @@ test "a keeper gets the chats' files and whole heads; the same source's S3 targe
   kt_clean(f)
 }
 
-test "a keeper that held an older Pion sender's chunks lets them go, keeping the chats' files and other generations'" {
+test "a keeper that held an older Pion sender's chunks lets them go, keeping the chats' files and other generations'" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   // (an older generation there names c2)
   let old_tf : Map[String, Int64] = Map::new()
@@ -196,7 +198,8 @@ test "a backup's requests are counted by what the plane says each carried, by ki
   debug_assert(m.due(now).length() == 0 && m.due(now, all=true).length() == 1, "all of it as it stops")
 }
 
-test "a keeper replaces the last batch with a later empty head but skips an unused generation" {
+test "a keeper replaces the last batch with a later empty head but skips an unused generation" (w : World) {
+  station_sys::set_world(w)
   let f = kt_fixture()
   let seen : Array[String] = []
   let ask = kt_keeper(f, seen)

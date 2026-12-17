@@ -57,7 +57,8 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
   }
 }
 
-test "parity(handover-recovery): settle_for_handover preserves aborted non-input resume/nudge opens into successor adopt_left_turns RESUME_AFTER_RESTART without misclassifying running resume turns" {
+test "parity(handover-recovery): settle_for_handover preserves aborted non-input resume/nudge opens into successor adopt_left_turns RESUME_AFTER_RESTART without misclassifying running resume turns" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-recovery-opens")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -151,7 +152,8 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches live warm runners without killing, preserves active & recovery running=1, and keeps kept-sends.json for cold successor" {
+test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches live warm runners without killing, preserves active & recovery running=1, and keeps kept-sends.json for cold successor" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-abandon-kept")
   let run = dir + "/run"
   let db = hr_open_db(dir)
@@ -203,7 +205,8 @@ test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(handover-recovery): warm runner with unstarted resume turn B after completed turn A closes on handover so successor resumes B with RESUME_AFTER_RESTART instead of following stale idle runner" {
+test "parity(handover-recovery): warm runner with unstarted resume turn B after completed turn A closes on handover so successor resumes B with RESUME_AFTER_RESTART instead of following stale idle runner" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("hr-warm-unstarted-b")
   let db = hr_open_db(dir)
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)

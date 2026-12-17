@@ -122,7 +122,8 @@ fn rl_drain_leave_eof(fd : Int, deadline_ms : Int64) -> Unit {
   let _ = close(fd)
 }
 
-test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stderr at acked offset, writes stdin, and cleans up" {
+test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stderr at acked offset, writes stdin, and cleans up" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("runner-live-reattach")
@@ -247,7 +248,8 @@ test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stder
   rl_rm_tree(data)
 }
 
-test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offset, and >104B data dir uses short socket" {
+test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offset, and >104B data dir uses short socket" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   // 1. Long data dir (>104 bytes) + 32-hex key -> fallback short socket (<96 bytes) + 1 MiB line.
@@ -347,7 +349,8 @@ test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offse
   rl_rm_tree(base)
 }
 
-test "parity(runner): end_left_runner_hard fails closed for live socket-less runner and cleans once dead or pid-reused" {
+test "parity(runner): end_left_runner_hard fails closed for live socket-less runner and cleans once dead or pid-reused" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let data = rl_temp_dir("runner-end-hard")
   let runners = station_drivers::runners_dir(data, "/")
@@ -401,7 +404,8 @@ test "parity(runner): end_left_runner_hard fails closed for live socket-less run
   rl_rm_tree(data)
 }
 
-test "parity(runner): silent or close-on-attach legacy runner socket returns cleanly without hanging" {
+test "parity(runner): silent or close-on-attach legacy runner socket returns cleanly without hanging" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let data = rl_temp_dir("runner-silent-close")
   let tmp = station_sys::tmpdir()

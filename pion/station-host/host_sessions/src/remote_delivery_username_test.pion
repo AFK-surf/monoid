@@ -12,7 +12,8 @@ import "host_runtime"
 import "sql_db"
 import "station_sys"
 
-test "remote-delivery-username: plain Slack delivery resolves NameBook nickname off-actor with zero RPCs" {
+test "remote-delivery-username: plain Slack delivery resolves NameBook nickname off-actor with zero RPCs" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-delivery-namebook")
   let connect_id = "gemini-monoid@hub.ws1"
   let session_key = connect_id + ":C1:1797000000.000100"
@@ -128,7 +129,8 @@ test "remote-delivery-username: plain Slack delivery resolves NameBook nickname 
   db.close()
 }
 
-test "remote-delivery-username: offline peer shared by delivery and card_choices settles once without looping" {
+test "remote-delivery-username: offline peer shared by delivery and card_choices settles once without looping" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("remote-delivery-offline")
   let connect_id = "slack1@st-origin"
   let session_key = connect_id + ":C2:1797000001.000100"

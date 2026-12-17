@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "form"
 import "station_cloud"
@@ -77,7 +78,8 @@ test "parity(rig-bootstrap-admission): bodies_chunks chunks 4097 full-sized bodi
   debug_assert(max_env < MAX_HEAD, "every wire envelope must stay strictly under 1 MiB, got " + max_env.to_string())
 }
 
-test "parity(rig-bootstrap-admission): bootstrap waiting peer enforces fork=false, reveal=false, and 6-hop transitive delegation convergence" {
+test "parity(rig-bootstrap-admission): bootstrap waiting peer enforces fork=false, reveal=false, and 6-hop transitive delegation convergence" (w : World) {
+  station_sys::set_world(w)
   let w = rm_setup("boot-6hop")
   let now_d = RM_SECS.to_double()
   let a_root = station_cloud::hash_of_entry(w.a_gen)
@@ -225,7 +227,8 @@ test "parity(rig-bootstrap-admission): bootstrap waiting peer enforces fork=fals
   rm_cleanup_dir(w.s0_dir)
 }
 
-test "parity(rig-bootstrap-admission): 2-chunk out-of-order BodiesOffer re-offers incomplete earlier chunk after later chunk binds author" {
+test "parity(rig-bootstrap-admission): 2-chunk out-of-order BodiesOffer re-offers incomplete earlier chunk after later chunk binds author" (w : World) {
+  station_sys::set_world(w)
   let w = rm_setup("2chunk-ooo")
   rm_vouch_rig(w)
   w.s0_plane.net.endpoint = 1L
@@ -272,7 +275,8 @@ test "parity(rig-bootstrap-admission): 2-chunk out-of-order BodiesOffer re-offer
   rm_cleanup_dir(w.s0_dir)
 }
 
-test "parity(rig-bootstrap-admission): drop_rig_add_if_matches_in_store flips vouched=false only when pin-less and build_rig_add_recovery_payload_in_store selects matching personal log" {
+test "parity(rig-bootstrap-admission): drop_rig_add_if_matches_in_store flips vouched=false only when pin-less and build_rig_add_recovery_payload_in_store selects matching personal log" (w : World) {
+  station_sys::set_world(w)
   let w = rm_setup("drop-rec")
   let add_body = form::Json::Obj([
     ("v", form::Json::Num(1.0)),

@@ -104,7 +104,8 @@ fn pb_step_all(db : sql_db::Db, thread : Int64, after : Int64) -> Int {
   panic("post_blocks_step did not converge")
 }
 
-test "parity(post-blocks): install without scan, suffix-only batching, recursive trigger parity, and concurrent WAL writer" {
+test "parity(post-blocks): install without scan, suffix-only batching, recursive trigger parity, and concurrent WAL writer" (w : World) {
+  station_sys::set_world(w)
   // 1) Old populated DB: install_post_blocks sets fresh=0 without scanning; suffix-only batching covers only requested suffix.
   let db = pb_open_mem()
   let t1 = pb_seed_old_thread(db, "old-1")
@@ -282,7 +283,8 @@ test "parity(post-after-bounded): indexed query plan, 5000-row lookup, negative 
   }
 }
 
-test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-letter skip, and cross-connection snapshot" {
+test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-letter skip, and cross-connection snapshot" (w : World) {
+  station_sys::set_world(w)
   let db = pb_open_mem()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s','ember','s','claude','cc','/w/s','s',1,1,'ws1')", []).is_ok(), "insert session s")
   let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','one',1),(2,'ember','CHAT','two',1)", [])
@@ -386,7 +388,8 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
   clone_rm_rf(root)
 }
 
-test "parity(post-block-builder): fail-open v13 upgrade, background PostBlockCoordinator, end-of-thread fast path, and snapshot" {
+test "parity(post-block-builder): fail-open v13 upgrade, background PostBlockCoordinator, end-of-thread fast path, and snapshot" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/pb-builder-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/station.db"

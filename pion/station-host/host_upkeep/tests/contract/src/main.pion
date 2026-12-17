@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_upkeep"
 import "host_runtime"
 import "sql_db"
@@ -61,6 +62,7 @@ fn watches(w : World, root : String) -> Result[Unit,String] {
 }
 
 pub fn main(w : World) -> Int {
+  station_sys::set_world(w)
   host_shim::set_world(w)
   let args = world_args(w)
   if args.length() == 4 && args[1] == "move-usage" {

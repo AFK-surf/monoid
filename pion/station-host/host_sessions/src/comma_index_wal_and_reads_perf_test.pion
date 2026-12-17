@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 
@@ -67,7 +68,8 @@ fn wr_candidate_pairs(db : sql_db::Db, from_day : String) -> Array[(String, Stri
   out
 }
 
-test "comma-index-wal: an index opened for writes is WAL with a 16 MiB cache, and a lock it cannot take fails nothing" {
+test "comma-index-wal: an index opened for writes is WAL with a 16 MiB cache, and a lock it cannot take fails nothing" (w : World) {
+  station_sys::set_world(w)
   let root = age_test_tmp("comma-index-wal")
   // 1. A new (DELETE journal) database is turned to WAL with the larger cache.
   let path = root + "/fresh.db"

@@ -15,7 +15,8 @@ fn tw_writers(root : String, dir : String, out : Array[String]) -> Unit {
   }
 }
 
-test "no thread is made but through station_store's open_thread and open_thread_of" {
+test "no thread is made but through station_store's open_thread and open_thread_of" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let out : Array[String] = []
   let host = "/pion/station-host"
