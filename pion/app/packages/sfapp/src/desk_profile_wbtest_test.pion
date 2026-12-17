@@ -1027,7 +1027,7 @@ test "first station gate shows the workspace switcher, settings and two secondar
 
 ///|
 test "first station gate waits for stations, yields to safe mode, and lets rigs and Hub through" {
-  for state in ["loading", "empty", "lock", "station", "rig", "hub"] {
+  for state in ["loading", "loading-workspace", "loading-hub", "empty", "lock", "station", "rig", "hub"] {
     fresh_app()
     let base = sffixture::fixture("settings-first-station")
     settings::fixture_page("settings-first-station") |> ignore
@@ -1039,7 +1039,11 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
         "stations" if state == "station" => Some(codec::Json::Array([settings::obj([("id", settings::str("st1"))])]))
         "stations" => Some(codec::Json::Array([]))
         "workspace" | "rigs" if state == "rig" => Some(rigs)
+        "workspace" if state == "loading-workspace" => Option::None
+        "workspace" => Some(settings::obj([]))
+        "hub" if state == "loading-hub" => Option::None
         "hub" if state == "hub" => Some(settings::obj([]))
+        "hub" => Some(codec::Json::Null)
         "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
         _ => t.value
       }
@@ -1052,6 +1056,10 @@ test "first station gate waits for stations, yields to safe mode, and lets rigs 
       _ => sfbase::PaneGate::None
     }
     if sfbase::workspace_gate(src, w) != wanted { panic("wrong gate for \{state}") }
+    if state == "loading-workspace" || state == "loading-hub" {
+      let core = sfbase::settings_core(src, w)
+      if settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name), hub_enabled=true) { panic("premature setup for \{state}") }
+    }
     if state == "hub" {
       let core = sfbase::settings_core(src, w)
       if !settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name)) { panic("disabled Hub bypassed onboarding") }
@@ -1154,7 +1162,12 @@ test "first station gate follows the roster without reading details for a popula
     if name == "stations" || name == "workspace" || name == "rigs" || name == "hub" {
       details.push(name)
     }
-    (base.topic_read)(name, params)
+    let t = (base.topic_read)(name, params)
+    match name {
+      "workspace" => sfbase::Topic::{ ..t, value: Some(settings::obj([])) }
+      "hub" => sfbase::Topic::{ ..t, value: Some(codec::Json::Null) }
+      _ => t
+    }
   } }
   let w = sfbase::Workspace::{ id: "ws1", name: "Test", emoji: "", icon: "", email: "" }
   let gate = signals::computed(fn(_) { sfbase::workspace_gate(src, w) }, loc="src/sfapp/desk_profile_wbtest_test.pion@stillfail")

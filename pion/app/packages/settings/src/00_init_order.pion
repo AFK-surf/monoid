@@ -2244,7 +2244,6 @@ let words_keys : String =
 "android-settings.station.first\u{1e}" +
 "android-settings.station.firstName\u{1e}" +
 "android-settings.station.firstNote\u{1e}" +
-"android-settings.station.firstNoteRelay\u{1e}" +
 "android-settings.station.firstPlaceholder\u{1e}" +
 "android-settings.station.glyphNone\u{1e}" +
 "android-settings.station.glyphSearch\u{1e}" +
@@ -2263,10 +2262,6 @@ let words_keys : String =
 "android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
-"android-settings.station.relayCopy\u{1e}" +
-"android-settings.station.relayShare\u{1e}" +
-"android-settings.station.relayShareText\u{1e}" +
-"android-settings.station.relayShareTextSame\u{1e}" +
 "android-settings.station.remove\u{1e}" +
 "android-settings.station.removeRow\u{1e}" +
 "android-settings.station.removeText\u{1e}" +
@@ -4789,7 +4784,6 @@ let en_packed : String =
 "Add your first station\u{1e}" +
 "Name this machine\u{1e}" +
 "Agents run on your computer or server. Connect a machine to get started.\u{1e}" +
-"Agents run on a computer or server. Install the desktop app on your computer and sign in to add it in one click.\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
 "No icons found\u{1e}" +
 "Search icons\u{1e}" +
@@ -4808,10 +4802,6 @@ let en_packed : String =
 "Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
-"Copy download link\u{1e}" +
-"Send link to computer\u{1e}" +
-"Download {app} on your computer, sign in as {email}, and click Add this Mac or Add this PC: {url}\u{1e}" +
-"Download {app} on your computer, sign in with the same account, and click Add this Mac or Add this PC: {url}\u{1e}" +
 "Remove station\u{1e}" +
 "Remove from workspace\u{1e}" +
 "It disconnects from {app} cloud and members can't reach it from here. {app} and data on the machine stay; you can add it again later.\u{1e}" +
@@ -7321,8 +7311,7 @@ let ja_packed : String =
 "アイコンの設定\u{1e}" +
 "最初の station を追加\u{1e}" +
 "このマシンに名前を付ける\u{1e}" +
-"エージェントはお使いのコンピューターやサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
-"agent はパソコンまたはサーバーで動作します。パソコンにデスクトップ版を入れてサインインすると、ワンクリックで追加できます。\u{1e}" +
+"agent はパソコンまたはサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
 "例：willow、cedar\u{1e}" +
 "アイコンが見つかりません\u{1e}" +
 "アイコンを検索\u{1e}" +
@@ -7341,10 +7330,6 @@ let ja_packed : String =
 "Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
-"ダウンロードリンクをコピー\u{1e}" +
-"PC にリンクを送る\u{1e}" +
-"コンピューターに {app} をダウンロードし、{email} でサインインして「この Mac を追加」または「この PC を追加」をクリック：{url}\u{1e}" +
-"コンピューターに {app} をダウンロードし、同じアカウントでサインインして「この Mac を追加」または「この PC を追加」をクリック：{url}\u{1e}" +
 "station を削除\u{1e}" +
 "ワークスペースから削除\u{1e}" +
 "{app} cloud から切断され、メンバーはここからアクセスできなくなります。マシン上の {app} とデータはそのまま残り、あとから再追加できます。\u{1e}" +
@@ -9854,8 +9839,7 @@ let ko_packed : String =
 "아이콘 설정\u{1e}" +
 "첫 station 추가\u{1e}" +
 "이 기기 이름 지정\u{1e}" +
-"에이전트는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
-"agent는 컴퓨터나 서버에서 실행됩니다. 컴퓨터에 데스크톱 앱을 설치하고 로그인하면 한 번에 추가할 수 있습니다.\u{1e}" +
+"agent는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
 "예: willow, cedar\u{1e}" +
 "일치하는 아이콘 없음\u{1e}" +
 "아이콘 검색\u{1e}" +
@@ -9874,10 +9858,6 @@ let ko_packed : String =
 "Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
-"다운로드 링크 복사\u{1e}" +
-"컴퓨터로 링크 보내기\u{1e}" +
-"컴퓨터에 {app}을(를) 다운로드하고 {email}(으)로 로그인한 뒤 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하세요: {url}\u{1e}" +
-"컴퓨터에 {app}을(를) 다운로드하고 같은 계정으로 로그인한 뒤 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하세요: {url}\u{1e}" +
 "station 제거\u{1e}" +
 "워크스페이스에서 제거\u{1e}" +
 "{app} 클라우드와의 연결이 해제되어 멤버들이 더 이상 여기서 접근할 수 없습니다. 해당 기기의 {app} 및 데이터는 그대로 유지되며 나중에 다시 추가할 수 있습니다.\u{1e}" +
@@ -12388,7 +12368,6 @@ let zh_packed : String =
 "添加第一台 station\u{1e}" +
 "为此机器命名\u{1e}" +
 "agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。\u{1e}" +
-"agent 运行在电脑或服务器上。在电脑安装桌面版并登录当前账号，即可一键添加。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "未找到图标\u{1e}" +
 "搜索图标\u{1e}" +
@@ -12404,13 +12383,9 @@ let zh_packed : String =
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
-"也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加本机。\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
-"复制下载链接\u{1e}" +
-"发下载链接到电脑\u{1e}" +
-"在电脑上下载 {app}，用 {email} 登录后点「添加这台 Mac」或「添加这台电脑」：{url}\u{1e}" +
-"在电脑上下载 {app}，用同一个账号登录后点「添加这台 Mac」或「添加这台电脑」：{url}\u{1e}" +
 "移除 station\u{1e}" +
 "从 workspace 移除\u{1e}" +
 "它将断开与 {app} cloud 的连接，成员无法再从这里访问它。该机器上的 {app} 和数据不受影响，以后可以重新添加。\u{1e}" +
@@ -14921,7 +14896,6 @@ let zh_tw_packed : String =
 "新增第一台 station\u{1e}" +
 "為此機器命名\u{1e}" +
 "agent 運行在你的電腦或伺服器上，先接入一台機器即可開始使用。\u{1e}" +
-"agent 運行在電腦或伺服器上。在電腦安裝桌面版並登入目前帳號，即可一鍵新增。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "找不到圖示\u{1e}" +
 "搜尋圖示\u{1e}" +
@@ -14937,13 +14911,9 @@ let zh_tw_packed : String =
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
-"也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵新增本機。\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
-"複製下載連結\u{1e}" +
-"傳送下載連結到電腦\u{1e}" +
-"在電腦上下載 {app}，用 {email} 登入後點「新增這台 Mac」或「新增這台電腦」：{url}\u{1e}" +
-"在電腦上下載 {app}，用同一個帳號登入後點「新增這台 Mac」或「新增這台電腦」：{url}\u{1e}" +
 "移除 station\u{1e}" +
 "從 workspace 移除\u{1e}" +
 "它將中斷與 {app} cloud 的連線，成員無法再從這裡存取它。該機器上的 {app} 和資料不受影響，以後可以重新新增。\u{1e}" +
