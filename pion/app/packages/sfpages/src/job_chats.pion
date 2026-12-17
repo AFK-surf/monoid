@@ -49,7 +49,10 @@ pub fn job_chats(groups : Array[codec::Json]) -> Array[JobChat] {
   let by : collections::OrderedMap[String, Array[codec::Json]] = collections::ordered_map_new()
   let alone : Array[codec::Json] = []
   for g in groups {
-    for j in settings::items(Some(g), "jobs") {
+    // (what waits for room (the core's `queued` group) said so on itself, as it no longer stands under that group)
+    let queued = settings::text(Some(g), "key") == "queued"
+    for j0 in settings::items(Some(g), "jobs") {
+      let j = if queued { job_said_queued(j0) } else { j0 }
       let jv = Some(j)
       let chat = settings::field(jv, "chat")
       let id = settings::text(chat, "id")
@@ -89,6 +92,47 @@ pub fn job_chats(groups : Array[codec::Json]) -> Array[JobChat] {
     out.push(JobChat::{ key: job_chats_alone, title: sf::t("web-main.jobs.standalone"), state: .Alone, host: "", station: "", session: "", jobs: job_chat_order(alone) })
   }
   out
+}
+
+///|
+/// Whether a job waits for room to begin (its group's the core's `queued`: job_chats says it on it), not yet running.
+pub fn job_is_queued(job : Option[codec::Json]) -> Bool {
+  settings::flag(job, "queued")
+}
+
+///|
+/// Job `j` said to wait for room (`queued`), a copy; as it is where it says so already.
+fn job_said_queued(j : codec::Json) -> codec::Json {
+  match j {
+    codec::Json::Object(m) if !settings::flag(Some(j), "queued") => {
+      let m = m.copy()
+      m.set("queued", codec::Json::True)
+      codec::Json::Object(m)
+    }
+    _ => j
+  }
+}
+
+///|
+/// A job's dot's state: one waiting for room quiet and still (`waiting`), never as one running; else its tone's
+/// (job_dot_tone).
+pub fn job_dot_of(job : Option[codec::Json]) -> String {
+  if job_is_queued(job) {
+    "waiting"
+  } else {
+    job_dot_tone(settings::text(job, "tone"))
+  }
+}
+
+///|
+/// What a job's row is read out as: its name, and 排队中 where it waits for room.
+pub fn job_said_as(job : Option[codec::Json]) -> String {
+  let name = settings::text(job, "name")
+  if job_is_queued(job) {
+    name + " " + sf::t("web-main.jobs.queued")
+  } else {
+    name
+  }
 }
 
 ///|

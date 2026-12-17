@@ -7062,6 +7062,7 @@ let words_keys : String =
 "web-main.jobs.outcome.running\u{1e}" +
 "web-main.jobs.output\u{1e}" +
 "web-main.jobs.progress\u{1e}" +
+"web-main.jobs.queued\u{1e}" +
 "web-main.jobs.quiet\u{1e}" +
 "web-main.jobs.restarting\u{1e}" +
 "web-main.jobs.restarts\u{1e}" +
@@ -12745,6 +12746,7 @@ let en_packed : String =
 "Running\u{1e}" +
 "Output\u{1e}" +
 "Progress\u{1e}" +
+"Queued\u{1e}" +
 "No output for {span}\u{1e}" +
 "Restarting\u{1e}" +
 "Restarted {n} times\u{1f}Restarted once\u{1e}" +
@@ -18416,6 +18418,7 @@ let ja_packed : String =
 "実行中\u{1e}" +
 "出力\u{1e}" +
 "進捗\u{1e}" +
+"待機中\u{1e}" +
 "{span} 出力なし\u{1e}" +
 "再起動中\u{1e}" +
 "{n} 回再起動\u{1e}" +
@@ -24087,6 +24090,7 @@ let ko_packed : String =
 "실행 중\u{1e}" +
 "출력\u{1e}" +
 "진행\u{1e}" +
+"대기 중\u{1e}" +
 "{span} 출력 없음\u{1e}" +
 "다시 시작 중\u{1e}" +
 "{n}회 다시 시작\u{1e}" +
@@ -29758,6 +29762,7 @@ let zh_packed : String =
 "运行中\u{1e}" +
 "输出\u{1e}" +
 "进度\u{1e}" +
+"排队中\u{1e}" +
 "已 {span}无输出\u{1e}" +
 "正在重启\u{1e}" +
 "重启 {n} 次\u{1e}" +
@@ -35429,6 +35434,7 @@ let zh_tw_packed : String =
 "執行中\u{1e}" +
 "輸出\u{1e}" +
 "進度\u{1e}" +
+"排隊中\u{1e}" +
 "已 {span}無輸出\u{1e}" +
 "正在重新啟動\u{1e}" +
 "重新啟動 {n} 次\u{1e}" +

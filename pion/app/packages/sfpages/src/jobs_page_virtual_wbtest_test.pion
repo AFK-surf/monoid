@@ -615,3 +615,66 @@ test "后台任务: a chat's jobs together on its card, the chats at work first,
   if !(faults.is_empty()) { panic(faults.join(" | ")) }
   if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
 }
+
+///|
+/// A job `name` of chat `c-q` (its station `ws1/m0`), up in group `key`.
+fn jpv_queued_view(queued : Bool) -> codec::Json {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let chat = so_obj([("id", s("c-q")), ("station", s("ws1/m0")), ("title", s("排队的对话")), ("working", codec::Json::True)])
+  let job = fn(name : String) { so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("tone", s("live")), ("whereText", s("m0")), ("age", s("3 分钟")), ("chat", chat)]) }
+  let groups = if queued {
+    [jpv_group("queued", "排队中", [job("waits")]), jpv_group("jobs", "后台任务", [job("runs")])]
+  } else {
+    [jpv_group("jobs", "后台任务", [job("waits"), job("runs")])]
+  }
+  so_obj([("groups", codec::Json::Array(groups)), ("otherGroups", codec::Json::Array([]))])
+}
+
+///|
+test "后台任务: a job waiting for room under its chat says 排队中, read out so, its dot still and quiet; once it runs, as the others" {
+  // (job_chats says it waits on the job itself, its group gone once it is under its chat)
+  let chats = job_chats(settings_items_of(jpv_queued_view(true)))
+  if chats.length() != 1 || !job_is_queued(Some(chats[0].jobs[0])) && !job_is_queued(Some(chats[0].jobs[1])) { panic("the waiting job not said so under its chat") }
+  let (w, h) = (1000.0, 800.0)
+  for queued in [true, false] {
+    let at = "queued=\{queued}"
+    let t = jpv_open(1, w, h, 0, view=jpv_queued_view(queued))
+    let (_, ny, _, nh) = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "waits" && y.5 > 0.0 }) {
+      Some(y) => (y.1, y.2, y.3, y.4)
+      _ => panic(at + ": no waits: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))
+    }
+    let said = collections::arr_iter(t.words()).any(fn(y) { y.0 == "排队中" && y.5 > 0.0 && (y.2 + y.4 / 2.0 - (ny + nh / 2.0)).abs() < 4.0 })
+    // (read out as it shows: its 排队中 a word of its row's, on its name's line)
+    let read = collections::arr_iter(t.semantics()).any(fn(r) { !r.hidden && (r.label == "waits 排队中" || r.label == "排队中" && (r.rect.1 + r.rect.3 / 2.0 - (ny + nh / 2.0)).abs() < 4.0) })
+    let dot = collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.w == 6.0 && b.h == 6.0 && (b.y + b.h / 2.0 - (ny + nh / 2.0)).abs() <= 1.0 })
+    let running = ui::tree_theme().color(ui::Color::Positive)
+    match dot {
+      Some(d) => if queued == (d.bg == running) { panic(at + ": its dot \{d.bg}, running's \{running}") }
+      _ => panic(at + ": no dot on its line")
+    }
+    if said != queued || read != queued { panic(at + ": 排队中 drawn \{said}, read out \{read}") }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+/// The viewer's own groups of a `longJobs` value.
+fn settings_items_of(v : codec::Json) -> Array[codec::Json] {
+  match v {
+    codec::Json::Object(m) =>
+    match m.get("groups") {
+      Some(codec::Json::Array(a)) => a
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+test "后台任务: each chat's 全部停止 read out by its chat's title" {
+  let t = jpv_open(1, 1000.0, 800.0, 0, view=jpv_queued_view(false))
+  if !collections::arr_iter(t.semantics()).any(fn(r) { !r.hidden && r.role == view::Role::Button && r.label == "停止「排队的对话」的全部运行项" }) {
+    panic("全部停止 not read out by its chat: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(r) { r.role == view::Role::Button }), fn(r) { r.label }).join("|"))
+  }
+}

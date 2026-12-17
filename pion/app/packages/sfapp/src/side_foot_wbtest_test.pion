@@ -306,7 +306,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String]) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -316,11 +316,20 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
       Some(a) => a.push(name + " " + params.stringify())
       _ => ()
     }
-    (base.call)(name, params, done)
+    match held {
+      // (a stop held unanswered till the test answers it)
+      Some(h) if name.ends_with(".stop") => h.push((name, params, done))
+      _ => (base.call)(name, params, done)
+    }
   }, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     if name == "longJobs" {
-      return sfbase::Topic::{ ..got, value: Some(long) }
+      // (every job (`every`) where the test says them apart from those left up long)
+      let all = match (every, params.get("every")) {
+        (Some(e), Some(codec::Json::True)) => e
+        _ => long
+      }
+      return sfbase::Topic::{ ..got, value: Some(all) }
     }
     if name == "prefs" {
       let m : collections::OrderedMap[String, codec::Json] = match got.value {
@@ -919,5 +928,147 @@ test "wide: the list alone light and dark in both looks, every word of it as cle
       sf::set_dark(Some(false))
       sf::set_comma_look(false)
     }
+  }
+}
+
+///|
+/// A job of the viewer's own `id` on station `st` (`stationName` `name`) in chat `chat` (its station `ws1/st1`), archived
+/// where `archived`; a watch where `watch`; a web service where `service`.
+fn foot_chat_job(id : String, st : String, name : String, chat : String, archived : Bool, watch? : Bool, service? : Bool) -> codec::Json {
+  match sffixture::long_job() {
+    codec::Json::Object(m) => {
+      let o = m.copy()
+      o.set("id", codec::Json::String(id))
+      o.set("name", codec::Json::String(id))
+      o.set("station", codec::Json::String(st))
+      o.set("stationName", codec::Json::String(name))
+      o.set("service", if service.unwrap_or(false) { codec::Json::True } else { codec::Json::False })
+      if watch.unwrap_or(false) {
+        o.set("watch", codec::Json::True)
+      }
+      o.set("chat", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(chat)), ("station", codec::Json::String("ws1/st1")), ("title", codec::Json::String("归档的对话")), ("archived", if archived { codec::Json::True } else { codec::Json::False })])))
+      codec::Json::Object(o)
+    }
+    j => j
+  }
+}
+
+///|
+/// A `longJobs` value of `own` (the viewer's, as one group) and `others` (one group).
+fn foot_long_of(own : Array[codec::Json], others : Array[codec::Json]) -> codec::Json {
+  let group = fn(jobs : Array[codec::Json]) { codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("jobs")), ("head", codec::Json::String("后台任务 · \{jobs.length()}")), ("jobs", codec::Json::Array(jobs))])) }
+  let o : Array[(String, codec::Json)] = [("groups", codec::Json::Array(if own.is_empty() { [] } else { [group(own)] })), ("lit", codec::Json::True), ("ids", codec::Json::Array([]))]
+  if !others.is_empty() {
+    o.push(("otherGroups", codec::Json::Array([group(others)])))
+    o.push(("otherCount", codec::Json::Number(others.length().to_double(), Option::None)))
+    o.push(("otherText", codec::Json::String("其他运行中 · \{others.length()}")))
+  }
+  codec::Json::Object(collections::ordered_map_from_array(o))
+}
+
+///|
+test "wide: the 运行中 list open reads every job of the viewer's own: an archived chat's short-lived preview and its watch under it beside what is up long, its 全部停止 stopping all four, none of the others', its foot counting as 后台任务 does" {
+  let old1 = foot_chat_job("old-1", "ws1/st1", "Willow", "c-arch", true)
+  let old2 = foot_chat_job("old-2", "ws1/st1", "Willow", "c-arch", true)
+  let preview = foot_chat_job("preview", "ws1/st1", "Willow", "c-arch", true, service=true)
+  let watch = foot_chat_job("watch", "ws1/st1", "Willow", "c-arch", true, watch=true)
+  let theirs = collections::arr_makei(3, fn(i) { foot_chat_job("theirs-\{i}", "ws1/st1", "Willow", "c-theirs", false) })
+  let asked : Array[String] = []
+  let t = foot_jobs_tester(foot_long_of([old1, old2], []), true, false, asked~, every=foot_long_of([old1, old2, preview, watch], theirs))
+  // (its chip counts what is up long alone)
+  if t.find("运行中 2") is Option::None { panic("the chip not 运行中 2: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  let (_, pop) = foot_jobs_opened(t)
+  for x in ["old-1", "old-2", "preview", "watch"] {
+    if foot_pop_rect(t, pop, x) is Option::None { panic(x + " not under its chat in the list: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  }
+  if !(foot_pop_rect(t, pop, "theirs-0") is Option::None) { panic("the others' in the list") }
+  // (its foot counts every job, the others' too, as 后台任务 does)
+  if foot_pop_rect(t, pop, "7") is Option::None { panic("its foot not counting 7: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  // (全部停止: all four stopped, none of the others')
+  let (hx, hy, _, hh) = collections::opt_unwrap(foot_pop_rect(t, pop, "归档的对话"))
+  t.move_to(hx + 4.0, hy + hh / 2.0)
+  t.run_for(ui::move_most_ms)
+  match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「归档的对话」的全部运行项" }) {
+    Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    _ => panic("no 全部停止 on the archived chat's head")
+  }
+  t.run_for(ui::move_most_ms)
+  let stops = collections::arr_filter(asked, fn(a) { a.starts_with("job.stop ") })
+  if stops.length() != 4 { panic("全部停止 asked \{stops.length()}: " + stops.join("|")) }
+  for x in ["old-1", "old-2", "preview", "watch"] {
+    if !collections::arr_iter(stops).any(fn(a) { a.contains("\"id\":\"" + x + "\"") }) { panic(x + " not stopped: " + stops.join("|")) }
+  }
+  if collections::arr_iter(stops).any(fn(a) { a.contains("theirs") }) { panic("the others' stopped: " + stops.join("|")) }
+  if !(t.corner_faults() == []) { panic("corners: " + t.corner_faults().join(" | ")) }
+}
+
+///|
+test "wide: a chat's 全部停止 asks each job's own stop, two of one id on two stations apart; one refused back alone, the others kept gone, pressed again only that one asked" {
+  let a = foot_chat_job("dup", "ws1/st1", "Willow", "c-arch", true)
+  let b = foot_chat_job("dup", "ws1/st2", "Maple", "c-arch", true)
+  let c = foot_chat_job("other", "ws1/st1", "Willow", "c-arch", true)
+  let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let view = foot_long_of([a, b, c], [])
+  let t = foot_jobs_tester(view, true, false, every=view, held~)
+  let pop_at : signals::Ref[ui::Laid] = signals::ref_new(foot_jobs_opened(t).1)
+  let press_all = fn() {
+    let (hx, hy, _, hh) = collections::opt_unwrap(foot_pop_rect(t, pop_at.v, "归档的对话"))
+    t.move_to(hx + 4.0, hy + hh / 2.0)
+    t.run_for(ui::move_most_ms)
+    match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「归档的对话」的全部运行项" }) {
+      Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+      _ => panic("no 全部停止 on the archived chat's head")
+    }
+    t.run_for(ui::move_most_ms)
+  }
+  press_all()
+  if held.length() != 3 { panic("全部停止 asked \{held.length()}") }
+  let station_of = fn(p : codec::Json) { settings::text(Some(p), "station") + "/" + settings::text(Some(p), "id") }
+  let keys = collections::arr_map(held, fn(h) { station_of(h.1) })
+  for k in ["ws1/st1/dup", "ws1/st2/dup", "ws1/st1/other"] {
+    if !keys.contains(k) { panic(k + " not asked: " + keys.join("|")) }
+  }
+  if !(foot_pop_rect(t, pop_at.v, "归档的对话") is Option::None) { panic("the chat still shown, all of it stopping") }
+  // (Maple's refused: it alone back under its chat, the two others gone still)
+  let maple = collections::opt_unwrap(collections::arr_iter(held).find_first(fn(h) { station_of(h.1) == "ws1/st2/dup" }))
+  (maple.2)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("refused"))]))))
+  t.run_for(ui::move_most_ms)
+  // (the list shut as the last of it went: opened again on its chip)
+  if !sfdesk::wide.jobs_open.get() {
+    pop_at.v = foot_jobs_opened(t).1
+  }
+  let pop = pop_at.v
+  if foot_pop_rect(t, pop, "Maple") is Option::None { panic("the refused one not back: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(foot_pop_rect(t, pop, "other") is Option::None) { panic("one still stopping shown again") }
+  // (pressed again: that one asked alone, none still on its way asked again)
+  press_all()
+  if held.length() != 4 || station_of(held[3].1) != "ws1/st2/dup" { panic("pressed again asked " + collections::arr_map(held, fn(h) { station_of(h.1) }).join("|")) }
+  // (the rest go through: the first two others and the one asked again)
+  for i, h in held {
+    if i == 3 || station_of(h.1) != "ws1/st2/dup" {
+      (h.2)(Ok(codec::Json::Null))
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if !(foot_pop_rect(t, pop, "dup") is Option::None) || !(foot_pop_rect(t, pop, "other") is Option::None) { panic("a stopped one back") }
+}
+
+///|
+test "wide: a chat's head taken by the keyboard opens its chat on Enter, the list closed" {
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false)
+  foot_jobs_opened(t) |> ignore
+  let mut n = 0
+  while !t.focus_said().contains("整理发布清单") && n < 40 {
+    t.key(ui::key_tab)
+    t.run_for(ui::move_most_ms)
+    n += 1
+  }
+  if !t.focus_said().contains("整理发布清单") { panic("its head never taken by Tab: " + t.focus_said()) }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.jobs_open.get() { panic("Enter on its head left the list open") }
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-release" { panic("Enter opened " + r.session) }
+    _ => panic("Enter on its head opened no chat")
   }
 }

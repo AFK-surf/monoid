@@ -101,10 +101,15 @@ pub fn job_source(job : Option[codec::Json]) -> (String, String, Bool) {
 }
 
 ///|
-/// What is after its name on its first line: how it is doing where that is not well, its words alone in amber or red
+/// What is after its name on its first line: 排队中 where it waits for room; how it is doing where that is not well, its words alone in amber or red
 /// (no ground: a tinted ground under them reads them below the contrast words need), as wide as they are, the name
 /// giving way first.
 pub fn job_marks_node(line : view::View, job : () -> Option[codec::Json]) -> Unit {
+  // (one waiting for room: 排队中, quiet, no ground)
+  line.show(fn() { job_is_queued(job()) }, fn(q) {
+    q.shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+    sf::words_node(q, fn() { sf::t("web-main.jobs.queued") }, fn() { job_queued_words }, loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_signals_node.pion@stillfail")
   line.show(fn() { job_trouble(job()).0 != "" }, fn(t) {
     sf::words_node(t, fn() { job_trouble(job()).0 }, fn() { if job_trouble(job()).1 { job_failed_words } else { job_restart_words } }, loc="src/sfpages/job_signals_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
     t.shrink(.Is(0.0), loc="src/sfpages/job_signals_node.pion@stillfail") |> ignore
@@ -187,6 +192,10 @@ pub fn job_source_node(parent : view::View, job : () -> Option[codec::Json]) -> 
 ///|
 /// How it is doing where not well, after its name: the meta's, medium, amber (restarted) or red (failed).
 let job_restart_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.WarnInk, wrap=false)
+
+///|
+/// 排队中 after a waiting job's name: the meta's, medium, muted.
+let job_queued_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false)
 
 ///|
 let job_failed_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=false)

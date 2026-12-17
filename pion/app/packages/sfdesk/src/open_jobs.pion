@@ -63,8 +63,25 @@ fn open_jobs_group_key(ws : String, of : String, key : String) -> String {
 /// The groups under `of` (`groups`, the viewer's own; `otherGroups`, the others') of workspace `w` as they show: those
 /// stopped here left out, a group's count (its head's ` · N`) said again of what is left; a group with none left out.
 fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[codec::Json] {
+  open_jobs_groups_in(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of)
+}
+
+///|
+/// The `longJobs` the sidebar foot's 运行中 list reads while it is open: every job (long_jobs_every_asked, what 后台任务
+/// lists, so a chat's 全部停止 stops all of it and its foot counts as 后台任务 does), those left up long until that is
+/// first read (nothing jumps in at the first frame). Read only where the list is made: no subscription while it is shut.
+fn open_jobs_every(src : sfbase::Source, w : sfbase::Workspace) -> Option[codec::Json] {
+  match src.topic("longJobs", sfbase::long_jobs_every_asked(w.id)).get().value {
+    Some(v) => Some(v)
+    Option::None => src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value
+  }
+}
+
+///|
+/// The groups under `of` of the `longJobs` value `value`, as open_jobs_groups says them.
+fn open_jobs_groups_in(value : Option[codec::Json], of : String) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
-  for g in settings::items(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of) {
+  for g in settings::items(value, of) {
     let gv = Some(g)
     let all = settings::items(gv, "jobs")
     let left = collections::arr_filter(all, fn(j) { !open_jobs_gone.contains(open_job_key(Some(j))) })
@@ -351,11 +368,16 @@ fn open_chat_ref(r : sfbase::ChatRef) -> Unit {
 /// What is stopped here let go of once the core no longer lists it (what it lists again, a simulator booted anew under
 /// its id, shows).
 fn open_jobs_prune(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
+  open_jobs_prune_by(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value)
+}
+
+///|
+/// What is stopped here let go of once `value` (a `longJobs` value) no longer lists it.
+fn open_jobs_prune_by(value : Option[codec::Json]) -> Unit {
   if open_jobs_gone.is_empty() {
     return
   }
   let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let value = src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value
   for of in ["groups", "otherGroups"] {
     for g in settings::items(value, of) {
       for j in settings::items(Some(g), "jobs") {
@@ -538,7 +560,8 @@ fn open_job_node(parent : view::View, src : sfbase::Source, job : () -> Option[c
 /// for all of them and one for each of 进行中, 已归档 and 独立运行 that holds any. A row pressed closes it (`close`).
 fn open_jobs_alone_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit) -> Unit {
   // (the viewer's own alone, as many as the chip under it counts: the others' never stand in for them)
-  let chats = signals::computed(fn(_) { sfpages::job_chats(open_jobs_groups(src, w, "groups")) }, same=fn(a, b) { a == b }, loc="src/sfdesk/open_jobs.pion@stillfail")
+  // (every job of theirs, however long up, as 后台任务 lists them: open_jobs_every)
+  let chats = signals::computed(fn(_) { sfpages::job_chats(open_jobs_groups_in(open_jobs_every(src, w), "groups")) }, same=fn(a, b) { a == b }, loc="src/sfdesk/open_jobs.pion@stillfail")
   let all = fn() { chats.get() }
   // (the state picked over the list, "" all of them: all of them again once none of it is left)
   let bucket : signals::Signal[String] = signals::signal("")
@@ -551,8 +574,8 @@ fn open_jobs_alone_node(v : view::View, src : sfbase::Source, w : sfbase::Worksp
     let k = picked()
     if k == "" { all() } else { collections::arr_filter(all(), fn(c : sfpages::JobChat) { sfpages::job_chat_bucket(c.state) == k }) }
   }
-  // (what was stopped here let go of as the core no longer lists it)
-  v.reacts(fn() { src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value }, fn(_) { open_jobs_prune(src, w) })
+  // (what was stopped here let go of as what it lists no longer lists it)
+  v.reacts(fn() { open_jobs_every(src, w) }, fn(value) { open_jobs_prune_by(value) })
   sf::style_node(v, fn() { open_jobs_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
   // (the states its chats are in, those with a chip of their own (no chip for a chat neither at work nor archived: 全部
   // has those), in the chips' order; the chips there where two states or more are held)
@@ -796,7 +819,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, job : () -> Op
         let py = sf::dmax(ui::Space::S1.px(), open_chat_head_h() / 2.0 - sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) / 2.0)
         (open_jobs_words_in(), py, ui::Space::S3.px(), py)
       }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=settings::text(job(), "name"))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+      b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
       let end = fn() -> OpenJobEnd {
@@ -814,7 +837,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, job : () -> Op
       b.box(fn(m) {
         sf::style_node(m, fn() { open_job_dot_col() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-        sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_tone(settings::text(job(), "tone")) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+        sf::state_dot_node(m, size=open_job_dot_alone, breathes=true, fn() { sfpages::job_dot_of(job()) }, loc="src/sfdesk/open_jobs.pion@stillfail")
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore
       b.box(fn(words) {
@@ -892,7 +915,11 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, job : () -> Op
 /// how many run (the viewer's own and the others', those stopped here aside) and a chevron; pressed, the list closed and
 /// 后台任务 opened in the settings (back comes where the viewer was).
 fn open_jobs_all_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit) -> Unit {
-  let total = fn() { open_jobs_count(open_jobs_groups(src, w, "groups")) + open_jobs_count(open_jobs_groups(src, w, "otherGroups")) }
+  // (as 后台任务 counts them: every job, open_jobs_every)
+  let total = fn() {
+    let value = open_jobs_every(src, w)
+    open_jobs_count(open_jobs_groups_in(value, "groups")) + open_jobs_count(open_jobs_groups_in(value, "otherGroups"))
+  }
   sf::action_box_node(parent, fn() { sf::t("web-main.jobs.seeAll") }, fn(_) {
     close()
     open_settings_at(settings::Route::Jobs)

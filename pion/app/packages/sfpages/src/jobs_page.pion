@@ -19,7 +19,7 @@ import "view"
 
 ///|
 fn jobs_page_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
-  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
+  sfbase::long_jobs_every_asked(ws)
 }
 
 ///|
@@ -350,7 +350,10 @@ fn jobs_page_chat_node(b : view::View, core : settings::Core, piece : () -> sf::
       }, loc="src/sfpages/jobs_page.pion@stillfail")
       |> ignore
       t.show(stops_all, fn(k) {
-        sf::button_node(k, fn() { sf::t("web-main.jobs.stopAll") }, fn() { stop_all(settings::items(signals::untracked(cv), "jobs")) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+        sf::button_node(k, fn() { sf::t("web-main.jobs.stopAll") }, fn() { stop_all(settings::items(signals::untracked(cv), "jobs")) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
+        // (read out by its chat's title: each card's apart)
+        .says(.By(fn() { Some(view::said(.Button, label=sf::t("web-main.jobs.stopAllOf", args=[("title", settings::text(cv(), "title"))]))) }), loc="src/sfpages/jobs_page.pion@stillfail")
+        |> ignore
       }, loc="src/sfpages/jobs_page.pion@stillfail")
     })
   }
@@ -380,13 +383,15 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
     settings::is_doing(core, [call], on)
   }
   let alone = fn() { settings::flag(jv(), "chatAlone") }
+  // (one waiting for room read out so, its row's words beside its name not read with it)
+  b.says(.By(fn() { if job_is_queued(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
   let body = fn(r : sf::RowScope) {
     // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon; its
     // dot where its chat's head's title starts, past the marks' column)
     r.lead(icon_line=true, lines_from_lead=true, fn(l) {
       l.box(fn(m) {
         m.width(.Is(Some(jobs_page_dot_in + jobs_page_dot)), loc="src/sfpages/jobs_page.pion@stillfail").row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
-        sf::state_dot_node(m, size=jobs_page_dot, breathes=true, fn() { job_dot_tone(settings::text(jv(), "tone")) }, loc="src/sfpages/jobs_page.pion@stillfail")
+        sf::state_dot_node(m, size=jobs_page_dot, breathes=true, fn() { job_dot_of(jv()) }, loc="src/sfpages/jobs_page.pion@stillfail")
       }, loc="src/sfpages/jobs_page.pion@stillfail")
       |> ignore
     })
@@ -394,7 +399,7 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
     r.title(cut=true, after=fn(a) {
       a.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       job_marks_node(a, jv)
-    }, after_shown=fn() { job_troubled(jv()) })
+    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) })
     // (under it: what it last said, where it runs where its chat's head does not say it)
     r.below(fn(u) {
       // (its lines where its title starts: past its dot and the 6 a lead stands from its title; their ends where its
