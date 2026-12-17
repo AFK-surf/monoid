@@ -65,7 +65,7 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
 fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Unit {
   let input = t.input
   let now = now_ms()
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:""})
+  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",live:codex_live_new()})
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)

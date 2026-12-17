@@ -1149,7 +1149,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
     "pion/base/pion.lock",
-    "pion/app/tests/replay/sample.trace",
     "pion/app/packages/stillfail_host/native/foo.c",
     "pion/ui/packages/sf_widgets/native/bar.h",
     "pion/app/packages/stillfail_host/native/baz.m",
@@ -1304,9 +1303,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   for (const p of [
     "pion/base/README.md",
     "pion/client-core/README.md",
-    "pion/station-host/tests/steady/README.md",
-    "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
-    "pion/station-host/tests/steady/handover.test.ts",
     "scripts/mq-cancel-stale.py",
     "scripts/test-mq-cancel-stale.py",
     "pion/client-core/scripts/maint-sql.mjs",
@@ -1319,6 +1315,32 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
       assert.equal(out.check_base, "false", `${ev} check_base false for ${p}`);
       assert.equal(out.check_linux, "false", `${ev} check_linux false for ${p}`);
     }
+  }
+  // Pion tests/ paths keep check_base false but must run check_linux because check.sh test-sleeps needs root deps.
+  for (const p of [
+    "pion/app/tests/replay/sample.trace",
+    "pion/station-host/tests/steady/README.md",
+    "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/steady/handover.test.ts",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "false", `${ev} check_base false for ${p}`);
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (test-sleeps needs root deps) for ${p}`);
+    }
+  }
+  // Nested pion/*/tests/ (such as read_lane_routes_gen.pion) alone or mixed with host src must run check_linux,
+  // while pure host src/ stays check_linux=false.
+  for (const ev of ["pull_request", "merge_group"]) {
+    const pureHostSrc = runPlan(["pion/station-host/host_sessions/src/codex.pion"], { GITHUB_EVENT_NAME: ev });
+    assert.equal(pureHostSrc.check_linux, "false", `${ev} pure host_sessions/src stays check_linux=false`);
+    const nestedTestOnly = runPlan(["pion/station-host/host_connects/tests/src/read_lane_routes_gen.pion"], { GITHUB_EVENT_NAME: ev });
+    assert.equal(nestedTestOnly.check_linux, "true", `${ev} nested host_connects/tests must run check_linux`);
+    const mixedHostAndNestedTest = runPlan(
+      ["pion/station-host/host_sessions/src/codex.pion", "pion/station-host/host_connects/tests/src/read_lane_routes_gen.pion"],
+      { GITHUB_EVENT_NAME: ev },
+    );
+    assert.equal(mixedHostAndNestedTest.check_linux, "true", `${ev} host src + nested host_connects/tests must run check_linux`);
   }
   for (const p of [
     "pion/base/pion.toml",
@@ -1342,7 +1364,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     for (const ev of ["pull_request", "merge_group"]) {
       const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
       assert.equal(out.check_base, "true", `${ev} check_base must stay true (station typecheck) for ${p}`);
-      assert.equal(out.check_linux, "false", `${ev} check_linux false (0-prep in part ts) for ${p}`);
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (test-sleeps needs root deps) for ${p}`);
     }
   }
   for (const p of [
@@ -1589,7 +1611,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(prTest.station_tests, "false", "PR station_tests deferred to merge_group for station/test/foo.test.ts");
     assert.equal(prTest.station_tests_pr, "true", "PR station_tests_pr true for station/test/foo.test.ts");
     assert.equal(prTest.check_base, "true", "PR check_base stays true for station/test/foo.test.ts");
-    assert.equal(prTest.check_linux, "false", "PR check_linux false for station/test/foo.test.ts");
+    assert.equal(prTest.check_linux, "true", "PR check_linux stays true (test-sleeps needs root deps) for station/test/foo.test.ts");
   }
   for (const p of [
     "shared/lock.ts",
@@ -1761,7 +1783,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
   assert.match(pipeline, /needs\.plan\.outputs\.station_win_arm64_tests == 'true'/);
 });
 
-test("station/src and station/native Rust skip check-linux while keeping check-base (with plan-covers) and check-rust", () => {
+test("station/src and station/native Rust keep check-linux (timers/listeners need root deps), check-base (with plan-covers), and check-rust", () => {
   const runPlan = (path: string, extraEnv: Record<string, string> = {}) => {
     const r = spawnSync("bash", ["scripts/plan.sh"], {
       cwd: root,
@@ -1788,7 +1810,7 @@ test("station/src and station/native Rust skip check-linux while keeping check-b
     for (const ev of ["pull_request", "merge_group"]) {
       const out = runPlan(p, { GITHUB_EVENT_NAME: ev });
       assert.equal(out.check_base, "true", `${ev} check_base must stay true for ${p}`);
-      assert.equal(out.check_linux, "false", `${ev} check_linux must be false for ${p}`);
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (timers/listeners need root deps) for ${p}`);
     }
   }
 
@@ -1799,7 +1821,7 @@ test("station/src and station/native Rust skip check-linux while keeping check-b
     for (const ev of ["pull_request", "merge_group"]) {
       const out = runPlan(p, { GITHUB_EVENT_NAME: ev });
       assert.equal(out.check_base, "true", `${ev} check_base must stay true for ${p}`);
-      assert.equal(out.check_linux, "false", `${ev} check_linux must be false for ${p}`);
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (listeners needs root deps) for ${p}`);
       assert.equal(out.check_rust, "true", `${ev} check_rust must stay true for ${p}`);
     }
   }
