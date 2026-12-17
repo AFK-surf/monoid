@@ -112,7 +112,7 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
 /// Jobs' runs (`job_runs`, its indexes and `bound_at`; `jobs.kind`, `summary`, `run_count`) and schedules (`jobs`'
 /// `schedule_json`, `prompt`, `paused`, `next_run_at`, `last_slot`, `jobs_schedule_due`) on existing v13 databases
 /// opened via the v13 fast path: looked at first, written only where one is missing (a store already made takes no
-/// write lock as it is handed over).
+/// write lock as it is handed over). Skip job_runs_unbound on histories too large to index at open.
 pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "jobs")? {
     return Ok(())
@@ -120,6 +120,7 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = db.has_schema("table", "job_runs")? &&
   db.has_schema("index", "job_runs_by_job")? &&
   db.has_schema("index", "job_runs_by_turn")? &&
+  job_runs::unbound_ready(db)? &&
   db.has_schema("index", "jobs_schedule_due")? &&
   db.has_schema("index", "jobs_schedule_paused")? &&
   db.has_schema("table", "move_job_stops")? &&

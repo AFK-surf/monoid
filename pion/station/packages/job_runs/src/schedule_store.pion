@@ -272,13 +272,15 @@ pub fn schedule_run_skipped_in_tx(t : sql_db::Db, run_id : String, outcome : Str
   Ok(())
 }
 
+pub let SCHEDULE_CUT_OFF_SQL : String = "UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_runs.job_id AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '') RETURNING job_id, trigger_kind"
+
 /// The runs of schedules' commands a restart cut off (under way, bound to no turn, their command not ended: a 0 with a
 /// prompt waits to be told, `schedule_wakes_untold`): failed, a once's job over with them, exited -1. The jobs whose
 /// runs were.
 pub fn schedule_runs_cut_off_in_tx(t : sql_db::Db, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
   let out : Array[String] = []
   for r in t.all(
-    "UPDATE job_runs SET outcome = 'failed', summary = 'cut off by restart', ended_at = ?1 WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') AND job_id IN (SELECT id FROM jobs WHERE kind = 'schedule' AND COALESCE(command, '') <> '') RETURNING job_id, trigger_kind",
+    SCHEDULE_CUT_OFF_SQL,
     [sql_db::int64_to_json(now_ms)],
   )? {
     let j = ss_str(r, "job_id")
@@ -400,6 +402,8 @@ pub struct SchedulesFired {
   pub full : Bool
 }
 
+pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
+
 /// How many runs one page of `schedule_wakes_untold` reads.
 pub let SCHEDULE_WAKES_PAGE : Int = 200
 
@@ -412,7 +416,7 @@ pub fn schedule_wakes_untold(db : sql_db::Db) -> Array[ScheduleFired] {
   let mut after = 0L
   while true {
     let rows = match db.all(
-      "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2",
+      SCHEDULE_WAKES_SQL,
       [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)],
     ) {
       Ok(rows) => rows
