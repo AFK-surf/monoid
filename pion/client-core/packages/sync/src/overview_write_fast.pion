@@ -1,6 +1,8 @@
 // What a station's overview write (`StationEvents::write_overview`) leaves out where it would change nothing kept:
 // an `overview` told whole as it is kept (no statement, its text not made again), one that moves only its readings
-// (held over it as an `overview-patch` of them is, `overview_readings.pion`), its text made again only of the
+// (held over it as an `overview-patch` of them is, `overview_readings.pion`), a patch moving its profiles in their places
+// beside its readings alone (their slots written, the readings still held, the `station` row asked nothing where it is
+// proved as written here: `profiles_patch_held`), its text made again only of the
 // top-level fields that moved (as the station's `station/src/api/events.ts` `serializeRawOverview` keeps them), and
 // what it read of this station's `station_fit` readable and `sync_tag` gone, each held while the
 // generations that would move with any write of it stand (fail closed: a write this core does not follow, a write of
@@ -162,6 +164,7 @@ fn serialize_overview_fields(
   edited : Option[Map[String, Option[base_codec::Json]]],
   raw : Option[String] = None,
   split : Int = -1,
+  join : Bool = true,
 ) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
   match (prev, raw) {
     (None, Some(t)) => match ots_slice_canonical(t, fs, split~) {
@@ -220,7 +223,7 @@ fn serialize_overview_fields(
     index.set(k, out.length())
     out.push(field)
   }
-  (join_overview_fields(out, size, split~), out, index, profiles)
+  (if join { join_overview_fields(out, size, split~) } else { "" }, out, index, profiles)
 }
 
 fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int, split : Int = -1) -> String {
@@ -424,7 +427,7 @@ fn StationEvents::overview_whole_shortcut(
       }
       if !readings_text_same(held, moved) {
         self.rd.held.put(b.db.id, self.station, moved)
-        self.rd.told = true
+        self.rd.told = 2
       }
       (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
@@ -689,4 +692,74 @@ fn overview_split_count(db : sql::Sql, value : base_codec::Json) -> Int {
     }
   }
   count
+}
+
+/// Whether this station's `station` row is proved to hold, as the split writer's, the text an overview of `split`
+/// profiles whose other fields are as kept would write (`write_overview`'s `hold_readings`): written here as split
+/// (`profiles_split_proven`, let go of by a rollback), its text kept at the row's generation (any other writer, a
+/// rollback or a deferred commit lost moves it) naming as many profiles. Then no `station` statement is asked of it.
+fn StationEvents::station_row_holds(self : StationEvents, db : sql::Sql, split : Int) -> Bool {
+  if split < 0 || !self.rd.profiles_split_proven { return false }
+  match self.overview_json_kept(db) {
+    Some(kj) =>
+    match kj.index.get("profiles") {
+      Some(i) if i < kj.fields.length() => kj.fields[i].value is base_codec::Json::Arr(ps) && ps.length() == split
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// An `overview-patch` moving its profiles in their places (as many as kept) and else its readings alone
+/// (`overview_readings_of`) over the overview `kept`, its station row proved as it is (`station_row_holds`): the
+/// profiles' slots written, the `station` row not, the readings held over `kept` (those `edits` leave of `readings`,
+/// those it moves) and never written into it. None where it is not such a patch: written whole, the readings with it.
+fn StationEvents::profiles_patch_held(
+  self : StationEvents,
+  b : sql::Burst,
+  kept : Array[(String, base_codec::Json)],
+  readings : Array[(String, base_codec::Json)],
+  edits : Map[String, Option[base_codec::Json]],
+  events : Array[CoreEvent],
+) -> Option[sql::SqlResult[Int]] {
+  let ps = match edits.get("profiles") {
+    Some(Some(base_codec::Json::Arr(ps))) => ps
+    _ => return None
+  }
+  match base_codec::json_obj_get(kept, "profiles") {
+    Some(base_codec::Json::Arr(was)) if was.length() == ps.length() => ()
+    _ => return None
+  }
+  let only : Map[String, Option[base_codec::Json]] = Map::new()
+  let rest : Map[String, Option[base_codec::Json]] = Map::new()
+  for k in edits.keys() {
+    match edits.get(k) {
+      Some(v) => if k == "profiles" { only.set(k, v) } else { rest.set(k, v) }
+      None => ()
+    }
+  }
+  let moved = match overview_readings_of(kept, rest) {
+    Some(m) => m
+    None => return None
+  }
+  let disk = overview_with_edits(kept, only)
+  let value = base_codec::Json::Obj(disk)
+  if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
+  let next : Array[(String, base_codec::Json)] = []
+  for r in readings {
+    if !edits.contains(r.0) { next.push(r) }
+  }
+  for m in moved { next.push(m) }
+  let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), hold_readings=true)
+  match wrote {
+    sql::SqlResult::Ok(_) => {
+      self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), disk))
+      if !readings_text_same(readings, next) {
+        self.rd.held.put(self.db.id, self.station, next)
+        self.rd.told = 2
+      }
+    }
+    sql::SqlResult::Err(_) => self.rd.let_go_kept()
+  }
+  Some(wrote)
 }

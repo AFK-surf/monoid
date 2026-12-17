@@ -820,6 +820,7 @@ fn StationEvents::write_overview(
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
   raw : Option[String] = None,
+  hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
@@ -827,8 +828,8 @@ fn StationEvents::write_overview(
   match shortcut { Some(r) => return r; None => () }
   // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
-  // (written whole, it says its readings as they are now: none held over it after)
-  self.readings_let_go()
+  // (written whole, it says its readings as they are now: none held over it after; else held over it, `profiles_patch_held`)
+  if !hold_readings { self.readings_let_go(flushed=true) }
   let (before, chats_before) = self.read_part_revisions(b)
   let db_fit_prior = if b.db.verified_tables.contains("station_fit") { self.overview_fit_db_prior(b.db) } else { None }
   let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
@@ -861,13 +862,14 @@ fn StationEvents::write_overview(
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
   let profiles_gen = b.db.table_generation("station_profile")
+  let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
-    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None })
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None }, join=!skip_primary)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
   let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
-    split=split >= 0, prev_profiles~, pc_edit~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
@@ -879,6 +881,8 @@ fn StationEvents::write_overview(
       }
       self.rd.profiles_split_proven = split >= 0
       if n == 0 {
+        // (nothing written: the readings it let go of are said apart)
+        if self.rd.told == 1 { self.rd.told = 2 }
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
@@ -1127,7 +1131,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
       for m in moved { next.push(m) }
       self.rd.held.put(self.db.id, self.station, next)
-      self.rd.told = true
+      self.rd.told = 2
       return sql::SqlResult::Ok(0)
     }
     None => ()
@@ -1150,6 +1154,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
   }
   self.woke.overview_dirty_gen += 1
+  match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
   // (written whole with the readings it says now: none held over it after)
   let next = overview_with_edits(fields, edits)
   // The disk and copies held over the saved document are also being written now.

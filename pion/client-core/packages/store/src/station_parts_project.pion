@@ -597,7 +597,9 @@ fn write_parts(
 /// Return the combined change count even when none of the projections changed. `pre`: the texts `json_text` was made
 /// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
 /// is told `true` only when both cold columns are known after the write. A prior proof covers the column a
-/// single-column update leaves untouched. A trigger write supplies no proof.
+/// single-column update leaves untouched. A trigger write supplies no proof. `skip_primary`: the caller proved the
+/// `station` row already holds `json_text` as the split writer's (its text kept here at the row's generation, its
+/// profiles' count as it was): no statement of it, the profiles' slots alone written (`json_text` is not read).
 pub fn upsert_overview_with_parts(
   b : sql::Burst,
   station : String,
@@ -614,6 +616,7 @@ pub fn upsert_overview_with_parts(
   split : Bool = false,
   prev_profiles : Option[Array[OverviewProfileText]] = None,
   pc_edit : Bool = true,
+  skip_primary : Bool = false,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
@@ -629,9 +632,11 @@ pub fn upsert_overview_with_parts(
   let alerts_ov_gen = station_overview_gen_sync(b.db)
   let alerts_sp_gen = b.db.table_generation("station_part")
   let st_gen_before = b.db.table_generation("station")
-  let primary = match b.run_typed(stmt, params=args) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(count) => count
+  let primary = if skip_primary && split { 0 } else {
+    match b.run_typed(stmt, params=args) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => count
+    }
   }
   // Inline inserts and updates clear any companion in their trigger. The made predicate forces
   // that update even when a user's inline object is byte-identical to the previous slim row.
