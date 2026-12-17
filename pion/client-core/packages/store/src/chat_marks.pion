@@ -30,14 +30,34 @@ fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
 /// The record's `MARKS_ROW_KEYS` alone, in its order (a key said twice: where first, as last said), or the text as it
 /// is where it is no object: the rest only checked, never built (a chat's `opened` alone can be tens of KB).
 pub fn chat_marks_slim_json(raw_json : String) -> String {
-  match base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS) {
+  match chat_marks_slim_parsed(raw_json) {
     Some(slim) => base_codec::json_stringify(slim)
     None => raw_json
   }
 }
 
+/// `chat_marks_slim_json`'s record before it is written out: what reading its text again would give, `None` where it
+/// keeps the text as it is. A reader of a missed row takes it as it is, so nothing is written out and read back.
+pub fn chat_marks_slim_parsed(raw_json : String) -> Option[base_codec::Json] {
+  base_codec::json_parse_fields(raw_json, MARKS_ROW_KEYS)
+}
+
 fn sql_chat_marks_row_put() -> String {
   "INSERT OR REPLACE INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1))"
+}
+
+/// A row held to be kept: its text, or its record (`chat_marks_slim_parsed`) written out only as it is kept.
+enum MarksRowSlim {
+  Text(String)
+  Parsed(base_codec::Json)
+}
+
+struct MarksRowFill {
+  station : String
+  id : String
+  at : Int64
+  unread : Option[Int64]
+  slim : MarksRowSlim
 }
 
 // Hold only one snapshot. A write or rollback makes all queued fills obsolete.
@@ -45,7 +65,7 @@ pub struct MarksRowPending {
   mut db : Option[sql::Sql]
   mut gen : Int64
   mut losses : Int64
-  mut fills : Array[Array[sql::SqlParam]]
+  mut fills : Array[MarksRowFill]
   seen : Map[String, Bool]
 }
 
@@ -67,6 +87,15 @@ fn MarksRowPending::current(self : MarksRowPending, db : sql::Sql) -> Bool {
 }
 
 pub fn MarksRowPending::hold(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : String) -> Unit {
+  self.hold_slim(db, station, id, at, unread, MarksRowSlim::Text(slim))
+}
+
+/// `hold` of the record `chat_marks_slim_parsed` read, written out only as `flush` keeps it.
+pub fn MarksRowPending::hold_parsed(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : base_codec::Json) -> Unit {
+  self.hold_slim(db, station, id, at, unread, MarksRowSlim::Parsed(slim))
+}
+
+fn MarksRowPending::hold_slim(self : MarksRowPending, db : sql::Sql, station : String, id : String, at : Int64, unread : Option[Int64], slim : MarksRowSlim) -> Unit {
   if db.is_read_only() { return }
   if !self.current(db) {
     self.clear()
@@ -78,8 +107,16 @@ pub fn MarksRowPending::hold(self : MarksRowPending, db : sql::Sql, station : St
   let k = station.length().to_string() + ":" + station + id
   if self.seen.contains(k) { return }
   self.seen.set(k, true)
-  self.fills.push([sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Int64(at),
-    match unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }, sql::SqlParam::Text(slim)])
+  self.fills.push(MarksRowFill::{ station, id, at, unread, slim })
+}
+
+fn marks_row_params(fill : MarksRowFill) -> Array[sql::SqlParam] {
+  let text = match fill.slim {
+    MarksRowSlim::Text(t) => t
+    MarksRowSlim::Parsed(j) => base_codec::json_stringify(j)
+  }
+  [sql::SqlParam::Text(fill.station), sql::SqlParam::Text(fill.id), sql::SqlParam::Int64(fill.at),
+    match fill.unread { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null }, sql::SqlParam::Text(text)]
 }
 
 pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::SqlResult[Int] {
@@ -90,8 +127,8 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
   if !valid { return sql::SqlResult::Ok(0) }
   return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
-    for row in fills {
-      match b.run_typed(sql_chat_marks_row_put(), row) {
+    for fill in fills {
+      match b.run_typed(sql_chat_marks_row_put(), marks_row_params(fill)) {
         sql::SqlResult::Ok(c) => n += c
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
