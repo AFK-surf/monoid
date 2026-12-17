@@ -33,11 +33,11 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
     .ink(.By(fn() {
       let p = lit_w.shown(item)
       if p <= 0.0 {
-        share_dim
+        stage_dim()
       } else if p >= 1.0 {
-        share_ink
+        stage_ink()
       } else {
-        mix_seen(share_ink, p, share_dim)
+        mix_seen(stage_ink(), p, stage_dim())
       }
     }), loc="src/controls/share_tabs_node.pion@ui")
     |> ignore
