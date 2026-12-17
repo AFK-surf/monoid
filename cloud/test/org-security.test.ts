@@ -1,7 +1,7 @@
-// The org IAM's adversarial cases (RFD v3.1 §3.3, §3.2, §4): nobody gives what they could not have given themselves
-// through a team's people or its place in the tree, an intervention ends when it says (its credentials too, with or
-// without the alarm), an org's station serves where it is put alone, nobody hangs a pool into a workspace not theirs,
-// and a pool sharing one OS takes no vault's secrets.
+// The org IAM's adversarial cases (RFD v4.1 §4, and v3.1's before it): nobody gives what they could not have given
+// themselves through a team's people or its place in the tree, an intervention ends when it says (its credentials too,
+// with or without the alarm), an org's station serves where it is put alone, nobody hangs a pool into a workspace not
+// theirs, and a pool sharing one OS takes no vault's secrets. The rest of RFD v4.1's: org-rbac.test.ts.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
@@ -10,7 +10,7 @@ import { connect, enroll, iamOf, json, later, orgSetUp, orgWorkspace, refused, r
 const DEVICE = "cd".repeat(32);
 const payload = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString()) as { exp: number; role?: string; workspaces?: string[]; admin_workspaces?: string[] };
 
-test("① a subtree's admin adds nobody to a team whose ancestors hold what it does not manage", async () => {
+test("① a subtree's admin moves people within it, never itself into a workspace nor anyone into a role it could not give", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, mia } = await orgSetUp(h);
@@ -20,18 +20,24 @@ test("① a subtree's admin adds nobody to a team whose ancestors hold what it d
     // Nothing above it yet: its admin adds people, within its subtree alone.
     await json(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.max}`));
     assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${eng}/members/${sub.max}`)), [403, "forbidden"]);
-    // Engineering (above it) let into a workspace no team of Mia's owns: Mia may add nobody to iOS any more, nor take anyone out.
+    // Engineering (above it) let into a workspace no team of Mia's owns: who it lets in follows the people she places.
     const prod = await orgWorkspace(olga, org, "Prod");
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${prod}/access`, { principal_type: "team", principal_id: eng, role: "admin" }));
-    assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.gus}`)), [404, "member_not_found"]);
-    assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.aud}`)), [403, "forbidden"]);
-    assert.deepEqual(await refused(mia("DELETE", `/v1/orgs/${org}/teams/${ios}/members/${sub.max}`)), [403, "forbidden"]);
-    assert.deepEqual(await refused(mia("POST", `/v1/orgs/${org}/members`, { emails: ["new@example.test"], teams: [ios] })), [403, "forbidden"]);
+    await json(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.aud}`));
+    assert.ok((await iamOf(h, prod)).includes(`${sub.aud}:admin`));
+    await json(mia("DELETE", `/v1/orgs/${org}/teams/${ios}/members/${sub.aud}`));
     assert.ok(!(await iamOf(h, prod)).includes(`${sub.aud}:admin`));
-    // An org-wide admin grant held by Engineering: the same. A team admin grants nothing above its subtree nor org-wide.
+    // Herself, never: into a workspace she does not manage, by a team or not (break-glass is its managers' alone).
+    assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.mia}`)), [403, "forbidden"]);
+    assert.ok(!(await iamOf(h, prod)).includes(`${sub.mia}:admin`));
+    assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.gus}`)), [404, "member_not_found"]);
+    // An org-wide admin role held by Engineering: she adds nobody to iOS, takes nobody out. A team admin grants nothing
+    // above its subtree nor org-wide.
     await json(olga("DELETE", `/v1/orgs/${org}/workspaces/${prod}/access/${(await json(olga("GET", `/v1/orgs/${org}/workspaces/${prod}/access`))).rules[0].id}`));
     await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: eng, role: "admin", scope_type: "org" }));
     assert.deepEqual(await refused(mia("PUT", `/v1/orgs/${org}/teams/${ios}/members/${sub.aud}`)), [403, "forbidden"]);
+    assert.deepEqual(await refused(mia("DELETE", `/v1/orgs/${org}/teams/${ios}/members/${sub.max}`)), [403, "forbidden"]);
+    assert.deepEqual(await refused(mia("POST", `/v1/orgs/${org}/members`, { emails: ["new@example.test"], teams: [ios] })), [403, "forbidden"]);
     assert.deepEqual(await refused(mia("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "admin", scope_type: "team", scope_id: eng })), [403, "forbidden"]);
     assert.deepEqual(await refused(mia("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "admin", scope_type: "org" })), [403, "forbidden"]);
     assert.equal((await mia("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "admin", scope_type: "team", scope_id: ios })).status, 200);
@@ -40,7 +46,7 @@ test("① a subtree's admin adds nobody to a team whose ancestors hold what it d
   }
 });
 
-test("② a team is never moved under itself, deeper than ten, nor under a parent bringing what its mover does not manage", async () => {
+test("② a team is never moved under itself, deeper than ten, nor under a parent bringing a role its mover could not give", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, mia } = await orgSetUp(h);
@@ -55,15 +61,21 @@ test("② a team is never moved under itself, deeper than ten, nor under a paren
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/teams/${eng}`, { parent_id: deepest })), [400, "team_depth_exceeded"]);
     const nine = (await rows(h, "SELECT id FROM org_teams WHERE org = ? AND depth = 9", org))[0]!.id as string;
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/teams/${eng}`, { parent_id: nine })), [400, "team_depth_exceeded"]);
-    // Borrowing a new parent: Mia manages Lab and iOS; Engineering (above iOS) is let into Prod, not hers.
+    // Mia manages Lab and iOS; Engineering (above iOS) is let into Prod, not hers: its people follow the team she moves.
     const lab = await team(olga, org, "Lab");
     const x = await team(olga, org, "X", lab);
     for (const scope of [lab, ios]) await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.mia, role: "admin", scope_type: "team", scope_id: scope }));
     await json(olga("PUT", `/v1/orgs/${org}/teams/${x}/members/${sub.max}`));
     const prod = await orgWorkspace(olga, org, "Prod");
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${prod}/access`, { principal_type: "team", principal_id: eng, role: "admin" }));
-    assert.deepEqual(await refused(mia("PATCH", `/v1/orgs/${org}/teams/${x}`, { parent_id: ios })), [403, "forbidden"]);
+    await json(mia("PATCH", `/v1/orgs/${org}/teams/${x}`, { parent_id: ios }));
+    assert.deepEqual(await iamOf(h, prod), [`${sub.max}:admin`]);
+    await json(mia("PATCH", `/v1/orgs/${org}/teams/${x}`, { parent_id: lab }));
     assert.deepEqual(await iamOf(h, prod), []);
+    // Borrowing a new parent's control-plane role she could not give: refused, and nothing moved.
+    await json(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: "team", principal_id: eng, role_id: "infra_admin", scope_type: "org" }));
+    assert.deepEqual(await refused(mia("PATCH", `/v1/orgs/${org}/teams/${x}`, { parent_id: ios })), [403, "forbidden"]);
+    assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", x))[0]!.parent_id, lab);
     // Nor out of a parent it does not manage.
     assert.deepEqual(await refused(mia("PATCH", `/v1/orgs/${org}/teams/${ios}`, { parent_id: lab })), [403, "forbidden"]);
     // Its owner moves it, and its people come in at once.
@@ -119,7 +131,7 @@ test("③ an intervention ends when it says: its credential with it, refused at 
     await dir.sweepAt(Date.now());
     await h.settled();
     assert.deepEqual(await iamOf(h, ws), [`${sub.aud}:member`]);
-    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_workspace_access WHERE expires_at IS NOT NULL"), [{ n: 0 }]);
+    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_role_bindings WHERE expires_at IS NOT NULL"), [{ n: 0 }]);
     assert.equal((await rows(h, "SELECT 1 AS x FROM revocations WHERE workspace = ? AND id = ?", ws, sub.adam)).length, 1);
     const log = await json(aud("GET", `/v1/orgs/${org}/audit?action=access.expired`));
     // (Olga's, Adam's and Aud's that ended: each written once)
@@ -268,7 +280,7 @@ test("⑧ a Hub token says what the rules give now and ends with them; refused o
   }
 });
 
-test("⑨ letting oneself in is an intervention by any account of one's email; by one's own team, said to the workspace's admins", async () => {
+test("⑨ letting oneself in is break-glass by any account of one's email, by one's own team too: two hours, saying why", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, aud } = await orgSetUp(h);
@@ -279,7 +291,14 @@ test("⑨ letting oneself in is an intervention by any account of one's email; b
     const t = await team(olga, org, "Olga alone");
     await json(olga("PUT", `/v1/orgs/${org}/teams/${t}/members/olga-alt`));
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.aud, role: "admin" }));
-    await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "team", principal_id: t, role: "member" }));
+    const now = h.now();
+    const asTeam = (more: Record<string, unknown>) => olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "team", principal_id: t, role: "member", ...more });
+    assert.deepEqual(await refused(asTeam({})), [400, "invalid_expires"]);
+    assert.deepEqual(await refused(asTeam({ expires_at: now + 3 * 3600, reason: "x" })), [400, "invalid_expires"]);
+    assert.deepEqual(await refused(asTeam({ expires_at: now + 3600 })), [400, "reason_required"]);
+    assert.ok(!(await iamOf(h, ws)).includes("olga-alt:member"));
+    await json(asTeam({ expires_at: now + 3600, reason: "on call" }));
+    assert.ok((await iamOf(h, ws)).includes("olga-alt:member"));
     await h.settled();
     const granted = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.grant`))).events.map((e: any) => JSON.parse(e.detail));
     assert.deepEqual(granted.map((d: any) => d.self_included ?? false), [true, false]);
@@ -288,19 +307,23 @@ test("⑨ letting oneself in is an intervention by any account of one's email; b
   }
 });
 
-test("⑩ a team moved out from under an owning team leaves the org an owner, or is refused", async () => {
+test("⑩ an owner is a person's, for good: never a team's nor for a while, the table's checks say so too", async () => {
   const h = await harness();
   try {
     const { org, sub, olga } = await orgSetUp(h);
     const top = await team(olga, org, "Board");
-    const child = await team(olga, org, "Chair", top);
-    await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: top, role: "owner" }));
-    await json(olga("PUT", `/v1/orgs/${org}/teams/${child}/members/${sub.max}`));
-    const own = (await json(olga("GET", `/v1/orgs/${org}/grants`))).grants.find((g: any) => g.role === "owner" && g.principal_type === "user");
-    await json(olga("DELETE", `/v1/orgs/${org}/grants/${own.id}`));
-    const max = h.as(await h.login("max"));
-    assert.deepEqual(await refused(max("PATCH", `/v1/orgs/${org}/teams/${child}`, { parent_id: null })), [409, "last_org_owner"]);
-    assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", child))[0]!.parent_id, top);
+    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: top, role: "owner" })), [400, "invalid_role"]);
+    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: "user", principal_id: sub.max, role_id: "owner", expires_at: h.now() + 60 })), [400, "invalid_role"]);
+    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: "user", principal_id: sub.max, role_id: "owner", scope_type: "team", scope_id: top })), [400, "invalid_role"]);
+    const bad: [string, string, string, string, string, number | null][] = [
+      ["team", top, "owner", "org", org, null], ["user", sub.max, "owner", "org", org, 99], ["user", sub.max, "ws_admin", "org", org, null], ["user", sub.max, "org_admin", "workspace", "W", null],
+    ];
+    const dir = await h.object("DIRECTORY", "primary");
+    for (const [type, principal, role, scope, scopeId, expires] of bad) {
+      assert.match(String(await dir.sqlRefusal("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'x', 1, ?)",
+        `bad_${role}_${scope}`, org, type, principal, role, scope, scopeId, expires)), /CHECK constraint failed/, `${type} ${role} ${scope} ${expires}`);
+    }
+    assert.deepEqual(await rows(h, "SELECT COUNT(*) AS n FROM org_role_bindings WHERE role_id = 'owner'"), [{ n: 1 }]);
   } finally {
     await h.close();
   }
@@ -362,7 +385,7 @@ test("⑬ an invitation's teams are joined only where its inviter may still put 
   }
 });
 
-test("⑭ a team moved out from under what its ancestors hold, only by one who manages all it leaves", async () => {
+test("⑭ a team moved out from under a control-plane role its ancestors hold, only by one who could take it back", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, mia } = await orgSetUp(h);
@@ -376,15 +399,21 @@ test("⑭ a team moved out from under what its ancestors hold, only by one who m
     const prod = await orgWorkspace(olga, org, "Prod");
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${prod}/access`, { principal_type: "team", principal_id: exec, role: "admin" }));
     assert.ok((await iamOf(h, prod)).includes(`${sub.max}:admin`));
-    // Moving C under B would take Max out of Prod, which Mia could not have done by taking him out of C.
+    // Who a workspace lets in follows the people: Max out of C is out of Prod, back in C back in it.
+    await json(mia("DELETE", `/v1/orgs/${org}/teams/${c}/members/${sub.max}`));
+    assert.ok(!(await iamOf(h, prod)).includes(`${sub.max}:admin`));
+    await json(mia("PUT", `/v1/orgs/${org}/teams/${c}/members/${sub.max}`));
+    assert.ok((await iamOf(h, prod)).includes(`${sub.max}:admin`));
+    // Exec holding the org's admin role, which Mia could not take back from Max: neither is done.
+    const grant = await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "team", principal_id: exec, role: "admin", scope_type: "org" }));
     assert.deepEqual(await refused(mia("DELETE", `/v1/orgs/${org}/teams/${c}/members/${sub.max}`)), [403, "forbidden"]);
     assert.deepEqual(await refused(mia("PATCH", `/v1/orgs/${org}/teams/${c}`, { parent_id: b })), [403, "forbidden"]);
     assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", c))[0]!.parent_id, a);
-    assert.ok((await iamOf(h, prod)).includes(`${sub.max}:admin`));
-    // Once Exec holds nothing she does not manage, she moves it.
-    await json(olga("DELETE", `/v1/orgs/${org}/workspaces/${prod}/access/${(await json(olga("GET", `/v1/orgs/${org}/workspaces/${prod}/access`))).rules[0].id}`));
+    // Once Exec holds nothing she could not take back, she moves it, and Max leaves Prod with it.
+    await json(olga("DELETE", `/v1/orgs/${org}/grants/${grant.id}`));
     await json(mia("PATCH", `/v1/orgs/${org}/teams/${c}`, { parent_id: b }));
     assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", c))[0]!.parent_id, b);
+    assert.ok(!(await iamOf(h, prod)).includes(`${sub.max}:admin`));
   } finally {
     await h.close();
   }
