@@ -36,6 +36,7 @@ if [ "$1" = "--fused" ]; then
   regular_shard=$2
   shard=$3
   shift 3
+  phase="sfreplay_flows ($regular_shard) + motion"
   selector=--motion-include-file
   set -- --shard "$regular_shard" --weights-file pion/app/scripts/replay-flows-weights.json \
     --chunk-size 2 --jobs 4 --motion-fps 60,120 --motion-shard "$shard" \
@@ -43,6 +44,7 @@ if [ "$1" = "--fused" ]; then
 else
   shard=$1
   shift
+  phase="sfreplay_flows motion"
   selector=--include-file
   set -- --shard "$shard" --fps 60,120 --judge --weights-file pion/app/scripts/replay-motion-weights.json \
     --chunk-size 1 --jobs 4 "$@"
@@ -51,4 +53,4 @@ for f in $motion_files; do
   set -- "$@" "$selector" "$f"
 done
 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows "$@"
-echo "Phase sfreplay_flows motion 60+120fps ($shard): $(( $(date +%s) - start ))s"
+echo "Phase $phase 60+120fps ($shard): $(( $(date +%s) - start ))s"

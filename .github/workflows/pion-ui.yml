@@ -1468,8 +1468,8 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # Allow 30 s for the replay shard and 25 s for the save and cleanup.
-          min_left=55
+          # Allow 22 s for the 1/4 replay shard and 13 s for the save and cleanup.
+          min_left=35
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             min_left=25
           fi
@@ -1497,12 +1497,12 @@ jobs:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
-      - name: Run sfreplay_flows suite (3/3)
+      - name: Run sfreplay_flows suite (4/4)
         if: github.event_name != 'schedule'
         run: |
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "3/3" \
+            --shard "4/4" \
             --weights-file pion/app/scripts/replay-flows-weights.json \
             --chunk-size 2 --jobs 4
 
@@ -2959,10 +2959,11 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run replay tests (1,2/3) with motion at 60 and 120 fps (1/2)
+      - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
         run: |
+          set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
-          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2/3 1/2
+          sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3/4 1/2
 
       - name: Check CAS save budget
         id: save-budget

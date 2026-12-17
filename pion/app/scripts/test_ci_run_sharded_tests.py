@@ -757,10 +757,13 @@ class ShardedRunnerTests(unittest.TestCase):
                 shards, count = runner_mod.parse_shard_spec(spec)
                 return runner_mod.partition_tests(items, shards, count, *weights)
 
-            combined, rest = select("1,2/3"), select("3/3")
-            self.assertCountEqual(combined, select("1/3") + select("2/3"))
-            self.assertTrue(set(combined).isdisjoint(rest))
-            self.assertCountEqual(combined + rest, select("1/1"))
+            for total, spec in ((3, "1,2/3"), (4, "1,2,3/4")):
+                with self.subTest(spec=spec, weighted=bool(weights[0] or weights[1])):
+                    combined, rest = select(spec), select(f"{total}/{total}")
+                    singles = [item for i in range(1, total) for item in select(f"{i}/{total}")]
+                    self.assertCountEqual(combined, singles)
+                    self.assertTrue(set(combined).isdisjoint(rest))
+                    self.assertCountEqual(combined + rest, select("1/1"))
 
     def test_invalid_shard_specs(self) -> None:
         for spec in ("1,1/3", "0,1/3", "1,4/3", ",2/3", "1,/3", "1,,2/3", "1/0"):
