@@ -7099,7 +7099,10 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       said.push(-1)
     }
     let ordered = if folder { self.folder_rows() } else { self.chat_order }
+    // (each group one row, its key and its rows as a JSON array, `ord` as text: but a tagged folder's, a row each)
+    let rows_of_group = !(folder && tagged)
     for gi in 0..<gs.length() {
+      let group : Array[base_codec::Json] = []
       let mut got = 0
       for i in 0..<ordered.length() {
         if got >= lims[gi] { break }
@@ -7139,11 +7142,29 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
           None => ()
         }
         let pj = match c.pinned_at { Some(ts) => base_codec::json_int64(ts); None => base_codec::json_null() }
-        rows.push(base_codec::json_arr([
-          base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
-          pj, base_codec::json_int64(c.last_active), base_codec::json_num(c.ord), base_codec::json_int(said[gi]),
-        ]))
+        if rows_of_group {
+          let o = if c.ord == c.ord.to_int64().to_double() && c.ord.abs() <= 9007199254740991.0 { base_codec::json_int64(c.ord.to_int64()) } else { base_codec::json_str(c.ord.to_string()) }
+          // (`chat_groups_json.pion` `group_row`: `ord` left out, or `[]`, where it is minus `last_active`)
+          let e = c.ord == 0.0 - c.last_active.to_double() && c.last_active != 0L
+          let cols = [base_codec::json_str(c.station), base_codec::json_str(c.id), base_codec::json_int64(c.last_active)]
+          match c.pinned_at {
+            Some(_) => {
+              cols.push(if e { base_codec::json_arr([]) } else { o })
+              cols.push(pj)
+            }
+            None => if !e { cols.push(o) }
+          }
+          group.push(base_codec::json_arr(cols))
+        } else {
+          rows.push(base_codec::json_arr([
+            base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id),
+            pj, base_codec::json_int64(c.last_active), base_codec::json_num(c.ord), base_codec::json_int(said[gi]),
+          ]))
+        }
         got += 1
+      }
+      if rows_of_group {
+        rows.push(base_codec::json_arr([base_codec::json_int(said[gi]), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(group)))]))
       }
     }
     return
