@@ -3,6 +3,7 @@ import "collections"
 import "dmath"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -82,7 +83,7 @@ fn jpv_view_chats(n : Int) -> codec::Json {
 ///|
 /// 后台任务 `w` by `h` over `jpv_view(n)`, pointed at as `platform` says, every call the core is asked kept in `calls`
 /// with what it is answered by (none answered until the test does), what its frames did kept from its making.
-fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool, view? : codec::Json) -> ui::Tester {
+fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], comma? : Bool, view? : codec::Json, view_now? : signals::Signal[codec::Json]) -> ui::Tester {
   let view = view.unwrap_or(jpv_view(n))
   let comma = comma.unwrap_or(false)
   let t = setting_tester(.Jobs, w, platform=platform, h=h, host=fn(t) {
@@ -93,7 +94,12 @@ fn jpv_open(n : Int, w : Double, h : Double, platform : Int, calls? : Array[(Str
       ..base,
       topic_read: fn(name, params) {
         if name == "longJobs" {
-          sfbase::Topic::{ value: Some(view), error: Option::None, version: 1 }
+          // (as the test says it now, where it changes it)
+          let v = match view_now {
+            Some(sig) => sig.get()
+            Option::None => view
+          }
+          sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
         }
@@ -636,9 +642,13 @@ test "后台任务: a job waiting for room under its chat says 排队中, read o
   let chats = job_chats(settings_items_of(jpv_queued_view(true)))
   if chats.length() != 1 || !job_is_queued(Some(chats[0].jobs[0])) && !job_is_queued(Some(chats[0].jobs[1])) { panic("the waiting job not said so under its chat") }
   let (w, h) = (1000.0, 800.0)
+  // (one page: the job waiting, then the same job running, in place)
+  let now : signals::Signal[codec::Json] = signals::signal(jpv_queued_view(true))
+  let t = jpv_open(1, w, h, 0, view_now=now)
   for queued in [true, false] {
     let at = "queued=\{queued}"
-    let t = jpv_open(1, w, h, 0, view=jpv_queued_view(queued))
+    now.set(jpv_queued_view(queued))
+    t.run_for(ui::move_most_ms)
     let (_, ny, _, nh) = match collections::arr_iter(t.words()).find_first(fn(y) { y.0 == "waits" && y.5 > 0.0 }) {
       Some(y) => (y.1, y.2, y.3, y.4)
       _ => panic(at + ": no waits: " + collections::arr_map(t.words(), fn(y) { y.0 }).join("|"))

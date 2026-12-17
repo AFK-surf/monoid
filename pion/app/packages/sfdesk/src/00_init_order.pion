@@ -1298,7 +1298,7 @@ let side_todo_around : Double = 10.0
 let open_jobs_all : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: open_jobs.mbt:17:1:50:50
-let open_jobs_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+let open_jobs_gone : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
 // origin: open_jobs.mbt:21:1:52:52
 let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()

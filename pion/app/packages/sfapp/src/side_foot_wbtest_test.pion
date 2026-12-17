@@ -306,7 +306,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], every_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -325,8 +325,14 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
     let got = (base.topic_read)(name, params)
     if name == "longJobs" {
       // (every job (`every`) where the test says them apart from those left up long)
-      let all = match (every, params.get("every")) {
-        (Some(e), Some(codec::Json::True)) => e
+      // (as the test says them now, where it changes them)
+      match (every_now, params.get("every")) {
+        (Some(e), Some(codec::Json::True)) => return sfbase::Topic::{ ..got, value: e.get() }
+        _ => ()
+      }
+      let all = match (every, params.get("every"), long_now) {
+        (Some(e), Some(codec::Json::True), _) => e
+        (_, _, Some(l)) => l.get()
         _ => long
       }
       return sfbase::Topic::{ ..got, value: Some(all) }
@@ -1071,4 +1077,66 @@ test "wide: a chat's head taken by the keyboard opens its chat on Enter, the lis
     .Chat(r) => if r.session != "s-release" { panic("Enter opened " + r.session) }
     _ => panic("Enter on its head opened no chat")
   }
+}
+
+///|
+test "wide: the 运行中 list offers no 全部停止 till every job is read; one stopped from it stays gone while its stop is on its way and after, what is up long told again meanwhile, till every job no longer lists it" {
+  let old = foot_chat_job("old-1", "ws1/st1", "Willow", "c-arch", true)
+  let preview = foot_chat_job("preview", "ws1/st1", "Willow", "c-arch", true, service=true)
+  let long_now : signals::Signal[codec::Json] = signals::signal(foot_long_of([old], []))
+  let every_now : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = foot_jobs_tester(foot_long_of([old], []), true, false, held~, long_now~, every_now~)
+  foot_jobs_opened(t) |> ignore
+  // (where words are drawn in the list: its height grows as every job is read, these words its alone)
+  let at = fn(x : String) -> Option[(Double, Double, Double, Double)] {
+    match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == x && w.5 > 0.0 }) {
+      Some(w) => Some((w.1, w.2, w.3, w.4))
+      _ => Option::None
+    }
+  }
+  let stop_all_shown = fn() {
+    let (hx, hy, _, hh) = match at("归档的对话") {
+      Some(r) => r
+      _ => panic("no chat's head: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+    }
+    t.move_to(hx + 4.0, hy + hh / 2.0)
+    t.run_for(ui::move_most_ms)
+    collections::arr_iter(t.semantics()).any(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「归档的对话」的全部运行项" })
+  }
+  // (every job not read: what is up long shown, no 全部停止)
+  if at("old-1") is Option::None { panic("what is up long not shown while every job is read") }
+  if stop_all_shown() { panic("全部停止 offered before every job is read") }
+  every_now.set(Some(foot_long_of([old, preview], [])))
+  t.run_for(ui::move_most_ms)
+  if at("preview") is Option::None { panic("the short-lived preview not shown once every job is read") }
+  if !stop_all_shown() { panic("no 全部停止 once every job is read") }
+  // (the preview stopped from its row, its stop held on its way)
+  let (px, py, _, ph) = match at("preview") {
+    Some(r) => r
+    _ => panic("no preview: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  t.move_to(px + 4.0, py + ph / 2.0)
+  t.run_for(ui::move_most_ms)
+  match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "停止「preview」" }) {
+    Some(k) => t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+    _ => panic("no stop on the preview's row")
+  }
+  t.run_for(ui::move_most_ms)
+  if held.length() != 1 { panic("its stop asked \{held.length()}") }
+  // (what is up long told again, never listing it: still gone, its stop on its way)
+  long_now.set(foot_long_of([old], [foot_chat_job("theirs", "ws1/st1", "Willow", "c-theirs", false)]))
+  t.run_for(ui::move_most_ms)
+  if !(at("preview") is Option::None) { panic("the preview back while its stop is on its way") }
+  // (its stop done, every job still listing it, what is up long told again: still gone)
+  (held[0].2)(Ok(codec::Json::Null))
+  long_now.set(foot_long_of([old], []))
+  t.run_for(ui::move_most_ms)
+  if !(at("preview") is Option::None) { panic("the preview back once its stop was done, every job still listing it") }
+  // (every job no longer lists it: let go of, so one listed again under that id shows)
+  every_now.set(Some(foot_long_of([old], [])))
+  t.run_for(ui::move_most_ms)
+  every_now.set(Some(foot_long_of([old, preview], [])))
+  t.run_for(ui::move_most_ms)
+  if at("preview") is Option::None { panic("one listed again under the id let go of not shown") }
 }
