@@ -209,7 +209,9 @@ fn list_edges(w : World, p : ListProbe, body : base_codec::Json) -> Result[Unit,
     let mut windows = 0
     for t in gs.trace.unwrap_or([]) {
       let q = t.0.replace("c.", "").replace("t.", "").replace(" ", "")
-      if q.starts_with("SELECTstation,archived,id,pinned_at,last_active,ord") && t.0.contains("ORDER BY") && t.0.contains("LIMIT") { windows += 1 }
+      // (a grouped window says each group's rows as one JSON array: `chat_groups_json.pion`)
+      let grouped = q.starts_with("SELECTg.key,(SELECTjson_group_array(CASEWHENpinned_atISNOTNULLTHENjson_array(station,id,last_active,")
+      if (grouped || q.starts_with("SELECTstation,archived,id,pinned_at,last_active,ord")) && t.0.contains("ORDER BY") && t.0.contains("LIMIT") { windows += 1 }
     }
     // The grouped window refills its priority and stopped rows in addition to the flat list.
     ensure_eq_int(windows, if inside { 3 } else { 0 }, "refills")?
