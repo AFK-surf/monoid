@@ -9,8 +9,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | * | pages": 373,
   "chatMarks | station | 0ba2565fcc2c987c | steps": 5262,
   "chatMarks | station | 0ba2565fcc2c987c | stepsMax": 5262,
-  "chatMarks | station | ba55a66b29cd785f | steps": 5111,
-  "chatMarks | station | ba55a66b29cd785f | stepsMax": 5111,
   "chatMarks | station | 274c7af9a1db57ce | steps": 3312,
   "chatMarks | station | 274c7af9a1db57ce | stepsMax": 3312,
   "chatMarks | station | 51e85ddbdbc6b9e4 | steps": 1361,
@@ -44,8 +42,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | * | pages": 1191,
   "chatMarks | station | 0ba2565fcc2c987c | steps": 17512,
   "chatMarks | station | 0ba2565fcc2c987c | stepsMax": 17512,
-  "chatMarks | station | ba55a66b29cd785f | steps": 17011,
-  "chatMarks | station | ba55a66b29cd785f | stepsMax": 17011,
   "chatMarks | station | 274c7af9a1db57ce | steps": 11012,
   "chatMarks | station | 274c7af9a1db57ce | stepsMax": 11012,
   "archiveLook | station | 5a4596b2c11cecbd | fullscan": 499,
@@ -154,8 +150,6 @@ export const WHY: Record<string, string> = {
     "Reads archive_mark_meta whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "0ba2565fcc2c987c":
     "The latest turn of each listed session of the chats with no card, read at once by their keys (readops_chats last_turns_batch): its steps follow the chats listed, as chatMarks answers of each. Mender: the database performance line, paging chatMarks with its list.",
-  "ba55a66b29cd785f":
-    "Each listed chat's first card and options, read at once by the chats' ids where no system card waits (chatmarks.pion CARDS_ONLY_AT_ONCE_SQL; whether a chat ever had one is what answersSince is asked of): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "274c7af9a1db57ce":
     "The listed chats' threads and who is in each, at once by their ids (chatmarks.pion MARKS_THREADS_SQL, driven from json_each): its steps follow the chats listed. Mender: the database performance line, paging chatMarks with its list.",
   "a5616f5e4815ea8e":

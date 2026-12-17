@@ -137,10 +137,10 @@ test("chatMarks and a page of the archive run the same statements at three times
   }
 });
 
-/// A statement of chatmarks.pion's, by its name there.
+/// A statement of chatmarks.pion's (or of another source's), by its name there.
 function statement(source: string, name: string): string {
   const m = source.match(new RegExp(`pub let ${name} : String = ("(?:[^"\\\\]|\\\\.)*")`));
-  assert.ok(m, `no ${name} in chatmarks.pion`);
+  assert.ok(m, `no ${name} in the source`);
   return JSON.parse(m[1]!) as string;
 }
 
@@ -148,6 +148,10 @@ test("the marks' statements read by the chats' ids, through indexes", () => {
   const source = readFileSync(new URL("../../pion/station/packages/readops_views/src/chatmarks.pion", import.meta.url), "utf8");
   assert.doesNotMatch(source, /archive_suggestions|archive_verdicts/i);
   const data = station(8);
+  // (the index CLOSED_CARDS_ONCE_SQL reads by, as the closed-card lookup builds it)
+  const made = new DatabaseSync(join(data, "stillfail.db"));
+  made.exec("CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)");
+  made.close();
   const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
   try {
     for (const [name, args] of [
@@ -157,6 +161,10 @@ test("the marks' statements read by the chats' ids, through indexes", () => {
       ["DISMISSED_OF_SQL", ["pat@example.com", "[1,2,3]"]],
       ["CARDS_AT_ONCE_SQL", ["[1,2,3]"]],
       ["CARDS_ONLY_AT_ONCE_SQL", ["[1,2,3]"]],
+      ["CARDS_CARD_ONLY_SQL", ["[1,2,3]"]],
+      ["CARDS_OPTS_ONLY_SQL", ["[1,2,3]"]],
+      ["THREADS_WITH_CARD_ONLY_SQL", ["[1,2,3]"]],
+      ["THREADS_WITH_OPTS_ONLY_SQL", ["[1,2,3]"]],
     ] as const) {
       const plan = (db.prepare(`EXPLAIN QUERY PLAN ${statement(source, name)}`).all(...args) as { detail: string }[]).map((r) => r.detail).join("\n");
       // (only the ids given, json_each's, are read through; every table by an index)
@@ -164,6 +172,22 @@ test("the marks' statements read by the chats' ids, through indexes", () => {
       assert.match(plan, /SEARCH/, `${name}:\n${plan}`);
       // (in the chats' order as json_each gives them, each chat's rows as its index does: nothing sorted)
       assert.doesNotMatch(plan, /TEMP B-TREE/, `${name}:\n${plan}`);
+    }
+    // (whether the store holds any card, options or system card: each table's first row by an index, none read
+    // through; the cards closed lately behind the same probe of closed_cards)
+    const chatparts = readFileSync(new URL("../../pion/station/packages/readops_chats/src/chatparts.pion", import.meta.url), "utf8");
+    for (const [name, sql, args] of [
+      ["CARDS_EXISTS_WITH_SYS_SQL", statement(source, "CARDS_EXISTS_WITH_SYS_SQL"), []],
+      ["CARDS_EXISTS_SQL", statement(source, "CARDS_EXISTS_SQL"), []],
+      ["CLOSED_CARDS_ONCE_SQL", statement(chatparts, "CLOSED_CARDS_ONCE_SQL"), ["[1,2,3]", 0]],
+    ] as const) {
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map((r) => r.detail);
+      for (const line of plan) {
+        if (!line.startsWith("SCAN ")) continue;
+        assert.match(line, /^SCAN (j VIRTUAL TABLE INDEX\b|g$|CONSTANT ROW$|pending_system_cards( EXISTS)?$|\w+ (EXISTS )?USING (COVERING )?INDEX \w+$)/, `${name}:\n${plan.join("\n")}`);
+        assert.doesNotMatch(line, /^SCAN entries$/, `${name}:\n${plan.join("\n")}`);
+      }
+      assert.doesNotMatch(plan.join("\n"), /TEMP B-TREE|LIST SUBQUERY/, `${name}:\n${plan.join("\n")}`);
     }
   } finally {
     db.close();

@@ -1150,8 +1150,9 @@ fn answers_of(
   Ok(out)
 }
 
-/// CLOSED_CARDS_INDEXED_SQL of each thread of ?1 at once.
-pub let CLOSED_CARDS_ONCE_SQL : String = "SELECT c.thread AS thread, c.n AS n, c.viewer AS viewer, c.at AS at, c.rowid AS ordering FROM json_each(?1) j CROSS JOIN closed_cards c INDEXED BY closed_cards_thread_at ON c.thread = j.value AND c.at >= ?2"
+/// CLOSED_CARDS_INDEXED_SQL of each thread of ?1 at once, behind `g`: one row where the store closed any card, none (and
+/// no thread looked up) where it closed none.
+pub let CLOSED_CARDS_ONCE_SQL : String = "SELECT c.thread AS thread, c.n AS n, c.viewer AS viewer, c.at AS at, c.rowid AS ordering FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM closed_cards)) g CROSS JOIN json_each(?1) j CROSS JOIN closed_cards c INDEXED BY closed_cards_thread_at ON c.thread = j.value AND c.at >= ?2"
 
 /// Each thread's card posts (`posts` counted once a thread up to the sample's 65) and the person who spoke next after each
 /// (`answers_of`'s next person), at once. A thread with none gives no row; one with as many as the sample gives one row
