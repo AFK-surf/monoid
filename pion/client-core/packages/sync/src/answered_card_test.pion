@@ -441,6 +441,7 @@ fn ac_counted_db(rt : effect::Runtime, asked : Array[String]) -> (sql::Sql, sqli
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
+  seed_empty_account(sh, "answered-search")
   match store::open_account_db(counted, "answered-search") {
     sql::SqlResult::Ok(h) => (h.db, sh)
     sql::SqlResult::Err(_) => panic("answered-search open")

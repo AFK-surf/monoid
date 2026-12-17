@@ -6,6 +6,7 @@ import "sqlite_shell"
 import "store"
 
 fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
+  seed_empty_account(s, "drop-test")
   let db = pcb_ok(store::open_account_db(s.sh, "drop-test")).db
   prb_exec(db, FILE_KEPT_DDL)
   let _ = pcb_ok(store::ensure_md_kept(db))

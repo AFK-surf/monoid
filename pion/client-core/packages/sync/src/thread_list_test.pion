@@ -342,6 +342,7 @@ test "thread list leaves the cursor owed on rollback and pays it on retry" {
 test "thread list reconnects over the event stream and skips both lists on resume" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, DK_ACCT)
   let handle = pcb_ok(store::open_account_db(sh.sh, DK_ACCT))
   let db = handle.db
   let station = OPS_WS + "/st-res"

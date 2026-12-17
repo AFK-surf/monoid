@@ -221,6 +221,11 @@ fn WciShell::dispose(self : WciShell) -> Unit {
 }
 
 fn wci_core(rt : effect::Runtime, s : WciShell) -> ClientCore {
+  // (a new file starts as the empty account image; one this shell opened before is opened again as it is)
+  let path = s.base + "-acct-wal.db"
+  if !s.files.contains(path) {
+    seed_empty_account_file(path)
+  }
   let h = match store::open_account_db(s.sh, "acct-wal") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("wal checkpoint idle: open: " + e.message)
@@ -255,6 +260,48 @@ fn wci_ckpts(s : WciShell) -> Int {
     if q.starts_with("PRAGMA wal_checkpoint(") { n += 1 }
   }
   n
+}
+
+test "an account file seeded from the empty image opens as one the open made, each copy its own" {
+  let rt = effect::Runtime::new()
+  let bare = wci_shell(rt)
+  let made = match store::open_account_db(bare.sh, "acct-wal") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("wal checkpoint idle: bare open: " + e.message)
+  }
+  let seeded = wci_shell(rt)
+  let core = wci_core(rt, seeded)
+  wci_must(!seeded.ran.join("\n").contains("CREATE "), "the seeded open made no table")
+  let rows = fn(db : sql::Sql, q : String) -> String {
+    match db.all(q) {
+      sql::SqlResult::Ok(rs) => {
+        let all : Array[base_codec::Json] = []
+        for r in rs { all.push(base_codec::json_arr(r)) }
+        base_codec::json_stringify(base_codec::json_arr(all))
+      }
+      sql::SqlResult::Err(e) => panic("wal checkpoint idle: " + q + ": " + e.message)
+    }
+  }
+  for q in [
+    "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version",
+    "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA locking_mode", "PRAGMA synchronous", "PRAGMA wal_autocheckpoint",
+    "PRAGMA recursive_triggers", "PRAGMA page_size", "PRAGMA auto_vacuum", "PRAGMA encoding",
+  ] {
+    wci_must(rows(made, q) == rows(core.db, q), "seeded differs for " + q + ": " + rows(made, q) + " vs " + rows(core.db, q))
+  }
+  // (both WALs given back whole: the same pages, nothing left in either)
+  let (b0, _, _) = wci_ckpt_now(made)
+  let (b1, _, _) = wci_ckpt_now(core.db)
+  wci_must(b0 == 0L && b1 == 0L, "both WALs given back")
+  wci_must(rows(made, "PRAGMA page_count") == rows(core.db, "PRAGMA page_count"), "the same pages: " + rows(made, "PRAGMA page_count") + " vs " + rows(core.db, "PRAGMA page_count"))
+  wci_write(core.db, 3)
+  let other = wci_shell(rt)
+  let next = wci_core(rt, other)
+  wci_must(rows(next.db, "SELECT key FROM meta WHERE key LIKE 'wci-%'") == "[]", "account copies are independent")
+  made.close()
+  bare.dispose()
+  seeded.dispose()
+  other.dispose()
 }
 
 test "nothing owed asks nothing, and a shown app's few writes wake nothing" {

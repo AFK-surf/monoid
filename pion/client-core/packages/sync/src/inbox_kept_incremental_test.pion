@@ -25,6 +25,7 @@ fn iki_open(widths : Array[Int]) -> (ClientCore, sqlite_shell::SqliteShell) {
     },
     fn(n : Int) -> Bytes { s.sh.random(n) },
   )
+  seed_empty_account(s, DK_ACCT)
   let db = batch_ok(store::open_account_db(sh, DK_ACCT)).db
   let st = FileStation::new()
   let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
