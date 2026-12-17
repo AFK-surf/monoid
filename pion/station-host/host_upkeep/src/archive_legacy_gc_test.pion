@@ -40,7 +40,7 @@ fn old_fixture(rig : CaRig,cat : Catalog,name : String,files : Array[String],sec
   let text = " "+station_replica::cloud_manifest_to_json(m)+"\n"
   let path = station_replica::cloud_manifest_key(cat.base,id)
   put(path,station_replica::cloud_manifest_logical(id),text.to_bytes())
-  station_store::CloudReceipt::{target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:name,archive_id:id,manifest_key:path,
+  station_store::CloudReceipt::{target_scope:"",target_id:"r2",ws:"ws",origin:CA_ORIGIN,conversation_key:name,archive_id:id,manifest_key:path,
     manifest_sha256:crypto::sha256_hex(text.to_bytes()),max_archived_at:8L,max_n:Map::new(),has_chat:true,has_transcripts:true,
     uploaded_at:9L,evicted_at:Some(10L),touched_at:None,bytes_chat:0L,bytes_transcripts:0L,bytes_uploads:0L}
 }

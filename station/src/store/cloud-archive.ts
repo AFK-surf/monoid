@@ -239,14 +239,18 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     WHERE session IN (SELECT value FROM json_each(?1)) ORDER BY thread LIMIT ${CLOUD_THREADS_MOST + 1}`, keys).map((r) => Number(r.thread));
   const ids = JSON.stringify(threads);
   const maxN: Record<string, [number, number]> = {};
-  for (const t of threads) maxN[String(t)] = [0, 0];
-  for (const r of all(db, "SELECT thread, MAX(n) AS n FROM entries WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", ids)) {
-    maxN[String(r.thread)]![0] = Number(r.n ?? 0);
+  // Drive both index seeks from the bounded thread list, including threads with no history.
+  let evictedThreads = 0;
+  if (threads.length > 0) {
+    for (const r of all(db, `SELECT CAST(j.value AS INTEGER) AS thread,
+        (SELECT MAX(n) FROM entries WHERE thread = CAST(j.value AS INTEGER)) AS en,
+        (SELECT MAX(n) FROM letters WHERE thread = CAST(j.value AS INTEGER)) AS ln,
+        (t.cloud_evicted_at IS NOT NULL) AS ev
+      FROM json_each(?1) j LEFT JOIN threads t ON t.id = CAST(j.value AS INTEGER)`, ids)) {
+      maxN[String(r.thread)] = [Number(r.en ?? 0), Number(r.ln ?? 0)];
+      evictedThreads += Number(r.ev);
+    }
   }
-  for (const r of all(db, "SELECT thread, MAX(n) AS n FROM letters WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", ids)) {
-    maxN[String(r.thread)]![1] = Number(r.n ?? 0);
-  }
-  const evictedThreads = Number(one(db, "SELECT COUNT(*) AS c FROM threads WHERE id IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL", ids)?.c ?? 0);
   const evictedMembers = members.filter((m) => m.evictedAt !== null).length;
   const evicted = evictedThreads > 0 || evictedMembers > 0;
   const wholly = evicted && evictedThreads === threads.length && evictedMembers === members.length;
@@ -262,14 +266,14 @@ export function cloudConversation(db: DatabaseSync, anchor: string): CloudConver
     if (new Set(members.map((m) => m.ws)).size > 1) return "several workspaces";
     // A workspace this station left (`retired:<id>`) has no fence to seal into (S3Fence takes workspaces alone).
     if (members.some((m) => m.ws !== null && m.ws.startsWith("retired:"))) return "retired";
-    // A thread another conversation's session is (or was) in is not this conversation's alone to put away.
-    if (one(db, `SELECT 1 FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1))
-      AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1`, ids, keys) !== undefined) return "shared thread";
-    if (one(db, "SELECT 1 FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", ids) !== undefined) return "card waiting";
-    if (one(db, "SELECT 1 FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", ids) !== undefined) return "card waiting";
-    if (one(db, `SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session IN (SELECT value FROM json_each(?1))
-      AND delivered_at IS NULL LIMIT 1`, keys) !== undefined) return "undelivered";
-    return null;
+    return one(db, `SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)
+          WHERE ts.session NOT IN (SELECT value FROM json_each(?2))) THEN 'shared thread'
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_cards pc ON pc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting'
+        WHEN EXISTS (SELECT 1 FROM json_each(?1) j CROSS JOIN pending_system_cards psc ON psc.thread = CAST(j.value AS INTEGER)) THEN 'card waiting'
+        WHEN EXISTS (SELECT 1 FROM json_each(?2) j CROSS JOIN deliveries d INDEXED BY deliveries_pending ON d.session = j.value
+          WHERE d.delivered_at IS NULL) THEN 'undelivered'
+      END AS reason`, ids, keys)?.reason ?? null;
   })();
   return { anchor, ws, members, threads, maxArchivedAt, maxN, evicted, wholly, blocked };
 }

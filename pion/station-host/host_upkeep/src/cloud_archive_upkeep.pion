@@ -177,7 +177,7 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db, on
           match best { Some(b) if b.uploaded_at >= c.uploaded_at => (); _ => best = Some(c) }
         }
         let raw_rec = match best { Some(r) => r; None => continue }
-        let rec = station_store::CloudReceipt::{..raw_rec,conversation_key:target_anchor,target_id:t.id}
+        let rec = station_store::CloudReceipt::{..raw_rec,target_scope:delete_target_scope(t),conversation_key:target_anchor,target_id:t.id}
         let existing = match station_store::cloud_receipts(db, target_anchor) {
           Ok(rs) => rs
           Err(e) => {
@@ -238,6 +238,7 @@ fn CloudRecovery::remember(self : CloudRecovery, m : station_replica::CloudManif
   let anchor = m.conversation_key
   if let Some(old) = self.found.get(anchor) { if old.0.uploaded_at>=m.sealed_at { return } }
   let r = station_store::CloudReceipt::{
+    target_scope:"",
     conversation_key:anchor,target_id:target,ws:m.ws,archive_id:m.archive_id,manifest_key:path,
     manifest_sha256:crypto::sha256_hex(text.to_bytes()),max_archived_at:m.max_archived_at,
     max_n:station_store::parse_max_n(base_codec::json_stringify(m.max_entry_n_json)),
@@ -398,8 +399,6 @@ fn CloudArchive::scan_status(self : CloudArchive, db : sql_db::Db, anchor : Stri
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(_) => return CloudScan::Check }
   if conv.blocked.is_some() { return CloudScan::Settled }
   let receipts = match station_store::cloud_receipts(db, anchor) { Ok(rs) => rs; Err(_) => return CloudScan::Check }
-  let scopes : Array[String] = []
-  for r in receipts { scopes.push(receipt_target_scope(db,r).unwrap_or("!")) }
   if conv.evicted {
     if receipts.length() > 0 {
       let mut held = false
@@ -409,18 +408,17 @@ fn CloudArchive::scan_status(self : CloudArchive, db : sql_db::Db, anchor : Stri
   } else {
     for t in targets {
       let mut fresh = false
-      for i in 0..<receipts.length() {
-        if archive_matches(t,receipts[i].target_id,scopes[i]) && station_store::receipt_fresh(receipts[i], conv) { fresh = true }
+      for r in receipts {
+        if archive_matches(t,r.target_id,r.target_scope) && station_store::receipt_fresh(r, conv) { fresh = true }
       }
       if !fresh { return CloudScan::Seal }
     }
   }
   if conv.wholly || days <= 0 || now - conv.max_archived_at < days.to_int64() * CLOUD_DAY_MS { return CloudScan::Settled }
   // (as `usable_receipt`: the first fresh receipt on a target that keeps transcripts)
-  for i in 0..<receipts.length() {
-    let r = receipts[i]
+  for r in receipts {
     let mut on_target = false
-    for t in targets { if archive_matches(t,r.target_id,scopes[i]) { on_target = true } }
+    for t in targets { if archive_matches(t,r.target_id,r.target_scope) { on_target = true } }
     if on_target && station_store::receipt_fresh(r, conv) {
       return match r.touched_at { Some(at) if now - at < CLOUD_BACK_KEEP_MS => CloudScan::Settled; _ => CloudScan::Check }
     }
@@ -455,7 +453,7 @@ fn CloudArchive::seal_groups(self : CloudArchive,db : sql_db::Db,anchors : Array
       if c.blocked.is_some() || c.evicted || ws == "" { continue }
       let mut fresh = false
       for r in catalog_sql(station_store::cloud_receipts(db,anchor))? {
-        if archive_matches(t,r.target_id,receipt_target_scope(db,r)?) && station_store::receipt_fresh(r,c) { fresh=true }
+        if archive_matches(t,r.target_id,r.target_scope) && station_store::receipt_fresh(r,c) { fresh=true }
       }
       if fresh { continue }
       if !groups.contains(ws) { groups.set(ws,[]) }
@@ -538,7 +536,7 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
       (self.cfg.yield_asks)()
       if self.is_stopping() { return Ok(done) }
       if checked>=self.cfg.check_most { break }
-      let anchor = sql_db::conversation_of(db,s.key).unwrap_or(s.key)
+      let anchor = s.anchor
       if seen.contains(anchor) { self.cursor=Some(s); continue }
       let status = if derived_only { CloudScan::Check } else { self.scan_status(db, anchor, targets, now, days) }
       let needs = match status { CloudScan::Seal => true; _ => false }
