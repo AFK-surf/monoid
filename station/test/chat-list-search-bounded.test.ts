@@ -10,8 +10,12 @@ import type { Hub } from "../src/sessions/hub.ts";
 import { chatList } from "../src/sessions/others.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { readersOf } from "./reference.ts";
-import { type ChatListFilter, type RecentChatList, searchChats, searchScan, RECENT_CHAT_LIST, SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
+import { type ChatListFilter, type RecentChatList, searchChats, searchScan, ANY_EDIT, EDITS_OVER, EDITS_OVER_MOST, EDITS_OVER_OF, MANY_EDITS_AT, NATIVE_EDIT_LATEST, RECENT_CHAT_LIST,
+  SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_DIRECT, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
+import { MERGED } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
+
+const binary = pionBinary();
 
 for (const reader of [false, true]) test(`searching chats does not read people or other unused details (reader ${reader})`, async () => {
   const store = Store.open(":memory:");
@@ -70,6 +74,128 @@ test("chat selection seeks each chat's messages and edits by their existing inde
   } finally { store.close(); }
 });
 
+test("a search of every workspace reads its words from the messages alone, and lays a few edits over them by the edit index", () => {
+  const store = Store.open(":memory:");
+  try {
+    for (const analyzed of [false, true]) {
+      if (analyzed) store.db.exec("ANALYZE");
+      const plan = (sql: string, ...args: (string | number)[]) => store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map((r) => String(r.detail));
+      const scan = plan(SEARCH_SCAN_LIST_DIRECT);
+      assert.ok(scan.some((p) => /SEARCH e USING INDEX .*entries.*thread=\? AND n=\?/.test(p)), scan.join("\n"));
+      assert.ok(scan.some((p) => /SEARCH m USING INDEX .*entries.*thread=\? AND n=\?/.test(p)), scan.join("\n"));
+      assert.ok(!scan.some((p) => p.includes("entries_edits") || /\b(SCAN|SEARCH) h\b/.test(p) || p.includes("AUTOMATIC")), scan.join("\n"));
+      assert.ok(!SEARCH_SCAN_LIST_DIRECT.includes("merged") && !SEARCH_SCAN_LIST_DIRECT.includes("sessions h"));
+      const over = plan(EDITS_OVER);
+      assert.ok(over.some((p) => /SCAN entries USING COVERING INDEX entries_edits/.test(p)), over.join("\n"));
+      assert.ok(over.some((p) => /SEARCH s USING INTEGER PRIMARY KEY/.test(p)), over.join("\n"));
+      assert.ok(!over.some((p) => p.includes("AUTOMATIC") || p.includes("TEMP B-TREE")), over.join("\n"));
+      assert.deepEqual(plan(ANY_EDIT), ["SCAN entries USING COVERING INDEX entries_edits"]);
+      assert.deepEqual(plan(MANY_EDITS_AT, 4), ["SCAN entries USING COVERING INDEX entries_edits"]);
+      // Sought by the chats: each one's state, its edit, then the message edited, all by their keys.
+      const of = plan(EDITS_OVER_OF, "[]");
+      assert.equal(of.filter((p) => /SEARCH s USING INTEGER PRIMARY KEY/.test(p)).length, 2, of.join("\n"));
+      assert.equal(of.filter((p) => /SEARCH entries USING COVERING INDEX entries_edits \(thread=\? AND target=\?\)/.test(p)).length, 2, of.join("\n"));
+      const xs = of.flatMap((p, i) => /^SEARCH x USING INDEX/.test(p) ? [i] : []);
+      const origs = of.flatMap((p, i) => /^SEARCH orig USING INDEX/.test(p) ? [i] : []);
+      assert.equal(xs.length, 2, of.join("\n"));
+      assert.ok(origs.length === 2 && xs[0]! < origs[0]! && xs[1]! < origs[1]!, of.join("\n"));
+      assert.ok(!of.some((p) => (/^SCAN /.test(p) && !/^SCAN j VIRTUAL TABLE/.test(p)) || p.includes("TEMP B-TREE") || p.includes("AUTOMATIC")), of.join("\n"));
+    }
+  } finally { store.close(); }
+});
+
+// The words of each chat as `merged` reads them: the same view, with its edit lookup written another way, which the
+// search reads as it is.
+const MERGED_ELSEWISE = MERGED.replace(NATIVE_EDIT_LATEST, "SELECT MAX(x.n) FROM entries x WHERE x.target = m.n AND x.thread = m.thread");
+
+for (const reader of [false, true]) test(`chats' words read from their messages with the edits laid over answer as merged does (reader ${reader})`,
+  { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "chat-words-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const program = reader ? readersOf(data, binary) : null;
+  const search = async (ws: string | null, query: string, filter: ChatListFilter): Promise<RecentChatList> => program
+    ? JSON.parse(await program.read("searchChatList", { ws, home: "home", query, limit: 50, ...filter }, "en"))
+    : store.searchChatList(ws, "home", 50, query, filter);
+  const long = "长".repeat(150) + "😀".repeat(100) + "edited-long" + "x".repeat(100);
+  try {
+    store.insertSession({ key: "live", connect: "ember", runtime: "claude", profile: "cc", workspace: "/work",
+      token: "live", createdAt: 1, lastActiveAt: 1, ws: "home" });
+    const put = db.prepare("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES (?,?,?,?,?,?,?,?)");
+    const chat = (name: string, entries: [kind: string, target: number | null, author: string, text: string | null][]) => {
+      const id = store.openThread("ember", "CHAT", name, null, null).id;
+      store.joinThread(id, "live", "ember");
+      entries.forEach(([kind, target, author, text], i) => put.run(id, i + 1, kind, target, author, "a", text, 100 + i));
+      return id;
+    };
+    chat("plain", [["message", null, "person", "first plain"], ["message", null, "agent", "said plain"]]);
+    chat("once", [["message", null, "person", "first once"], ["message", null, "agent", "said before-once"], ["edit", 2, "agent", "said after-once"]]);
+    chat("twice", [["message", null, "person", "first twice"], ["message", null, "agent", "said before-twice"],
+      ["edit", 2, "agent", "said middle-twice"], ["edit", 2, "agent", "said after-twice"]]);
+    chat("from-null", [["message", null, "person", "first from-null"], ["message", null, "agent", null], ["edit", 2, "agent", "said after-from-null"]]);
+    chat("to-null", [["message", null, "person", "first to-null"], ["message", null, "agent", "said before-to-null"], ["edit", 2, "agent", null]]);
+    chat("same", [["message", null, "person", "said before-same"], ["edit", 1, "person", "said after-same"]]);
+    chat("first", [["message", null, "person", "before-first"], ["message", null, "agent", "said first-kept"], ["edit", 1, "person", long]]);
+    chat("first-null", [["message", null, "person", "before-first-null"], ["message", null, "agent", "said first-null-kept"], ["edit", 1, "person", null]]);
+    const notice = chat("notice", [["message", null, "person", "first notice"], ["message", null, "agent", "said notice-kept"],
+      ["notice", null, "agent", "notice before-notice"], ["edit", 3, "agent", "notice after-notice"]]);
+    // A chat whose latest words name what is no message: neither reads its edit.
+    db.prepare("UPDATE thread_state SET said_n = 3, person_n = 3 WHERE thread = ?").run(notice);
+    const noticeFirst = chat("notice-first", [["message", null, "person", "first notice-first"], ["message", null, "agent", "said notice-first-kept"],
+      ["notice", null, "agent", "notice before-notice-first"], ["edit", 3, "agent", "notice after-notice-first"]]);
+    db.prepare("UPDATE thread_state SET person_n = 3 WHERE thread = ?").run(noticeFirst);
+    chat("bare", []);
+    const queries = ["", "said", "first", "before", "after", "middle", "kept", "edited-long", "长", "😀", "notice", "plain", "null"];
+    const answers = async () => {
+      const out: unknown[] = [];
+      for (const ws of [null, "home"]) {
+        for (const filter of [{}, { archived: false }, { project: "" }] as ChatListFilter[]) {
+          for (const query of queries) out.push(await search(ws, query, filter));
+        }
+      }
+      return out;
+    };
+    const asMerged = async () => {
+      db.exec(`DROP VIEW merged; ${MERGED_ELSEWISE}`);
+      try { return await answers(); } finally { db.exec(`DROP VIEW merged; ${MERGED}`); }
+    };
+    const view = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'merged'").get() as { sql: string };
+    // Fewer edits than chats: every edit read once.
+    const chats = (db.prepare("SELECT COUNT(*) AS n FROM threads").get() as { n: number }).n;
+    assert.ok(view.sql.includes(NATIVE_EDIT_LATEST) && db.prepare(ANY_EDIT).get() !== undefined && db.prepare(MANY_EDITS_AT).get(chats) === undefined);
+    const direct = await answers();
+    assert.deepEqual(direct, await asMerged());
+    // More edits than chats searched (those of a chat elsewhere): each chat's sought instead, the same cases.
+    store.insertSession({ key: "away", connect: "ember", runtime: "claude", profile: "cc", workspace: "/work",
+      token: "away", createdAt: 1, lastActiveAt: 1, ws: "other" });
+    const away = store.openThread("ember", "CHAT", "away", "away", null).id;
+    store.joinThread(away, "away", "ember");
+    put.run(away, 1, "message", null, "person", "a", "away words", 1);
+    put.run(away, 2, "message", null, "agent", "a", "away said", 2);
+    for (let n = 3; n < 303; n++) put.run(away, n, "edit", 1, "person", "a", `away edited ${n}`, n);
+    assert.ok(db.prepare(MANY_EDITS_AT).get(chats) !== undefined);
+    assert.deepEqual(await answers(), await asMerged());
+    assert.deepEqual((await answers()).filter((_, i) => i >= queries.length * 3), direct.filter((_, i) => i >= queries.length * 3));
+    const words = (r: unknown) => (r as RecentChatList).threads.map((t) => [t.thread.id, t.firstText]);
+    const firsts = new Map(words(await search(null, "first", {})) as [number, string | null][]);
+    assert.equal([...firsts.values()].find((t) => t?.startsWith("长")), [...long].slice(0, 300).join(""));
+    assert.equal((await search(null, "before-first-null", {})).total, 0);
+    assert.equal((await search(null, "middle", {})).total, 0);
+    // The edits of no chat it reads, as many as `merged` alone reads.
+    db.exec("DELETE FROM entries WHERE kind = 'edit'");
+    assert.deepEqual(await answers(), await asMerged());
+    const t = chat("many", [["message", null, "person", "first many"], ["message", null, "agent", "said before-many"]]);
+    const many = db.prepare(`INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES (?,?,'edit',2,'agent','a',?,1)`);
+    for (let n = 3; n <= EDITS_OVER_MOST + 3; n++) many.run(t, n, `said after-many ${n}`);
+    assert.deepEqual(await answers(), await asMerged());
+    assert.equal((await search(null, `after-many ${EDITS_OVER_MOST + 3}`, {})).total, 1);
+  } finally {
+    program?.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
 test("empty-query and filtered searchChatList skip merged scans on excluded rows", () => {
   const store = Store.open(":memory:");
   const db = store.db;
@@ -117,7 +243,6 @@ test("empty-query and filtered searchChatList skip merged scans on excluded rows
   }
 });
 
-const binary = pionBinary();
 for (const reader of [false, true]) {
   test(`empty search counts every match but reads details only on the page (reader ${reader})`,
     { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
@@ -201,7 +326,7 @@ test("nonstandard page arguments keep the original search and its coercions", ()
       searchChats(instrumented, null, null, limit as number, "", () => null, undefined, filter as ChatListFilter);
       // A filter SQL cannot take as the page read does is applied to the whole rows, as before.
       const f = filter as ChatListFilter;
-      assert.deepEqual(seen, [f.archived !== undefined || f.project !== undefined ? SEARCH_SCAN_LIST_WIDE : SEARCH_SCAN_LIST_KEYS]);
+      assert.deepEqual(seen, [f.archived !== undefined || f.project !== undefined ? SEARCH_SCAN_LIST_WIDE : searchScan(false, false, "none", "none", false)]);
     }
   } finally { store.close(); }
 });
@@ -285,7 +410,7 @@ test("chat search seeks the project at 1x, 3x and 10x unrelated threads", () => 
       });
       searchChats(observed, ws, "home", 10, query, () => null, undefined, filter);
       const sql = statements[0];
-      const params: (string | number | null)[] = ws !== null || query ? [ws, "home"] : [];
+      const params: (string | number | null)[] = ws !== null ? [ws, "home"] : [];
       if (filter.project) params.push(filter.project);
       if (!query) params.push(10, 0);
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params).map(row => String(row.detail));
