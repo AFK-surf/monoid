@@ -723,8 +723,9 @@ pub struct StationEvents {
   mut active_cancel : Option[() -> Unit]
   // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
   mut wants_host : Bool
-  // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
-  // `open`); none: every session's (`spare` null, while a station's rates are shown)
+  // Only a station that supports rates but cannot send them with spare needs full live events.
+  mut wants_rates : Bool
+  mut legacy_rates : Bool
   mut wants_open : Option[Array[String]]
   handoff : StreamHandoff
   mut live_rates_supported : Bool
@@ -911,7 +912,7 @@ pub fn StationEvents::new(
     active_stream_fiber: None,
     active_cancel: None,
     wants_host: false,
-    wants_open: Some([]),
+    wants_rates: false, legacy_rates: false, wants_open: Some([]),
     handoff: StreamHandoff::new(),
     live_rates_supported: false,
     usage_days_supported: None,

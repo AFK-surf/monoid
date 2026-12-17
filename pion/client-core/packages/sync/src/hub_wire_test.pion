@@ -221,6 +221,14 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
             self.receive = 0L
           }
         }
+        "zstd.open" => self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(77))]))
+        "zstd.close" => self.sh.answer(call.id, base_codec::json_obj([]))
+        "zstd.push" => {
+          hub_must(j_int(call.args, "id") == 77 && j_int(call.args, "most") == HUB_UNPACK_LIMIT, "bounded stream")
+          let tail = call.bytes == Some("tail".to_bytes())
+          self.sh.answer(call.id, base_codec::json_obj([("whole", base_codec::json_bool(tail))]),
+            bytes=Some(if tail { Bytes::new(0) } else { "event: made\ndata: {}\n\n".to_bytes() }))
+        }
         "zstd.unpack" => {
           self.unpack_most = j_int(call.args, "most")
           if call.bytes == Some("packed".to_bytes()) {
@@ -3379,4 +3387,26 @@ test "hub model options read only routed profiles, then upsert refreshes the bin
     }
   }
   h.stop()
+}
+
+test "hub wire SSE decodes each flush, rejects truncated FIN and closes its decoder" {
+  for cut in [false, true] {
+    let h = FakeHub::new()
+    let body : Array[Bytes] = []
+    let _ = h.events("/events", [], body)
+    h.welcome()
+    let sid = h.sent[0].sid
+    hub_must(base_codec::json_stringify(h.meta(0)).contains("stillfail-hub-sse"), "opted in")
+    h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-hub-sse\",\"zstd\"]]}", Bytes::new(0)))
+    h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "first".to_bytes()))
+    hub_must(body == ["event: made\ndata: {}\n\n".to_bytes()], "no event waits for FIN")
+    if !cut { h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO, "tail".to_bytes())) }
+    h.frame(hub_test_frame(HUB_DATA, sid, HUB_SSE_PRIO | HUB_FIN, Bytes::new(0)))
+    let ops : Array[String] = []
+    for c in h.calls { if c.op.starts_with("zstd.") { ops.push(c.op) } }
+    let expected = if cut { "zstd.open,zstd.push,zstd.close" } else { "zstd.open,zstd.push,zstd.push,zstd.close" }
+    hub_must(ops.join(",") == expected, "one decoder: " + ops.join(","))
+    hub_must((h.sent[h.sent.length() - 1].kind == HUB_RST) == cut, "only a cut stream resets")
+    h.stop()
+  }
 }

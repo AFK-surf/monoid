@@ -68,8 +68,7 @@ export async function compressed(answer: Answer, headers: Record<string, string>
 /// A stream's chunks compressed, each flushed as it goes. On normal EOF the encoder finishes its zstd frame once
 /// (including an empty source); let go of (`return`) or on a source error it closes without faking a trailer and lets
 /// go of the stream at once (written by hand: an async generator's would wait for the stream's next chunk).
-function compressedStream(body: AsyncIterable<Buffer>): AsyncIterableIterator<Buffer> {
-  const source = body[Symbol.asyncIterator]();
+export function eventEncoder() {
   const z = createZstdCompress({ params });
   // What it gives as it is written and flushed (flowing: a big chunk's output is never held back for want of a reader).
   const out: Buffer[] = [];
@@ -88,7 +87,7 @@ function compressedStream(body: AsyncIterable<Buffer>): AsyncIterableIterator<Bu
     z.close();
     cancel?.();
   };
-  const compress = (chunk: Buffer) =>
+  const compress = (chunk: Uint8Array) =>
     new Promise<Buffer>((resolve, reject) => {
       if (cancelled || closed) return resolve(Buffer.alloc(0));
       let settled = false;
@@ -141,6 +140,14 @@ function compressedStream(body: AsyncIterable<Buffer>): AsyncIterableIterator<Bu
       z.once("close", onClose);
       z.end();
     });
+  return { compress, finish, close };
+}
+
+function compressedStream(body: AsyncIterable<Buffer>): AsyncIterableIterator<Buffer> {
+  const source = body[Symbol.asyncIterator]();
+  const { compress, finish, close } = eventEncoder();
+  let cancelled = false;
+  let finished = false;
   const it: AsyncIterableIterator<Buffer> = {
     [Symbol.asyncIterator]: () => it,
     next: async () => {
@@ -155,6 +162,7 @@ function compressedStream(body: AsyncIterable<Buffer>): AsyncIterableIterator<Bu
       }
       if (cancelled) return { done: true, value: undefined };
       if (next.done) {
+        finished = true;
         const tail = await finish();
         if (cancelled) return { done: true, value: undefined };
         return tail.length > 0 ? { done: false, value: tail } : { done: true, value: undefined };

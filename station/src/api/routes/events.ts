@@ -56,7 +56,7 @@ export const routes = ({ events, sessionExists, store }: Tools): Route[] => [
       // `profilesPatch.set` deltas inside `overview-patch` when the profile list order and IDs are unchanged.
       const overviewPatch = param(r, "overviewPatch") === "1";
       const profilePatch = overviewPatch && param(r, "profilePatch") === "1";
-      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, overviewPatch, { noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch });
+      return events.open(r.viewer, langOf(param(r, "lang") ?? r.lang), param(r, "host") === "1", live, logs, param(r, "since") ?? null, param(r, "brief") === "1", logins, running, spare, overviewPatch, { rates: param(r, "rates") === "1", noping: param(r, "noping") === "1", signal: r.signal, hub: r.hubEvents, profilePatch });
     },
   },
 ];

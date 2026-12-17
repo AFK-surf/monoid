@@ -854,7 +854,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let sent_since = sent_since_cursor.is_some()
   let path = match adopt {
     Some(p) => p.path
-    None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
+    None => self.subscription_path(self.last_event_id)
   }
   self.handoff.wants_said = wants_of_path(path)
   self.handoff.first_done = false
@@ -1000,6 +1000,11 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
+      // A legacy LIVE_RATES response promises rates only for followed sessions.
+      // Reconcile after the first cursor, just like any other subscription change.
+      if self.wants_rates && path.index_of("&rates=1") >= 0 {
+        self.legacy_rates = rates_supported[0] && header_said(resp_headers, "stillfail-spare-rates") != Some("1")
+      }
       usage_days[0] = header_said(resp_headers, "stillfail-usage-days") == Some("1")
       has_replay_end[0] = header_said(resp_headers, "stillfail-replay-end") == Some("1")
       self.woke.replay_ended_head = None

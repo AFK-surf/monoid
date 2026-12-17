@@ -1160,6 +1160,29 @@ test("a host sample that fails is no rejection, as a stream joins or on the beat
   assert.deepEqual(unhandled, []);
 });
 
+test("spare rates recheck visibility and never duplicate rates for open sessions", async () => {
+  const { events } = setup(testClock().clock);
+  let hidden = "B";
+  (events as any).deps.seen = (_viewer: unknown, target: { session?: string }) => target.session !== hidden;
+  events.follow({ held: () => ["A", "B"], heldNow: async () => ({ A: [{ type: "steps", steps: [] }] }) });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 10 });
+  const answer = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, ["A"], false, { rates: true });
+  const stream = reader(answer.body as AsyncIterable<Buffer>);
+  await settle();
+  events.heldTold("A", { type: "rate", tokensPerSecond: 20 });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 30 });
+  hidden = "A";
+  events.heldTold("A", { type: "clear" });
+  events.heldTold("B", { type: "rate", tokensPerSecond: 40 });
+  await settle();
+  assert.deepEqual(stream.got.filter(e => e.event === "live").map(e => e.data), [
+    { key: "A", type: "steps", steps: [] },
+    { key: "A", type: "rate", tokensPerSecond: 20 },
+    { key: "B", type: "rate", tokensPerSecond: 40 },
+  ]);
+  await stream.close();
+});
+
 test("spare=1 filters live snapshots and heldTold events to open sessions, sets stillfail-spared, and cuts live traffic", async () => {
   const { events } = setup(testClock().clock);
   const keys = ["A", "B", "C", "D", "E"];
@@ -1168,12 +1191,15 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
     held: () => keys,
     heldNow: async (asked) => {
       heldNowAsked.push([...asked]);
-      return Object.fromEntries(asked.map((key) => [key, [{ type: "timeline", start: 10, entries: [], usage: null }, { type: "steps", steps: [], phase: null }]]));
+      return Object.fromEntries(asked.map((key) => [key, [{ type: "timeline", start: 10, entries: [], usage: null }, { type: "steps", steps: [], phase: null }, { type: "rate", tokensPerSecond: key === "B" ? 12 : 0 }]]));
     },
   });
-  const spareA = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, ["A"]);
-  const spareNone = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, []);
-  const full = await events.open(viewer("a@x"), "zh", false, [], [], null, true, [], true, null);
+  events.heldTold("B", { type: "rate", tokensPerSecond: 12 });
+  const rates = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, [], false, { rates: true });
+  assert.equal(rates.headers["stillfail-spare-rates"], "1");
+  const spareA = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, ["A"]);
+  const spareNone = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, []);
+  const full = await events.open(viewer("lin@example.com"), "zh", false, [], [], null, true, [], true, null);
   assert.equal(spareA.headers?.["stillfail-spared"], "1");
   assert.equal(spareNone.headers?.["stillfail-spared"], "1");
   assert.equal(full.headers?.["stillfail-spared"], undefined);
@@ -1201,6 +1227,7 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
     return { got, bytes: () => bytes, close: async () => { await it.return?.(); await loop; } };
   };
 
+  const rRates = rawBytes(rates.body as AsyncIterable<Buffer>);
   const rA = rawBytes(spareA.body as AsyncIterable<Buffer>);
   const rNone = rawBytes(spareNone.body as AsyncIterable<Buffer>);
   const rFull = rawBytes(full.body as AsyncIterable<Buffer>);
@@ -1226,14 +1253,25 @@ test("spare=1 filters live snapshots and heldTold events to open sessions, sets 
   const liveNone = rNone.got.filter((e) => e.event === "live");
   const liveFull = rFull.got.filter((e) => e.event === "live");
 
-  // (a) spare=1&open=A: only A's live events (2 snapshot + 20 timeline = 22), 0 from B..E
+  // (a) spare=1&open=A: only A's live events (3 snapshot + 20 timeline = 23), 0 from B..E
   assert.ok(liveA.every((e) => e.data.key === "A"));
-  assert.equal(liveA.length, 22);
+  assert.equal(liveA.length, 23);
   assert.equal(liveA.filter((e) => e.data.key !== "A").length, 0);
   // (b) spare=1 with no open: 0 live events
   assert.equal(liveNone.length, 0);
-  // (c) without spare: all 5 sessions (5*2 snapshot + 5*20 timeline = 110)
-  assert.equal(liveFull.length, 110);
+  // (c) without spare: all 5 sessions (5*3 snapshot + 5*20 timeline = 115)
+  assert.equal(liveFull.length, 115);
+  events.heldTold("B", { type: "rate", tokensPerSecond: 30 });
+  events.heldTold("B", { type: "clear" });
+  await settle();
+  assert.deepEqual(rRates.got.filter(e => e.event === "live").map(e => e.data), [
+    { type: "rate", tokensPerSecond: 12, key: "B" },
+    { type: "rate", tokensPerSecond: 30, key: "B" },
+    { type: "clear", key: "B" },
+  ]);
+  assert.ok(rRates.bytes() < rFull.bytes() / 10);
+  console.log({ full: rFull.bytes(), rates: rRates.bytes() });
+  await rRates.close();
 
   console.log(`[spare-live stats] full: ${liveFull.length} live events, ${rFull.bytes()} bytes | spare(open=A): ${liveA.length} live events, ${rA.bytes()} bytes | spare(no open): ${liveNone.length} live events, ${rNone.bytes()} bytes`);
 

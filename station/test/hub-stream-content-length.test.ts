@@ -1,3 +1,4 @@
+import { zstdDecompressSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -8,7 +9,7 @@ import {
   decodeHubStream,
   EMPTY_HUB_BODY,
   encodeHubStream,
-  FLAG_FIN,
+  FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD,
   HUB_RESET,
   HUB_STREAM_CHUNK_MAX,
   type HubStreamFrame,
@@ -42,7 +43,8 @@ function makeCred(privateKey: ReturnType<typeof generateKeyPairSync>["privateKey
   return `${head}.${body}.${sig}`;
 }
 
-async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s1/files?name=pic.png&thumb=1"): Promise<HubStreamFrame[]> {
+async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s1/files?name=pic.png&thumb=1", continuous = false): Promise<HubStreamFrame[]> {
+  const sse = path === "/events";
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const jwk = publicKey.export({ format: "jwk" }) as { x: string };
   const kid = "k-1";
@@ -76,7 +78,7 @@ async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s
         const f = decodeHubStream(bytes);
         if (f) {
           sent.push(f);
-          if (f.kind === "RES" || f.kind === "RST") onRes();
+          if (f.kind === "RST" || (sse ? !!(f.flags & FLAG_FIN) : f.kind === "RES")) onRes();
         }
         return true;
       },
@@ -91,15 +93,15 @@ async function runBridgeCase(answer: Answer, method = "GET", path = "/sessions/s
     onBinary!(encodeHubStream({
       kind: "OPEN",
       id: 1,
-      flags: FLAG_FIN,
+      flags: FLAG_FIN | (sse ? FLAG_SSE_PRIO : 0),
       workspace: WS,
       station: STATION,
       meta: {
         method,
         path,
-        headers: [],
+        headers: continuous ? [["stillfail-hub-sse", "zstd"]] : [],
         credential: cred,
-        sse: false,
+        sse,
       },
       body: EMPTY_HUB_BODY,
     }));
@@ -163,4 +165,49 @@ test("HubStreamBridge refuses device-proved vault writes as direct-iroh-only and
     assert.ok(frames.some((f) => f.kind === "RES"), `${method} ${path} is answered over the Hub`);
     assert.ok(!frames.some((f) => f.kind === "RST"), `${method} ${path} is not reset`);
   }
+});
+
+test("Hub SSE flushes one negotiated frame across events and leaves legacy DATA independent", async () => {
+  const chunks = Array.from({ length: 90 }, (_, i) => {
+    const event = ["overview-patch", "live", "session"][i % 3]!;
+    const key = "chat:example-" + (i % 7);
+    const data = event === "live"
+      ? { key, type: "step", event: { kind: "delta", id: "text-" + (i % 7), field: "text", text: "Reading the project files " + i, tokens: 6 } }
+      : event === "session"
+        ? { key, running: true, lastActiveAt: 1700000000000 + i, usage: { input: 1254 + i, output: 82 + i } }
+        : { running: 12, profiles: Array.from({ length: 14 }, (_, j) => ({
+            id: "profile-" + j, runtime: "codex", available: true, running: (i + j) % 3,
+            usage: { used: 10 + j, resetsAt: 1700000000000 + j * 1000 },
+          })) };
+    return Buffer.from(`event: ${event}\n${event === "live" ? "" : "id: " + i + "\n"}data: ${JSON.stringify(data)}\n\n`);
+  });
+  const run = async (continuous: boolean) => {
+    const body = {
+      async *[Symbol.asyncIterator]() { yield* chunks; },
+      relay(send: (text: string) => void, ended: () => void) {
+        for (const chunk of chunks) send(chunk.toString());
+        ended();
+      },
+    };
+    const frames = await runBridgeCase({ status: 200, headers: { "content-type": "text/event-stream" }, body }, "GET", "/events", continuous);
+    assert.equal(headerOf(frames[0]!, "stillfail-hub-sse"), continuous ? "zstd" : undefined);
+    const data = frames.filter(f => f.kind === "DATA");
+    assert.ok(data.at(-1)!.flags & FLAG_FIN);
+    if (continuous) {
+      assert.ok(data.every(f => !(f.flags & FLAG_ZSTD)));
+      assert.ok(data.length >= chunks.length + 1);
+      const packed = Buffer.concat(data.map(f => f.body));
+      assert.deepEqual(zstdDecompressSync(packed), Buffer.concat(chunks));
+      assert.throws(() => zstdDecompressSync(packed.subarray(0, -1)));
+    } else {
+      assert.ok(data.some(f => f.flags & FLAG_ZSTD));
+      assert.deepEqual(Buffer.concat(data.map(f => f.flags & FLAG_ZSTD ? zstdDecompressSync(f.body) : f.body)), Buffer.concat(chunks));
+    }
+    return frames.reduce((sum, f) => sum + encodeHubStream(f).length, 0);
+  };
+  const plain = Buffer.concat(chunks).length;
+  const legacy = await run(false);
+  const stream = await run(true);
+  console.log({ plain, legacy, stream });
+  assert.ok(stream <= plain / 10 && stream <= legacy * 0.4);
 });

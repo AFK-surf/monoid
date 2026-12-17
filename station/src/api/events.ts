@@ -7,7 +7,7 @@
 // The sessions at work are the station's to follow: a stream asked `running=1` is told what every one its viewer sees
 // does as it does it (sessions/live.ts `running`), from where each stood as the stream opened, and a session starting
 // asks nothing of any client (FOLLOWS). With `spare=1` and `open=<key>` (cellular networks), only those open sessions'
-// live events are sent (SPARED). Nothing of before is told: a device reads what it lacks of a transcript as it
+// full live events are sent (SPARED). With rates=1 other visible sessions also send rates and clears. Nothing of before is told: a device reads what it lacks of a transcript as it
 // reads anything it lacks, knowing from a session's summary how far its transcript goes (`transcriptLength`).
 //
 // A client's stream is replaced by another whenever what it follows changes (a client from before, naming the sessions
@@ -996,7 +996,7 @@ export type HubEventStream = {
   send(ids: number[], text: string): void;
 };
 
-type EventOptions = { noping?: boolean; signal?: AbortSignal; hub?: HubEventStream; profilePatch?: boolean };
+type EventOptions = { rates?: boolean; noping?: boolean; signal?: AbortSignal; hub?: HubEventStream; profilePatch?: boolean };
 
 type OverviewFrame = [text: string, full: true] | [text: string, full: false, patchJson: string, id: string];
 
@@ -1069,8 +1069,9 @@ type Client = {
   hub?: HubEventStream;
   /// Told what every session at work its viewer sees does (`running=1`, FOLLOWS).
   running: boolean;
-  /// When non-null (`spare=1`), only these open session keys receive `live` events.
+  /// When non-null (`spare=1`), only these open session keys receive full `live` events.
   spare: Set<string> | null;
+  rates: boolean;
   /// Opted into top-level `overview-patch` deltas after a baseline (`overviewPatch=1`).
   overviewPatch: boolean;
   /// Opted into per-profile `profilesPatch.set` deltas inside `overview-patch` (`profilePatch=1`).
@@ -1098,6 +1099,8 @@ export class Events {
   private readonly pingClients = new Set<Client>();
   private readonly hostClients = new Set<Client>();
   private readonly runningClients = new Set<Client>();
+  private readonly rateClients = new Set<Client>();
+  private readonly heldRates = new Map<string, number>();
   private readonly sparedClients = new Map<string, Set<Client>>();
   private next = 1;
   private stopPing: (() => void) | null = null;
@@ -1485,6 +1488,7 @@ export class Events {
     if (client.host) this.hostClients.add(client);
     // Named live subscriptions have their own listener. Only running streams hear heldTold.
     if (!client.running) return;
+    if (client.rates) this.rateClients.add(client);
     if (client.spare === null) this.runningClients.add(client);
     else for (const key of client.spare) {
       let group = this.sparedClients.get(key);
@@ -1504,6 +1508,7 @@ export class Events {
     if (!client.noping) this.pingClients.delete(client);
     if (client.host) this.hostClients.delete(client);
     if (!client.running) return;
+    this.rateClients.delete(client);
     if (client.spare === null) this.runningClients.delete(client);
     else for (const key of client.spare) {
       const group = this.sparedClients.get(key)!;
@@ -1541,7 +1546,15 @@ export class Events {
     const whose = this.whose();
     // Made once for every stream it is told to (each stream's `send` made it again).
     const recipients: Client[] = [];
-    for (const c of this.followers(key)) {
+    const clients = this.followers(key);
+    const live = message as { type?: string; tokensPerSecond?: number } | null;
+    if (live?.type === "rate" || live?.type === "clear") {
+      const rate = live.type === "rate" ? live.tokensPerSecond : 0;
+      if (rate && rate > 0) this.heldRates.set(key, rate);
+      else this.heldRates.delete(key);
+      for (const c of this.rateClients) if (!c.spare!.has(key)) clients.push(c);
+    }
+    for (const c of clients) {
       if (!(whose.seen?.(c.viewer, { session: key }) ?? true)) continue;
       const waits = c.heldWaits?.get(key);
       if (waits !== undefined) waits.push(message);
@@ -1683,6 +1696,7 @@ export class Events {
       noping: options.noping === true,
       running: follows,
       spare: spared,
+      rates: spared !== null && options.rates === true && this.deps.heldNow !== undefined,
       overviewPatch,
       profilePatch: overviewPatch && options.profilePatch === true,
       // Its own (a session's steps, a log, a host sample, `missed`): not of the log, and without an id (event-log.ts).
@@ -1715,7 +1729,13 @@ export class Events {
     }
     // The sessions at work its viewer sees, as each is now: from here on what each does comes as it does it (heldTold).
     if (follows && this.deps.heldNow !== undefined) {
-      const keys = this.deps.held!().filter((key) => this.sees(client, { session: key }) && (spared === null || spared.has(key)));
+      const keys = this.deps.held!().filter((key) => {
+        if (!this.sees(client, { session: key })) return false;
+        if (spared === null || spared.has(key)) return true;
+        const rate = client.rates && this.heldRates.get(key);
+        if (rate) client.send("live", { type: "rate", key, tokensPerSecond: rate });
+        return false;
+      });
       if (keys.length > 0) {
         const waits = new Map(keys.map((key) => [key, [] as unknown[]]));
         client.heldWaits = waits;
@@ -1832,7 +1852,7 @@ export class Events {
     };
     return {
       status: 200,
-      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", [USAGE_DAYS]: "1", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
+      headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no", [USAGE_DAYS]: "1", ...(head !== null ? { [RESUMED]: "1", [HEAD]: head, [REPLAY_END]: "1" } : {}), ...(follows ? { [FOLLOWS]: "running", ...(this.deps.heldNow !== undefined ? { [LIVE_RATES]: "1" } : {}), ...(client.rates ? { "stillfail-spare-rates": "1" } : {}), ...(spared !== null ? { [SPARED]: "1" } : {}) } : {}) },
       body,
     };
   }
