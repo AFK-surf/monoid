@@ -334,6 +334,7 @@ pub fn keymap_of_json(keymap : Option[codec::Json], window_id? : Int) -> view::K
 
   // (↓ ↑ in the search's list, with the cursor in its field: ⌘K's and the search's page's, sfpages' switcher.mbt)
   bindings.extend(sf::finder_bindings())
+  bindings.push(view::Binding::{ keys: [stroke(ui::key_of_char('r'), m)], action: "finder.refresh", when: .In("Finder") })
   bindings.push(view::Binding::{ keys: [stroke(ui::key_tab, 0)], action: "finder.next", when: .In("Finder") })
   bindings.push(view::Binding::{ keys: [stroke(ui::key_tab, ui::mod_shift_key)], action: "finder.previous", when: .In("Finder") })
 
