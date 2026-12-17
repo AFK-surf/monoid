@@ -361,3 +361,31 @@ test("⑬ an invitation's teams are joined only where its inviter may still put 
     await h.close();
   }
 });
+
+test("⑭ a team moved out from under what its ancestors hold, only by one who manages all it leaves", async () => {
+  const h = await harness();
+  try {
+    const { org, sub, olga, mia } = await orgSetUp(h);
+    // Exec (above A) let into Prod, a workspace no team of Mia's owns; Mia manages A and B, nothing above them.
+    const exec = await team(olga, org, "Exec");
+    const a = await team(olga, org, "A", exec);
+    const c = await team(olga, org, "C", a);
+    const b = await team(olga, org, "B");
+    for (const scope of [a, b]) await json(olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.mia, role: "admin", scope_type: "team", scope_id: scope }));
+    await json(olga("PUT", `/v1/orgs/${org}/teams/${c}/members/${sub.max}`));
+    const prod = await orgWorkspace(olga, org, "Prod");
+    await json(olga("POST", `/v1/orgs/${org}/workspaces/${prod}/access`, { principal_type: "team", principal_id: exec, role: "admin" }));
+    assert.ok((await iamOf(h, prod)).includes(`${sub.max}:admin`));
+    // Moving C under B would take Max out of Prod, which Mia could not have done by taking him out of C.
+    assert.deepEqual(await refused(mia("DELETE", `/v1/orgs/${org}/teams/${c}/members/${sub.max}`)), [403, "forbidden"]);
+    assert.deepEqual(await refused(mia("PATCH", `/v1/orgs/${org}/teams/${c}`, { parent_id: b })), [403, "forbidden"]);
+    assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", c))[0]!.parent_id, a);
+    assert.ok((await iamOf(h, prod)).includes(`${sub.max}:admin`));
+    // Once Exec holds nothing she does not manage, she moves it.
+    await json(olga("DELETE", `/v1/orgs/${org}/workspaces/${prod}/access/${(await json(olga("GET", `/v1/orgs/${org}/workspaces/${prod}/access`))).rules[0].id}`));
+    await json(mia("PATCH", `/v1/orgs/${org}/teams/${c}`, { parent_id: b }));
+    assert.equal((await rows(h, "SELECT parent_id FROM org_teams WHERE id = ?", c))[0]!.parent_id, b);
+  } finally {
+    await h.close();
+  }
+});

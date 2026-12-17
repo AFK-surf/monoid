@@ -679,6 +679,9 @@ test "an admin of teams is offered only what the cloud lets it change" {
   let sent : Array[String] = []
   let a = team_admin_app(sent)
   if org_admin(a) || !manages_team(a, "t_client") || !manages_team(a, "t_rd") || manages_team(a, "t_oncall") || manages_team(a, "") { panic("teams") }
+  // Its own department stays where it is; those under it move and go.
+  if team_movable(a, team(a, "t_rd")) || !team_movable(a, team(a, "t_client")) { panic("moving its own department") }
+  if !team_movable(sample("teams", false), team(a, "t_rd")) { panic("an org-wide admin moves any") }
   if actions_for(a, "members", a.members[1]).length() != 0 { panic("member states are an org-wide admin's") }
   if actions_for(a, "workspaces", space(a, "ws1")).join(",") != "open,delete" || actions_for(a, "workspaces", space(a, "ws3")).join(",") != "open" { panic("workspaces") }
   if !manages_pool(a, pool(a, "p_build")) || manages_pool(a, pool(a, "p_shared")) { panic("pools") }
@@ -811,6 +814,13 @@ test "the org tree in a workspace grants a department with one check, and change
   if str(last(sent), "method") != "POST" || str(get(last(sent), "body"), "role") != "admin" { panic("new rule first") }
   ok(a, "{}")
   if sent.length() != m + 2 || str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access/a_1" { panic("old rule after") }
+  // A team's rule for a while stays one for that while in its new role.
+  a.busy = false
+  a.writing = false
+  let until = json("{\"id\":\"a_9\",\"workspace\":\"ws1\",\"principal_type\":\"team\",\"principal_id\":\"t_infra\",\"role\":\"member\",\"expires_at\":1893499230}")
+  switch_role(a, "ws1", until, "admin")
+  let kept = get(last(sent), "body")
+  if str(last(sent), "method") != "POST" || str(kept, "role") != "admin" || str(kept, "expires_at") != "1893499230" { panic(kept.stringify()) }
   // A member's own rule is taken away from their row; one let in by a department has none.
   let review = rows(s.review, "members")
   match own_rule(a, review[0]) { Some(r) => if str(r, "id") != "a_3" { panic("own rule") }, None => panic("no own rule") }

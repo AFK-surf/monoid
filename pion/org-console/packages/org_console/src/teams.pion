@@ -111,6 +111,10 @@ fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name 
   })
 }
 
+// A team is moved or deleted only by one who manages its parent (the cloud's `updateTeam`, `deleteTeam`): a
+// department's admin keeps the department itself where it is.
+fn team_movable(a : App,t : codec::Json) -> Bool { manages_team(a,str(t,"parent_id")) }
+
 fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> Unit {
   let open=signals::signal(false)
   let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},size=comma_ui::Size::Xs,disabled=fn(){a.busy})
@@ -118,11 +122,12 @@ fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> 
   button.width(24.0).height(24.0).margin((0.0,4.0,4.0,4.0)).radius(4.0)
   comma_ui::menu_node(layer,button,open,fn(){
     let id=str(t,"id")
+    let movable=team_movable(a,t)
     [
       comma_ui::menu_item(tr(a,"teamSub"),fn(){open_dialog(a,"teamNew",json(obj([("parent",q(id))])))},disabled=depth_of(t)>=10),
       comma_ui::menu_item(tr(a,"teamEdit"),fn(){open_dialog(a,"teamEdit",t)}),
-      comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)}),
-      comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true),
+      comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)},disabled=!movable),
+      comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true,disabled=!movable),
     ]
   },along=view::Along::End,width=200.0)
 }
