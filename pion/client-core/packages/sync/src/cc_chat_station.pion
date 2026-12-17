@@ -1034,6 +1034,7 @@ fn ClientCore::emit_pending_chat_view(
     origin=self.cloud_origin,
     made_key=made_key,
     // (named as its `chatRow` and `chatWatch` name it: what it was asked with, an ask's none)
+    project=match op.ask { Some(ask) => present::cj_string(ask, "project"); None => None },
     title=if op.ask.is_none() { Some(op.title) } else { None },
   )
   Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))

@@ -265,3 +265,29 @@ test "unchatted and missing thread views batch eight session reads and reuse the
   db.close()
   s.dispose()
 }
+
+test "Slack classification: a recovered member row supersedes the stale thread" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cab_ok(store::open_account_db(s.sh, "slack-classification")).db
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, first_member, json) VALUES ('ws/a', 7, 1, 0, 1, 1, 'slack', 'k1', ?)",
+    params=[sql::SqlParam::Text("{\"id\":7,\"surface\":\"slack\",\"sessions\":[{\"session\":\"k1\"}],\"project\":\"old\",\"tags\":[\"old\"]}")],
+  ))
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'row', 0, 1, 'k1', ?)",
+    params=[sql::SqlParam::Text("{\"id\":\"row\",\"session\":\"k1\",\"project\":\"Monoid\",\"projectLocked\":true,\"tags\":[\"ui\"]}")],
+  ))
+  let open_chat = fn() -> base_codec::Json {
+    cab_ok(project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some([])))
+  }
+  let view = open_chat()
+  cab_must(j_str(view, "project") == "Monoid" && j_bool(view, "projectLocked") && base_codec::json_stringify(base_codec::json_arr(j_arr(view, "tags"))) == "[\"ui\"]", base_codec::json_stringify(view))
+  let _ = cab_ok(db.run_typed(
+    "INSERT INTO changing (station, id, json) VALUES ('ws/a', 1, ?)",
+    params=[sql::SqlParam::Text("{\"kind\":\"classify\",\"thread\":7,\"row\":{\"project\":\"Pion\",\"tags\":[\"edit\"]}}")],
+  ))
+  let edited = open_chat()
+  cab_must(j_str(edited, "project") == "Pion" && base_codec::json_stringify(base_codec::json_arr(j_arr(edited, "tags"))) == "[\"edit\"]", base_codec::json_stringify(edited))
+  db.close()
+  s.dispose()
+}

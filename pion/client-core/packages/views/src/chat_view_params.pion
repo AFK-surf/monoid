@@ -689,8 +689,27 @@ pub fn project_chat_by_params(
         ("pending", base_codec::json_bool(match resolved_session { Some(s) => s.starts_with("new:"); None => false })),
         ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
       ]
+      push_chat_classified_shown(out, chat_doc, [], tag_changes, eff_station)
       let built = base_codec::json_obj(out)
       sql::SqlResult::Ok(if compact { compact_chat_json(built) } else { built })
+    }
+  }
+}
+
+fn push_chat_classified_shown(
+  out : Array[(String, base_codec::Json)],
+  classified : base_codec::Json,
+  overlay : Array[(String, base_codec::Json)],
+  tag_changes : Array[TagChange],
+  station : String,
+) -> Unit {
+  if tag_changes.length() == 0 {
+    push_chat_classified(out, classified, overlay)
+  } else {
+    let fields : Array[(String, base_codec::Json)] = []
+    push_chat_classified(fields, classified, overlay)
+    if shown_tags(base_codec::json_obj(fields), tag_changes, station) is base_codec::Json::Obj(shown) {
+      for pair in shown { out.push(pair) }
     }
   }
 }
