@@ -520,6 +520,10 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner)) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
+      if !ev.from_bot && !ev.kind.ends_with("-edit") {
+        handoff_maybe_verify_prepared_for_thread(db, data, owner, ev.connect_id, ev.channel, ev.thread_ts)
+      }
       // (a message taken is no longer counted toward being passed: telegram_passed.pion)
       if is_telegram_inbound(ev) { tg_failing_clear(tg_failing_key(ws.unwrap_or(""), ev)) }
       // (a thread whose messages are taken again is told anew should its chats be refused again: Node's `workspace.ts`
