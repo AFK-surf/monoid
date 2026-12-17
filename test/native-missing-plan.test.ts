@@ -1560,7 +1560,12 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli"]) {
     assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
   }
-  const inputs = new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)));
+  // The key test above compares this listing with git for every part and target.
+  const checkout = tree(root);
+  const inputs = new Set(watchedParts.flatMap((part) => {
+    const paths = inputsOf(part);
+    return (inputsIn(checkout, paths) ?? inputsByGit(paths)).map(([file]) => file);
+  }));
   assert.ok(inputs.size > 2000, `${inputs.size} input files`);
   const uncovered = [...inputs].filter((f) => !matches(f));
   assert.deepEqual(uncovered, [], `main-natives-linux.yml paths missing: ${uncovered.join(", ")}`);
