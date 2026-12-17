@@ -90,8 +90,9 @@ fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String],
     let addrs : Array[base_codec::Json] = []
     for st in unread { addrs.push(base_codec::json_str(st)) }
     match store::rows_typed(self.db,
-      "SELECT p.address, (SELECT CASE WHEN count(*) > 1 THEN -1 ELSE coalesce(max(f.type = 'array' AND f.value <> '[]'), 0) END" +
-      " FROM json_each(p.profiled) AS f WHERE f.key = 'profiles') FROM json_each(?1) AS a" +
+      // (a part kept slim names its profiles' count: whether its station keeps any, by `station_profile`'s key)
+      "SELECT p.address, (SELECT CASE WHEN count(*) > 1 THEN -1 ELSE coalesce(max(CASE WHEN f.type = 'integer' THEN " + store::cold_slim_presence_sql(self.db, "p") +
+      " ELSE f.type = 'array' AND f.value <> '[]' END), 0) END FROM json_each(p.profiled) AS f WHERE f.key = 'profiles') FROM json_each(?1) AS a" +
       " CROSS JOIN station_part_profiles p ON p.address = a.value WHERE p.profiled IS NOT NULL AND instr(p.profiled, '\\u') = 0",
       [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
       fn(r : sql::SqlRow) -> (String, Int) { (r.col_text(0), r.col_int(1)) }) {

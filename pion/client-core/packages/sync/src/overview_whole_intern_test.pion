@@ -113,7 +113,7 @@ fn owi_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : Stri
   owi_must(core.db.verified_tables.contains("pc_dirty") && core.db.verified_tables.contains("station_part_made"), "the kept tables are verified")
   let ps = owi_profiles(n)
   owi_tell(core, owi_fields(ps, 1))
-  let _ = views::rewrite_kept_profiles(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+  let _ = kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
   owi_must(owf_profile_rows(core) != "", "the accounts' rows kept")
   ps[0] = sab_profile(0, 500, "ok")
   owi_tell(core, owi_fields(ps, 1))

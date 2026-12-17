@@ -203,8 +203,8 @@ test "overview text slices: told whole with nothing kept in memory, as told othe
     let other = if i == 0 { other0 } else { ClientCore::new("ws", OR_ST, rt, other0.db, SimStation::new(rt).transport(), fn() -> Unit {}) }
     if i == 1 {
       // (accounts' rows kept, as a run's first overviews leave them)
-      let _ = views::rewrite_kept_profiles(told.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
-      let _ = views::rewrite_kept_profiles(other.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+      let _ = kept_profile_rows_made(told.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
+      let _ = kept_profile_rows_made(other.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate)
     }
     ots_both(told, other, steps[i].0, steps[i].1, "cold " + steps[i].2)
   }

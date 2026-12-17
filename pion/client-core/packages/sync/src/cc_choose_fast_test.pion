@@ -321,7 +321,7 @@ test "choose fast: lent models kept by the same object, the same words, and made
 test "choose fast: each station's profiled overview read once across panels, again only as it moves" {
   let (core, dbs) = cf_open(3)
   let addr = pcs_address(1)
-  let profiled = "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles "
+  let profiled = "SELECT profiled IS NOT NULL, profiled"
   let reads = fn(f : () -> Unit) -> Int {
     let from = dbs.ran.length()
     f()

@@ -917,42 +917,6 @@ pub fn get_station_model_overview(db : sql::Sql, address : String) -> sql::SqlRe
   }
 }
 
-/// `station_chat_gpus_source`'s statement: a station's `profiles` part cut by SQLite's JSON1 to what `chatGpus` reads of
-/// it, its keys in their order and each kept (a key said twice is parsed as the last of them, whatever it holds): of a
-/// profile naming pool machines its `id`, `email`, `name` and `quota`'s `checkedAt` and `machines`, of any other `{}`.
-/// A part naming no `"machines"` reads `{}`, parsed by none; one not a JSON object, or with a `\u` escape anywhere (SQLite
-/// and a parse may tell keys apart differently: a `\u0000` cut short, an escaped key), is read whole, as is a profile
-/// naming one of those fields twice (`->` takes the first of them, a parse the last). Its `CASE`s are nested: SQLite's `AND`
-/// may ask `json_type` of what is not JSON, an error.
-pub let STATION_CHAT_GPUS_SQL : String = "SELECT profiles IS NOT NULL, CASE WHEN profiles IS NULL THEN NULL " +
-"WHEN instr(profiles, '\"machines\"') = 0 THEN '{}' " +
-"WHEN instr(profiles, '\\u') > 0 THEN profiles " +
-"WHEN NOT json_valid(profiles) THEN profiles " +
-"WHEN json_type(profiles) <> 'object' THEN profiles " +
-"ELSE coalesce((SELECT json_group_object(p.key, CASE " +
-"WHEN p.type <> 'object' THEN json('{}') " +
-"WHEN instr(p.value, '\"machines\"') = 0 THEN json('{}') " +
-"WHEN NOT ((SELECT coalesce(sum(k.key = 'id'), 0) <= 1 AND coalesce(sum(k.key = 'email'), 0) <= 1 AND coalesce(sum(k.key = 'name'), 0) <= 1 AND coalesce(sum(k.key = 'quota'), 0) <= 1 FROM json_each(p.value) AS k) " +
-"AND (SELECT coalesce(sum(q.key = 'checkedAt'), 0) <= 1 AND coalesce(sum(q.key = 'machines'), 0) <= 1 FROM json_each(p.value, '$.quota') AS q)) THEN json(p.value) " +
-"WHEN json_type(p.value, '$.quota.machines') = 'array' AND json_array_length(p.value, '$.quota.machines') > 0 " +
-"THEN json_object('id', p.value -> '$.id', 'email', p.value -> '$.email', 'name', p.value -> '$.name', " +
-"'quota', json_object('checkedAt', p.value -> '$.quota.checkedAt', 'machines', p.value -> '$.quota.machines')) " +
-"ELSE json('{}') END) FROM json_each(profiles) AS p), '{}') END " +
-"FROM station_part_profiles WHERE address = ?"
-
-/// A station's `profiles` part as `chatGpus` reads it (`STATION_CHAT_GPUS_SQL`), and whether it came of the kept part,
-/// as `station_part_source` answers: where the part is not made (no row, or one not filled yet) or the database is not
-/// real SQLite (`verified_tables` `station_part`: `SimAccountDb` knows no `json_each`), `station_part_source`'s own
-/// answer. A part naming no `"machines"` reads `{}`: its text, often hundreds of KB, is never handed over.
-pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResult[(Option[String], Bool)] {
-  if !db.verified_tables.contains("station_part") { return station_part_source(db, address, "profiles") }
-  match row_typed(db, STATION_CHAT_GPUS_SQL, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> (Bool, String) { (r.col_int(0) == 1, r.col_text(1)) }) {
-    sql::SqlResult::Ok(Some((true, text))) => sql::SqlResult::Ok((Some(text), true))
-    sql::SqlResult::Ok(_) => station_part_source(db, address, "profiles")
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-  }
-}
-
 /// Read only the `confirmed` timestamp column for `(address, kind)` without reading `json`.
 pub fn get_station_confirmed(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Option[Int64]] {
   match row_typed(db, "SELECT confirmed FROM station WHERE address = ? AND kind = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], fn(r : sql::SqlRow) -> Option[Int64] { r.col_opt_int64(0) }) {

@@ -399,23 +399,25 @@ test "real SQLite: a profile a raw statement wrote is read again after another p
   let steps = RpgSteps::new()
   for st in [RPG_A, RPG_B] {
     let _ = cg_asks(sh, db, st, "profiles", profile=Some("p1"))
-    cg_run(db, "UPDATE station_part_profiles SET profiles = json_set(profiles, '$.p1.name', 'raw') WHERE address = ?", [base_codec::json_str(st)])
+    // (each part kept slim: the profile written raw where it is kept, `station_profile`)
+    cg_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'raw') WHERE address = ? AND pid = 'p1'", [base_codec::json_str(st)])
   }
   for st in [RPG_A, RPG_B] {
     steps.check(cg_read(sh, db, st, "profiles", profile=Some("p1")).1.contains("\"name\":\"raw\""), st + ": the raw write read")
   }
-  // A's other profile written: its part written whole again, so its p1 is read again, as its overview says it.
+  // A's other profile written: its part written again, so its p1 is read again, as its overview keeps it (its slot,
+  // where the raw statement wrote it).
   cg_profiles_patch(a, cg_profile("p2", 50))
   let (n, text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
-  steps.check(n == 1 && text.contains("\"name\":\"Lin\""), "A's p1 asked again and read as its overview says: " + n.to_string() + " " + text)
+  steps.check(n == 1 && text.contains("\"name\":\"raw\""), "A's p1 asked again and read as its overview keeps it: " + n.to_string() + " " + text)
   // Known made again: the next write of p2 keeps it.
   cg_profiles_patch(a, cg_profile("p2", 51))
   let (kept, kept_text) = cg_read(sh, db, RPG_A, "profiles", profile=Some("p1"))
-  steps.check(kept == 0 && kept_text.contains("\"name\":\"Lin\""), "A's p1 kept once its part is known made again: " + kept.to_string())
+  steps.check(kept == 0 && kept_text.contains("\"name\":\"raw\""), "A's p1 kept once its part is known made again: " + kept.to_string())
   // B was not made known by A's write: its own write of p2 asks its p1 again.
   cg_profiles_patch(b, cg_profile("p2", 52))
   let (nb, text_b) = cg_read(sh, db, RPG_B, "profiles", profile=Some("p1"))
-  steps.check(nb == 1 && text_b.contains("\"name\":\"Lin\""), "B's p1 asked again and read as its overview says: " + nb.to_string() + " " + text_b)
+  steps.check(nb == 1 && text_b.contains("\"name\":\"raw\""), "B's p1 asked again and read as its overview keeps it: " + nb.to_string() + " " + text_b)
   steps.done("raw then patch")
   sh.dispose()
 }

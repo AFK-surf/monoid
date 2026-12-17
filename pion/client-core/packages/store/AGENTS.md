@@ -53,6 +53,11 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   a hit reads no source record. A maker reads only its record and key; bump the making version whenever what it makes
   changes. Reader-specific overlays (pending edits, unsent messages, cross-chat opens, cross-station account merges)
   never go in a kept row.
+- A station's profiles are kept once, in `station_profile`: where its overview is the split writer's (`made` 2 or -2),
+  its profiles' part is kept slim (`profiles` none, `profiled` naming their count where they stand), read whole again
+  or a profile at a time through `station_parts_slim.pion` alone, and of the overview where another writer wrote
+  since. Its revisions move as the slots move, never as its text does: what is kept of it (`profile_row`, read caches)
+  is let go of by them.
 
 ## Cold opens
 

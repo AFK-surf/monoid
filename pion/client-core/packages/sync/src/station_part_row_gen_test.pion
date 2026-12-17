@@ -87,8 +87,8 @@ fn rpg_columns() -> Array[(String, Option[String], String)] {
     ("chat", None, "SELECT chat IS NOT NULL, chat FROM station_part WHERE"),
     ("part", None, "SELECT part IS NOT NULL, part FROM station_part WHERE"),
     ("row", None, "SELECT row IS NOT NULL, row FROM station_part WHERE"),
-    ("profiled", None, "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles WHERE"),
-    ("profiles", Some("p1"), "SELECT profiles IS NOT NULL, profiles -> ?2 FROM station_part_profiles WHERE"),
+    ("profiled", None, "SELECT profiled IS NOT NULL, profiled"),
+    ("profiles", Some("p1"), "SELECT profiles IS NOT NULL, profiles -> ?2"),
   ]
 }
 

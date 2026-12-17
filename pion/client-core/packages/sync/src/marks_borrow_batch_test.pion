@@ -232,7 +232,7 @@ test "marks batch: one station cold is read alone, as before" {
 // ── a model panel's lenders ──
 
 let MBB_FIT : String = "SELECT readable FROM station_fit "
-let MBB_PROFILED : String = "SELECT profiled IS NOT NULL, profiled FROM station_part_profiles "
+let MBB_PROFILED : String = "SELECT profiled IS NOT NULL, profiled"
 let MBB_FITS : String = "SELECT f.address, f.readable FROM json_each(?1) AS a CROSS JOIN station_fit f"
 let MBB_PARTS : String = "SELECT j.value, p.profiled IS NOT NULL"
 
