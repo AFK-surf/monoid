@@ -97,6 +97,9 @@ struct ListReads {
   /// counts and groups' sums are of its filter alone and stand as they change.
   mut shape_limit : Int
   mut shape_paging : Option[String]
+  /// How thinly `window`'s stations' rows lay on the index its read walked: a page grown of it merges station by
+  /// station once sparse (`store::WindowDensity`). Learned again by every read of a window from its first row.
+  density : store::WindowDensity
 }
 
 fn ListReads::new() -> ListReads {
@@ -143,6 +146,7 @@ fn ListReads::new() -> ListReads {
     made: None,
     shape_limit: 0,
     shape_paging: None,
+    density: store::WindowDensity::new(),
   }
 }
 
@@ -1016,7 +1020,8 @@ fn ListReads::window_rows(self : ListReads, db : sql::Sql, q : store::ChatWindow
     }
     _ => ()
   }
-  match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts),prefix~) {
+  if prefix.is_none() { self.density.sparse = false }
+  match store::query_chat_window_filtered(db,q,f,counts=Some(self.counts),prefix~,density=Some(self.density)) {
     sql::SqlResult::Ok(v) => { self.window = Some(v); self.window_gen = self.count_gen; sql::SqlResult::Ok(v) }
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
