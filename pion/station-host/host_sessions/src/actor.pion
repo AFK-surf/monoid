@@ -651,7 +651,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let signin_due = signin_values_delay(owner,now_tick)
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
-        let round_ms = profiles.round_delay(owner.wall_ms(w))
+        let round_ms = profiles.round_delay(owner.wall_ms(w),followed=remoting.events.followed())
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
         let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w)); let notify_ms = owner.failover.cloud_notifier.next_delay_ms(owner.wall_ms(w))
         if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }; if notify_ms >= 0L && (wait_ms < 0L || notify_ms < wait_ms) { wait_ms = notify_ms }

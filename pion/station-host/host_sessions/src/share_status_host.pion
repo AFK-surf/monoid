@@ -199,10 +199,7 @@ fn ProfileDoor::handle_host_status_ask(
           _ => ()
         }
         if !routed_token {
-          let (ticket, before) = self.tokens.begin_quota(profile_id)
-          let login_gen = self.tokens.login_generation_of(profile_id)
-          if !self.submit(QuotaAny(profile_id, base_codec::json_stringify(p), ticket, login_gen), None) {
-            self.tokens.undo_quota(profile_id, before)
+          if !self.submit_quota(profile_id,p,None) {
             answer_peer_status(req, status_payload_from_db(db, profile_id))
             return false
           }
