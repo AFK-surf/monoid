@@ -291,6 +291,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // the keyboard, holding its field, the keyboard measured from that foot (bars_foot); all of it where the sheet goes
     // on behind the keyboard to the screen's foot)
     let bars_under = fn() { bars_foot(keyboard=layer.keyboard_inset() - ime_under()) }
+    // Layout and the untracked ground draw must use the same keyboard state for this sheet.
+    let sheet_lifted = layer.memo(fn() { layer.keyboard_inset() - ime_under() > 0.0 }, loc="src/controls/sheet_node.pion@ui")
     // (keyboard-invariant full window height for resting floating-vs-docked share, so IME open/close never flips it;
     // while the sheet itself holds an active IME, its max_height is compressed above the keyboard, so freeze floating
     // vs docked transitions until the keyboard closes)
@@ -298,7 +300,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // (how far in from the window's sides and foot it floats: sheet_float_inset, further in a screen's corner rounder
     // than its foot may follow so near (sheet_float_inset_in))
     let float_inset = fn() -> Double {
-      sheet_float_inset_in(dmax(ui::display_corner_at(2), ui::display_corner_at(3)), layer.keyboard_inset() > 0.0)
+      sheet_float_inset_in(dmax(ui::display_corner_at(2), ui::display_corner_at(3)), sheet_lifted())
     }
     let in_sheet_ime = fn() {
       signals::untracked(fn() {
@@ -687,7 +689,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         }
       }
     })
-    layer.reacts(at_start=false, fn() { (full_win_h(), layer.keyboard_inset() > 0.0) }, fn(_) {
+    layer.reacts(at_start=false, fn() { (full_win_h(), sheet_lifted()) }, fn(_) {
       if !in_sheet_ime() && sheet_measures_float(signals::untracked(top)) {
         schedule_float_sync(ui::move_ms(layer.window_w()), false)
       }
@@ -720,7 +722,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // (its foot's corners floating, at rest: concentric with the screen's own where the system says them and the sheet
     // stands in them (sheet_bottom_corner), bottom right and bottom left)
     let sheet_foot_corners = fn() -> (Double, Double) {
-      let lifted = layer.keyboard_inset() > 0.0
+      let lifted = sheet_lifted()
       let rest_foot = sheet_foot_clear(1.0)
       (
         sheet_bottom_corner(ui::display_corner_at(2), float_inset(), rest_foot, lifted),
@@ -729,7 +731,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     // Keep the last card above both bottom arcs. Allow half a point for rounding.
     let sheet_float_arc_clear = fn() -> Double {
-      if layer.keyboard_inset() > 0.0 || ui::system_bars().bottom >= sheet_gesture_bar_max || (ui::display_corner_at(2) <= 0.0 && ui::display_corner_at(3) <= 0.0) {
+      if sheet_lifted() || ui::system_bars().bottom >= sheet_gesture_bar_max || (ui::display_corner_at(2) <= 0.0 && ui::display_corner_at(3) <= 0.0) {
         0.0
       } else {
         let (br, bl) = sheet_foot_corners()

@@ -326,3 +326,46 @@ test "floating sheet corners and clearance follow gesture and three-button navig
     }
   }
 }
+
+///|
+test "only the sheet with a focused input lifts and changes its bottom corners with the keyboard" {
+  for scenario in [(false, true), (true, true), (false, false), (true, false)] {
+    let (input, comma) = scenario
+    let field = ui::Field::new()
+    let t = presenting_tester(phone, comma=comma, display_corner=64.0, fn(_) {
+      panel_nodes("回复", from=.Unanchored, fn(v, close) {
+        if input { input_node(v, field, placeholder="写点什么") |> ignore }
+        lines_body(3)(v, close)
+      })
+    })
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":0,\"right\":0}}")
+    open_it(t)
+    t.run_for(ui::move_most_ms)
+    let geometry = fn() {
+      for d in t.drawn_instances() {
+        if (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 {
+          let last = collections::opt_unwrap(t.rect_of("第3行"))
+          let bottom = d[1] + d[3]
+          return (d[1], bottom, d[38], d[39], bottom - last.1 - last.3)
+        }
+      }
+      panic("missing floating sheet")
+    }
+    let rest = geometry()
+    if input { t.tap_text("写点什么") }
+    for inset in [240.0, 1.0, 0.0] {
+      t.set_ime_inset(inset)
+      t.resize(phone.1, phone.2 - inset)
+      if inset == 240.0 { t.run_for(ui::move_most_ms) }
+      let box = geometry()
+      if !input {
+        if box != rest { panic("background keyboard \{inset} moved sheet from \{rest.0} to \{box.0} or changed its foot") }
+      } else if inset == 240.0 {
+        if box.1 > phone.2 - inset || box.2 != look_corner(dialog_r) || box.3 != look_corner(dialog_r) || box.4 >= rest.4 { panic("input sheet bottom \{box.1} vs \{phone.2 - inset}, corners \{box.2} \{box.3} vs \{look_corner(dialog_r)}, clearance \{box.4} vs \{rest.4}") }
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    if geometry() != rest { panic("sheet did not return to its resting geometry") }
+    set_comma_look(false)
+  }
+}
