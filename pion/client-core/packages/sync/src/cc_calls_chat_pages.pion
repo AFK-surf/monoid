@@ -33,6 +33,7 @@ struct OlderPrefetch {
   gen : Int
   epoch : Int64
   mut handle : Option[RequestHandle]
+  mut waiting : Option[StatusWaiting]
   mut waiter : Option[(Result[Unit, protocol::CoreError]) -> Unit]
   mut done : Bool
 }
@@ -212,11 +213,22 @@ pub fn ClientCore::imported_chat_entries(self : ClientCore, owners : Map[String,
   }
 }
 
-fn cancel_older_prefetch(p : ChatPage) -> Unit {
+fn ClientCore::end_older_prefetch_wait(self : ClientCore, pf : OlderPrefetch) -> Unit {
+  match pf.waiting {
+    Some(w) => {
+      pf.waiting = None
+      self.status_end(w, 0L)
+    }
+    None => ()
+  }
+}
+
+fn ClientCore::cancel_older_prefetch(self : ClientCore, p : ChatPage) -> Unit {
   match p.older_prefetch {
     Some(pf) => {
       p.older_prefetch = None
       pf.waiter = None
+      self.end_older_prefetch_wait(pf)
       let handle = pf.handle
       pf.handle = None
       pf.done = true
@@ -233,7 +245,7 @@ fn ClientCore::cancel_all_older_prefetches(self : ClientCore) -> Unit {
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     match self.chat_pages.get(ks[i]) {
-      Some(p) => cancel_older_prefetch(p)
+      Some(p) => self.cancel_older_prefetch(p)
       None => ()
     }
   }
@@ -245,7 +257,7 @@ fn ClientCore::cancel_stale_older_prefetches(self : ClientCore) -> Unit {
     match self.chat_pages.get(ks[i]) {
       Some(p) => match p.older_prefetch {
         Some(pf) => if pf.epoch != self.account_epoch || self.auth.workspace_auth_gen(pf.workspace) != pf.gen || !self.station_read_open(pf.station) || !self.station_is_accounts(pf.station) {
-          cancel_older_prefetch(p)
+          self.cancel_older_prefetch(p)
         }
         None => ()
       }
@@ -259,7 +271,7 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
   let ks = self.chat_pages.keys()
   for i in 0..<ks.length() {
     if ks[i].starts_with(prefix) {
-      match self.chat_pages.get(ks[i]) { Some(p) => cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(ks[i]) { Some(p) => self.cancel_older_prefetch(p); None => () }
       self.chat_pages.remove(ks[i])
     }
   }
@@ -277,7 +289,7 @@ fn ClientCore::forget_chat_pages_for_stations(
     let k = ks[i]
     if (ws_prefix.length() > 0 && k.starts_with(ws_prefix)) ||
     key_matches_station_soh(k, station_set, soh_prefixes) {
-      match self.chat_pages.get(k) { Some(p) => cancel_older_prefetch(p); None => () }
+      match self.chat_pages.get(k) { Some(p) => self.cancel_older_prefetch(p); None => () }
       self.chat_pages.remove(k)
     }
   }
@@ -322,6 +334,7 @@ fn ClientCore::read_entries_page_k(
   around : Option[AroundTime] = None,
   targeted : Bool = false,
   quiet : Bool = false,
+  on_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () },
 ) -> Option[RequestHandle] {
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
@@ -367,6 +380,7 @@ fn ClientCore::read_entries_page_k(
   let on_wire_bytes = fn(n : Int) -> Unit {
     cap.wire(n)
     match waiting { Some(w) => self.status_receive(w, n.to_int64()); None => () }
+    on_bytes(n)
   }
   let streams = self.station_streams_of(station, on_wire_bytes=on_wire_bytes).unwrap_or(streams_over(tr, on_wire_bytes=on_wire_bytes))
   Some(read_json_cancelable_k(self.rt, "chat-page:" + station + ":" + path, streams, "GET", path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
@@ -413,7 +427,7 @@ fn ClientCore::read_entries_page_k(
                 Some(ev) => {
                   if ev.revisions.stale(thread, cut) {
                     if around is Some(a) { a.reply = AroundReply::Ordinary }
-                    let _ = self.read_entries_page_k(station, thread, path, k, waited=waited, around=around, quiet=quiet)
+                    let _ = self.read_entries_page_k(station, thread, path, k, waited=waited, around=around, quiet=quiet, on_bytes=on_bytes)
                     return
                   }
                   match ev.apply_thread_entries(thread, j, quiet=quiet, around_found=page is AroundReply::Found(_), cut=cut) {
@@ -518,7 +532,7 @@ fn ClientCore::chat_page_let_go(self : ClientCore, st : String, th : Int) -> Uni
   let key = chat_page_key(st, th)
   match self.chat_pages.get(key) {
     Some(p) => {
-      cancel_older_prefetch(p)
+      self.cancel_older_prefetch(p)
       self.chat_pages.remove(key)
       let calls : Array[OpenCall] = []
       for c in p.calls { calls.push(c) }
@@ -557,7 +571,7 @@ fn ClientCore::chat_page_moved(self : ClientCore, station : String, thread : Int
   page.tail_changed = false
   page.has_gap = false
   // (moved: the page before it asked for anew, what was asked of the one before and its backoff no longer its own)
-  cancel_older_prefetch(page)
+  self.cancel_older_prefetch(page)
   page.older = ChatOlder::Ready(0)
   page.older_gen = page.older_gen + 1
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + thread.to_string(), "chat_window"))
@@ -667,7 +681,7 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
   }
   match p.older_prefetch {
     Some(pf) if !pf.done && pf.before == cache_first => return
-    Some(_) => cancel_older_prefetch(p)
+    Some(_) => self.cancel_older_prefetch(p)
     None => ()
   }
   let pf = OlderPrefetch::{
@@ -677,6 +691,7 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
     gen: self.auth.workspace_auth_gen(ws),
     epoch: self.account_epoch,
     handle: None,
+    waiting: None,
     waiter: None,
     done: false,
   }
@@ -685,6 +700,7 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
   let handle = self.read_entries_page_k(st, th, path, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     pf.done = true
     pf.handle = None
+    self.end_older_prefetch_wait(pf)
     match p.older_prefetch {
       Some(cur) if physical_equal(cur, pf) => p.older_prefetch = None
       _ => ()
@@ -696,7 +712,12 @@ fn ClientCore::maybe_prefetch_older(self : ClientCore, st : String, th : Int, p 
       }
       None => ()
     }
-  }, waited=false, quiet=true)
+  }, waited=false, quiet=true, on_bytes=fn(n : Int) -> Unit {
+    match pf.waiting {
+      Some(w) => self.status_receive(w, n.to_int64())
+      None => ()
+    }
+  })
   if !pf.done {
     match handle {
       Some(h) if !h.is_over() => pf.handle = Some(h)
@@ -801,13 +822,16 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
     }
   }
   // Single-flight coalescing: if a matching background prefetch for `before` is already in flight, adopt it.
+  let older_path = "/threads/" + th.to_string() + "/entries?before=" + before.to_string() + "&limit=50"
   match p.older_prefetch {
     Some(pf) if !pf.done && pf.before == before && pf.epoch == self.account_epoch && self.auth.workspace_auth_gen(pf.workspace) == pf.gen && self.station_read_open(pf.station) => {
       p.older_prefetch = None
       let c = self.open_call_begin(id, st)
       chat_page_track_call(p, c)
+      pf.waiting = Some(self.status_begin(st, "GET", older_path))
       c.stop = fn() -> Unit {
         pf.waiter = None
+        self.end_older_prefetch_wait(pf)
         let handle = pf.handle
         pf.handle = None
         pf.done = true
@@ -825,9 +849,9 @@ fn ClientCore::call_chat_older(self : ClientCore, id : Int64, params : base_code
       })
       return None
     }
-    _ => cancel_older_prefetch(p)
+    _ => self.cancel_older_prefetch(p)
   }
-  self.chat_page_read(id, st, th, "/threads/" + th.to_string() + "/entries?before=" + before.to_string() + "&limit=50", on_read_done, cleanup=put_back, page=Some(p))
+  self.chat_page_read(id, st, th, older_path, on_read_done, cleanup=put_back, page=Some(p))
   None
 }
 

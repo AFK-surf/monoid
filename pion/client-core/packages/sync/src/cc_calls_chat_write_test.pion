@@ -653,14 +653,18 @@ test "chat.older coalesces onto an in-flight background prefetch and respects ca
   cc_calls_chat_write_must(cw_now(core, 2, "chat.older", params).contains("\"more\":true"), "local remainder")
   let _ = rt.run_ready()
   cc_calls_chat_write_must(station.seen == ["GET /threads/7/entries?before=91&limit=50"], "prefetch in flight")
-  // Scroll #2 arrives at first=91 BEFORE prefetch finishes: must adopt it (single-flight, no 2nd GET) and show older="reading".
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "unattached prefetch does not mark waited")
+  // Scroll #2 arrives at first=91 BEFORE prefetch finishes: must adopt it (single-flight, no 2nd GET),
+  // register as waited so background transfers yield, and show older="reading".
   cc_calls_chat_write_must(cw_call(core, 3, "chat.older", params).is_none(), "coalesced call waits on in-flight prefetch")
   let _ = rt.run_ready()
   cc_calls_chat_write_must(station.seen.length() == 1, "single-flight sent no duplicate GET: " + station.seen.join(","))
+  cc_calls_chat_write_must(core.status.waited.count() == 1, "adopted prefetch registers in status.waited")
   cc_calls_chat_write_must(cw_shown(core, 4).contains("\"older\":\"reading\""), "adopted prefetch publishes reading state")
-  // Answering that single in-flight request completes call 3 cleanly.
+  // Answering that single in-flight request completes call 3 cleanly and clears waited count.
   station.answer(200, cw_entries(st, 7, 41, 90))
   let _ = rt.run_ready()
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "waited count returns to 0 after adopted prefetch completes")
   let f3 = frame_of(ops_frames(core), 3)
   cc_calls_chat_write_must(ok_value(f3).is_some(), "coalesced call answered")
   let shown3 = cw_shown(core, 5)
@@ -675,13 +679,41 @@ test "chat.older coalesces onto an in-flight background prefetch and respects ca
   cc_calls_chat_write_must(cw_now(core, 7, "chat.older", params).contains("\"more\":true"), "scroll #4 local remainder")
   let _ = rt.run_ready()
   cc_calls_chat_write_must(station.seen.length() == 2, "still one in-flight prefetch for before=41")
-  // Scroll #5 adopts before=41, then is cancelled: p.older must return to Ready(0), never stuck Reading.
+  // Scroll #5 adopts before=41, then is cancelled: p.older must return to Ready(0), waited returns to 0, and late reply writes nothing.
   cc_calls_chat_write_must(cw_call(core, 8, "chat.older", params).is_none(), "scroll #5 adopts before=41")
   let _ = rt.run_ready()
+  cc_calls_chat_write_must(core.status.waited.count() == 1, "waited count 1 while scroll #5 active")
   let _ = core.handle_wire("{\"id\":8,\"cancel\":true}")
   let _ = rt.run_ready()
   let p = core.open_chat_page(st, 7, false)
   cc_calls_chat_write_must(p.older is ChatOlder::Ready(0), "cancelled adopted prefetch resets older to Ready(0)")
+  cc_calls_chat_write_must(core.status.waited.count() == 0, "cancelled adopted prefetch clears waited count")
+  let entries_before_late = db.entry_count(st, 7)
+  station.answer(200, cw_entries(st, 7, 1, 40))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(db.entry_count(st, 7) == entries_before_late, "late reply after cancel writes nothing")
+  // Adopted prefetch interrupted by an authorization boundary answers auth_stale and clears waited.
+  let db_auth = SimAccountDb::new(rt)
+  let st_auth = HeldStation::new()
+  let core_auth = ops_core(rt, db_auth, st_auth)
+  core_auth.set_online(true)
+  let sa = core_auth.station
+  cw_seed(db_auth, sa, 7, 91, 150)
+  let _ = cw_shown(core_auth, 1)
+  cc_calls_chat_write_must(cw_now(core_auth, 2, "chat.older", params).contains("\"more\":true"), "auth test local remainder")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(cw_call(core_auth, 3, "chat.older", params).is_none(), "auth test adopts prefetch")
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core_auth.status.waited.count() == 1, "auth test waited count 1")
+  let _ = core_auth.membership.latch_purge(OPS_WS, [sa])
+  core_auth.open_calls_boundary()
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(core_auth.status.waited.count() == 0, "auth boundary clears waited count")
+  cc_calls_chat_write_must(err_code(frame_of(ops_frames(core_auth), 3)) == "auth_stale", "auth boundary answers auth_stale")
+  let auth_before_late = db_auth.entry_count(sa, 7)
+  st_auth.answer(200, cw_entries(sa, 7, 41, 90))
+  let _ = rt.run_ready()
+  cc_calls_chat_write_must(db_auth.entry_count(sa, 7) == auth_before_late, "late reply after auth boundary writes nothing")
 }
 
 test "chat.older silent prefetch error, page-close cancel, and edit-only partial remainder" {
