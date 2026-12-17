@@ -551,7 +551,7 @@ fn write_parts(
 }
 
 /// Only this writer changes made. The triggers still project every write by an older core.
-/// Return the station change count even when none of the projections changed. `pre`: the texts `json_text` was made
+/// Return the combined change count even when none of the projections changed. `pre`: the texts `json_text` was made
 /// of (`OverviewTexts`), which the projections that take fields or profiles whole are joined of. `profiles_checked`
 /// is told `true` only when both cold columns are known after the write. A prior proof covers the column a
 /// single-column update leaves untouched. A trigger write supplies no proof.
@@ -568,23 +568,54 @@ pub fn upsert_overview_with_parts(
   profiles_checked : Option[Array[Bool]] = None,
   cold_proven : Bool = false,
   reordered : Bool = false,
+  profiles_text : Option[String] = None,
+  split_proven : Bool = false,
+  pc_edit : Bool = true,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
     return b.run_typed(fallback, params=args)
   }
-  let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, 1) " +
+  let split = profiles_text.is_some()
+  let made = if split { "2" } else { "1" }
+  let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, " + made + ") " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
-  "made = CASE WHEN station.made = 1 THEN -1 ELSE 1 END WHERE station.json IS NOT excluded.json"
+  "made = CASE WHEN station.made = " + made + " THEN -" + made + " ELSE " + made + " END WHERE station.json IS NOT excluded.json OR " +
+  (if split { "station.made IS NULL OR station.made NOT IN (2,-2)" } else { "station.made IN (2,-2)" })
   // (read before the overview is written: one that leaves the station's alerts as they were keeps every workspace's
   // alerts read, `station_alerts_preserved`; one written as nothing moves neither, the caller keeping `station_ov_gen`)
   let alerts_ov_gen = station_overview_gen_sync(b.db)
   let alerts_sp_gen = b.db.table_generation("station_part")
   let st_gen_before = b.db.table_generation("station")
-  let n = match b.run_typed(stmt, params=args) {
+  let primary = match b.run_typed(stmt, params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(count) => count
+  }
+  // Inline inserts and updates clear any companion in their trigger. The made predicate forces
+  // that update even when a user's inline object is byte-identical to the previous slim row.
+  let companion = match profiles_text {
+    Some(text) if !(split_proven && (match edited { Some(ed) => !ed.contains("profiles"); None => false })) =>
+    match b.run_typed("INSERT INTO station_overview_profiles (address, json) VALUES (?, ?) ON CONFLICT (address) DO UPDATE SET json = excluded.json WHERE station_overview_profiles.json IS NOT excluded.json", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(text)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(count) => count
+    }
+    _ => 0
+  }
+  let n = primary + companion
+  if n == 0 { return sql::SqlResult::Ok(0) }
+  // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
+  if primary == 0 && b.db.verified_tables.contains("station_fit") {
+    let fit_gen = b.db.table_generation("station_fit")
+    match b.run_typed("DELETE FROM station_fit WHERE address = ? AND shapes <> ?", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(OVERVIEW_FIT_KEY)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => station_fit_row_written(b.db, station, fit_gen)
+    }
+  }
+  if primary == 0 && pc_edit && b.db.verified_tables.contains("pc_dirty") {
+    match pc_mark_dirty(b, station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
   }
   // (`made` set: no trigger wrote either projection, so what they kept of every station stands)
   station_part_trig_preserved(b.db, st_gen_before)

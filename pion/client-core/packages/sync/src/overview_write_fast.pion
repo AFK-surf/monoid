@@ -161,9 +161,10 @@ fn serialize_overview_fields(
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
   raw : Option[String] = None,
+  split : Int = -1,
 ) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
   match (prev, raw) {
-    (None, Some(t)) => match ots_slice_canonical(t, fs) {
+    (None, Some(t)) => match ots_slice_canonical(t, fs, split~) {
       Some(result) => return result
       None => ()
     }
@@ -215,19 +216,24 @@ fn serialize_overview_fields(
         store::OverviewFieldText::{ key: k, key_text, value: v, text }
       }
     }
-    size += field.key_text.length() + field.text.length() + 2
+    size += if k == "profiles" && split >= 0 { 24 } else { field.key_text.length() + field.text.length() + 2 }
     index.set(k, out.length())
     out.push(field)
   }
-  (join_overview_fields(out, size), out, index, profiles)
+  (join_overview_fields(out, size, split~), out, index, profiles)
 }
 
-fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int) -> String {
+fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int, split : Int = -1) -> String {
   let sb = StringBuilder::with_capacity(size)
   sb.write_byte(123 as Byte) // '{'
   for i in 0..<out.length() {
     if i > 0 {
       sb.write_byte(44 as Byte) // ','
+    }
+    if split >= 0 && out[i].key == "profiles" {
+      sb.write_string("\"profiles\":")
+      sb.write_string(split.to_string())
+      continue
     }
     sb.write_string(out[i].key_text)
     sb.write_byte(58 as Byte) // ':'
@@ -692,4 +698,20 @@ fn borrow_memo_in_place(ps : Array[base_codec::Json], memo : BorrowMemo) -> Opti
     keys[m.0] = m.1
   }
   Some(BorrowMemo::{ raws, projected, inputs: ps.copy(), keys, order: memo.order, place: memo.place })
+}
+
+/// A nonnegative count identifies the sole array at the top level. A legacy writer replaces the whole
+/// overview with an array or no profiles. A malformed integer equal to the marker is
+/// indistinguishable to an external writer comparing only the JSON before updating.
+fn overview_split_count(db : sql::Sql, value : base_codec::Json) -> Int {
+  if !db.verified_tables.contains("station_part_made") || !db.verified_tables.contains("station_overview_profiles") { return -1 }
+  let fs = match value { base_codec::Json::Obj(fields) => fields; _ => return -1 }
+  let mut count = -1
+  for pair in fs {
+    if pair.0 == "profiles" {
+      if count >= 0 { return -1 }
+      count = match pair.1 { base_codec::Json::Arr(ps) => ps.length(); _ => return -1 }
+    }
+  }
+  count
 }

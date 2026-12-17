@@ -824,9 +824,11 @@ pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> 
   for p in pairs {
     keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
   }
-  let stmt = "SELECT s.address, s.kind, s.json, s.confirmed FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  let split = db.verified_tables.contains("station_overview_profiles")
+  let stmt = "SELECT s.address, s.kind, s.json, s.confirmed" + (if split { ", op.json" } else { "" }) +
+  " FROM json_each(?1) AS k CROSS JOIN station AS s" + (if split { " LEFT JOIN station_overview_profiles op ON s.kind = 'overview' AND op.address=s.address AND s.made IN (2,-2)" } else { "" }) + " WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
   match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
-    let row = station_doc_row_of(r)
+    let row = if split { overview_row_of(r) } else { station_doc_row_of(r) }
     out.set(station_doc_key(row.address, row.kind), row)
     true
   }) {

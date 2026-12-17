@@ -307,7 +307,7 @@ test "pc roster: a station's profiles moved while its roster is made again are w
         ps.push(psr_shared(3, k))
       }
     }
-    match core.db.run("UPDATE station SET json = json_set(json, '$.profiles', json(?)) WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ps))), base_codec::json_str(pcs_address(3))]) {
+    match core.db.run("UPDATE station SET json = json_set(?, '$.profiles', json(?)) WHERE address = ? AND kind = 'overview'", params=[outside_overview(core.db, pcs_address(3)), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ps))), base_codec::json_str(pcs_address(3))]) {
       sql::SqlResult::Err(e) => panic("pc settle roster: " + e.message)
       _ => ()
     }

@@ -199,7 +199,7 @@ fn pfh_run(n : Int) -> Unit {
   // is kept, the list told what is kept)
   pf_set(f, 1, pfh_with_team(1, 2))
   pf_must(pfh_marked(f, 1) == 1, what + ": rolled back: station 1 marked as its overview is written")
-  pf_must(pf_int(f.sess, "SELECT count(*) FROM station WHERE address = '" + pf_address(1) + "' AND kind = 'overview' AND json LIKE '%Claude 1-0 r2%'") == 1, what + ": rolled back: the new name kept in station 1's overview")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM station s LEFT JOIN station_overview_profiles op ON op.address = s.address AND s.made IN (2,-2) WHERE s.address = '" + pf_address(1) + "' AND s.kind = 'overview' AND CASE WHEN op.json IS NULL THEN s.json ELSE json_set(s.json, '$.profiles', json(op.json)) END LIKE '%Claude 1-0 r2%'") == 1, what + ": rolled back: the new name kept in station 1's overview")
   pf_must(f.sess.core.db.flush_soon() is sql::SqlResult::Ok(_), what + ": rolled back: flush overview")
   f.s.fail_commits = 1
   pfh_drain(f, what + ": rolled back", true)
