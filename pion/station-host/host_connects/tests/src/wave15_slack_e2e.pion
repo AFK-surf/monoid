@@ -309,6 +309,8 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
     export_ev,
   })
   let stop = host_runtime::CancelToken::new()
+  // Close the wake descriptors only after the scope joins all mailbox users.
+  let mut release_boxes : () -> Unit = fn() -> Unit {}
   let mut err_opt : Option[String] = None
 
   scope(w, fn(s : Scope) -> Unit {
@@ -327,6 +329,11 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
     let events_box = match events_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); cleanup(); return } }
     let sess_res : Result[host_runtime::Mailbox[host_sessions::Request], String] = host_runtime::Mailbox::new(64)
     let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); cleanup(); return } }
+    release_boxes = fn() -> Unit {
+      sess_box.release(w)
+      events_box.release(w)
+      admin_box.release(w)
+    }
     let sess_ready : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = host_sessions::run(w, dir, "", 0, admin_box, events_box, sess_box, sess_ready, stop)
@@ -410,6 +417,7 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
     })
     if let Err(e) = result { err_opt = Some(e); cleanup() }
   })
+  release_boxes()
   let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }
