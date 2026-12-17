@@ -667,6 +667,7 @@ pub fn project_workspace_marks(
   summary : Bool = false,
   muted : Array[String] = [],
   summary_need_items : Option[(String) -> Bool] = None,
+  summary_keys : Option[(String) -> Array[String]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let bk = parse_badge_kinds(prefs)
   let me_fields : Array[(String, base_codec::Json)] = []
@@ -693,7 +694,7 @@ pub fn project_workspace_marks(
     sql::SqlResult::Ok(m) => m
   }
   // (each allowed workspace selected for this read, the marked chats of those kept of none yet read at once: `marks_preload.pion`)
-  let merged = match kept.preload_cold(db, topology.rows, allow_workspace, allow_station, summary, summary_need_items, me_json, lang) {
+  let merged = match kept.preload_cold(db, topology.rows, allow_workspace, allow_station, summary, summary_need_items, me_json, lang, prefs, summary_keys) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }

@@ -107,3 +107,54 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
   }
   Some(rows)
 }
+
+// Version 1 stores just the unadjusted counts. Never persist answered, outbox or inbox overlays.
+fn MarksStationBase::pack(self : MarksStationBase) -> String {
+  let fields : Array[String] = []
+  for n in [self.alert, self.wait, self.unread, self.said, self.elsewhere, self.mine_alert, self.mine_wait, self.mine_unread,
+    self.watch_alert, self.watch_wait, self.watch_unread, self.item_alert, self.item_wait, self.item_done_msg, self.item_done_agent] {
+    fields.push(n.to_string())
+  }
+  fields.join(",")
+}
+
+fn marks_base_of(text : String) -> Option[MarksStationBase] {
+  if text.length() > 164 { return None }
+  let parts = text.split(",")
+  if parts.length() != 15 { return None }
+  let v : Array[Int] = []
+  for part in parts {
+    match base_codec::parse_int64_str(part) {
+      Some(n) if n >= 0L && n <= 2147483647L && n.to_string() == part => v.push(n.to_int())
+      _ => return None
+    }
+  }
+  if v[1] != 0 || v[6] != 0 || v[9] != 0 || v[12] != 0 || v[11] != v[0] || v[5] > v[0] || v[8] > v[0] ||
+  v[7] > v[2] || v[10] > v[2] || v[3] != v[13] || v[14] > v[2] - v[13] { return None }
+  Some(MarksStationBase::{ alert: v[0], wait: v[1], unread: v[2], said: v[3], elsewhere: v[4],
+    mine_alert: v[5], mine_wait: v[6], mine_unread: v[7], watch_alert: v[8], watch_wait: v[9], watch_unread: v[10],
+    item_alert: v[11], item_wait: v[12], item_done_msg: v[13], item_done_agent: v[14] })
+}
+
+let MARKS_SUMS : String = "SELECT m.station,m.base FROM json_each(?) AS s CROSS JOIN chat_marks_sum AS m ON m.station=s.value AND m.viewer=? AND m.ver=1"
+
+fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String], viewer : String) -> Unit {
+  let addrs : Array[base_codec::Json] = []
+  for st in stations { addrs.push(base_codec::json_str(st)) }
+  let args = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs))), sql::SqlParam::Text(viewer)]
+  let hits : Array[(String, MarksStationBase)] = []
+  match db.query_each(MARKS_SUMS, args, fn(r : sql::SqlRow) -> Bool {
+    if let Some(base) = marks_base_of(r.col_text(1)) { hits.push((r.col_text(0), base)) }
+    true
+  }) {
+    sql::SqlResult::Err(_) => return
+    _ => ()
+  }
+  for hit in hits {
+    let (address, base) = hit
+    let st = MarksStation::new(base=base, sum_snapshot=Some((db.table_generation("chat"), db.soon_rollback_count())))
+    self.next_rev += 1
+    st.rev = self.next_rev
+    self.stations.set(address, st)
+  }
+}
