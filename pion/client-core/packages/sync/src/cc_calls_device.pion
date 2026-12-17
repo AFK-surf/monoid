@@ -448,6 +448,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     }
   }
   self.adb_sync()
+  if app_changed { self.adb_read_deferred() }
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")

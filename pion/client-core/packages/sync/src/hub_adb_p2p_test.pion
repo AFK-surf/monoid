@@ -46,3 +46,30 @@ test "hub adb p2p: HubWrappedStation routes POST /adb directly to P2P mesh even 
     _ => panic("expected P2P HttpReply success")
   }
 }
+
+test "hub adb p2p: GET /jobs goes over the Hub whatever P2P link an ADB or lock request left up" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{}".to_bytes()))
+  hub_must(warm.length() == 1, "overview answered over the Hub")
+  // (a P2P link up, as a grants read or a lock read left it)
+  let up = [true]
+  let station = hub_dial_station(h, up, [true])
+  let tr = station.transport()
+  let out : Array[effect::Exit[HttpReply]] = []
+  let before = h.sent.length()
+  let _ = h.rt.fork_quiet_named("jobs", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/jobs?chats=0", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  h.drain()
+  hub_must(h.sent.length() == before + 1 && j_str(h.meta(before), "path") == "/admin/api/jobs?chats=0", "asked of the Hub: sent=" + (h.sent.length() - before).to_string() + " fallback=" + h.fallback.join(",") + " codes=" + h.fallback_codes.join(",") + " out=" + out.length().to_string())
+  h.frame(hub_test_res(h.sent[before].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"jobs\":[]}".to_bytes()))
+  hub_must(out.length() == 1 && h.fallback.length() == 0, "answered by the Hub, nothing on P2P: " + h.fallback.join(","))
+  hub_must(!hub_iroh_only("/jobs?chats=0", [], method_name="GET"), "/jobs is no route on P2P alone")
+  h.stop()
+}
