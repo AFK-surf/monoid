@@ -5,6 +5,7 @@ import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_mesh"
+import "station_store"
 import "station_sys"
 
 /// Computes the exact base `surface` that real inbound (`remote_connects.pion` / `connects_live.pion`) uses.
@@ -387,7 +388,6 @@ fn handoff_handle_prepare(
     for th in threads {
       let ch = field(th, "channel")
       let tts = field(th, "threadTs")
-      let ttitle = field(th, "title")
       if ch == "" || tts == "" { continue }
       // P0-1: match exact real inbound surface + workspace isolation via `find_workspace_thread_in_tx`.
       let (existing_opt, create_surf) = match find_workspace_thread_in_tx(t, base_surface, ch, tts, ws, home_ws_str, local_connect) {
@@ -396,23 +396,9 @@ fn handoff_handle_prepare(
       }
       let tid = match existing_opt {
         Some((id, _)) => id
-        None => {
-          match t.run(
-            "INSERT OR IGNORE INTO threads(surface, channel, thread_ts, title, created_by, created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-            [
-              base_codec::json_str(create_surf), base_codec::json_str(ch), base_codec::json_str(tts),
-              if ttitle != "" { base_codec::json_str(ttitle) } else { base_codec::json_null() },
-              if created_by != "" { base_codec::json_str(created_by) } else { base_codec::json_null() },
-              sql_db::int64_to_json(now_ms),
-            ],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-          match t.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(create_surf), base_codec::json_str(ch), base_codec::json_str(tts)]) {
-            Ok(Some(tr)) => int_column(tr, "id")
-            _ => return Err("failed to open handoff thread")
-          }
+        None => match station_store::open_thread(t, create_surf, ch, tts, if created_by != "" { Some(created_by) } else { None }, now_ms) {
+          Ok(id) => id
+          Err(e) => return Err(e.message)
         }
       }
       match t.run(
