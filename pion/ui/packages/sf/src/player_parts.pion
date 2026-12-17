@@ -495,7 +495,7 @@ fn film_facts(said : FileFacts, s : player::MediaStatus, fr : Frames) -> String 
       fr.fps
     }
     if comma_look_now() {
-      return joined(["\{w.to_int()}×\{h.to_int()}", if fps > 0.0 { "\{dmath::round_half_up(fps).to_int()} fps" } else { "" }], "　　")
+      return joined(["\{w.to_int()}×\{h.to_int()}", if fps > 0.0 { "\{dmath::round_half_up(fps).to_int()} fps" } else { "" }], "　　") // non-ui: ideographic space layout spacer
     }
     joined(["\{w.to_int()}×\{h.to_int()}", if dur > 0.0 { clock(dur) } else { "" }, if fps > 0.0 { "\{dmath::round_half_up(fps).to_int()} fps" } else { "" }], " · ")
   } else { "" }
@@ -547,6 +547,7 @@ fn where_runs(p : player::Media, fr : Frames, s : player::MediaStatus, playing :
     let inspect = picture && s.duration > 0.0 && (!playing || p.scrubbing() is Some(_))
     let now = if inspect { clock_ms(fr.now) } else { clock(at) }
     let detail = if inspect && fr.starts is Some(_) {
+      // non-ui: ideographic space layout spacer
       "　" + t("android-chat.video.frames", args=[("at", "\{fr.at + 1}"), ("n", "\{fr.count}")])
     } else { "" }
     let quiet = if player_is_picture_ink(ink) { 0xFFFFFF8CL } else { ink.muted }

@@ -1219,7 +1219,7 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     if l == "" {
       h
     } else {
-      h + "：" + l
+      sf::t("web-main.feedback.line", args=[("heading", h), ("latest", l)])
     }
   }
   v.box(fn(card) {

@@ -1881,11 +1881,11 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           area.gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           area.box(fn(bar) {
             bar.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-            sf::key_pad_key_node(bar, "键盘", sf::t("android-misc.screen.keyboard"), fn() {
+            sf::key_pad_key_node(bar, sf::t("android-misc.screen.keyboard"), sf::t("android-misc.screen.keyboard"), fn() {
               keys_open.set(false)
               kb_up.set(true)
             }, height=38.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-            sf::key_pad_key_node(bar, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=38.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            sf::key_pad_key_node(bar, sf::t("web-pages.screen.paste"), sf::t("web-pages.screen.paste"), paste_clipboard, height=38.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             sf::key_pad_key_node(bar, "", sf::t("web-pages.terminal.hideKeyboard"), fn() { keys_open.set(false) }, width=48.0, height=38.0, icon="chevron-down", loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
@@ -1923,8 +1923,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             |> ignore
             left.box(fn(r2) {
               r2.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "键盘", sf::t("android-misc.screen.keyboard"), fn() { kb_up.set(true) }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, sf::t("android-misc.screen.keyboard"), sf::t("android-misc.screen.keyboard"), fn() { kb_up.set(true) }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, sf::t("web-pages.screen.paste"), sf::t("web-pages.screen.paste"), paste_clipboard, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
               sf::key_pad_key_node(r2, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=41.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, locked=fn() { pad_mods.is_locked(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore

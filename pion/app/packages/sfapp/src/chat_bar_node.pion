@@ -1064,7 +1064,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           let ag = ags[0]
           if ag.fast_text == "" { ag.who } else { ag.who + " · " + ag.fast_text }
         } else {
-          collections::arr_map(ags, fn(ag) { ag.who }).join("、")
+          collections::arr_map(ags, fn(ag) { ag.who }).join(sf::t("web-main.list.separator"))
         }
         // The existing group binding owns the preference so an ordinary capsule needs no stop bindings.
         let key = ags[0].key

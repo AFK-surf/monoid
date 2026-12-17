@@ -142,6 +142,7 @@ fn draft_picture(key : String, id : String) -> String {
 ///|
 fn refused(name : String) -> codec::Json {
   hostapi::log("STILLFAIL_READONLY: not calling " + name)
+  // non-ui: STILLFAIL_READONLY=1 developer runs only
   codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("read_only")), ("message", codec::Json::String("只读运行：不发送，不上传，不保存草稿（" + name + "）"))]))
 }
 
@@ -341,7 +342,7 @@ fn main() -> Unit {
     ui::run_legacy_ctx(run_title(), fn(c) {
       sf::begin(c) |> ignore
       c.box(w=.Fill(1.0), h=.Fill(1.0), align=.ACenter, justify=.JCenter, fn() {
-        c.text("这个版本没有链接内核（APP=stillfail scripts/mac.sh build）", size=13.0, color=sf::theme().p.muted)
+        c.text("这个版本没有链接内核（APP=stillfail scripts/mac.sh build）", size=13.0, color=sf::theme().p.muted) // non-ui: a build with no core linked (developer build) says this
         |> ignore
       })
       |> ignore

@@ -48,10 +48,10 @@ fn station_head_facts(s : Option[codec::Json]) -> String {
 ///|
 fn station_env_summary(env : Array[codec::Json]) -> String {
   if env.length() == 0 {
-    return "未设置"
+    return sf::t("web-pages.stations.agentEnvNone")
   }
   let keys = collections::arr_filter(collections::arr_map(env, fn(e) { settings::text(Some(e), "key") }), fn(k) { k != "" })
-  settings::join(keys, ", ") + " · " + env.length().to_string() + " 个变量"
+  settings::join(keys, ", ") + " · " + sf::t("web-pages.stations.agentEnvCount", args=[("n", env.length().to_string())])
 }
 
 ///|
