@@ -320,7 +320,7 @@ pub fn sessions_listed(db : sql::Sql, st : String) -> Array[base_codec::Json] {
 /// A session's detail as kept (its threads by their ids), none where none is.
 fn session_detail_raw(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
   if has_session_detail_jobs(db) {
-    let stmt = "SELECT COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?"
+    let stmt = jobs_sql(db, "SELECT COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?")
     return match row_typed(db, stmt, tr_params_typed(st, key), fn(r : sql::SqlRow) -> Option[base_codec::Json] {
       detail_with_jobs(r, 0, 1, true)
     }) {
@@ -479,7 +479,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
   let keys_param = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))
   let split = has_session_detail_jobs(db)
   let q = if split {
-    DETAIL_MANY_JOBS
+    jobs_sql(db, DETAIL_MANY_JOBS)
   } else if has_session_detail(db) {
     "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
   } else {
@@ -726,17 +726,17 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
       }
     } else { None }
     let q = if split {
-      "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail), sdj.jobs FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?"
+      jobs_sql(db, "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail), sdj.jobs, sdj.[jobs]='s' FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key" + JOBS_JOIN + " WHERE s.station=? AND s.key=?")
     } else {
       "SELECT s.detail IS NOT NULL, COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?"
     }
-    let row = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String], Option[String]) {
-      (r.col_int(0) == 1, r.col_opt_text(1), if split { r.col_opt_text(2) } else { None })
+    let row = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String], Option[String], Bool) {
+      (r.col_int(0) == 1, r.col_opt_text(1), if split { r.col_opt_text(2) } else { None }, split && r.col_int(3) == 1)
     }) {
       sql::SqlResult::Ok(found) => found
       sql::SqlResult::Err(_) => return false
     }
-    let (legacy, prev, old_jobs) = row.unwrap_or((false, None, None))
+    let (legacy, prev, old_jobs, slots) = row.unwrap_or((false, None, None, false))
     let replace = legacy || prev != Some(json)
     if !replace && jobs == old_jobs { return false }
     let sg = db.table_generation("session")
@@ -761,7 +761,7 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
         }
       }
       let write = match jobs {
-        Some(text) => b.run_typed(JOBS_INSERT, params=jobs_params(st, key, text))
+        Some(text) => write_jobs(b, st, key, text, slots && !replace)
         None if !replace => b.run_typed("DELETE FROM session_detail_jobs WHERE station=? AND key=?", params=tr_params_typed(st, key))
         None => return sql::SqlResult::Ok(())
       }

@@ -1,8 +1,6 @@
 // A job event's edit of a session's jobs (`session_detail_job_in_burst`, `session_detail_job_out_in_burst`), held
 // byte for byte to what it always did (the array parsed, edited and written whole, `jte_reference`) on real SQLite:
-// over split rows and details without one, canonical text and text `json_stringify` writes otherwise, its kept text
-// read again or not, and that kept text let go of by a rollback, a savepoint rolled back, a raw write, a detail put
-// and a read-only handle; it keeps few and small.
+// over legacy arrays, normalized rows and details without an overlay.
 
 import "base_codec"
 import "effect"
@@ -98,7 +96,14 @@ fn jte_reference(raw : String, hit : Bool, edit : (String, String)) -> Option[St
 
 fn jte_split(db : sql::Sql, key : String) -> Option[String] {
   let rs = jte_ok(db.all("SELECT jobs FROM session_detail_jobs WHERE station = ? AND key = ?", params=[base_codec::json_str(JTE_ST), base_codec::json_str(key)]))
-  if rs.length() == 1 { Some(sql::col_text(rs[0], 0)) } else { None }
+  if rs.is_empty() { return None }
+  let raw = sql::col_text(rs[0], 0)
+  if raw != "s" { return Some(raw) }
+  let parts : Array[String] = []
+  for r in jte_ok(db.all("SELECT json FROM session_job WHERE station=? AND key=? ORDER BY ord", params=[base_codec::json_str(JTE_ST), base_codec::json_str(key)])) {
+    parts.push(sql::col_text(r, 0))
+  }
+  Some("[" + parts.join(",") + "]")
 }
 
 /// A session held with `raw` as its split row (`hit`) or as its detail's jobs alone.
@@ -245,18 +250,25 @@ test "a detail without a split row keeps it so through edits that change nothing
   sh.dispose()
 }
 
-test "kept jobs text goes with a rollback, a savepoint rolled back, a raw write, a detail put and a read-only handle" {
+test "jobs survive a rollback, a savepoint rolled back, a raw write, a detail put and a read-only handle" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-kept")).db
   let start = "[{\"id\":\"a\",\"n\":1}]"
   jte_seed(db, "k", start, true)
   jte_seed(db, "other", start, true)
-  jte_must(!jte_apply(db, "other", ("out", "nope")), "warm other")
+  // The fallback would take a different branch on malformed JSON.
+  let probe = fn() -> Int64 {
+    let at = sh.ran.length()
+    jte_must(!jte_apply(db, "other", ("out", "nope")), "other no-op")
+    jte_must(sh.ran.length() == at + 1 && sh.ran[at].contains("SELECT jobs FROM session_detail_jobs"), "one probe")
+    return sh.ran_steps[at]
+  }
+  let steps = probe()
+  let _ = jte_ok(db.run("UPDATE session_detail SET detail='{' WHERE key='other'"))
+  let _ = jte_ok(db.run_typed("INSERT INTO session_detail_jobs VALUES (?,?,?)", [sql::SqlParam::Text(JTE_ST), sql::SqlParam::Text("other"), sql::SqlParam::Text(start)]))
+  jte_must(steps > 0L && probe() == steps, "skip malformed detail")
   jte_must(jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":2}")), "edit")
-  // (another session's kept text stands across this one's write: no statement reads it again)
-  let at = sh.ran.length()
-  jte_must(!jte_apply(db, "other", ("out", "nope")), "other no-op")
-  for i in at..<sh.ran.length() { jte_must(!sh.ran[i].contains("session_detail"), "other kept across a write: " + sh.ran[i]) }
+  jte_must(probe() == steps, "other write leaves the probe unchanged")
   // rollback
   let b = sql::Burst::new(db)
   jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":3}"))), "in burst")
@@ -280,44 +292,9 @@ test "kept jobs text goes with a rollback, a savepoint rolled back, a raw write,
   jte_must(store::session_detail_put(db, JTE_ST, "k", jte_json("{\"jobs\":[{\"id\":\"a\",\"n\":6}]}")), "put")
   jte_must(!jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":6}")), "put read again")
   jte_must(jte_apply(db, "k", ("out", "a")) && jte_split(db, "k") == Some("[]"), "out")
-  jte_must(db.row_caches.contains("jobs_edit"), "kept")
+  jte_must(!db.row_caches.contains("jobs_edit"), "no array cache")
   db.set_read_only(true)
+  jte_must(sar_jobs(store::session_jobs(db, JTE_ST, "k")) == "[]", "read only marker")
   jte_must(!db.row_caches.contains("jobs_edit"), "read only")
-  sh.dispose()
-}
-
-test "kept jobs text is few and small" {
-  let sh = SqliteShell::new(effect::Runtime::new())
-  let db = jte_ok(store::open_account_db(sh.sh, "jobs-text-bounds")).db
-  let kept = fn() -> (Int, Int) {
-    match db.row_caches.get("jobs_edit") {
-      Some((_, m)) => {
-        let mut bytes = 0
-        for k in m.keys() {
-          match m.get(k) { Some((_, t)) => bytes += t.length(); None => () }
-        }
-        (m.length(), bytes)
-      }
-      None => (0, 0)
-    }
-  }
-  for i in 0..<40 {
-    let key = "s" + i.to_string()
-    jte_seed(db, key, "[{\"id\":\"a\"}]", true)
-    jte_must(jte_apply(db, key, ("in", "{\"id\":\"b\"}")), "edit " + key)
-    jte_must(kept().0 <= 16, "at most 16")
-  }
-  let big = "[{\"id\":\"a\",\"t\":\"" + jte_rep("y", 1100000) + "\"}]"
-  jte_seed(db, "big", big, true)
-  jte_must(!jte_apply(db, "big", ("out", "nope")), "big no-op")
-  let (_, bytes) = kept()
-  jte_must(bytes < 1048576, "over a MiB not kept")
-  let mid = "[{\"id\":\"a\",\"t\":\"" + jte_rep("y", 700000) + "\"}]"
-  for i in 0..<4 {
-    let key = "m" + i.to_string()
-    jte_seed(db, key, mid, true)
-    jte_must(!jte_apply(db, key, ("out", "nope")), "mid no-op")
-    jte_must(kept().1 <= 2097152, "at most 2 MiB")
-  }
   sh.dispose()
 }
