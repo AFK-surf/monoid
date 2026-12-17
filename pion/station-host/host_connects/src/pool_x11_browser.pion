@@ -35,23 +35,29 @@ fn resolve_pool_netns_helper(get_env : (String) -> Option[String]) -> String {
   }
 }
 
-/// Returns true only when the browser executable basename starts with `chromium` (so `pool-netns`'s
-/// `/etc/chromium/policies/managed` policy mount applies; `google-chrome*` reads `/etc/opt/chrome/policies/managed`).
-fn is_chromium_binary(binary : String) -> Bool {
+/// Returns the managed policy directory for supported Chrome/Chromium binaries, or `None` for unsupported browsers.
+fn pool_browser_policy_dir(binary : String) -> Option[String] {
   let trimmed = binary.trim()
-  if trimmed == "" { return false }
+  if trimmed == "" { return None }
   let mut slash = -1
   for i in 0..<trimmed.length() {
     let c = trimmed.code_unit_at(i)
     if c == 47 || c == 92 { slash = i }
   }
   let base = station_common::ascii_lower(trimmed.slice(slash + 1, trimmed.length()))
-  base.starts_with("chromium")
+  if base.starts_with("google-chrome") || base == "chrome" {
+    return Some("/etc/opt/chrome/policies/managed")
+  }
+  if base.starts_with("chromium") {
+    return Some("/etc/chromium/policies/managed")
+  }
+  None
 }
 
 /// Decides whether a pool login should use the zero-CDP X11 + netns backend.
 /// In `auto` mode requires: Linux, executable `pool-netns` helper + non-root uid/gid + sudo,
-/// Xvfb/openbox/ffmpeg/xdotool/xclip, Chromium binary, and no non-empty (or unreadable) `stillfail-passkeys.json`.
+/// Xvfb/openbox/ffmpeg/xdotool/xclip, supported Chrome/Chromium binary with managed policy directory,
+/// and no non-empty (or unreadable) `stillfail-passkeys.json`.
 fn should_use_x11_pool_browser_with(
   os_name : String,
   get_env : (String) -> Option[String],
@@ -61,6 +67,7 @@ fn should_use_x11_pool_browser_with(
   is_exec : (String) -> Bool,
   sudo_ok : () -> Bool,
   find_tool : (String) -> Bool,
+  dir_exists : (String) -> Bool,
   passkeys : Option[Int],
 ) -> Bool {
   let mode = parse_pool_browser_backend(get_env("STILLFAIL_POOL_BROWSER_BACKEND").unwrap_or(""))
@@ -75,7 +82,12 @@ fn should_use_x11_pool_browser_with(
   for tool in ["Xvfb", "openbox", "ffmpeg", "xdotool", "xclip"] {
     if !find_tool(tool) { return false }
   }
-  if binary != "" && !is_chromium_binary(binary) { return false }
+  if binary != "" {
+    match pool_browser_policy_dir(binary) {
+      Some(policy_dir) => if !dir_exists(policy_dir) { return false }
+      None => return false
+    }
+  }
   match passkeys {
     Some(0) => true
     _ => false
@@ -109,6 +121,14 @@ fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Boo
       linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
     },
     fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
+    fn(p : String) -> Bool {
+      let sz_p = ptr_alloc(8L)
+      let mt_p = ptr_alloc(8L)
+      let rc = hc_path_stat(p.as_cstr(), 1, sz_p, mt_p)
+      ptr_free(sz_p)
+      ptr_free(mt_p)
+      rc == 2
+    },
     passkey_count,
   )
 }

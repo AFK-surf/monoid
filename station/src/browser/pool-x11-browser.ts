@@ -3,7 +3,7 @@
 // no CDP Fetch interception, and no JS hooks; all outbound traffic goes through `PoolEgressProxy` over AF_UNIX.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, chmod, constants as fsConstants, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, chmod, constants as fsConstants, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -63,19 +63,29 @@ export type X11PoolProbeDeps = {
   /// Resolved browser binary path (defaults to `platform.browsersSoon(env)[0]` when omitted).
   binary?: string;
   isExecutable?: (path: string) => Promise<boolean>;
+  isDirectory?: (path: string) => Promise<boolean>;
   sudoOk?: () => Promise<boolean>;
   findTool?: (name: string) => Promise<string | null>;
   readPasskeys?: (profile: string) => Promise<unknown[] | null>;
 };
 
-/// Returns true only when the browser executable basename starts with `chromium` (so `pool-netns`'s
-/// `/etc/chromium/policies/managed` policy mount applies; `google-chrome*` reads `/etc/opt/chrome/policies/managed`).
-export function isChromiumBinary(binary: string | undefined): boolean {
-  if (!binary) return false;
+/// Returns the managed policy directory for supported Chrome/Chromium binaries, or `null` for unsupported browsers.
+export function poolBrowserPolicyDir(binary: string | undefined): string | null {
+  if (!binary) return null;
   const trimmed = binary.trim();
-  if (trimmed === "") return false;
+  if (trimmed === "") return null;
   const base = trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1).toLowerCase();
-  return base.startsWith("chromium");
+  if (base.startsWith("google-chrome") || base === "chrome") return "/etc/opt/chrome/policies/managed";
+  if (base.startsWith("chromium")) return "/etc/chromium/policies/managed";
+  return null;
+}
+
+async function dirExists(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 async function fileExecutable(path: string): Promise<boolean> {
@@ -130,9 +140,17 @@ export async function shouldUseX11PoolBrowser(profile: string, deps: X11PoolProb
   }
 
   const resolvedBinary = deps.binary !== undefined ? deps.binary : (await platform.browsersSoon(env))[0];
-  if (resolvedBinary !== undefined && !isChromiumBinary(resolvedBinary)) {
-    log.warn("browser", "configured browser is not Chromium; falling back to CDP pool browser", { binary: resolvedBinary });
-    return false;
+  if (resolvedBinary !== undefined) {
+    const policyDir = poolBrowserPolicyDir(resolvedBinary);
+    if (policyDir === null) {
+      log.warn("browser", "configured browser is not a supported Chrome/Chromium binary; falling back to CDP pool browser", { binary: resolvedBinary });
+      return false;
+    }
+    const checkDir = deps.isDirectory ?? dirExists;
+    if (!(await checkDir(policyDir))) {
+      log.warn("browser", "browser managed policy directory is missing; falling back to CDP pool browser", { binary: resolvedBinary, policyDir });
+      return false;
+    }
   }
 
   const readKeys = deps.readPasskeys ?? ((p: string) => readAccountPasskeys(p));
