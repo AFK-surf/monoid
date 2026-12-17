@@ -247,14 +247,18 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
       // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
       // `#stationShownOf`'s `full`, through `present.ts` `made`; decorated once for the page and its parts while it and
       // that moment hold: `overview_full_shown.pion`)
-      let (overview_clock, decorated) = match input.overview {
+      // (and put through the page's shape and summed up once for what it was decorated as: the page made again as its
+      // link, machine or way moves walks none of it again)
+      let c = self.station_clock()
+      let (overview_clock, decorated, station_overview, profile_summary) = match input.overview {
         Some(o) => {
           let oc = self.made_clock_json("overview", address, o)
-          (Some(oc), Some(self.full_overview_shown(address, o, oc)))
+          let e = self.full_overview_entry(address, o, oc)
+          (Some(oc), Some(e.shown), Some(full_shown_station_overview(e)), Some(full_shown_summary(e, s, stations, c.lang)))
         }
-        None => (None, None)
+        None => (None, None, None, None)
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~, decorated~), None))
+      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, c, overview_clock~, decorated~, station_overview~, profile_summary~), None))
     }
   }
 }
