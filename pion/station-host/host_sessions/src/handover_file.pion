@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "job_runs"
 import "sql_db"
 import "station_drivers"
 import "station_sessions_host"
@@ -39,8 +40,17 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
 // beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
 fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "", codex_turn~ : String = "", codex_profile~ : String = "", stop_requested~ : Bool = false, switch_after~ : String = "", interrupt_pending~ : Bool = false, compacting~ : Bool = false, reopen~ : Bool = false) -> base_codec::Json {
+  // (each said as it is told, and beside them the job run each carries, "" none: `noticeRuns`, which a station from
+  // before passes over; sessions_actors' snapshot says them alike)
   let told : Array[base_codec::Json] = []
-  for n in notices { told.push(base_codec::json_str(n)) }
+  let runs : Array[base_codec::Json] = []
+  let mut carried = false
+  for n in notices {
+    let (said, run) = job_runs::notice_run_of(n)
+    told.push(base_codec::json_str(said))
+    runs.push(base_codec::json_str(run))
+    if run != "" { carried = true }
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
     ("runtime", base_codec::json_str(runtime)),
@@ -53,7 +63,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("nudges", base_codec::json_int(0)),
     ("stopRequested", base_codec::json_bool(stop_requested)),
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
-  ]
+  ] if carried { fields.push(("noticeRuns", base_codec::json_arr(runs))) }
+
   match mid_waiting {
     Some((ms, secs, decl_seq)) => {
       fields.push(("midWaitingMs", base_codec::json_int64(ms)))
@@ -246,7 +257,7 @@ fn pending_notices(n : InboxNotices) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
   for key in n.pending.keys() {
     let texts : Array[String] = []
-    for x in n.pending[key] { texts.push(redact_password_notice_for_handover(x.text)) }
+    for x in n.pending[key] { texts.push(job_runs::notice_with_run(redact_password_notice_for_handover(x.text), x.run)) }
     if texts.length() > 0 { out.set(key, texts) }
   }
   out
@@ -681,7 +692,18 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Strin
   for snap in sessions {
     let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
     let texts : Array[String] = []
-    match base_codec::json_get(snap, "notices") { Some(Arr(xs)) => { for x in xs { match x { Str(t) if t != "" => texts.push(t); _ => () } } }; _ => () }
+    let runs = match base_codec::json_get(snap, "noticeRuns") { Some(Arr(rs)) => rs; _ => [] }
+    match base_codec::json_get(snap, "notices") {
+      Some(Arr(xs)) => {
+        for i, x in xs {
+          match x {
+            Str(t) if t != "" => texts.push(job_runs::notice_with_run(t, if i < runs.length() { match runs[i] { Str(r) => r; _ => "" } } else { "" }))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
     if texts.length() > 0 { out.set(key, texts) }
   }
   out
@@ -691,8 +713,12 @@ fn handed_notices(sessions : Array[base_codec::Json]) -> Map[String, Array[Strin
 // delivers what waits (`inbox_changed`).
 fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Array[String]], at : Int64) -> Unit {
   for key in notices.keys() {
-    for text in notices[key] {
+    for marked in notices[key] {
+      // (the job run each carries kept with it, bound to the turn that takes it here)
+      let (text, run) = job_runs::notice_run_of(marked)
+      owner.notices.waking = run
       match owner.notices.push(db, key, text, at) { Ok(true) => owner.inbox_changed = true; _ => () }
+      owner.notices.waking = ""
     }
   }
 }

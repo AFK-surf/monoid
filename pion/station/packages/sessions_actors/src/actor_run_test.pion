@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "job_runs"
 import "sessions_core"
 import "sql_db"
 
@@ -6166,4 +6167,217 @@ test "trailing silent stall after declared state closes hung process, requeues u
   assert_run(undelivered_args.length() == 2 && base_codec::json_stringify(undelivered_args[1]).contains("m2-unread"), "unread steer must be requeued")
   assert_run(open_calls == 2, "fresh process must open for requeued steer")
   assert_run_rt_clean(s.actors.host.rt)
+}
+
+test "actor_run: a notice carrying its job run is snapshotted as its words with the run beside them (noticeRuns), and adopted carrying it" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  gen.counters.now = 5000.0
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
+  let a = actors.actor("s1", "claude")
+  a.notices.push(job_runs::notice_with_run("reflect says: tick", "r1"))
+  a.notices.push("a job ended")
+  let snap = actors.current.snapshot(a)
+  let said = fn(f : String) -> String { match sessions_core::jget(snap, f) { Some(v) => base_codec::json_stringify(v); None => "" } }
+  assert_run(said("notices") == "[\"reflect says: tick\",\"a job ended\"]", "its words as ever: " + said("notices"))
+  assert_run(said("noticeRuns") == "[\"r1\",\"\"]", "each one's run beside them: " + said("noticeRuns"))
+  let a2 = actors.actor("s2", "claude")
+  actors.current.adopt(a2, snap, base_codec::json_obj([("handle", sessions_core::jint(3)), ("generation", sessions_core::jint(2))]), sessions_core::jstr("prof-2"), base_codec::json_obj([("runtime", sessions_core::jstr("claude"))]))
+  assert_run(a2.notices.length() == 2 && job_runs::notice_run_of(a2.notices[0]) == ("reflect says: tick", "r1") && a2.notices[1] == "a job ended", "adopted carrying it")
+  assert_run_rt_clean(host.rt)
+}
+
+///|
+/// The rpcs `s` saw of `f`, in order, each with where it came among them all.
+fn jr_rpcs(s : NodeScript, f : String) -> Array[(Int, Array[base_codec::Json])] {
+  let out : Array[(Int, Array[base_codec::Json])] = []
+  for i in 0..<s.rpcs.length() {
+    let (_, g, args) = s.rpcs[i]
+    if g == f {
+      out.push((i, args))
+    }
+  }
+  out
+}
+
+///|
+/// A job's notice and a stop while its turn's runtime opens: the responder of jr_stop_while_open, the store's binding
+/// refused where `refuse`.
+fn jr_stop_while_open(refuse : Bool) -> NodeScript {
+  let s = r2_new()
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "node.open" {
+      return None
+    }
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "agent.busy" || f == "deps.coldAfresh" || f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-job")))
+    }
+    if f == "store.bindJobRuns" && refuse {
+      return Some(Err(sessions_core::jstr("database is locked")))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("told")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.timed" || f == "node.words" || f == "deps.nextTs" {
+      return Some(Ok(sessions_core::jstr("t")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"notify\",\"args\":[\"Job w says: tick\",\"run-1\"],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(s.has_rpc("node.open"), "its turn's runtime opening")
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1001}", s.disp)
+  s.drive(responder)
+  s
+}
+
+test "a job's notice a stop took as the runtime of its turn opened, before the turn began: its run failed, stopped" {
+  let s = jr_stop_while_open(false)
+  let stops = jr_rpcs(s, "store.stopJobRuns")
+  assert_run(stops.length() == 1 && base_codec::json_stringify(stops[0].1[0]) == "[\"run-1\"]", "its run stopped: " + stops.length().to_string())
+  assert_run(jr_rpcs(s, "store.bindJobRuns").length() == 0 && jr_rpcs(s, "store.endTurn").length() == 0, "no turn to bind it to")
+}
+
+fn jr_steered_unread(refuse : Bool, ended~ : String = "{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"401\"}", refuse_unbind~ : Int = 0) -> (NodeScript, String) {
+  let s = r2_new()
+  let mut open_calls = 0
+  let mut unbind_refusals = refuse_unbind
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" || f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.unbindJobRuns" && unbind_refusals > 0 {
+      unbind_refusals = unbind_refusals - 1
+      return Some(Err(sessions_core::jstr("database is locked")))
+    }
+    if f == "store.bindJobRuns" && refuse {
+      return Some(Err(sessions_core::jstr("database is locked")))
+    }
+    if f == "agent.steer" {
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      return Some(Ok(base_codec::json_obj([("handle", sessions_core::jint(open_calls)), ("generation", sessions_core::jint(open_calls)), ("runtime", sessions_core::jstr("agy")), ("profile", sessions_core::jstr("ag")), ("identity", base_codec::json_obj([]))])))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" || f == "node.words" {
+      return Some(Ok(args[0]))
+    }
+    if f == "deps.nextTs" {
+      return Some(Ok(sessions_core::jstr("t")))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-" + open_calls.to_string())))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  // (a first notice starts its turn; a second, the job's, is steered into it, never read)
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"notify\",\"args\":[\"a job ended\"],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 1, "its turn")
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"method\":\"notify\",\"args\":[\"Job w says: tick\",\"run-2\"],\"now\":1010}", s.disp)
+  s.drive(responder)
+  let binds = jr_rpcs(s, "store.bindJobRuns")
+  assert_run(binds.length() == 1 && base_codec::json_stringify(binds[0].1[0]) == "[\"run-2\"]", "steered in, bound: " + binds.length().to_string())
+  let turn = base_codec::json_stringify(binds[0].1[1])
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":" + ended + "},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":1050}",
+    s.disp,
+  )
+  s.drive(responder)
+  (s, turn)
+}
+
+test "a job's notice steered into a turn whose process ends before reading it is handed back: its run unbound from that turn" {
+  let (s, turn) = jr_steered_unread(false)
+  let binds = jr_rpcs(s, "store.bindJobRuns")
+  let unbinds = jr_rpcs(s, "store.unbindJobRuns")
+  assert_run(unbinds.length() >= 1, "handed back")
+  assert_run(base_codec::json_stringify(unbinds[0].1[0]) == "[\"run-2\"]" && base_codec::json_stringify(unbinds[0].1[1]) == turn, "from the turn it was bound to")
+  assert_run(binds[0].0 < unbinds[0].0, "bound before")
+}
+
+test "a turn that ends as it should with a steered job notice in it hands nothing back, and a binding the store refused is made as it ends as of when the notice was handed" {
+  let (s, turn) = jr_steered_unread(false, ended="{\"kind\":\"completed\"}")
+  assert_run(jr_rpcs(s, "store.unbindJobRuns").length() == 0, "nothing handed back")
+  let ends = jr_rpcs(s, "store.endTurn")
+  assert_run(ends.length() >= 1 && base_codec::json_stringify(ends[0].1[0]) == turn, "that turn ended")
+  assert_run(base_codec::json_stringify(ends[0].1[5]) == "{\"bind\":[]}", "nothing owed: " + base_codec::json_stringify(ends[0].1[5]))
+  let (r, turn2) = jr_steered_unread(true, ended="{\"kind\":\"completed\"}")
+  let binds = jr_rpcs(r, "store.bindJobRuns")
+  let handed = base_codec::json_stringify(binds[0].1[2])
+  let ends2 = jr_rpcs(r, "store.endTurn")
+  assert_run(ends2.length() >= 1 && base_codec::json_stringify(ends2[0].1[0]) == turn2, "that turn ended")
+  let said = base_codec::json_stringify(ends2[0].1[5])
+  assert_run(said == "{\"bind\":[{\"id\":\"run-2\",\"at\":" + handed + "}]}" && handed != "1050", "owed as of when it was handed (" + handed + "), not its end: " + said)
+}
+
+test "a hand back the store refused is asked again before the next turn binds the run" {
+  let (s, turn) = jr_steered_unread(false, refuse_unbind=1)
+  let unbinds = jr_rpcs(s, "store.unbindJobRuns")
+  assert_run(unbinds.length() >= 2, "asked again: " + unbinds.length().to_string())
+  assert_run(base_codec::json_stringify(unbinds[1].1[0]) == "[\"run-2\"]" && base_codec::json_stringify(unbinds[1].1[1]) == turn, "the same, from the same turn")
+  let later : Array[(Int, Array[base_codec::Json])] = []
+  for b in jr_rpcs(s, "store.bindJobRuns") {
+    if base_codec::json_stringify(b.1[1]) != turn {
+      later.push(b)
+    }
+  }
+  assert_run(later.length() >= 1 && unbinds[1].0 < later[0].0, "before it is bound to the next turn")
+  assert_run(get_actor(s.actors, "s1").unbind_owed.length() == 0, "nothing owed after")
+}
+
+test "a stop the store refused is asked again before the next turn begins" {
+  let s = r2_new()
+  let mut stop_refusals = 1
+  let mut opens = 0
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "node.open" {
+      opens = opens + 1
+      if opens == 1 {
+        return None
+      }
+      return Some(Ok(base_codec::json_obj([("handle", sessions_core::jint(opens)), ("generation", sessions_core::jint(opens)), ("runtime", sessions_core::jstr("claude")), ("profile", sessions_core::jstr("c")), ("identity", base_codec::json_obj([]))])))
+    }
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "agent.busy" || f == "deps.coldAfresh" || f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "store.stopJobRuns" && stop_refusals > 0 {
+      stop_refusals = stop_refusals - 1
+      return Some(Err(sessions_core::jstr("database is locked")))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-next")))
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("told")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.timed" || f == "node.words" || f == "deps.nextTs" || f == "node.prompt" {
+      return Some(Ok(sessions_core::jstr("t")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"notify\",\"args\":[\"Job w says: tick\",\"run-1\"],\"now\":1000}", s.disp)
+  s.drive(responder)
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1001}", s.disp)
+  s.drive(responder)
+  assert_run(get_actor(s.actors, "s1").stop_owed == ["run-1"], "owed")
+  // (a plain notice next: its turn begins after the stop is asked again)
+  s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"method\":\"notify\",\"args\":[\"a job ended\"],\"now\":1100}", s.disp)
+  s.drive(responder)
+  let stops = jr_rpcs(s, "store.stopJobRuns")
+  assert_run(stops.length() == 2 && base_codec::json_stringify(stops[1].1[0]) == "[\"run-1\"]", "asked again: " + stops.length().to_string())
+  assert_run(get_actor(s.actors, "s1").stop_owed.length() == 0, "nothing owed after")
+  let starts = jr_rpcs(s, "store.startTurnFor")
+  assert_run(starts.length() == 0 || stops[1].0 < starts[0].0, "before the turn began")
 }

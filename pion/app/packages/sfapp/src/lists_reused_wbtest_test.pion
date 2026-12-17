@@ -40,7 +40,7 @@ fn reused_jobs_side() -> ui::Tester {
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   // (the choice of what it said and its output: 输出 pressed where it is)
-  let (x, y, w, h) = t.get(.Radio, label="输出").rect
+  let (x, y, w, h) = t.get(.Radio, label="配置与日志").rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   t

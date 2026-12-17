@@ -109,7 +109,7 @@ fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[
     }
     let is_vault = decl.name == "secret_run" || decl.name == "secret_list" || decl.name == "secret_use" || decl.name == "secret_save" || decl.name == "secret_describe" || decl.name == "secret_delete" || decl.name == "secret_cancel" || decl.name == "secret_reask"
     let is_plane = decl.name == "station_list" || decl.name == "station_task" || decl.name == "station_file" || decl.name == "peer_forward" || decl.name == "relays" || decl.name == "station_rescue" || decl.name == "station_version" || decl.name == "station_move"
-    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "project_manage" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
+    let is_core = decl.name == "skill_read" || decl.name == "login" || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "chat_leave" || decl.name == "session_history" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "job_manage" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" || decl.name == "project_manage" || decl.name == "screen" || decl.name == "computer" || decl.name == "permissions" || decl.name == "session_usage" || decl.name == "git_identity"
     if (is_vault && vault.is_some()) || (is_password_tool(decl.name) && passwords.is_some()) || (decl.name == "workspace_limit" && upkeep.is_some()) || (is_plane && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || (decl.name == "mcp_servers" && managed) || is_core {
       decls.push(decl)
     }
@@ -696,7 +696,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
       }
       "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
-      "job_start" | "job_list" | "job_log" | "job_stop" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
+      "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => match mcp_dispatch_job_tool(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, jobs, schedule, owner.rooms, session, call_name, coerced, id, done, waits=Some(waits)) { Some(v) => v; None => return None }
       "search" => {
         match parse_search_mcp_params(coerced) {
           Err(e) => text_result(e,true)
@@ -926,7 +926,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
 
 fn mcp_dispatch_job_tool(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, call_name : String, coerced : base_codec::Json, id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None) -> Option[base_codec::Json] {
   match call_name {
-    "job_start" | "job_list" | "job_log" | "job_stop" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits)
+    "job_start" | "job_list" | "job_log" | "job_stop" | "job_manage" => job_tool_with(now, probe_ready, db, jobs, schedule, rooms, session, call_name, coerced, id, done, waits=waits)
     _ => Some(text_result("unknown job tool: " + call_name, true))
   }
 }

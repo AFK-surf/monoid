@@ -179,6 +179,7 @@ const STATION_PION_INPUTS = [
   "pion/station/packages/jscase",
   "pion/station/packages/nodepath",
   "pion/station/packages/station_conv",
+  "pion/station/packages/job_runs",
   "pion/station/packages/builders_core",
   "pion/station/packages/front_wire",
   "pion/station/packages/admit",

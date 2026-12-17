@@ -1767,6 +1767,7 @@ export class Hub {
               : null,
           workingFor: [],
           notices: snap.notices,
+          ...(snap.noticeRuns !== undefined ? { noticeRuns: snap.noticeRuns } : {}),
           waitingMs: null,
           waitingSeconds: 0,
           nudges: 0,
@@ -1899,6 +1900,7 @@ export class Hub {
             turn: null,
             workingFor: [],
             notices: snap.notices,
+            ...(snap.noticeRuns !== undefined ? { noticeRuns: snap.noticeRuns } : {}),
             waitingMs: afreshWait?.waitingMs ?? null,
             waitingSeconds: afreshWait?.waitingSeconds ?? 0,
             ...(snap.afreshPending === true ? { afreshPending: true } : {}),
@@ -3338,10 +3340,11 @@ export class Hub {
   }
 
   /// A word from the station for a session's agent, outside any conversation (the actor's `notify`).
-  notify(key: string, text: string) {
+  /// `run`: the job run it carries, bound to the turn it is handed to (store job-runs.ts).
+  notify(key: string, text: string, run?: string) {
     const row = this.store.getSession(key);
     if (!row) throw new Error(`unknown session ${key}`);
-    void this.actor(row).notify(text);
+    void this.actor(row).notify(text, run);
   }
 
   /// Live process state of a session, for the pages.

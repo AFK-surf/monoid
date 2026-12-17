@@ -1658,19 +1658,25 @@ test "sessions_actors: startTurnFor gives a turn nothing a person said started t
   let gen = sessions_core::HubGen::new(host, 0)
   let persons : Array[base_codec::Json] = []
   let threads : Array[base_codec::Json] = []
-  let db = StoreDb::{
-    all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-      Ok([])
-    },
-    run: fn(_s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+  let all = fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    Ok([])
+  }
+  let run = fn(_s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+    // (the turn's insert alone: its job runs taken over after it say no person)
+    if p.length() == 7 {
       persons.push(p[5])
       threads.push(p[6])
-      Ok(1)
-    },
+    }
+    Ok(1)
+  }
+  let db = StoreDb::{
+    all,
+    run,
+    // (the turn and its runs taken over written together: run here as they come)
     tx_err: fn(
-      _body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
+      body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
     ) -> Result[base_codec::Json, sql_db::SqlError] {
-      Err(sql_db::sql_error(1, "no tx here"))
+      body(StoreDb::{ all, run, tx_err: fn(_ : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError] { Err(sql_db::sql_error(1, "nested")) } })
     },
   }
   let ctx = ActorsGen::new_with_store(host, gen, "/", ActorRunHandlers::stub(), Some(db))

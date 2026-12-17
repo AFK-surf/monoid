@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "job_runs"
 import "sql_db"
 import "station_drivers"
 import "host_upkeep"
@@ -384,6 +385,8 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
       "UPDATE turns SET declared='final', wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at=?3 AND detail='other: cut off by restart' AND declared IN ('block','need_help','need_human','need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread=turns.about_thread AND c.n=turns.about_n)",
       [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)],
     )?
+    // (the job runs it took, failed with it: store.ts `endCutOff`, job_runs)
+    let _ = job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), turn, "aborted", Some("other: cut off by restart"), None, at)?
     // Only bind a new cut-off retry notice when the turn has no preserved state/card (retryable cut-off).
     let retryable_cut_off = bind_notice && (prev_declared == "" || prev_declared == "waiting") && !has_about
     if retryable_cut_off && tid > 0L {

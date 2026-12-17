@@ -576,6 +576,7 @@ fn delete_session_in_tx(
     ("turns", "DELETE FROM turns WHERE session_key = ?1"),
     ("runtime_sessions", "DELETE FROM runtime_sessions WHERE session_key = ?1"),
     ("job_notices", "DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
+    ("job_runs", "DELETE FROM job_runs WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?1)"),
     ("jobs", "DELETE FROM jobs WHERE session_key = ?1"),
     ("session_up_job_scopes", "DELETE FROM session_up_job_scopes WHERE session = ?1"),
     ("widget_states", "DELETE FROM widget_states WHERE session = ?1"),

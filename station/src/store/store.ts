@@ -30,6 +30,7 @@ import {
   byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
+import { bindJobRuns, stopJobRuns, unbindJobRuns, inheritJobRuns, installJobRuns, jobRunsCutOff, jobRunsTurnEnded, openJobRun, reportJobRun, setJobSummary } from "./job-runs.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
 import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
@@ -897,6 +898,7 @@ export class Store {
       addSizeColumn(db);
       addSmallJobColumn(db);
       addJobRanAtColumn(db);
+      installJobRuns(db);
       installJobWorkloadEnded(db);
       if (jobWorkloadEndedReady(db)) retireJobEndedTime(db);
       else installJobEndedTime(db);
@@ -3515,6 +3517,7 @@ export class Store {
         this.#run("DELETE FROM runtime_sessions WHERE session_key = ?", key);
         this.#run(sessionBindingsReady(this.db) ? SESSION_BINDINGS_DELETE : "DELETE FROM bindings WHERE session_key = ?", key);
         this.#run("DELETE FROM job_notices WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?)", key);
+        this.#run("DELETE FROM job_runs WHERE job_id IN (SELECT id FROM jobs WHERE session_key = ?)", key);
         this.#run("DELETE FROM jobs WHERE session_key = ?", key);
         this.#run("DELETE FROM session_up_job_scopes WHERE session = ?", key);
         this.#run("DELETE FROM widget_states WHERE session = ?", key);
@@ -5981,10 +5984,14 @@ export class Store {
       // for the latest that says it, a session that never had anyone's read back over every turn it had (1.4 s on a station).
       const before = (column: string) => `(SELECT ${column} FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)`;
       const automated = by.person === null && by.thread === null && (AUTOMATED_TURN_KINDS as readonly string[]).includes(kind);
-      this.#run(
-        `INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ${before("person")}), COALESCE(?7, ${before("thread")}))`,
-        id, session, kind, this.now(), by.profile, automated ? AUTOMATED_PERSON : by.person, by.thread,
-      );
+      // (the turn and the job runs a turn before it took and left unsettled, saying no state, which it goes on with: one write)
+      this.#atomic("start_turn", () => {
+        this.#run(
+          `INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ${before("person")}), COALESCE(?7, ${before("thread")}))`,
+          id, session, kind, this.now(), by.profile, automated ? AUTOMATED_PERSON : by.person, by.thread,
+        );
+        inheritJobRuns(this.db, session, id, kind);
+      });
       changes.push({ type: "session", key: session });
       if (kind !== "title") changes.push({ type: "workload" });
     });
@@ -6032,10 +6039,21 @@ export class Store {
 
   /// Ends a turn; `waitSeconds` is how long a turn ending as waiting waits at most. One that ends needing a person about
   /// a card closed while it ran (closeCard) needs nothing more: it ends final.
-  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null): void {
+  /// `runs`: what the actor says of its job runs as it ends (sessions_actors `turn_runs_said`): those whose binding was
+  /// owed, each with when it was handed (`{id, at}`, or an id alone), bound first.
+  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null, runs?: { bind?: (string | { id: string; at?: number })[] } | null): void {
     this.#with((changes) => {
       this.#waited.delete(id);
       const prev = this.#one("SELECT session_key, kind, ended_at FROM turns WHERE id = ?", id);
+      // (what came of the job runs it took, said as it ends: one ending with no state leaves them to the next; job-runs.ts)
+      const settled = this.#atomic("end_turn_runs", () => {
+        for (const owed of runs?.bind ?? []) {
+          if (typeof owed === "string") bindJobRuns(this.db, [owed], id, this.now());
+          else bindJobRuns(this.db, [owed.id], id, owed.at ?? this.now());
+        }
+        return jobRunsTurnEnded(this.db, id, outcome, detail, declared, this.now());
+      });
+      for (const job of settled) this.#jobChanged(job, changes);
       this.#run("UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?", this.now(), outcome, detail, declared, waitSeconds, id);
       this.#run(
         `UPDATE turns SET declared = 'final', wait_seconds = NULL
@@ -6072,6 +6090,8 @@ export class Store {
            AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)`,
         session, now,
       );
+      // (the job runs they took, failed with them)
+      for (const job of jobRunsCutOff(this.db, session, now, now)) this.#jobChanged(job, changes);
       changes.push({ type: "session", key: session });
       if (hadWork) changes.push({ type: "workload" });
       return n;
@@ -6600,15 +6620,59 @@ export class Store {
   }
 
   /// What a job said (`stillfail-job notify`), kept for the pages: a job's latest words are how people see what it is up to.
-  addJobNotice(id: string, text: string): void {
-    this.#with((changes) => {
-      this.#run("INSERT INTO job_notices (job_id, at, text) VALUES (?, ?, ?)", id, this.now(), text);
+  /// A run of it is opened with it (job-runs.ts: under way till the turn its notice is handed to ends), its id ("" none, another station's task).
+  addJobNotice(id: string, text: string): string {
+    return this.#with((changes) => this.#atomic("job_notice", () => {
+      const now = this.now();
+      this.#run("INSERT INTO job_notices (job_id, at, text) VALUES (?, ?, ?)", id, now, text);
+      const run = id.startsWith("remote_") ? "" : openJobRun(this.db, id, "notify", now, text);
       // A job keeps its latest words only.
       this.#run(
         "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
         id, JOB_NOTICES,
       );
       this.#jobChanged(id, changes);
+      return run;
+    }));
+  }
+
+  /// Job runs `runs` handed to turn `turn` now (their notices given it): bound to it, settled as it ends (job-runs.ts).
+  /// `at`: when they were handed (the actor's clock), now where it says none.
+  bindJobRuns(runs: string[], turn: string, at?: number | null): void {
+    this.#atomic("bind_job_runs", () => bindJobRuns(this.db, runs, turn, at ?? this.now()));
+  }
+
+  /// Job runs `runs` whose notices a stop took before any turn began: failed, stopped (job-runs.ts).
+  stopJobRuns(runs: string[]): void {
+    this.#with((changes) => {
+      const jobs = this.db.prepare(`SELECT DISTINCT job_id FROM job_runs WHERE id IN (${runs.map(() => "?").join(",") || "NULL"})`).all(...runs) as { job_id: string }[];
+      this.#atomic("stop_job_runs", () => stopJobRuns(this.db, runs, "stopped", this.now()));
+      for (const j of jobs) this.#jobChanged(j.job_id, changes);
+    });
+  }
+
+  /// Job runs `runs` turn `turn` was handed and never read, handed back for the next: bound to none (job-runs.ts).
+  unbindJobRuns(runs: string[], turn: string): void {
+    this.#with((changes) => {
+      for (const job of this.#atomic("unbind_job_runs", () => unbindJobRuns(this.db, runs, turn))) this.#jobChanged(job, changes);
+    });
+  }
+
+  /// What job `id` said came of its run (`job_manage` report, `stillfail-job report`). False where it is not there.
+  reportJobRun(id: string, outcome: string, summary: string, cli = false): boolean {
+    return this.#with((changes) => {
+      const done = this.#atomic("report_job_run", () => reportJobRun(this.db, id, outcome, summary, this.now(), cli));
+      if (done) this.#jobChanged(id, changes);
+      return done;
+    });
+  }
+
+  /// What job `id` is for, in a line for people (`job_start` summary, `job_manage` update). False where it is not there.
+  setJobSummary(id: string, summary: string): boolean {
+    return this.#with((changes) => {
+      const done = setJobSummary(this.db, id, summary);
+      if (done) this.#jobChanged(id, changes);
+      return done;
     });
   }
 
@@ -6623,6 +6687,7 @@ export class Store {
         ).map((r) => [r.id, r.log]);
         for (const [id] of gone) {
           this.#run("DELETE FROM job_notices WHERE job_id = ?", id);
+          this.#run("DELETE FROM job_runs WHERE job_id = ?", id);
           this.#run("DELETE FROM jobs WHERE id = ?", id);
         }
         return gone;

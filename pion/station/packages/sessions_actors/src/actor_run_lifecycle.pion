@@ -5,6 +5,7 @@
 import "base_codec"
 import "builders_core"
 import "effect"
+import "job_runs"
 import "sessions_core"
 
 pub fn ActorsGen::idle_now(self : ActorsGen, a : Actor) -> Unit {
@@ -2027,18 +2028,21 @@ pub fn ActorsGen::suspend_k(
                                   }
                                   a.notices = next_n
                                 }
-                                self.store_k(
-                                  a,
-                                  "markUndelivered",
-                                  [sessions_core::jstr(a.key), base_codec::json_arr(steered)],
-                                  fn(ex_mu : effect::Exit[base_codec::Json]) -> Unit {
-                                    match ex_mu {
-                                      effect::Exit::Succeeded(_) => after_undel(effect::Exit::Succeeded(()))
-                                      effect::Exit::Failed(e) => after_undel(effect::Exit::Failed(e))
-                                      effect::Exit::Interrupted => after_undel(effect::Exit::Interrupted)
-                                    }
-                                  },
-                                )
+                                // (the job runs of notices it never read handed back too, from the turn each was bound to)
+                                self.hand_back_runs_k(a, steered_notices, fn() {
+                                  self.store_k(
+                                    a,
+                                    "markUndelivered",
+                                    [sessions_core::jstr(a.key), base_codec::json_arr(steered)],
+                                    fn(ex_mu : effect::Exit[base_codec::Json]) -> Unit {
+                                      match ex_mu {
+                                        effect::Exit::Succeeded(_) => after_undel(effect::Exit::Succeeded(()))
+                                        effect::Exit::Failed(e) => after_undel(effect::Exit::Failed(e))
+                                        effect::Exit::Interrupted => after_undel(effect::Exit::Interrupted)
+                                      }
+                                    },
+                                  )
+                                })
                               } else {
                                 after_undel(effect::Exit::Succeeded(()))
                               }
@@ -2163,9 +2167,18 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
   for i in 0..<a.working_for.length() {
     wf.push(working_json(a.working_for[i]))
   }
+  // (what it was told as it is said, and beside it the job run each carries, "" none: `noticeRuns`, which a station
+  // from before passes over)
   let nts : Array[base_codec::Json] = []
+  let nrs : Array[base_codec::Json] = []
+  let mut carried = false
   for i in 0..<a.notices.length() {
-    nts.push(sessions_core::jstr(a.notices[i]))
+    let (said, run) = job_runs::notice_run_of(a.notices[i])
+    nts.push(sessions_core::jstr(said))
+    nrs.push(sessions_core::jstr(run))
+    if run != "" {
+      carried = true
+    }
   }
   let waiting_ms = if is_some(a.waiting) {
     sessions_core::jnum(max0(a.waiting_until - now))
@@ -2272,6 +2285,10 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("compacting", sessions_core::jbool(a.compacting)),
     ("agent", agent_j),
   ]
+  if carried {
+    fields.push(("noticeRuns", base_codec::json_arr(nrs)))
+  }
+
   if switching {
     fields.push(("switching", sessions_core::jbool(true)))
   }
@@ -2433,11 +2450,18 @@ pub fn ActorsGen::adopt(
     _ => []
   }
   let merged_notices : Array[String] = []
+  let runs = match sessions_core::jget(snap, "noticeRuns") {
+    Some(base_codec::Json::Arr(rs)) => rs
+    _ => []
+  }
   match sessions_core::jget(snap, "notices") {
     Some(base_codec::Json::Arr(ns)) => {
       for i in 0..<ns.length() {
         match sessions_core::str_of(Some(ns[i])) {
-          Some(s) => merged_notices.push(s)
+          Some(s) => {
+            let run = if i < runs.length() { sessions_core::str_of(Some(runs[i])).unwrap_or("") } else { "" }
+            merged_notices.push(job_runs::notice_with_run(s, run))
+          }
           None => ()
         }
       }
@@ -2867,7 +2891,8 @@ pub fn ActorsGen::called_k(
     return
   }
   if method == "notify" {
-    a.notices.push(str_or(sessions_core::str_of(Some(arg_or_null(args, 0))), ""))
+    // (a job's carries the run it opened, bound to the turn it is handed to: `bind_notice_runs`)
+    a.notices.push(job_runs::notice_with_run(str_or(sessions_core::str_of(Some(arg_or_null(args, 0))), ""), str_or(sessions_core::str_of(Some(arg_or_null(args, 1))), "")))
     self.enqueue_k(a, fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit { self.give_notices_k(a, tk) }, finish_null(k))
     return
   }

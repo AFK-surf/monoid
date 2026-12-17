@@ -209,7 +209,7 @@ fn lease_archive(
   }) { return None }
   for start in pending {
     let (session, cwd) = match start {
-      Mcp(id, _, _, path, _, _, _, _, _) => (id, path)
+      Mcp(id, _, _, path, _, _, _, _, _, _) => (id, path)
       Admin(id, _, _, path, _, _, _) => (id, path)
     }
     if session == key { return None }

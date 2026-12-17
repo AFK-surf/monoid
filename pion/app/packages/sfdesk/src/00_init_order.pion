@@ -810,6 +810,7 @@ let jobs_own : JobsOwn = JobsOwn::{
   open: signals::signal("", same=fn(a, b) { a == b }),
   picked: signals::signal("", same=fn(a, b) { a == b }),
   output: signals::signal(false, same=fn(a, b) { a == b }),
+  config: signals::signal(false, same=fn(a, b) { a == b }),
 }
 
 // origin: jobs.mbt:65:1:33:33
@@ -1016,16 +1017,25 @@ fn jobs_tab_list_room() -> ui::Style {
 
 // origin: jobs.mbt:284:1:34:34
 fn job_detail_box() -> ui::Style {
-  style_kept("job_detail_box", fn() { ui::style(w=.Full, h=sf::grow, pl=.S3_5, bg=.Card) })
+  css_kept("w=Full h=Full pt=S3_5 px=S4")
 }
 
-// origin: jobs.mbt:302:1:36:36
-fn job_detail_alone() -> ui::Style {
-  css_kept("pt=S2_5 pr=S1_5")
+fn job_detail_top() -> ui::Style {
+  css_kept("w=Full pb=S2_5")
 }
 
-// origin: jobs.mbt:306:1:30:30
-let job_stop_side : Double = 28.0
+fn job_detail_meta() -> ui::Style {
+  style_kept("job_detail_meta", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+/// What it is for, 6 under its name; its pulse 8 under the line over it: as far in as its name.
+fn job_detail_summary_at() -> ui::Style {
+  style_kept("job_detail_summary_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S1_5) })
+}
+
+fn job_detail_pulse_at() -> ui::Style {
+  style_kept("job_detail_pulse_at", fn() { ui::style(pl=sf::room_of(sfpages::job_dot_across + ui::Space::px(.S2)), pt=.S2) })
+}
 
 // origin: jobs.mbt:311:1:35:35
 fn job_detail_head() -> ui::Style {
@@ -1033,47 +1043,55 @@ fn job_detail_head() -> ui::Style {
 }
 
 // origin: jobs.mbt:315:1:39:39
-let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:319:1:40:40
-let job_detail_state : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
-
-// origin: jobs.mbt:323:1:35:35
-fn job_detail_grow() -> ui::Style {
-  style_kept("job_detail_grow", fn() { ui::style(w=sf::grow) })
-}
+let job_detail_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: jobs.mbt:327:1:37:37
 fn job_detail_choice() -> ui::Style {
-  css_kept("row")
+  css_kept("row w=Full pt=S3")
 }
 
 // origin: jobs.mbt:332:1:35:35
 fn job_detail_stop() -> ui::Style {
-  style_kept("job_detail_stop", fn() { ui::css("w=S7 h=S7 align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::icon_key_radius())) })
+  style_kept("job_detail_stop", fn() {
+    // (its middle on its name's line, standing as tall as that line in the head: as far over and under it as it is taller)
+    ui::css("w=S7 h=S7 align=ACenter justify=JCenter").then(ui::style(mt=sf::room_of(-job_stop_over), mb=sf::room_of(-job_stop_over), bg=.A(.Danger, .Exact(job_stop_share)), hovered=ui::patch(bg=.A(.Danger, .Exact(job_stop_lit))), pressed=ui::patch(bg=.A(.Danger, .Exact(job_stop_pressed))), radius=sf::icon_key_radius()))
+  })
 }
+
+/// The stop's red ground at rest, under the pointer, pressed; its mark.
+let job_stop_share : Double = 0.08
+
+let job_stop_over : Double = 4.0
+
+let job_stop_lit : Double = 0.14
+
+let job_stop_pressed : Double = 0.2
+
+let job_stop_icon : Double = 14.0
 
 // origin: jobs.mbt:337:1:38:38
 fn job_detail_command() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S1_5")
+  css_kept("mt=S2_5")
 }
 
-// origin: jobs.mbt:341:1:41:41
-let job_command_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, wrap=false, max_lines=1)
+/// A watch's command in its second view, over its output: 10 under the hairline, 10 at its end.
+fn job_detail_config() -> ui::Style {
+  css_kept("mt=S2_5 mr=S2_5")
+}
 
 // origin: jobs.mbt:346:1:38:38
 fn job_detail_notices() -> ui::Style {
-  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2, pr=.S2_5) })
+  style_kept("job_detail_notices", fn() { ui::style(w=.Full, h=sf::grow, pt=.S1_5) })
 }
 
 // origin: jobs.mbt:350:1:35:35
 fn job_detail_last() -> ui::Style {
-  css_kept("w=Full pb=S3")
+  css_kept("w=Full")
 }
 
 // origin: jobs.mbt:355:1:34:34
 fn job_output_box() -> ui::Style {
-  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, mt=.S1, mb=.S2) })
+  style_kept("job_output_box", fn() { ui::style(w=.Full, h=sf::grow, pt=.S2_5, pb=.S2, pr=.S2_5) })
 }
 
 // origin: jobs.mbt:359:1:40:40

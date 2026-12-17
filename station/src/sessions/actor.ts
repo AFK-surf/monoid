@@ -116,7 +116,7 @@ export type SessionStore = {
   toldNotes(key: string): number | null;
   setToldNotes(key: string, n: number): void;
   startTurnFor(id: string, key: string, kind: string, by: TurnFor): void;
-  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null): void;
+  endTurn(id: string, outcome: string, detail: string | null, declared: string | null, wait: number | null, runs?: { bind?: (string | { id: string; at?: number })[] } | null): void;
   declareTurn(id: string, declared: string | null, wait: number | null): void;
   /// The turns a restart cut off, ended as aborted (store.ts `endCutOff`; optional: none ended without it).
   endCutOff?(key: string): number;
@@ -332,6 +332,8 @@ export type Snapshot = {
   deferredEnd?: { lost: boolean; unheard?: boolean; recorded: string | null } | null;
   workingFor: Working[];
   notices: string[];
+  /// The job run each notice carries, "" none (optional: none carried, or a station from before does not say).
+  noticeRuns?: string[];
   waitingMs: number | null;
   waitingSeconds: number;
   /// Remaining mid-turn wait when an in-flight turn declared waiting without ending yet (optional: a station from before does not say).

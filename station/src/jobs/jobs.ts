@@ -8,6 +8,7 @@
 // Push, not poll: a job this station started is followed by its exit event; one an earlier station started (not its
 // child) by its exit file appearing (a watch on jobs/exit), with a look at its leader once a second for the one end
 // that writes no file (its shell killed) — Node has no exit event for a process that is not its child.
+import { JOB_RUN_OUTCOMES } from "../store/job-runs.ts";
 import { randomBytes } from "node:crypto";
 import { type FSWatcher, mkdirSync, readFileSync, watch } from "node:fs";
 import { access, appendFile, lstat, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -72,7 +73,8 @@ const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`;
 export const JOB_COMMAND_NAME = "stillfail-job";
 
 /// Tells a session's agent something (the hub's notify).
-export type Notify = (session: string, text: string) => void;
+/// `run`: the job run a job's notify opened, which the turn its notice is handed to takes (store job-runs.ts).
+export type Notify = (session: string, text: string, run?: string) => void;
 /// A session's web service as members open it: its link (still.fail cloud's /o/ link of the session, naming the
 /// service), when the station is in a workspace.
 export type Link = (session: string, job: string) => string | null;
@@ -337,9 +339,9 @@ export class Jobs {
 
   /// A word of the jobs' for a session's agent from outside them (its chat moved here with jobs started again,
   /// replica/retire.ts `movedSaid`): told as a job's end is, which wakes it.
-  say(session: string, text: string): void {
+  say(session: string, text: string, run?: string): void {
     try {
-      this.notify(session, text);
+      this.notify(session, text, run);
     } catch (error) {
       log.warn("jobs", "job notice not given", { session, error: (error as Error).message });
     }
@@ -366,7 +368,7 @@ export class Jobs {
       case "node.spawn":
         return await this.spawn(this.store.getJob(a)!, b === true, c ?? {});
       case "node.notify":
-        this.say(a, b);
+        this.say(a, b, typeof c === "string" && c !== "" ? c : undefined);
         return null;
       case "node.remoteChanged":
         this.remoteChanged(a);
@@ -935,6 +937,31 @@ export async function notifyEndpoint(jobs: Jobs, authorization: string | undefin
   } catch (error) {
     return { status: 400, body: { error: (error as Error).message } };
   }
+}
+
+/// POST /jobs/report on the MCP endpoint: a job's `stillfail-job report`, its token as the bearer as notify's,
+/// `{outcome?, summary}` or its words as the body: what came of its run (store job-runs.ts `reportJobRun`).
+export async function reportEndpoint(jobs: Jobs, authorization: string | undefined, body: Buffer | string): Promise<{ status: number; body: Json }> {
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length) : "";
+  const bytes = typeof body === "string" ? Buffer.from(body) : body;
+  if (bytes.length > NOTIFY_BODY_LIMIT) return { status: 400, body: { error: "length limit exceeded" } };
+  const job = token === "" ? null : jobs.store.jobByToken(token);
+  if (job === null) return { status: 400, body: { error: "unknown job token" } };
+  const text = new TextDecoder("utf-8").decode(bytes);
+  let outcome = "changed";
+  let summary = text.trim();
+  try {
+    const j = JSON.parse(text) as unknown;
+    if (j !== null && typeof j === "object" && !Array.isArray(j)) {
+      const o = j as Record<string, unknown>;
+      outcome = typeof o.outcome === "string" && o.outcome !== "" ? o.outcome : "changed";
+      summary = typeof o.summary === "string" ? o.summary.trim() : "";
+    }
+  } catch {}
+  if (!JOB_RUN_OUTCOMES.includes(outcome)) return { status: 400, body: { error: "outcome is changed, ok, noop or failed" } };
+  if (summary === "") return { status: 400, body: { error: "empty report" } };
+  jobs.store.reportJobRun(job.id, outcome, summary, true);
+  return { status: 200, body: { ok: true } };
 }
 
 /// POST /jobs/screen on the MCP endpoint: a job's `stillfail-job screen`, its token as the bearer, `take <pid>` or
