@@ -72,7 +72,7 @@ pub let SESSION_ACTIVITY_OF_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g 
 
 // Takes `readops_core::key_set_json`'s list. RUNNING_OF_SQL keeps its IN list: driven from json_each it reads
 // `jobs_state` once a key on a database with no statistics.
-pub let WATCHING_OF_SQL : String = "SELECT j.* FROM json_each(?) k CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session\n  ON w.session = k.value CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid"
+pub let WATCHING_OF_SQL : String = "SELECT j.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM active_watch_jobs)) g\n  CROSS JOIN json_each(?) k CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session\n  ON w.session = k.value CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid"
 
 pub let WATCHING_ALL_SQL : String = "SELECT j.* FROM active_watch_jobs w\n  CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid"
 
@@ -82,11 +82,13 @@ pub let JOBS_RUNNING_SQL : String = "SELECT * FROM jobs WHERE state = 'running' 
 
 // SHARES_OF_SQL and OPENERS_OF_SQL take `readops_core::key_set_json`'s list: json_each drives one primary-key seek a
 // key with no list subquery, each key once, in the order an `IN` list's seeks gave.
-pub let SHARES_OF_SQL : String = "SELECT s.* FROM json_each(?) j CROSS JOIN chat_shares s ON s.session = j.value"
+// These and WATCHING_OF_SQL, OPENED_OF_SQL and WAITING_LED_OF_SQL first look once (g) for any local row of the table
+// they seek, so a station with none answers in a step instead of a seek a key.
+pub let SHARES_OF_SQL : String = "SELECT s.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM chat_shares)) g CROSS JOIN json_each(?) j CROSS JOIN chat_shares s ON s.session = j.value"
 
-pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM json_each(?) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent"
+pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE child_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent"
 
-pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.child_station <> '' OR c.key IS NOT NULL"
+pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.child_station <> '' OR c.key IS NOT NULL"
 
 pub let SHOWN_SESSIONS_SQL : String = "SELECT * FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC"
 
@@ -97,7 +99,7 @@ pub let WAITING_JOBS_OF_SQL : String = "SELECT DISTINCT session_key FROM jobs IN
 pub let WAITING_LED_ALL_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.child_station <> '' OR c.key IS NOT NULL)\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))"
 
 // Each parent stops at its first waiting child instead of reading them all; ?1 holds no key twice.
-pub let WAITING_LED_OF_SQL : String = "SELECT j.value AS parent FROM json_each(?1) j\n  WHERE EXISTS (SELECT 1 FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n    WHERE o.parent_station = '' AND o.parent = j.value AND o.led = 1 AND c.archived_at IS NULL\n    AND (o.child_station <> '' OR c.key IS NOT NULL)\n    AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')))"
+pub let WAITING_LED_OF_SQL : String = "SELECT j.value AS parent FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g\n  CROSS JOIN json_each(?1) j\n  WHERE EXISTS (SELECT 1 FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n    WHERE o.parent_station = '' AND o.parent = j.value AND o.led = 1 AND c.archived_at IS NULL\n    AND (o.child_station <> '' OR c.key IS NOT NULL)\n    AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')))"
 
 pub let SAID_BATCH_SQL : String = "SELECT t.value AS thread,\n       e.n, e.author_kind, e.author,\n       s.said_n, s.said_other_n, s.said_other_known,\n       CASE WHEN e.author_kind = 'person' THEN (\n         SELECT o.author_kind FROM entries o WHERE o.thread = t.value AND o.n = CASE\n           WHEN s.said_n = e.n AND s.said_other_known = 1 THEN s.said_other_n\n           WHEN g.ready = 1 AND g.author = e.author THEN g.other_n END\n       ) END AS other_kind,\n       g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM json_each(?1) t\n  LEFT JOIN entries e ON e.thread = t.value\n    AND e.n = (SELECT MAX(n) FROM entries INDEXED BY entries_said WHERE thread = t.value AND kind = 'message' AND letter IS NULL)\n  LEFT JOIN thread_state s ON s.thread = t.value\n  LEFT JOIN said_state_guard g ON g.thread = t.value"
 
