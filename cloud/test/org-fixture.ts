@@ -80,13 +80,16 @@ export async function orgSetUp(h: Harness, max: { max_seats?: number; max_worksp
   const operator = h.as(await h.login("alice"), "admin");
   const people = ["olga", "adam", "aud", "mia", "max", "gus"] as const;
   const calls = {} as Record<(typeof people)[number], Call>;
-  for (const p of people) calls[p] = h.as(await h.login(p));
+  const sub = {} as Record<(typeof people)[number], string>;
+  const tokens = await Promise.all(people.map((p) => h.login(p)));
+  people.forEach((p, i) => {
+    calls[p] = h.as(tokens[i]!);
+    sub[p] = tokens[i]!.subject;
+  });
   const made = await operator("POST", "/v1/admin/orgs", { name: "Acme Corp", owner_email: "olga@example.test", max_seats: 50, max_workspaces: 30, max_stations: 40, max_rigs: 10, ...max });
   assert.equal(made.status, 200, await made.clone().text());
   const org = ((await made.json()) as { id: string }).id;
   await json(calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["adam@example.test", "aud@example.test", "mia@example.test", "max@example.test"] }));
-  const sub = {} as Record<(typeof people)[number], string>;
-  for (const p of people) sub[p] = (await json(calls[p]("GET", "/v1/me"))).user.sub as string;
   await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.adam, role: "admin", scope_type: "org" }));
   await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "auditor" }));
   return { operator, org, sub, ...calls };

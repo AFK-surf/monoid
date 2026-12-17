@@ -4,6 +4,8 @@ import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { harness } from "./harness.ts";
 
+let actionsKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 
@@ -620,7 +622,7 @@ test("POST /v1/feedback/fixed shares cached R2 files across stations in ServiceS
 });
 
 test("POST /v1/releases/out invalidates cached changelog and feeds immediately", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -783,7 +785,7 @@ test("ServiceStatus cache never caches R2 failures or non-404 4xx, and caches 40
 });
 
 test("ServiceStatus RPC errors fall back to direct R2 reads and never block /v1/releases/out broadcasts", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -891,7 +893,7 @@ test("concurrent POST /v1/feedback/fixed coalesces changelog.json read via singl
 });
 
 test("GET /v1/changelog returns ETag, honors If-None-Match (exact, weak, list, *), and rotates after /v1/releases/out", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -958,7 +960,7 @@ test("GET /v1/changelog returns ETag, honors If-None-Match (exact, weak, list, *
 });
 
 test("edge isolate cache avoids re-transmitting changelog body over DO RPC on hot hits and updates after /v1/releases/out", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -1014,7 +1016,7 @@ test("edge isolate cache avoids re-transmitting changelog body over DO RPC on ho
 });
 
 test("a cold isolate serves the changelog this place keeps once ServiceStatus says its ETag is out, and never one /v1/releases/out made old", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -1124,7 +1126,7 @@ test("this place keeps the changelog under the origin the request reached this W
 });
 
 test("POST /v1/releases/out builds both channels' changelogs before telling devices, so the herd it wakes reads none", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     changelogCacheSeconds: 30,
@@ -1451,7 +1453,7 @@ test("GET /v1/changelog answers the newest 500 entries, the same body and ETag t
 });
 
 test("this place keeps the changelog a day whatever the cache's TTL, put after the answer, and says on the span where each answer came from", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({ changelogCacheSeconds: 30, statusRepoId: "42", push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }) });
   try {
@@ -1527,7 +1529,7 @@ test("read directly (no cache), the changelog's span says so", async () => {
 });
 
 test("POST /v1/releases/out prewarms fixes, released versions, and Directory markFixed with zero extra R2 reads on POST /v1/feedback/fixed, and emits stage span notes", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const spans: any[] = [];
   const waiting = new Set<() => void>();
