@@ -232,7 +232,7 @@ function connectBindOf(bind: any, withAuto = true): ConnectBind {
 }
 
 /// `bind.auto` as config.json has it: none unless it names its decision model and every tier's run.
-function autoBindOf(auto: any): { auto?: AutoBind } {
+export function autoBindOf(auto: any): { auto?: AutoBind } {
   if (auto === null || typeof auto !== "object" || Array.isArray(auto)) return {};
   const decisionModel = nonEmpty(auto.decisionModel);
   const tiers = auto.tiers;

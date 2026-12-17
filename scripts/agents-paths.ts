@@ -50,7 +50,7 @@ function main() {
     "pion/station-main/AGENTS.md": 17_491,
     "station/src/agents/AGENTS.md": 19_278,
     "station/src/replica/AGENTS.md": 18_941,
-    "station/src/sessions/AGENTS.md": 18_621,
+    "station/src/sessions/AGENTS.md": 18_574,
   };
 
   const PATH = /^[\w.@+-]+(\/[\w.@+-]+)*\/?$/;
