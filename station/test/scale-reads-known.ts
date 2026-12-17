@@ -23,8 +23,10 @@ export const KNOWN_RUN: Record<string, number> = {
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 9006,
   "sharedOf | station | ipc-ask-bytes | steps": 7776,
-  "usageWorkload | station | 01de48eaed2349b3 | steps": 4813,
-  "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 4813,
+  "usageWorkload | station | a1d1f7f5b81d9041 | steps": 2810,
+  "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 2810,
+  "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 460,
+  "usageWorkload | station | 81ca0a5ad7ac3b4f | stepsMax": 460,
 };
 
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
@@ -68,8 +70,10 @@ export const KNOWN_TEN: Record<string, number> = {
   "sharedOf | station | ipc-ask-bytes | steps": 26326,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 4999,
   "threads | station | 425fea07371f64a0 | fullscan": 4999,
-  "usageWorkload | station | 01de48eaed2349b3 | steps": 16045,
-  "usageWorkload | station | 01de48eaed2349b3 | stepsMax": 16045,
+  "usageWorkload | station | a1d1f7f5b81d9041 | steps": 9362,
+  "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 9362,
+  "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 1513,
+  "usageWorkload | station | 81ca0a5ad7ac3b4f | stepsMax": 1513,
 };
 
 export const GROWS_RUN: Record<string, number> = {};
@@ -104,8 +108,10 @@ export const WHY: Record<string, string> = {
     "The read's statements or steps for each item it answers grow with the station. Mender: the database performance line.",
   "51e85ddbdbc6b9e4":
     "The threads the listed sessions take part in, at once by their keys (readops_chats THREADS_OF_SESSIONS_SQL, driven from json_each): its steps follow the sessions listed. Mender: the database performance line, paging chatMarks with its list.",
-  "01de48eaed2349b3":
-    "Its steps a run grow with the station (turn_workload_ended, sessions). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "a1d1f7f5b81d9041":
+    "usageWorkload's ended turns of its window from turn_workload_ended alone (usageworkload.pion TURN_WORKLOAD_ENDED_SQL, its primary key's range, no sessions joined): the workload a window shows is every turn ended in it, so its steps follow the turns of the window. Mender: the database performance line, keeping each quarter's sums once it is over.",
+  "81ca0a5ad7ac3b4f":
+    "usageWorkload's workspace of each session with turns or jobs ended in its window, once a session at once by their keys from the sessions_ws covering index (usageworkload.pion SESSIONS_WS_OF_SQL, driven from json_each): its steps follow the sessions at work in the window. Mender: the database performance line, keeping each quarter's sums once it is over.",
   "040e5703f35418a2":
     "Reads thread_state, merged whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "2fda11798f46633f":
