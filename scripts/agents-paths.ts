@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
 /// Each AGENTS.md without its CLAUDE.md, each CLAUDE.md without its AGENTS.md, and each CLAUDE.md that says more than
-/// `@AGENTS.md` (whitespace around it aside).
+/// `@AGENTS.md` (and at most one line end after it).
 export function claudeIssues(tracked: readonly string[], read: (file: string) => string): string[] {
   const out: string[] = [];
   const has = new Set(tracked);
@@ -27,7 +27,7 @@ export function claudeIssues(tracked: readonly string[], read: (file: string) =>
       if (!has.has(beside(file, "CLAUDE.md"))) out.push(`${file}: no ${beside(file, "CLAUDE.md")} beside it saying @AGENTS.md`);
     } else if (file === "CLAUDE.md" || file.endsWith("/CLAUDE.md")) {
       if (!has.has(beside(file, "AGENTS.md"))) out.push(`${file}: no ${beside(file, "AGENTS.md")} beside it`);
-      else if (read(file).trim() !== "@AGENTS.md") out.push(`${file}: says more than @AGENTS.md: put its rules in ${beside(file, "AGENTS.md")}`);
+      else if (!/^@AGENTS\.md(\r?\n)?$/.test(read(file))) out.push(`${file}: says more than @AGENTS.md: put its rules in ${beside(file, "AGENTS.md")}`);
     }
   }
   return out;

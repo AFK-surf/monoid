@@ -6,8 +6,14 @@ import { claudeIssues } from "../scripts/agents-paths.ts";
 
 const of = (files: Record<string, string>) => claudeIssues(Object.keys(files), (f) => files[f]!);
 
-test("a pair whose CLAUDE.md says @AGENTS.md passes, its whitespace aside", () => {
-  assert.deepEqual(of({ "AGENTS.md": "# rules", "CLAUDE.md": "@AGENTS.md\n", "a/b/AGENTS.md": "x", "a/b/CLAUDE.md": "  @AGENTS.md  \n\n" }), []);
+test("a pair whose CLAUDE.md is @AGENTS.md and at most one line end passes", () => {
+  assert.deepEqual(of({ "AGENTS.md": "# rules", "CLAUDE.md": "@AGENTS.md\n", "a/AGENTS.md": "x", "a/CLAUDE.md": "@AGENTS.md", "b/AGENTS.md": "x", "b/CLAUDE.md": "@AGENTS.md\r\n" }), []);
+});
+
+test("a CLAUDE.md with anything more is refused: a blank line, spaces, a second line end", () => {
+  for (const more of ["@AGENTS.md\n\n", "  @AGENTS.md\n", "@AGENTS.md  \n", "\n@AGENTS.md\n", "@AGENTS.md\r\n\r\n", "@AGENTS.md\n\r\n"]) {
+    assert.equal(of({ "a/AGENTS.md": "x", "a/CLAUDE.md": more }).length, 1, JSON.stringify(more));
+  }
 });
 
 test("a CLAUDE.md with rules of its own is refused", () => {
