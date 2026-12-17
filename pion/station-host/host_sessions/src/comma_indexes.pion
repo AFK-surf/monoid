@@ -569,9 +569,9 @@ fn comma_apply_index_rows(
 // with `moved`), its Task rows taken away as `comma_moved_drop` says. `spent` (a JSON array): the stations whose usage
 // is read too (stats.ts `usageOf`), alone of them unless `moved` names them or is "": its last two days, or every day
 // with `usage_full` (a retry of stations a build of every station's usage left unread).
-fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
+fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, usage : Bool, now : Int64, stopping : AtomicInt, busy_ms : Int = 5000, build_gate : Option[(Channel[Bool], Channel[Bool])] = None, moved : String = "", spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None) -> Result[(Int, Int, Int), String] {
   if moved != "" {
-    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, usage_full=usage_full, pool=pool)
+    return comma_build_moved(w, data, plane, ws, now, stopping, busy_ms, moved, spent=spent, unread_ids=unread_ids, usage_full=usage_full, pool=pool, conns=conns)
   }
   match build_gate { Some((entered, release)) => { let _ = entered.send(true); let _ = release.recv() }; None => () }
   let cloud = cloud_of(data)
@@ -583,15 +583,15 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
   let usage_from = if usage { from } else { comma_spent_usage_from(now, from, spent, usage_full) }
-  let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
-  let mine = comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
-    let fs = match args { Obj(f) => f; _ => [] }
-    fs.push(("ws", of))
-    comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
-  }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
-  rdb.close()
+  let mine = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[StationRows, String] {
+    comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
+      let fs = match args { Obj(f) => f; _ => [] }
+      fs.push(("ws", of))
+      comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
+    }, None, from, now, usage || spent_has(spent, ""), usage_from=Some(usage_from))
+  })?
   let from_day = comma_day_of(usage_from)
-  let stations = [mine?.index_rows(from_day)]
+  let stations = [mine.index_rows(from_day)]
   let unread : Array[String] = []
   match plane {
     Some(p) => {
@@ -620,9 +620,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  comma_indexes_dir(data)
-  let idb = comma_open_index_db(comma_index_path(data, ws), busy_ms)?
-  let changed = comma_apply_index_rows(
+  let changed = comma_with_index(conns, data, ws, busy_ms, fn(idb : sql_db::Db) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -637,8 +635,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         left = left - step
       }
     },
-  )
-  idb.close()
+  ) })
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
 }
@@ -647,7 +644,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
 // roster it names; a station read by key gives its chats that moved and those gone, one read whole (said `whole`, or
 // from before keys) all of them. Each station `spent` names gives its usage too (every day with `usage_full`, else its
 // last two), or alone when `moved` does not name it.
-fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None) -> Result[(Int, Int, Int), String] {
+fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneInbox], ws : String, now : Int64, stopping : AtomicInt, busy_ms : Int, moved : String, spent : String = "[]", unread_ids : Array[String] = [], usage_full~ : Bool = false, pool~ : Option[host_runtime::WorkerPool[IndexPeerRead]] = None, conns~ : Option[BuilderConns] = None) -> Result[(Int, Int, Int), String] {
   let by = match base_codec::json_parse(moved) { Ok(Obj(fs)) => fs; _ => return Err("what moved is not known") }
   // (each station read, with what of its chats: none but its spending's when only `spent` names it)
   let named : Array[String] = []
@@ -671,14 +668,13 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   for at in named {
     if at == "" {
       let m = changes.get(at)
-      let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
-      let mine = comma_station_rows_keyed(fn(op : String, args : base_codec::Json) -> Result[String, String] {
-        let fs = match args { Obj(f) => f; _ => [] }
-        fs.push(("ws", of))
-        comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
-      }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
-      rdb.close()
-      let (rows, g) = mine?
+      let (rows, g) = comma_with_store(conns, data, fn(rdb : sql_db::Db) -> Result[(StationRows, Option[Array[base_codec::Json]]), String] {
+        comma_station_rows_keyed(fn(op : String, args : base_codec::Json) -> Result[String, String] {
+          let fs = match args { Obj(f) => f; _ => [] }
+          fs.push(("ws", of))
+          comma_read_here(w, data, rdb, op, base_codec::json_obj(fs))
+        }, None, from, now, spent_has(spent, ""), match m { Some(j) => keys_of(j); None => None }, chats=m is Some(_), usage_from=Some(usage_from))
+      })?
       stations.push(rows.index_rows(from_day))
       gone.push(("", g))
     } else if at != here {
@@ -706,9 +702,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  comma_indexes_dir(data)
-  let idb = comma_open_index_db(comma_index_path(data, ws), busy_ms)?
-  let changed = comma_apply_index_rows(
+  let changed = comma_with_index(conns, data, ws, busy_ms, fn(idb : sql_db::Db) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -724,8 +718,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
       }
     },
     task_drop=Some(comma_moved_drop(gone, unread)),
-  )
-  idb.close()
+  ) })
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
 }
@@ -877,12 +870,12 @@ fn keeper_defer(x : WsIndex, usage : Bool, now : Int64) -> Unit {
 }
 
 // Only immutable build inputs cross the boundary. The keeper owns its DB.
-fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]]) -> Unit {
+fn index_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], bridge : host_connects::CommaBridge, stopping : AtomicInt, busy_ms : Int, b : IndexBuild, pool : Option[host_runtime::WorkerPool[IndexPeerRead]], conns : BuilderConns) -> Unit {
   if stopping.load() != 0 { return }
   let ws = b.ws
   let usage = b.usage
   let ids : Array[String] = []
-  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
+  let (unread, sc, tc) = match comma_build(w, data, plane, ws, usage, clock_now_ms(w), stopping, busy_ms=busy_ms, build_gate=b.gate, moved=b.moved, spent=b.spent, unread_ids=ids, usage_full=b.usage_full, pool=pool, conns=Some(conns)) { Ok(v) => v; Err(e) => { io_eprintln(w, "comma: the statistics were not read this time: " + e); (-1, 0, 0) } }
   let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Built(ws, usage, unread, sc, tc, ids_json(ids)))
 }
 
@@ -986,9 +979,12 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     fn(scope_ : Scope, i : Int, worker : host_runtime::WorkerPool[IndexBuild]) -> Unit {
       let pool = if plane.is_some() { Some(readers[i]) } else { None }
       spawn(scope_, fn() -> Unit {
+        // (this worker's own connections, kept from build to build: comma_builder_conns.pion)
+        let conns = BuilderConns::new()
         worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool)
-        })
+          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool, conns)
+        }, on_idle=fn() -> Unit { conns.release_memory() })
+        conns.close()
       })
     },
   )

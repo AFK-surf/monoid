@@ -232,23 +232,50 @@ fn comma_task_title_at(data : String, eff_ws : String, key_ref : String) -> Resu
 
 let INDEX_LOOKUP_BATCH : Int = 256
 
-// The active bodies of `keys` (at most `INDEX_LOOKUP_BATCH`, each once) read into `into` by their keys' hex.
-fn RevIndex::prefetch_active(self : RevIndex, keys : Array[String], into : Map[String, String]) -> Result[Unit, String] {
-  if keys.length() == 0 { return Ok(()) }
+// A batch of `diff_active` is padded to the next of these sizes, so the statements it prepares stay few and cached.
+let INDEX_DIFF_MIN : Int = 8
+
+fn index_diff_size(n : Int) -> Int {
+  let mut size = INDEX_DIFF_MIN
+  while size < n { size = size * 2 }
+  size
+}
+
+// The statement comparing `n` given rows with what `name` keeps active of their keys. Each row probes the key's
+// index; only the positions of rows that differ come back (a key not kept, kept removed or with another body), so
+// what is unchanged never leaves SQLite. A padding row (NULL key) matches nothing and is left out.
+fn index_diff_sql(name : String, n : Int) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
-  sb.write_string(self.name)
-  sb.write_string(" WHERE removed IS 0 AND key IN (")
-  let params : Array[base_codec::Json] = []
-  for i in 0..<keys.length() {
-    if i > 0 { sb.write_string(",") }
-    sb.write_string("?")
-    sb.write_string((i + 1).to_string())
-    // (bound with its length: a key's NULs are kept)
-    params.push(base_codec::json_str(keys[i]))
+  sb.write_string("WITH g(i, k, j) AS (VALUES ")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("(" + i.to_string() + ", ?" + (2 * i + 1).to_string() + ", ?" + (2 * i + 2).to_string() + ")")
   }
-  sb.write_string(")")
-  ix(self.db.each_row(sb.to_string(), params, fn(cur : sql_db::RowCursor) -> Unit { into.set(cur.str(0), cur.str(1)) }))
+  sb.write_string(") SELECT g.i FROM g LEFT JOIN " + name + " s ON s.key = g.k AND s.removed IS 0 WHERE g.k IS NOT NULL AND (s.key IS NULL OR s.json IS NOT g.j)")
+  sb.to_string()
+}
+
+// The positions in `rows` (key, body; at most `INDEX_LOOKUP_BATCH`, each key once) whose body the index does not keep
+// active as given. Keys and bodies are bound with their lengths, so a key's NULs are kept and compared whole.
+fn RevIndex::diff_active(self : RevIndex, rows : Array[(String, String)]) -> Result[Map[Int, Bool], String] {
+  let out : Map[Int, Bool] = Map::new()
+  if rows.length() == 0 { return Ok(out) }
+  let n = index_diff_size(rows.length())
+  let params : Array[base_codec::Json] = []
+  for i in 0..<n {
+    if i < rows.length() {
+      params.push(base_codec::json_str(rows[i].0))
+      params.push(base_codec::json_str(rows[i].1))
+    } else {
+      params.push(base_codec::json_null())
+      params.push(base_codec::json_null())
+    }
+  }
+  ix(self.db.each_row(index_diff_sql(self.name, n), params, fn(cur : sql_db::RowCursor) -> Unit {
+    let i = cur.i64(0, -1L).to_int()
+    if i >= 0 && i < rows.length() { out.set(i, true) }
+  }))?
+  Ok(out)
 }
 
 // The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
@@ -258,9 +285,11 @@ fn RevIndex::prefetch_active(self : RevIndex, keys : Array[String], into : Map[S
 // Inside the caller's transaction; how many rows changed.
 //
 // Nothing of the whole index is held at once: the given rows are compared a batch at a time with what the index keeps
-// of that batch's keys (a key given twice in two batches reads what the first wrote, in this transaction), and the rows
-// looked at for tombstones are read one at a time, a given key's body never read. The tombstones go after that read, in
-// its order, so revisions, counts and errors are as when every row was read before any write.
+// of that batch's keys, in SQLite (`diff_active`), a row unchanged never read out. A key given again in the same batch
+// is compared with the body its first gave (what the index keeps after it, written or not); in a later batch with what
+// the index keeps then, in this transaction. The rows looked at for tombstones are read one at a time, a given key's
+// body never read. The tombstones go after that read, in its order, so revisions, counts and errors are as when every
+// row was read before any write.
 fn RevIndex::write(
   self : RevIndex,
   given : Array[(String, String, String)],
@@ -282,30 +311,38 @@ fn RevIndex::write(
   let mut off = 0
   while off < given.length() {
     let end = if off + INDEX_LOOKUP_BATCH < given.length() { off + INDEX_LOOKUP_BATCH } else { given.length() }
-    let kept : Map[String, String] = Map::new()
-    let asked : Map[String, Bool] = Map::new()
-    let lookup : Array[String] = []
+    let hexes : Array[String] = []
+    // (each key of the batch the candidates lack, asked once: its first row's position in `ask`)
+    let ask : Array[(String, String)] = []
+    let asked_at : Map[Int, Int] = Map::new()
+    let seen : Map[String, Bool] = Map::new()
     for i in off..<end {
-      let key = given[i].0
+      let (key, _, json) = given[i]
       let hex = bytes_hex_lower(key.to_bytes())
-      match known.get(hex) {
-        Some(t) => kept.set(hex, t)
-        None => if !asked.contains(hex) { asked.set(hex, true); lookup.push(key) }
-      }
+      hexes.push(hex)
+      if known.contains(hex) || seen.contains(hex) { continue }
+      seen.set(hex, true)
+      asked_at.set(i, ask.length())
+      ask.push((key, json))
     }
-    self.prefetch_active(lookup, kept)?
+    let differs = self.diff_active(ask)?
+    // (what the index keeps of a key asked, once its first row of the batch went: that row's body)
+    let now : Map[String, String] = Map::new()
     for i in off..<end {
       let (key, kind, json) = given[i]
-      let hex = bytes_hex_lower(key.to_bytes())
+      let hex = hexes[i - off]
       keys.set(hex, true)
-      let same = match kept.get(hex) {
+      let same = match known.get(hex) {
         Some(t) => t == json
-        None => false
+        None => match asked_at.get(i) {
+          Some(at) => !differs.contains(at)
+          None => match now.get(hex) { Some(t) => t == json; None => false }
+        }
       }
+      if !known.contains(hex) { now.set(hex, json) }
       if same { continue }
       rev = rev + 1L
       let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
-      kept.set(hex, json)
       if known.contains(hex) { known.set(hex, json) }
       changed = changed + 1
     }
