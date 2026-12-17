@@ -137,7 +137,8 @@ this host lacks, the parity audit's (below).
 - Runtimes are installed, updated and removed as they were installed (POSIX and Windows PATH rules, npm's registry);
   with no npm, a station-owned Node (`updates_own_node.pion`) is unpacked under `<data>/node/<dist>` only once its
   `SHASUMS256.txt` verifies.
-- Start background threads only after `host_signal_fd()`, so they inherit the signal mask and a stop ends 0.
+- Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
+  ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
   itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). The platform is `os_name() ==
   "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
