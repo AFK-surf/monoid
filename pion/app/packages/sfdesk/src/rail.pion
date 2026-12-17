@@ -687,10 +687,11 @@ fn rail_icon(src : sfbase::Source, place : String) -> String {
 
 ///|
 /// A place's icon as its key draws it: in Comma's look its filled one while the place is the one shown (`on`, Comma's
-/// LeftRail's selected item), where the icons have one (`<name>-fill`); its outline otherwise.
-fn rail_glyph(src : sfbase::Source, place : String, on : Bool) -> String {
+/// LeftRail's selected item), where the icons have one (`<name>-fill`); its outline otherwise. `on` is read in Comma's
+/// look alone, so still.fail's keys draw nothing again as the page changes.
+fn rail_glyph(src : sfbase::Source, place : String, on : () -> Bool) -> String {
   let name = rail_icon(src, place)
-  if on && sf::comma_look() && sf::icon_numbers(name + "-fill") is Some(_) { name + "-fill" } else { name }
+  if sf::comma_look() && on() && sf::icon_numbers(name + "-fill") is Some(_) { name + "-fill" } else { name }
 }
 
 ///|
