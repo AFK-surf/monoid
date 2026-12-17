@@ -443,6 +443,103 @@ pub fn head_to_json(h : Head) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
+// `json_num(v.to_double())` as `json_stringify` writes it, with no value made: a safe integer is its digits.
+fn write_json_number(sb : StringBuilder, v : Int64) -> Unit {
+  if v >= -9007199254740991L && v <= 9007199254740991L {
+    sb.write_string(v.to_string())
+  } else {
+    base_codec::json_write_to(sb, base_codec::json_num(v.to_double()))
+  }
+}
+
+fn write_file_map(sb : StringBuilder, m : Map[String, Int64]) -> Unit {
+  sb.write_string("{")
+  let mut first = true
+  for k in sort_strings(m.keys()) {
+    match m.get(k) {
+      Some(v) => {
+        if !first {
+          sb.write_string(",")
+        }
+        first = false
+        base_codec::json_write_string_to(sb, k)
+        sb.write_string(":")
+        write_json_number(sb, v)
+      }
+      None => ()
+    }
+  }
+  sb.write_string("}")
+}
+
+/// Writes `json_stringify(head_to_json(h))` but its closing brace, so fields may follow, with no `Json` tree made:
+/// a head names every transcript chunk, and its tree is hundreds of thousands of small objects held at once.
+pub fn write_head_fields(sb : StringBuilder, h : Head) -> Unit {
+  sb.write_string("{\"v\":")
+  write_json_number(sb, h.v.to_int64())
+  sb.write_string(",\"origin\":")
+  base_codec::json_write_string_to(sb, h.origin)
+  sb.write_string(",\"workspace\":")
+  base_codec::json_write_string_to(sb, h.workspace)
+  sb.write_string(",\"gen\":")
+  base_codec::json_write_string_to(sb, h.gen)
+  sb.write_string(",\"name\":")
+  base_codec::json_write_string_to(sb, h.name)
+  sb.write_string(",\"dataDir\":")
+  base_codec::json_write_string_to(sb, h.data_dir)
+  sb.write_string(",\"made\":")
+  write_json_number(sb, h.made)
+  sb.write_string(",\"to\":")
+  write_json_number(sb, h.to)
+  sb.write_string(",\"batches\":[")
+  for i in 0..<h.batches.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    base_codec::json_write_string_to(sb, h.batches[i])
+  }
+  sb.write_string("],\"files\":")
+  write_file_map(sb, h.files)
+  match h.transcript_files {
+    Some(tf) => {
+      sb.write_string(",\"transcriptFiles\":")
+      write_file_map(sb, tf)
+    }
+    None => ()
+  }
+  match h.transcript_manifest {
+    Some(tm) => {
+      sb.write_string(",\"transcriptManifest\":")
+      base_codec::json_write_string_to(sb, tm)
+    }
+    None => ()
+  }
+  if h.partial {
+    sb.write_string(",\"partial\":true")
+  }
+  sb.write_string(",\"chats\":")
+  write_json_number(sb, h.chats.to_int64())
+  sb.write_string(",\"messages\":")
+  write_json_number(sb, h.messages.to_int64())
+  sb.write_string(",\"bytes\":")
+  write_json_number(sb, h.bytes)
+  sb.write_string(",\"runs\":[")
+  for i in 0..<h.runs.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("{\"run\":")
+    base_codec::json_write_string_to(sb, h.runs[i].run)
+    sb.write_string(",\"from\":")
+    write_json_number(sb, h.runs[i].from)
+    sb.write_string("}")
+  }
+  sb.write_string("]")
+}
+
 pub fn head_to_bytes(h : Head) -> Bytes {
-  base_codec::json_stringify(head_to_json(h)).to_bytes()
+  let sb = StringBuilder::new()
+  write_head_fields(sb, h)
+  sb.write_string("}")
+  sb.to_bytes()
 }

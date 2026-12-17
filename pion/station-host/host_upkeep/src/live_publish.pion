@@ -27,8 +27,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   let key = cat.allocate("head")
   if prior_objects.contains(key) { return Err("Duplicate S3 copy head") }
   let gen = head.gen
-  let json = live_head_json(cat,head,meta,logs)?
-  let _ = live_log_index(cat,head,json,false)?
+  let bytes = live_head_bytes(cat,head,meta,logs)?
   let kept : Map[String,LiveHead] = Map::new()
   for g in heads.keys() {
     if !live_replaces(g,gen,retire) { kept.set(g,heads[g]) }
@@ -39,7 +38,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }
-  self.put(key,"head/"+gen,base_codec::json_stringify(json).to_bytes(),tagged=true)?
+  self.put(key,"head/"+gen,bytes,tagged=true)?
   if cat.entries("h:")?.length() == 0 {
     let hint = self.base+"origin.enc"
     let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:self.tag,logical_path:"origin"}

@@ -212,10 +212,20 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
   let mut head_text : base_codec::Json = base_codec::json_null()
   let mut again = -1L
   let synced : Map[String, Int64] = Map::new()
+  // (a level's heads and leaves are let go of as it ends: the caches they leave go back as the copies' threads' do,
+  // `host_runtime::recv_trim_idle`, or the next level finds them still pinned to this thread)
+  let mut trimmed_idle = true
   while true {
-    let got = if again < 0L { Ok(self.wake.recv()) } else {
+    let got = if again < 0L {
+      let (next, idle) = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[Bool] { self.wake.recv() }, fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) })
+      trimmed_idle = idle
+      Ok(next)
+    } else {
       let left = again - clock_monotonic_us() / 1000L
-      self.wake.recv_timeout(if left > 0L { left } else { 0L })
+      let r = self.wake.recv_timeout(if left > 0L { left } else { 0L })
+      host_runtime::trim_thread_if_due()
+      trimmed_idle = false
+      r
     }
     match got { Ok(None) => break; Ok(Some(_)) => self.woken.store(0); Err(_) => () }
     let stop = self.running.with_lock(fn(running) {
@@ -276,6 +286,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               again = earliest(again, due)
             } else {
               self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace)
+              host_runtime::trim_thread_if_due()
               if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
             }
