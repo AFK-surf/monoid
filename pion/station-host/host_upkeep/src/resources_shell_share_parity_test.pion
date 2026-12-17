@@ -197,10 +197,10 @@ test "parity(repo-branches): repo_git_argv --no-lazy-fetch on promisor partial c
   let packs_before = wqu_pack_files(clone)
   debug_assert(packs_before.length() > 0, "promisor clone has initial pack")
 
-  // Run production repo_git_argv (--no-lazy-fetch) for the exact reclaim_repos inspection commands.
+  // Run production repo_git_argv for the exact reclaim_repos inspection commands.
   let run_prod = fn(args : Array[String]) -> (Int, String) {
     let full = repo_git_argv(clone, args)
-    debug_assert(full.contains("--no-lazy-fetch"), "repo_git_argv enforces --no-lazy-fetch")
+    debug_assert(full.contains("GIT_NO_LAZY_FETCH=1") && full.contains("LC_ALL=C") && !full.contains("--no-lazy-fetch"), "use the environment for stable diagnostics and lazy fetch control")
     let rest : Array[String] = []
     for i in 1..<full.length() { rest.push(full[i]) }
     wqu_run_sync(full[0], rest, clone, git_env)
