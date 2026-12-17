@@ -837,26 +837,23 @@ pub fn pc_accounts_page(db : sql::Sql, ws : String, after : Option[PcOrder], mos
   }
 }
 
-/// An account of a page of the list (`pc_accounts_page_rows`): its place, its representative, its seed and what its
-/// representative's kept profile is of (`sum`; none where it is not kept).
+/// An account of a page of the list: its place, representative and seed.
 pub struct PcListedAccount {
   pub order : PcOrder
   pub rep_address : String
   pub rep_pid : String
   pub seed : String
-  pub rep_sum : Option[String]
 }
 
 /// A page of the list as `pc_accounts_page` reads it (the same order and place after `after`, by its index), each
-/// account's row beside its place and its representative's `sum` by its key: one statement a page.
+/// account's row beside its place, without reading profiles for accounts the caller can reuse.
 pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder], most : Int) -> sql::SqlResult[Array[PcListedAccount]] {
   let n = sql::SqlParam::Int(pc_clamp(most))
-  let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed, p.sum FROM pc_account AS a " +
-  "LEFT JOIN pc_profile AS p ON p.address = a.rep_address AND p.pid = a.rep_pid WHERE a.ws = ?"
+  let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed FROM pc_account AS a WHERE a.ws = ?"
   let of = fn(r : sql::SqlRow) -> PcListedAccount {
     PcListedAccount::{
       order: PcOrder::{ key: r.col_text(0), rank: r.col_int(1), mid: r.col_double(2), title16: r.col_text(3), first: r.col_int(4) },
-      rep_address: r.col_text(5), rep_pid: r.col_text(6), seed: r.col_text(7), rep_sum: r.col_opt_text(8),
+      rep_address: r.col_text(5), rep_pid: r.col_text(6), seed: r.col_text(7),
     }
   }
   match after {
