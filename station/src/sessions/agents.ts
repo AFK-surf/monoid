@@ -1024,6 +1024,7 @@ export const AgentsLive = (control: Control) =>
       // And the fields the station's parts add (parts.ts).
       const view = async (viewer: Viewer, lang: Lang, round?: OverviewRound) => ({ ...((await platformView(viewer, lang, round)) as object), ...(await parts.overviewOf(viewer, lang, round)) });
 
+      hub.live.heldChanged = (keys) => events.heldChanged(keys);
       hub.live.heldTold = (key, message) => events.heldTold(key, message);
       hub.onInterruptedChanged(() => events.overviewSoon("interrupted"));
       // A transcript's past is read by the readers, which keep where its reading stands (read/transcripts.ts): the live

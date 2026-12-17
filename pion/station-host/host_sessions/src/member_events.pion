@@ -49,6 +49,7 @@ struct EventClient {
   noping : Bool
   running : Bool
   spare : Bool
+  rates : Bool
   live : Array[String]
   live_subs : Array[() -> Unit]
   host : Bool
@@ -204,18 +205,20 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
+  let rates = spare && query_param(ask.path,"rates") == Some("1")
   let live = if spare { spare_open_keys(self, ask.viewer, ask.path) } else { query_params(ask.path,"live") }
   if running {
     headers.push(("stillfail-follows","running"))
     // (its opening says what each one followed writes now, and a quiet one is told 0: events.ts `LIVE_RATES`)
     headers.push(("stillfail-live-rates","1"))
+    if rates { headers.push(("stillfail-spare-rates","1")) }
     if spare { headers.push(("stillfail-spared","1")) }
   }
   let compat = runtime_compat_from_headers(ask.headers)
   let overview_patch = query_param(ask.path, "overviewPatch") == Some("1")
   let profile_patch = overview_patch && query_param(ask.path, "profilePatch") == Some("1")
   let client = EventClient::{
-    ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, live, live_subs: [],
+    ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, rates, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
     overview_patch, profile_patch, compat,
   }
@@ -353,29 +356,33 @@ fn MemberEvents::tell_live(self : MemberEvents, session : String, message : Stri
 fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : String, at : Int64) -> Unit {
   // (kept whether or not a stream follows it now: one that comes to is told it first)
   let mut rate : Option[Int] = None
+  let mut lightweight = false
   match base_codec::json_parse(message) {
-    Ok(m) => match base_codec::json_get(m,"event") {
-      Some(event) => {
-        let now = match self.live_now.get(session) { Some(n) => n; None => { let n = live_now_new(); self.live_now.set(session,n); n } }
-        let (going, told) = now.take(event,at)
-        if !going {
-          let _ = self.live_now.remove(session)
-        } else {
-          let due = now.rate_due()
-          if due >= 0L { self.push_rate_due(session, due) }
+    Ok(m) => {
+      lightweight = match base_codec::json_get(m,"type") { Some(Str(kind)) => kind == "clear" || kind == "rate"; _ => false }
+      match base_codec::json_get(m,"event") {
+        Some(event) => {
+          let now = match self.live_now.get(session) { Some(n) => n; None => { let n = live_now_new(); self.live_now.set(session,n); n } }
+          let (going, told) = now.take(event,at)
+          if !going {
+            let _ = self.live_now.remove(session)
+          } else {
+            let due = now.rate_due()
+            if due >= 0L { self.push_rate_due(session, due) }
+          }
+          rate = told
         }
-        rate = told
+        None => ()
       }
-      None => ()
     }
     Err(_) => ()
   }
-  self.to_followers(session, "event: live\ndata: " + message + "\n\n")
-  match rate { Some(r) => self.to_followers(session, "event: live\ndata: " + live_rate_message(session, r) + "\n\n"); None => () }
+  self.to_followers(session, "event: live\ndata: " + message + "\n\n", lightweight=lightweight)
+  match rate { Some(r) => self.to_followers(session, "event: live\ndata: " + live_rate_message(session, r) + "\n\n", lightweight=true); None => () }
 }
 
 // What a session's followers are told of it: the member streams that follow it and the local ones it still is seen by.
-fn MemberEvents::to_followers(self : MemberEvents, session : String, chunk : String) -> Unit {
+fn MemberEvents::to_followers(self : MemberEvents, session : String, chunk : String, lightweight : Bool = false) -> Unit {
   let members : Array[Int64] = []
   let target = base_codec::json_obj([("session",base_codec::json_str(session))])
   let f = self.samples.followers
@@ -386,6 +393,12 @@ fn MemberEvents::to_followers(self : MemberEvents, session : String, chunk : Str
   if let Some(explicit) = f.live.get(session) {
     for token in explicit.tokens {
       if self.sees(self.clients[token].ask.viewer, target) { members.push(token) }
+    }
+  }
+  if lightweight {
+    for token in f.rates.tokens {
+      let c = self.clients[token]
+      if !c.live.contains(session) && self.sees(c.ask.viewer, target) { members.push(token) }
     }
   }
   self.to_members(members, chunk)
@@ -401,15 +414,19 @@ fn MemberEvents::opening_live(self : MemberEvents, client : EventClient, opening
   let all = client.running && !client.spare
   let wanted : Map[String, Bool] = Map::new()
   if !all {
-    if client.live.is_empty() { return }
+    if !client.rates && client.live.is_empty() { return }
     for key in client.live { wanted.set(key, true) }
   }
-  let keys = if all || wanted.length() > 1 { self.live_now.keys() } else { [client.live[0]] }
+  let keys = if client.rates || all || wanted.length() > 1 { self.live_now.keys() } else { [client.live[0]] }
   for key in keys {
-    if !all && !wanted.contains(key) { continue }
+    let full = all || wanted.contains(key)
+    if !full && !client.rates { continue }
     if let Some(now) = self.live_now.get(key) {
       if self.sees(client.ask.viewer,base_codec::json_obj([("session",base_codec::json_str(key))])) {
-        opening.write_string(live_now_told(key,now,events_now()))
+        if full { opening.write_string(live_now_told(key,now,events_now())) }
+        else if now.rate_now() > 0 {
+          opening.write_string("event: live\ndata: " + live_rate_message(key, now.rate_now()) + "\n\n")
+        }
       }
     }
   }
