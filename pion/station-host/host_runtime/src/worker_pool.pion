@@ -73,7 +73,8 @@ pub fn[T] WorkerPool::cancel_all(self : WorkerPool[T]) -> Unit {
   })
 }
 
-pub fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> Unit) -> Unit {
+// `on_idle`: what the worker lets go of once it waited a while with no work (`recv_trim_idle`'s), on its own thread.
+pub fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken) -> Unit, on_idle~ : () -> Unit = fn() -> Unit { () }) -> Unit {
   let mut trimmed_idle = true
   while true {
     let (next, idle) = recv_trim_idle(
@@ -81,6 +82,7 @@ pub fn[T] WorkerPool::run_worker(self : WorkerPool[T], handle : (T, CancelToken)
       fn() -> Option[String] { self.ready.recv() },
       fn(ms : Int64) -> Result[Option[String], Unit] { self.ready.recv_timeout(ms) },
       wait_ms=self.idle_trim_wait_ms,
+      on_idle=on_idle,
     )
     trimmed_idle = idle
     let id = match next { Some(k) => k; None => break }
