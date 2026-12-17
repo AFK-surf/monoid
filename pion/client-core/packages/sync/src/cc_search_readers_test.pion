@@ -117,3 +117,10 @@ test "search window: the wire retains both offsets and distinguishes the next su
     ch_must(protocol::topic_key(first) != protocol::topic_key(next) && (next.param("offset") is Some(base_codec::Json::Num(n,_)) && n == 50.0),name)
   }
 }
+
+test "search readers skip pure filters but still read local messages for phrases" {
+  let reads = fn(q : String) {
+    search_reads_said(protocol::Topic::{ name: "search", params: [("query",base_codec::json_str(q))] })
+  }
+  ch_must(!reads("-draft") && !reads("from:me in:team after:today") && reads("\"deploy now\" -draft"),"search subscription")
+}

@@ -16,3 +16,11 @@ test "completion needs a trailing operator and measures UTF-16" {
   for s in ["from","in","14:05","http://a","from:me "] { if parse_operator_completion(s).is_some() { panic(s) } }
   if parse_operator_completion("😀 IN：x") != Some((3,"in","x")) || parse_operator_completion(":") != Some((0,"","")) { panic("completion") }
 }
+
+test "viewer midnight applies to calendar bounds but not rolling durations" {
+  let q = parse_search_query("after:today before:2026-12-17", now_ms=1797444000000L, utc_offset_min=480)
+  if q.after_ms != Some(1797436800000L) || q.before_ms != q.after_ms { panic("local midnight in UTC+8") }
+  let early = parse_search_query("after:昨天 before:今天",now_ms=0L,utc_offset_min=-60)
+  if early.after_ms != Some(-169200000L) || early.before_ms != Some(-82800000L) { panic("pre-epoch floor") }
+  if query_date("2026/12/17",0L,utc_offset_min=480) != q.after_ms || query_date("1w",604800001L,utc_offset_min=480) != Some(1L) { panic("civil vs rolling") }
+}

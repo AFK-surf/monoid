@@ -2115,7 +2115,7 @@ test "finder pages a single category in place and resets on edit" {
   t.draw()
   t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
-  t.type_text("report")
+  t.type_text("report\u{3000}\u{00A0}")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_tab)
   t.run_for(ui::move_most_ms)
@@ -2126,4 +2126,54 @@ test "finder pages a single category in place and resets on edit" {
   t.type_text("s")
   t.run_for(ui::move_most_ms)
   if windows[windows.length()-1] != 0 || finder_stream_offset(t) > 0.5 { panic("edit kept the previous window") }
+}
+
+test "finder retains the first 50 messages during an empty reading frame" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let ready = signals::signal(false)
+  let requested = signals::ref_new(0)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let args = Some(codec::Json::Object(params))
+    if name != "search" || settings::text(args,"kind") != "message" { return (base.topic_read)(name,params) }
+    let limit = settings::number(args,"limit").to_int()
+    requested.v = limit
+    let pending = limit == 100 && !ready.get()
+    let count = if pending { 0 } else if limit == 100 { 100 } else { 50 }
+    let messages : Array[codec::Json] = []
+    let room = sffixture::login_chat("room","report",1)
+    for i in 1..<(count+1) {
+      messages.push(sffixture::login_message(room,i,"Lin","report "+i.to_string(),i))
+    }
+    let wait = settings::obj([("reading",if pending { codec::Json::True } else { codec::Json::False })])
+    let value = settings::obj([("messages",codec::Json::Array(messages)),("messagesMore",if count < 100 { .True } else { .False }),("wait",wait)])
+    sfbase::Topic::{ value: Some(value), version: count+1, error: None }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c,src) },tree=app_tree(src),w=1280.0,h=800.0,platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("report")
+  t.run_for(ui::move_most_ms)
+  t.click(.Tab,label="消息")
+  t.run_for(ui::move_most_ms)
+  let list = switcher_lists(t,switcher_panel_rect(t))[0]
+  let bottom = fn() {
+    t.wheel(list.x + list.w/2.0,list.y + list.h/2.0,6000.0)
+    t.run_for(ui::move_most_ms)
+  }
+  bottom()
+  if requested.v != 100 { panic("missing request") }
+  if finder_stream_offset(t) <= 1000.0 || t.find("report 50") is None || t.find("正在加载更多…") is None { panic("lost first page while reading") }
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if finder_stream_offset(t) <= 1000.0 || t.find("report 50") is None || t.find("消息 100") is None { panic("page did not append") }
+  bottom()
+  if t.find("report 100") is None { panic("missing final row") }
+}
+
+test "finder omits commands for an exclusion without positive words" {
+  let t = finder_tester(1280.0,0,false,"-draft")
+  t.run_for(ui::move_most_ms)
+  if t.find("新建对话") is Some(_) && board_words_at(t,"通用") is Some(_) { panic("empty command search") }
 }

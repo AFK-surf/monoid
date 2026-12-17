@@ -62,11 +62,11 @@ fn ClientCore::search_scope(self : ClientCore, topic : protocol::Topic) -> Strin
 
 fn search_station_topic(station : String, topic : protocol::Topic) -> protocol::Topic {
   let kind = search_kind(topic)
-  let parsed = words::parse_search_query(topic_text(topic,"query"))
+  let parsed = words::parse_search_query(views::search_fold(topic_text(topic,"query")))
   let page = search_window(topic)
   let params = [
     ("station", base_codec::json_str(station)),
-    ("q", base_codec::json_str(if parsed.has_operators { parsed.clean_query } else { present::js_trim(parsed.raw) })),
+    ("q", base_codec::json_str(if parsed.has_operators { parsed.clean_query } else { present::js_trim(topic_text(topic,"query")) })),
     ("limit", base_codec::json_int(if kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param("archived") is Some(base_codec::Json::Bool(false)) { 50 } else { 6 })),
   ]
   if page.offset > 0 { params.push(("offset",base_codec::json_int(page.offset))) }
@@ -391,7 +391,7 @@ fn ClientCore::merge_search(
         more.set(name, true)
       }
       for hit in hits {
-        if filters.query.has_operators && !filters.accepts(hit,name,remote=true,by=search_text(hit,"authorName"),author=search_text(hit,"author")) { continue }
+        if filters.query.has_operators && !filters.accepts(hit, name, remote=true, defer_author=(name == "message")) { continue }
         let thread = search_n(hit, "thread")
         if thread > 0.0 {
           match store::get_moved_session_by_thread(self.db, brief.address, thread.to_int()) {
@@ -494,6 +494,20 @@ fn ClientCore::merge_search(
   }
   let ranked : Array[base_codec::Json] = []
   for pair in views::js_sort(scores, fn(a, b) { search_compare(a.0, b.0) }) { ranked.push(pair.1) }
+  // Resolve the displayed name before taking a page or collapsing a thread.
+  // Local hits already passed the same sender check on their full entries.
+  let resolve_senders = !filters.query.from.is_empty() && remote.length() > 0
+  let messages = if resolve_senders {
+    self.search_station_messages(messages, remote, briefs, words, ctx, active)
+    let found : Array[base_codec::Json] = []
+    for m in messages {
+      let key = search_message_key(search_text(m,"station"),search_n(m,"thread"),search_n(m,"seq"))
+      if remote.get(key) is Some((_,hits)) &&
+      !filters.accepts_sender(m,"message",search_text(m,"by"),search_text(hits[0],"author")) { continue }
+      found.push(m)
+    }
+    found
+  } else { messages }
   let sorted = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
   let recent : Array[base_codec::Json] = if kind.is_some() { search_page(sorted, page.skip, limit) } else { [] }
   let extra_counts : Array[Int] = []
@@ -514,7 +528,7 @@ fn ClientCore::merge_search(
       }
     }
   }
-  if remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
+  if !resolve_senders && remote.length() > 0 { self.search_station_messages(recent, remote, briefs, words, ctx, active) }
   // Hydration replaces the entire message, so add the local count last.
   let source_more = present::cj_true(local, "messagesMore") || more.get("message").is_some()
   for i in 0..<extra_counts.length() {
@@ -674,7 +688,8 @@ fn search_latest(a : base_codec::Json, b : base_codec::Json, key : String) -> In
 /// `chatSearch`) reads none of them, as the TypeScript core's reads none (`views.ts` `chatSearch`), and is said again
 /// only as a chat it finds changes.
 fn search_reads_said(topic : protocol::Topic) -> Bool {
-  let words = present::search_terms(topic_text(topic, "query"))
+  let raw = topic_text(topic, "query")
+  let words = if topic.name == "search" { words::parse_search_query(raw).terms } else { present::search_terms(raw) }
   if words.length() == 0 {
     return false
   }
@@ -730,7 +745,7 @@ pub fn ClientCore::search_entries_changed(self : ClientCore, stations : Array[St
 fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = self.search_scope(topic)
   let q = topic_text(topic, "query")
-  let parsed = words::parse_search_query(q,now_ms=self.choose_now())
+  let parsed = words::parse_search_query(views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min)
   let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param("archived") is Some(base_codec::Json::Bool(false)), me: self.viewer_marks.me, sub: self.viewer_sub }
   let words = if !parsed.has_operators { present::search_terms(q) } else if parsed.terms.is_empty() { present::search_terms(parsed.in_chat.join(" ")) } else { parsed.terms }
   let kind = search_kind(topic)
@@ -746,7 +761,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
     selected
   }
   let project = search_project(topic)
-  let local_limit = if words.length() == 0 { 30 } else if kind.is_none() && limit < 8 { 8 } else { limit }
+  let local_limit = if words.length() == 0 { if parsed.has_operators && page.fetch > 30 { page.fetch } else { 30 } } else if kind.is_none() && limit < 8 { 8 } else { limit }
   let cached_chats = if page.offset > 0 { Some([]) } else if words.length() > 0 && search_wants(kind, "chat") {
     let _ = self.search_chat_state(topic, ws)
     match self.search_chat_matches(ws, briefs, words, local_limit + 1, project=project) {

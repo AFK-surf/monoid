@@ -401,10 +401,14 @@ fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
   finder.failed.set(topic.error is Some(_))
   match topic.value {
     Some(v) => {
-      let of = (topic.version, key, finder.page_limit.untracked())
+      let limit = finder.page_limit.untracked()
+      let of = (topic.version, key, limit)
       if finder.kept_of != of || finder.kept.untracked() is Option::None {
-        finder.kept_of = of
         let result = sfbase::search_view(v)
+        let growing = finder.kept_of.1 == key && limit > finder.kept_of.2
+        if growing && result.reading && finder.kept.untracked() is Some(prev) &&
+        finder_kind_len(result, key.kind) <= finder_kind_len(prev, key.kind) { return }
+        finder.kept_of = of
         if query == "" {
           finder_recent_set(finder_scope(), result.recent_queries)
         }
@@ -914,8 +918,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let theme = fn() { sf::theme().chat_list }
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
   v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
-  // non-ui: query separators, including full-width and nonbreaking spaces
-  let query = signals::computed(fn(_) { utf16::trim(finder.field.text(), chars=" \t\n\r\u{3000}\u{00A0}") }, loc="src/sfpages/switcher.pion@stillfail")
+  let query = signals::computed(fn(_) { finder_trim_query(finder.field.text()) }, loc="src/sfpages/switcher.pion@stillfail")
   let query_words = signals::computed(fn(_) { words::parse_search_query(utf16::to_lower(query.get())).terms }, loc="src/sfpages/switcher.pion@stillfail")
   // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
   // while pending, match the offered commands against the last resolved labels
@@ -964,7 +967,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let commands = signals::computed_by(fn(_) {
     let out : Array[(Listed, Offered)] = []
     let parsed = words::parse_search_query(query.get())
-    if finder.kind.get() == "" && ((parsed.has_operators && parsed.terms.is_empty() && parsed.excludes.is_empty()) || !parsed.from.is_empty() || !parsed.in_chat.is_empty() || parsed.after_ms.is_some() || parsed.before_ms.is_some()) { return out }
+    if finder.kind.get() == "" && ((parsed.has_operators && parsed.terms.is_empty()) || !parsed.from.is_empty() || !parsed.in_chat.is_empty() || parsed.after_ms.is_some() || parsed.before_ms.is_some()) { return out }
     let allowed = fn(l : Listed) { !words::query_excludes_hit(l.label,parsed.excludes) && words::query_phrases_match(l.label,parsed.phrases) }
     let all = offered()
     if finder.listed_for.get() != asked.get() {
@@ -2547,6 +2550,20 @@ fn finder_reset_page() -> Unit {
   finder.auto_count = 0
 }
 
+fn finder_trim_query(s : String) -> String {
+  // non-ui: query separators, including full-width and nonbreaking spaces
+  utf16::trim(s, chars=" \t\n\r\u{3000}\u{00A0}")
+}
+
+fn finder_kind_len(v : sfbase::SearchView, kind : String) -> Int {
+  if kind == "chat" { return v.chats.length() }
+  if kind == "message" { return v.messages.length() }
+  if kind == "file" || kind == "job" {
+    for g in v.groups { if g.kind == kind { return g.items.length() } }
+  }
+  0
+}
+
 fn finder_more_count(v : sfbase::SearchView, kind : String) -> Int {
   if kind == "chat" && v.chats_more { return v.chats.length() }
   if kind == "message" && v.messages_more { return v.messages.length() }
@@ -2558,9 +2575,9 @@ fn finder_more_count(v : sfbase::SearchView, kind : String) -> Int {
 
 fn finder_load_more(auto : Bool = false) -> Unit {
   let limit = finder.page_limit.untracked()
-  if limit >= 200 || finder.kept_of.2 != limit || finder.query.trim() == "" { return }
+  if limit >= 200 || finder.kept_of.2 != limit || finder_trim_query(finder.query) == "" { return }
   guard finder.kept.untracked() is Some(v) else { return }
-  if v.reading || finder.kept_of.1 != signals::untracked(fn() { finder_filter_key(finder.query.trim()) }) { return }
+  if v.reading || finder.kept_of.1 != signals::untracked(fn() { finder_filter_key(finder_trim_query(finder.query)) }) { return }
   let count = finder_more_count(v,finder.kind.untracked())
   if count == 0 || (auto && count <= finder.auto_count) { return }
   finder.auto_count = count

@@ -83,9 +83,13 @@ fn query_year_days(y : Int) -> Int {
   k * 365 + k / 4 - k / 100 + k / 400
 }
 
-fn query_date(s : String, now : Int64) -> Option[Int64] {
+fn query_date(s : String, now : Int64, utc_offset_min : Int = 0) -> Option[Int64] {
   let day = 86400000L
-  let today = now / day * day
+  let offset = utc_offset_min.to_int64() * 60000L
+  let local = now + offset
+  // Integer division truncates toward zero. Midnight rounds down before 1970 too.
+  let ordinal = local / day - (if local % day < 0L { 1L } else { 0L })
+  let today = ordinal * day - offset
   // non-ui: aliases typed in a search query
   if s == "today" || s == "今天" { return Some(today) }
   // non-ui: aliases typed in a search query
@@ -109,10 +113,10 @@ fn query_date(s : String, now : Int64) -> Option[Int64] {
   if d < 1 || d > days[m-1] { return None }
   let mut total = query_year_days(y) - query_year_days(1970) + d - 1
   for i in 1..<m { total += days[i-1] }
-  Some(total.to_int64() * day)
+  Some(total.to_int64() * day - offset)
 }
 
-pub fn parse_search_query(raw : String, now_ms : Int64 = 0L) -> ParsedQuery {
+pub fn parse_search_query(raw : String, now_ms : Int64 = 0L, utc_offset_min : Int = 0) -> ParsedQuery {
   let terms : Array[String] = []
   let phrases : Array[String] = []
   let excludes : Array[String] = []
@@ -132,7 +136,7 @@ pub fn parse_search_query(raw : String, now_ms : Int64 = 0L) -> ParsedQuery {
       continue
     }
     if t.op == "after" || t.op == "before" {
-      match query_date(value,now_ms) {
+      match query_date(value, now_ms, utc_offset_min=utc_offset_min) {
         Some(at) => {
           if t.op == "after" {
             if after_ms.unwrap_or(at) <= at { after_ms = Some(at) }
