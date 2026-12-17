@@ -286,6 +286,22 @@ fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(Str
 /// those kept, `chunk_origins_now` having read them all and `pack_transcript` kept each packed since. Whether `h` is
 /// there now.
 fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> Result[Bool, String] {
+  let now = (self.now)()
+  let retired : Array[(String, Int64, Int)] = []
+  for i in 0..<self.retired.length() {
+    let (ch, path, offset, length, when) = self.retired[i]
+    if ch == h && now - when <= self.chunk_gc_grace_ms {
+      retired.push((path, offset, length))
+    }
+  }
+  // (no row names it and none named it lately: nothing to make it of, told by the refs kept with the rows, never by
+  // reading every row into `chunk_origins`: an attachment gone from disk is asked for so after each restart)
+  if self.chunk_origins.is_none() && retired.length() == 0 {
+    match self.refs {
+      Some(refs) => if !refs.total.contains(h) { return Ok(false) }
+      None => ()
+    }
+  }
   let origins = match self.chunk_origins_now() {
     Ok(m) => m
     Err(e) => return Err(e)
@@ -299,16 +315,12 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     }
     None => ()
   }
-  let now = (self.now)()
-  let retired : Array[(String, Int64, Int)] = []
-  for i in 0..<self.retired.length() {
-    let (ch, path, offset, length, when) = self.retired[i]
-    if ch == h && now - when <= self.chunk_gc_grace_ms {
-      retired.push((path, offset, length))
-    }
-  }
-  // (no row says it was made of plain bytes, none was named lately: not a chunk of a transcript)
+  // (no row says where it is, none was named lately: only a row past the places kept (`chunk_origins_capped`) can
+  // name it, and only a chunk of a transcript is one)
   if kept.length() == 0 && retired.length() == 0 {
+    if !self.chunk_origins_capped.contains(h) {
+      return Ok(false)
+    }
     match self.state.all("SELECT 1 AS n FROM transcript_chunks WHERE chunk_hash = ? LIMIT 1", [base_codec::json_str(h)]) {
       Ok(rows) => if rows.length() == 0 { return Ok(false) }
       Err(e) => return Err(e.message)

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Head } from "../src/replica/format.ts";
-import { CHUNK_SOURCE_BATCH, type Levelled, type Place, level, nothingHeld } from "../src/replica/places.ts";
+import { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH, type Levelled, type Place, level, nothingHeld } from "../src/replica/places.ts";
 
 const missingOf = (done: Levelled): number => {
   if (done.behind) throw new Error("behind");
@@ -219,6 +219,31 @@ test("level() without transcripts counts an attachment that is a chunk, gone aga
     assert.equal(missingOf(done), 1);
     assert.equal(held.has(gone), false);
     assert.equal(held.size, local.length + shared.length - 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("level() asks for local attachments LOCAL_SOURCE_BATCH at a time and sends them all", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "level-local-"));
+  try {
+    const files = Array.from({ length: 70 }, (_, i) => Buffer.from(`local attachment number ${i}`));
+    const byHash = new Map(files.map((f) => [digest(f), f]));
+    const h: Head = { ...head({}), files: Object.fromEntries(files.map((f) => [digest(f), f.length])) };
+    const asked: number[] = [];
+    const sources = async (hashes: string[]) => {
+      asked.push(hashes.length);
+      for (const x of hashes) await writeFile(join(dir, x), byHash.get(x)!);
+      return new Map(hashes.map((x) => [x, join(dir, x)]));
+    };
+    const { p, held } = place();
+    const done = await level(p, HOME, { head: h, batch: async () => Buffer.alloc(0), sources }, null, { includeTranscripts: true });
+    assert.equal(missingOf(done), 0);
+    assert.deepEqual(asked, [LOCAL_SOURCE_BATCH, LOCAL_SOURCE_BATCH, 70 - 2 * LOCAL_SOURCE_BATCH]);
+    assert.ok(asked.every((n) => n > 0 && n <= LOCAL_SOURCE_BATCH), `batches of at most ${LOCAL_SOURCE_BATCH}: ${asked}`);
+    assert.equal(asked.reduce((a, b) => a + b, 0), 70);
+    assert.equal(held.size, 70, "every attachment reaches the place");
+    for (const f of files) assert.deepEqual(held.get(digest(f)), f);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
