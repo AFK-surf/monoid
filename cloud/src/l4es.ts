@@ -42,8 +42,12 @@ const MACOS_DATA = "/workspace/stillfail";
  * lock. Sleep (exit 42) ends it with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF`) until Hub wakes it.
  * - Its `PATH` is the one the installer gives a station's service (cloud/src/install.ts `agent_path`): L4ES's own has
  *   neither `~/.local/bin` nor Homebrew's directory, where the agents are.
- * - An install that fails is tried again every 10 s, as systemd does for a Linux station. L4ES would start a command
- *   that ended again only four times, then leave the sandbox running with no station.
+ * - The enrollment reaches the installer in a file of its own (`STILLFAIL_ENROLL_TOKEN_FILE`, mode 0600, in macOS's
+ *   own temporary directory, not on the volume), taken away after each try: as an argument, any process could read it.
+ * - An install that fails is tried again after 10 s, five tries in all. Then the command ends with 0 and the sandbox
+ *   powers off, as at sleep: an enrollment the cloud refused never joins, and each try downloads the release again.
+ *   A wake tries five times more. (L4ES would start a command that ended with another status again only four times,
+ *   then leave the sandbox running with no station.)
  * - A station not joined and given no enrollment ends it with 2: no later try can join it.
  * - A station that was uninstalled (`stillfail uninstall`, `<data>/uninstalled`) is not installed again: the command
  *   ends with 0, the sandbox powers off, and each wake powers it off again. Delete the station to make a new one.
@@ -57,12 +61,18 @@ export function macosBootCommand(data = MACOS_DATA): string {
     "t=$STILLFAIL_ENROLL_TOKEN",
     "unset STILLFAIL_ENROLL_TOKEN",
     'mkdir -p "$d" || exit 1',
+    "tries=0",
     "while :; do " + [
       'if [ -f "$d/uninstalled" ]; then echo "still.fail was uninstalled here: $d/uninstalled" >&2; exit 0; fi',
       'if [ ! -f "$d/mesh/cloud.json" ] || [ ! -x "$d/app/bin/stillfail" ]; then ' + [
         '[ -f "$d/mesh/cloud.json" ] && t=',
         'if [ ! -f "$d/mesh/cloud.json" ] && [ -z "$t" ]; then echo "Give this station a first-boot STILLFAIL_ENROLL_TOKEN secret to enroll it." >&2; exit 2; fi',
-        'curl -fsSL --retry 5 --retry-all-errors "$STILLFAIL_ORIGIN/install.sh" -o "$d/install.sh" && sh "$d/install.sh" $t || { sleep 10; continue; }',
+        'f=; if [ -n "$t" ]; then f=$(mktemp) && printf %s "$t" > "$f" || exit 1; fi',
+        'curl -fsSL --retry 5 --retry-all-errors "$STILLFAIL_ORIGIN/install.sh" -o "$d/install.sh" && STILLFAIL_ENROLL_TOKEN_FILE=$f sh "$d/install.sh"',
+        "s=$?",
+        'if [ -n "$f" ]; then rm -f "$f"; fi',
+        'if [ $s != 0 ]; then tries=$((tries + 1)); if [ $tries -ge 5 ]; then echo "still.fail did not install after $tries tries: powering off" >&2; exit 0; fi; sleep 10; continue; fi',
+        "tries=0",
       ].join("; ") + "; fi",
       '"$d/app/bin/stillfail" start',
       "[ $? = 42 ] && exit 0",

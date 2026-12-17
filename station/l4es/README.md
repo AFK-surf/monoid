@@ -26,8 +26,10 @@ A **macOS** serverless station (the `system: "macos"` of a create) runs L4ES's o
 workspace cannot add a macOS image of its own, as its golden disk is L4ES's operator's. Nothing of this directory is in
 it. The cloud gives the sandbox a boot command (`SBX_XNU_BOOT_COMMAND`, cloud `src/l4es.ts` `macosBootCommand`), which
 macOS runs at each boot as `monoid-station-start` runs on Linux, and as `station/docker/entrypoint.sh` restarts a station
-after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). An install
-that fails is tried again every 10 s. After `stillfail uninstall` the command installs nothing and ends with 0: the
+after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). The
+installer gets the enrollment in a 0600 file (`STILLFAIL_ENROLL_TOKEN_FILE`), not as an argument. An install that
+fails is tried again after 10 s, five tries in all. Then the sandbox powers off; each wake tries five times more.
+After `stillfail uninstall` the command installs nothing and ends with 0: the
 sandbox powers off, and each wake powers it off again, so delete the station to make a new one. The
 station's data is on its volume, as a Linux station's: L4ES shares the volume into macOS over NFS at `/workspace`,
 and the data is in `/workspace/stillfail`. On NFS, macOS SQLite does not use WAL and runs in its rollback journal, so

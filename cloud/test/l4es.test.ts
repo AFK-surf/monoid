@@ -476,19 +476,26 @@ test("A macOS station's boot command enrolls once, starts the station, and ends 
   const data = join(dir, "data");
   const bin = join(dir, "bin");
   const home = join(dir, "home");
+  const tmp = join(dir, "tmp");
   mkdirSync(bin);
+  mkdirSync(tmp);
   const log = join(dir, "log");
   const failOnce = join(dir, "fail-once");
-  // A stand-in curl that hands out a stand-in installer: it notes its arguments, fails while $FAIL_ONCE is there (and
-  // takes it away), joins when given a token, and puts a station there that notes it started and the PATH it has, and
-  // ends with $STATION_EXIT.
+  // A stand-in curl that hands out a stand-in installer: it notes its arguments and the enrollment it was given in a
+  // file (with the file's mode), and the file's path; fails while $FAIL_ONCE is there (and takes it away), or always
+  // with $FAIL_ALWAYS; joins when given an enrollment, and puts a station there that notes it started and the PATH it
+  // has, and ends with $STATION_EXIT.
   writeFileSync(join(bin, "curl"), `#!/bin/sh
 while [ "$1" != -o ]; do shift; done
 cat > "$2" <<'SH'
-echo "install $*" >> "$LOG"
+f="\${STILLFAIL_ENROLL_TOKEN_FILE:-}"
+tok=
+if [ -n "$f" ]; then tok="$(cat "$f") $(ls -l "$f" | cut -c1-10)"; echo "$f" >> "$LOG.files"; fi
+echo "install [$*] [$tok]" >> "$LOG"
+[ -n "\${FAIL_ALWAYS:-}" ] && exit 1
 [ -f "$FAIL_ONCE" ] && { rm "$FAIL_ONCE"; exit 2; }
 mkdir -p "$STILLFAIL_DATA/app/bin" "$STILLFAIL_DATA/mesh"
-[ -n "\${1:-}" ] && echo "{}" > "$STILLFAIL_DATA/mesh/cloud.json"
+[ -n "$tok" ] && echo "{}" > "$STILLFAIL_DATA/mesh/cloud.json"
 rm -f "$STILLFAIL_DATA/uninstalled"
 printf '#!/bin/sh\\necho "start $STILLFAIL_HUB_MODE \${STILLFAIL_ENROLL_TOKEN:-}" >> "$LOG"\\necho "$PATH" > "$LOG.path"\\nexit $STATION_EXIT\\n' > "$STILLFAIL_DATA/app/bin/stillfail"
 chmod +x "$STILLFAIL_DATA/app/bin/stillfail"
@@ -497,20 +504,28 @@ SH
   // A stand-in sleep, so that a wait before another try takes no time and is noted.
   writeFileSync(join(bin, "sleep"), '#!/bin/sh\necho "sleep $*" >> "$LOG"\n');
   for (const name of ["curl", "sleep"]) chmodSync(join(bin, name), 0o755);
-  const boot = (env: Record<string, string>) => spawnSync("sh", ["-c", macosBootCommand(data)], {
+  const boot = (env: Record<string, string>, at = data) => spawnSync("sh", ["-c", macosBootCommand(at)], {
     // (this machine's env left out: a STILLFAIL_* of its own would change what the command does)
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, LOG: log, FAIL_ONCE: failOnce, STILLFAIL_ORIGIN: "https://cloud.example.test", STATION_EXIT: "42", ...env } as unknown as NodeJS.ProcessEnv,
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, LOG: log, FAIL_ONCE: failOnce, STILLFAIL_ORIGIN: "https://cloud.example.test", STATION_EXIT: "42", ...env } as unknown as NodeJS.ProcessEnv,
   }).status;
   const said = () => existsSync(log) ? readFileSync(log, "utf8").replace(/\n$/, "").split("\n") : [];
+  const files = () => existsSync(`${log}.files`) ? readFileSync(`${log}.files`, "utf8").replace(/\n$/, "").split("\n") : [];
   try {
     // Not joined and no enrollment: nothing is installed, and the command ends with 2.
     assert.equal(boot({}), 2);
     assert.deepEqual(said(), []);
-    // The first boot installs with the enrollment. An install that fails is tried again after 10 s, with the same
-    // enrollment. The station is started without it; sleep ends the command with 0.
+    // The first boot installs with the enrollment, given in a file only its owner reads, never as an argument (which
+    // `ps` shows anyone). An install that fails is tried again after 10 s, with the same enrollment. The station is
+    // started without it; sleep ends the command with 0.
     writeFileSync(failOnce, "");
     assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-1" }), 0);
-    assert.deepEqual(said(), ["install enroll-1", "sleep 10", "install enroll-1", "start serverless "]);
+    assert.deepEqual(said(), ["install [] [enroll-1 -rw-------]", "sleep 10", "install [] [enroll-1 -rw-------]", "start serverless "]);
+    // Each file is taken away after its try, and none was on the volume.
+    assert.equal(files().length, 2);
+    for (const f of files()) {
+      assert.ok(!existsSync(f), `${f} left behind`);
+      assert.ok(!f.startsWith(data), `${f} on the volume`);
+    }
     // The station finds the agents in the home's ~/.local/bin and in Homebrew's directory, before L4ES's own PATH.
     assert.equal(readFileSync(`${log}.path`, "utf8"), `${home}/.local/bin:/opt/homebrew/bin:${bin}:/usr/bin:/bin\n`);
     // A later boot (the secret gone) starts what is there.
@@ -521,7 +536,7 @@ SH
     rmSync(join(data, "app"), { recursive: true });
     rmSync(log);
     assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-2" }), 0);
-    assert.deepEqual(said(), ["install ", "start serverless "]);
+    assert.deepEqual(said(), ["install [] []", "start serverless "]);
     // Uninstalled (`stillfail uninstall`: the release gone, the mark left): not installed again, and the command
     // ends with 0, which powers the sandbox off.
     rmSync(join(data, "app"), { recursive: true });
@@ -530,6 +545,12 @@ SH
     assert.equal(boot({}), 0);
     assert.deepEqual(said(), []);
     assert.ok(existsSync(join(data, "uninstalled")));
+    // An install that never goes through (an enrollment the cloud refused) is tried five times in all, then the
+    // command ends with 0, which powers the sandbox off: no try after it, and no station started.
+    rmSync(log, { force: true });
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "refused", FAIL_ALWAYS: "1" }, join(dir, "other")), 0);
+    const tried = "install [] [refused -rw-------]";
+    assert.deepEqual(said(), [tried, "sleep 10", tried, "sleep 10", tried, "sleep 10", tried, "sleep 10", tried]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
