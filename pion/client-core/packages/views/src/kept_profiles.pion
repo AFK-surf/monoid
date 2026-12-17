@@ -315,7 +315,7 @@ fn kept_stations_for_profiles(
   // A missing profile_row can leave either a complete overview or a part made by
   // json_object. Only a complete split overview has a top-level integer marker.
   let cold_profiles : Map[String, String] = Map::new()
-  if db.verified_tables.contains("station_overview_profiles") {
+  if store::has_overview_profiles(db) {
     let cold_addrs : Array[base_codec::Json] = []
     for r in rows {
       if sql::col_opt_text(r, 3).is_some() { continue }
@@ -326,10 +326,10 @@ fn kept_stations_for_profiles(
     }
     if cold_addrs.length() > 0 {
       match db.query_each(
-        "SELECT op.address,op.json FROM station_overview_profiles op JOIN station s ON s.address=op.address AND s.kind='overview' AND s.made IN (2,-2) WHERE op.address IN (SELECT value FROM json_each(?1))",
+        "SELECT s.address," + store::overview_profiles_sql(db) + " FROM station s WHERE s.kind='overview' AND s.made IN (2,-2) AND s.address IN (SELECT value FROM json_each(?1))",
         [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(cold_addrs)))],
         fn(r : sql::SqlRow) -> Bool {
-          cold_profiles.set(r.col_text(0), r.col_text(1))
+          match r.col_opt_text(1) { Some(ps) => cold_profiles.set(r.col_text(0), ps); None => () }
           true
         },
       ) {

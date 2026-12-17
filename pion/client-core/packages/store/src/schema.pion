@@ -929,7 +929,8 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(_) => ()
     }
   }
-  // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
+  // The schema read also detects query-only connections at the current version.
+  let writable = writable && !db.is_read_only()
   if !writable {
     db.set_read_only(true)
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
@@ -973,11 +974,11 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
-    match db.all("SELECT name, CASE WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END ELSE sql END FROM sqlite_master WHERE name IN ('station','station_drop_overview_profiles','station_ins_overview_profiles','station_upd_overview_profiles','station_overview_profiles','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
+    match db.all("SELECT name, CASE WHEN name='station' THEN CASE WHEN EXISTS (SELECT 1 FROM pragma_table_info('station') WHERE name='made') THEN 'made' END ELSE sql END FROM sqlite_master WHERE name IN ('station','station_drop_overview_profiles','station_ins_overview_profiles','station_upd_overview_profiles','station_overview_profiles','station_profile','station_profile_pid','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
         for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
-        if overview_profiles_ready(defs) { db.verified_tables.set("station_overview_profiles", true) }
+        verify_overview_profiles(db, defs)
         let _ = entry_span_open(db, defs, false)
       }
       _ => ()
@@ -1122,11 +1123,18 @@ let OPENED_TABLE : String = "CREATE TABLE IF NOT EXISTS chat_opened (station TEX
 let OPENED_DROP : String = "CREATE TRIGGER IF NOT EXISTS chat_drop_opened AFTER DELETE ON chat BEGIN DELETE FROM chat_opened WHERE station = OLD.station AND id = OLD.id AND archived = OLD.archived; END"
 
 /// Only a split writer alternates 2 and -2. Older writers alternate 1 and -1 or leave made alone.
-fn overview_profile_defs() -> Array[(String, String)] {
-  [
+fn overview_profile_defs(legacy : Bool = false) -> Array[(String, String)] {
+  let table = if legacy { "station_overview_profiles" } else { "station_profile" }
+  let defs = if legacy { [
     ("station_overview_profiles", "CREATE TABLE station_overview_profiles (address TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID"),
-    ("station_drop_overview_profiles", "CREATE TRIGGER station_drop_overview_profiles AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM station_overview_profiles WHERE address = old.address; END"),
-    ("station_ins_overview_profiles", "CREATE TRIGGER station_ins_overview_profiles AFTER INSERT ON station WHEN new.kind = 'overview' AND (new.made IS NULL OR new.made NOT IN (2,-2)) BEGIN DELETE FROM station_overview_profiles WHERE address = new.address; END"),
-    ("station_upd_overview_profiles", "CREATE TRIGGER station_upd_overview_profiles AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND (new.made IS NULL OR new.made NOT IN (2,-2) OR old.made IS new.made) BEGIN DELETE FROM station_overview_profiles WHERE address = new.address; END"),
-  ]
+  ] } else { [
+    ("station_profile", "CREATE TABLE station_profile (address TEXT NOT NULL, ord INTEGER NOT NULL, pid TEXT, json TEXT NOT NULL, PRIMARY KEY (address, ord)) WITHOUT ROWID"),
+    ("station_profile_pid", "CREATE INDEX station_profile_pid ON station_profile (address, pid) WHERE pid IS NOT NULL"),
+  ] }
+  for pair in [
+    ("station_drop_overview_profiles", "CREATE TRIGGER station_drop_overview_profiles AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN DELETE FROM " + table + " WHERE address = old.address; END"),
+    ("station_ins_overview_profiles", "CREATE TRIGGER station_ins_overview_profiles AFTER INSERT ON station WHEN new.kind = 'overview' AND (new.made IS NULL OR new.made NOT IN (2,-2)) BEGIN DELETE FROM " + table + " WHERE address = new.address; END"),
+    ("station_upd_overview_profiles", "CREATE TRIGGER station_upd_overview_profiles AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND (new.made IS NULL OR new.made NOT IN (2,-2) OR old.made IS new.made) BEGIN DELETE FROM " + table + " WHERE address = new.address; END"),
+  ] { defs.push(pair) }
+  defs
 }

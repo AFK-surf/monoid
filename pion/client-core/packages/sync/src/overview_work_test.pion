@@ -154,7 +154,7 @@ test "overview work: a full update still checks changed or malformed fields" {
   }
 }
 
-test "overview work: commit and roll back the prepared rows and account digests" {
+test "overview work: commit and roll back invalidations and account digests" {
   let rt = effect::Runtime::new()
   let (core,s) = pcs_open(rt,2)
   let db = core.db
@@ -162,7 +162,7 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let from = s.ran.length()
   or_patch(core,[("sharing",base_codec::json_bool(true))])
   pcs_turns(rt)
-  pcs_must(core.events.rd.prepared.is_some() && core.choose.checked_scanned.contains(DL_ST),"prepared and scanned")
+  pcs_must(pcs_int(core,"SELECT count(*) FROM profile_row WHERE address='" + DL_ST + "'") == 0 && core.choose.checked_scanned.contains(DL_ST),"invalidated and scanned")
   pcs_must(pcs_asked(s,from,s.ran.length(),"SELECT profiled,profiled_rev FROM station_part_profiles") == 0,"no prepared row reload")
   pcs_must(core.pc.station_gens.contains(DL_ST) && core.pc.profile_sums.contains(DL_ST),"committed warm inputs")
   let before = core.pc.slice_skips
@@ -175,7 +175,7 @@ test "overview work: commit and roll back the prepared rows and account digests"
   let _ = core.events.apply_sse_batch([event])
   pcs_must(db.flush_soon() is sql::SqlResult::Err(_),"write rolled back")
   core.events.handle_deferred_commit_loss()
-  pcs_must(core.events.rd.prepared.is_none() && core.warm_overview_fields(DL_ST).is_none(),"no uncommitted row")
+  pcs_must(core.warm_overview_fields(DL_ST).is_none(),"no uncommitted row")
   or_patch(core,[("sharing",base_codec::json_bool(false))])
   let _ = db.flush_soon()
   core.pc_settle(OPS_WS)

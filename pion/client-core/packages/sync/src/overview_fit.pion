@@ -3,7 +3,6 @@ import "protocol"
 import "sql"
 import "store"
 import "present"
-import "views"
 
 /// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
 let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
@@ -672,36 +671,6 @@ fn ClientCore::overview_from_read(
   self.overview_with_held(station, raw)
 }
 
-/// Preload all persisted overviews of workspace `ws` into the active read scope in one range query.
-fn ClientCore::preload_workspace_overviews(
-  self : ClientCore,
-  ws : String,
-  infos : Array[present::StationInfo],
-) -> Unit {
-  self.sync_overview_cache()
-  if self.overview_cache.scope_depth == 0 || ws.length() == 0 {
-    return
-  }
-  let rows = match store::list_workspace_station_docs(self.db, ws, kind="overview") {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(_) => return
-  }
-  for row in rows {
-    if self.overview_cache.full.get(row.address).is_none() {
-      // (no write since the rows were read: the generation now is the one they were read at)
-      let shown = self.overview_from_read(row.address, sql::SqlResult::Ok(Some(row)), row_gen=self.overview_row_gen(row.address))
-      self.overview_cache.full.set(row.address, shown)
-    }
-  }
-  let prefix = ws + "/"
-  for s in infos {
-    if s.address.starts_with(prefix) && self.overview_cache.full.get(s.address).is_none() {
-      let shown = self.overview_from_read(s.address, sql::SqlResult::Ok(None))
-      self.overview_cache.full.set(s.address, shown)
-    }
-  }
-}
-
 /// Raw persisted overview for `station` along with whether the SQLite read succeeded (false on `SqlResult::Err`),
 /// cached within an active read scope only on `Ok` and across evaluations in `kept`.
 fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
@@ -1082,31 +1051,6 @@ fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool
   }
 }
 
-/// The profile revision was read back in this burst. Discard these rows on rollback.
-fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64], previous : Option[views::PreparedProfiles], locked : Option[sql::Burst]) -> sql::SqlResult[Unit] {
-  let parts = key.split("/")
-  if parts.length() != 4 { return sql::SqlResult::Ok(()) }
-  let lang = parts[2]
-  let decorate = fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p, lang) }
-  match revision {
-    Some(rev) => match views::rewrite_kept_profiles_parsed(
-      db, self.station, key, lang, present::cj_arr(value,"profiles"), rev, previous, present::fm_served, decorate,
-      locked_overview=match locked { Some(b) => Some((b, value)); None => None },
-    ) {
-      sql::SqlResult::Ok(next) => self.rd.prepared = next
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    }
-    None => {
-      self.rd.prepared = None
-      match views::rewrite_kept_profiles(db, self.station, key, lang, present::fm_served, decorate) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 let PATCH_EMPTY_ARR_FIT_FIELDS : Array[String] = [
   "connects", "processes", "updates", "slackUsers", "slackTeams", "slackApps", "logins", "agentEnv", "mcpServers", "features",
 ]
@@ -1441,8 +1385,8 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
   // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
-  let split = self.db.verified_tables.contains("station_overview_profiles")
-  let source = if split { "SELECT s.address,s.json,op.json FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2)" } else { "SELECT s.address,s.json FROM station s" }
+  let split = store::has_overview_profiles(self.db)
+  let source = if split { "SELECT s.address,s.json," + store::overview_profiles_sql(self.db) + " FROM station s" } else { "SELECT s.address,s.json FROM station s" }
   let (stmt, params) = if workspace.length() > 0 {
     (
       source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
