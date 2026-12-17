@@ -1349,6 +1349,23 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
   full_layers_node(root, src)
+  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window when enabled and unseen.
+  if first {
+    root.reacts(fn() {
+      let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+      (
+        sfbase::christmas_recap_feature.get(),
+        app_is(src) is .SignedIn,
+        prefs is Some(_),
+        settings::flag(prefs, "christmasRecapSeen"),
+        sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
+      )
+    }, fn(st) {
+      if st.0 && st.1 && st.2 && !st.3 && !st.4 {
+        sfnoel::recap_maybe_auto_open(src)
+      }
+    })
+  }
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -1376,7 +1393,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // at any width, as in a window's whole
   sf::window_keys_node(root, line=fn() {
     let sh = shell_is(src, root.window_w())
-    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() || sfnoel::noel_open() {
+    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() || sfnoel::noel_open() || sfnoel::recap_open() {
       .Bar
     } else if sh is .Stacked {
       .Band
@@ -1390,7 +1407,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     }
   }, dark=fn() {
-    if sfbase::preview_video_open() || sfnoel::noel_open() {
+    if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
       true
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
@@ -1731,7 +1748,7 @@ fn lone_closed(q : view::View) -> Unit {
 fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
   guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
-  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || ui::picked_now() is Some(_) { return false }
+  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open() || ui::picked_now() is Some(_) { return false }
   if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && w.field.focused() && w.field.composing() {
     return false
   }
@@ -1850,7 +1867,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
-      if sfbase::preview_video_open() || sfnoel::noel_open() {
+      if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
         true
       } else if sfbase::preview_open() {
         false

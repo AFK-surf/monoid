@@ -391,12 +391,25 @@ test("two changes that each add keys (at a table's start, its end, and one key a
     const both = readFileSync(join(dir, TABLES[0]!), "utf8");
     const sf = keysOf(dir);
     const free = freeKeys(dir);
-    const mid = free(sf.length >> 1, 1);
-    const twoOn = free(sf.indexOf(mid) + 2, 1);
+    const lines = both.split("\n");
+    const packedAt = PACKED.map((ident) => tableAt(lines, ident)[0] + 1);
+    const samePacked = (a: number, b: number) => packedAt.some((at) => lines[at + a] === lines[at + b]);
+    let mid = free(sf.length >> 1, 1);
+    let midAt = sf.indexOf(mid);
+    let twoOn = free(midAt + 2, 1);
+    let twoAt = sf.indexOf(twoOn);
+    // Avoid picking keys whose packed line equals the adjacent separating base line: git slides identical-line
+    // insertions across that base line into the neighbour's gap, causing a spurious merge conflict.
+    while (samePacked(midAt, midAt + 1) || samePacked(twoAt, twoAt - 1)) {
+      mid = free(midAt + 1, 1);
+      midAt = sf.indexOf(mid);
+      twoOn = free(midAt + 2, 1);
+      twoAt = sf.indexOf(twoOn);
+    }
     const ours = [free(0, 1), mid];
     const theirs = [free(sf.length - 1, -1), twoOn];
     // (one key of the base between the two added in the middle)
-    assert.ok(sf.indexOf(twoOn) - sf.indexOf(mid) >= 2);
+    assert.ok(twoAt - midAt >= 2);
     const [text, conflicted] = merge3(dropKeys(both, theirs), dropKeys(both, [...ours, ...theirs]), dropKeys(both, ours));
     assert.ok(!conflicted, "conflicts");
     assert.equal(text, both, "merged is not what both keys write");
