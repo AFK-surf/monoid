@@ -251,7 +251,7 @@ test("only Pion station code that changed syncs: not a test's, not a comment or 
   assert.equal(judge([ts, src], msg, real).ok, true);
   // a string that says // is code, not a comment
   assert.equal(changesPionCode(src, withContents({ [src]: ['let u = "a"\n', 'let u = "a // b"\n'] })), true);
-  assert.equal(codeOf('let u = "x // y" // z\n\n  /* w */ let t = 1'), 'let u = "x // y" let t = 1');
+  assert.deepEqual(codeOf('let u = "x // y" // z\n\n  let t = 1', "pion"), ["let", "u", "=", '"x // y"', "let", "t", "=", "1"]);
   // a new file of code
   assert.equal(judge([ts, src], msg, withContents({ [src]: ["", "pub let v = 1\n"] })).ok, true);
   // Node-Station-Only still exempts
@@ -386,4 +386,30 @@ test("CLI enforces PR-level semantics across multi-commit PRs, amend, merge from
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Pion code is compared token by token: comments and whitespace are none, a string's every byte is", () => {
+  const c = "pion/station-host/host_vault/native/v.c";
+  const p = "pion/station-main/packages/station_vault/src/vault.pion";
+  const changed = (path: string, before: string, after: string) => changesPionCode(path, withContents({ [path]: [before, after] }));
+  // a block comment put inside a call, whitespace added or taken out: no change
+  assert.equal(changed(c, "int v(void) { return f(x); }\n", "int v(void) { return f(/*doc*/x); }\n"), false);
+  assert.equal(changed(c, "int v(void) { return f(x); }\n", "int v ( void ) {\n  return f( x ) ;\n}\n"), false);
+  assert.equal(changed(p, "pub fn v() -> Int { f(x) }\n", "pub fn v()->Int{f(x)}\n"), false);
+  // a line comment at a line's end, a C line spliced by a backslash, CRLF line ends: no change
+  assert.equal(changed(p, "let a = 1\n", "let a = 1 // one\r\n"), false);
+  assert.equal(changed(c, "#define TWO (1 + 1)\n", "#define TWO \\\n  (1 + 1)\r\n"), false);
+  // whitespace inside a string, a char or a raw string is the string's: a change
+  assert.equal(changed(p, 'let s = "a  b"\n', 'let s = "a b"\n'), true);
+  assert.equal(changed(c, 'const char *s = "a  b";\n', 'const char *s = "a b";\n'), true);
+  assert.equal(changed(c, "char c = ' ';\n", "char c = '\\t';\n"), true);
+  assert.equal(changed(p, "let s =\n  #|a  b\n", "let s =\n  #|a b\n"), true);
+  // what looks like a comment inside a string or an interpolation is the string's
+  assert.equal(changed(p, 'let s = "a // b"\n', 'let s = "a // c"\n'), true);
+  assert.equal(changed(p, 'let s = "\\{f("x")} // y"\n', 'let s = "\\{f("x")} // z"\n'), true);
+  // Pion has no block comment: /* is code there
+  assert.equal(changed(p, "let a = b\n", "let a = b /* c */\n"), true);
+  // a C char literal holding a quote, and a Pion char of one
+  assert.equal(changed(c, "char q = '\"'; int v = 1;\n", "char q = '\"'; int v = 2;\n"), true);
+  assert.equal(changed(p, "let q = '\"'\nlet v = 1\n", "let q = '\"'\nlet v = 1 // v\n"), false);
 });

@@ -22,6 +22,7 @@
 //   node scripts/station-pion-sync.ts <base> <head>
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { lex } from "./lex.ts";
 
 const STATION_SRC_TS = /^station\/src\/.*\.ts$/;
 const STATION_SRC_EXEMPT: readonly RegExp[] = [
@@ -75,30 +76,10 @@ export function isPionStationCode(path: string): boolean {
   return isPionStationSource(path) && !PION_TEST.test(path);
 }
 
-/** A `.pion`/`.c`/`.h` text's code: comments (`//`, `/* *\/`) gone, strings kept whole, each line's whitespace made
- *  one space (a line broken anew too). */
-export function codeOf(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    const c = text[i]!;
-    if (c === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-    } else if (c === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 2;
-      out += " ";
-    } else if (c === '"' || c === "'") {
-      let j = i + 1;
-      while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
-      out += text.slice(i, j + 1);
-      i = j + 1;
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  return out.replace(/\s+/g, " ").trim();
+/** A `.pion`/`.c`/`.h` text's code as tokens (scripts/lex.ts): comments and whitespace are none of it, a string's every
+ *  byte is. */
+export function codeOf(text: string, lang: "pion" | "c"): string[] {
+  return lex(text, lang).map((t) => t.text);
 }
 
 /** What a changed path was and is now (`before` "" for a file added). */
@@ -108,7 +89,9 @@ export type Contents = (path: string) => { before: string; after: string };
 export function changesPionCode(path: string, contents: Contents): boolean {
   if (!isPionStationCode(path)) return false;
   const { before, after } = contents(path);
-  return codeOf(before) !== codeOf(after);
+  const lang = path.endsWith(".pion") ? "pion" : "c";
+  const [was, is] = [codeOf(before, lang), codeOf(after, lang)];
+  return was.length !== is.length || was.some((t, k) => t !== is[k]);
 }
 
 function nodeOnlyInFinalParagraph(lines: readonly string[]): string[] {
