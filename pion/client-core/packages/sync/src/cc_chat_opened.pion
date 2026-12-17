@@ -375,7 +375,7 @@ fn ClientCore::opened_chats_committed(
     }
   }
   let agent = self.db.table_generation("chat_agent")
-  self.job_chats_memo.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, agent, agent, rows=rows, drop_station_all=archived_all, archived=archived.touched)
+  self.job_chats_memo.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, agent, agent, rows=rows, drop_station_all=archived_all, archived=archived.touched, archived_keys=if archived.touched && !archived_all { archived.keys } else { [] })
   // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
   if archived_all {
     self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)

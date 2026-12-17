@@ -1328,6 +1328,8 @@ fn dialog_foot_inset() -> Double {
 }
 
 ///|
-fn panel_foot_inset() -> Double {
+/// How far in from a small panel's sides and foot its foot's buttons stand (panel_corner_foot's): concentric with its
+/// corner, as far as a capsule's own room says; Comma's, its padding.
+pub fn panel_foot_inset() -> Double {
   if comma_look_now() { panel_pad } else { paint::capsule_in(r_menu, button_height()) }
 }

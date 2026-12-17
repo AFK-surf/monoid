@@ -537,6 +537,12 @@ fn radio_chip_grid_node(parent : view::View, said : () -> String, pairs : Array[
 }
 
 ///|
+/// A radio chip's corner concentric with what it stands in (filter_chip_round's where it stands in nothing round).
+fn filter_chip_concentric(chip : view::View) -> Unit {
+  sf::concentric_radius_node(chip, fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }, loc="src/sfpages/sidebar.pion@stillfail")
+}
+
+///|
 /// The corner of a filter panel's radio chip: Comma's menu row's, else the tree's large one.
 fn filter_chip_round(chip : view::View) -> Unit {
   chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -545,12 +551,15 @@ fn filter_chip_round(chip : view::View) -> Unit {
 ///|
 /// One row of radio chips in a filter panel (`chats_view_panel`'s look, the inbox's state): one Tab stop, arrow keys
 /// between them, each chip as wide as its words at least and the row's room shared out, wrapping to another line where
-/// they fit not (so no chip's words are ever cut). Where `now()` is none of `items`, none is chosen.
-pub fn filter_radio_row_node(parent : view::View, said : () -> String, items : Array[(String, () -> String)], now : () -> String, on_pick : (String) -> Unit) -> Unit {
+/// they fit not (so no chip's words are ever cut). Where `now()` is none of `items`, none is chosen. `concentric`: each
+/// chip as round as the panel's corner less how far in it stands (a row of them out to a panel's own padding, at its
+/// top corners: sfdesk's 运行中 list's kinds).
+pub fn filter_radio_row_node(parent : view::View, said : () -> String, items : Array[(String, () -> String)], now : () -> String, on_pick : (String) -> Unit, concentric? : Bool) -> Unit {
+  let round = if concentric.unwrap_or(false) { filter_chip_concentric } else { filter_chip_round }
   sf::radio_chip_group(parent, said, now, on_pick, fn(row, rg) {
     row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
     for entry in items {
-      radio_chip_node(row, rg, entry.0, entry.1, filter_chip_round, false)
+      radio_chip_node(row, rg, entry.0, entry.1, round, false)
     }
   }, loc="src/sfpages/sidebar.pion@stillfail")
   |> ignore

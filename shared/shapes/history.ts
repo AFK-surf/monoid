@@ -169,6 +169,9 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["meta", opt(vec("JobPart")), { doc: "The line under its name, in parts (see `JobPart`)." }],
     ["detail", opt("String"), { doc: "Its state, how long, and how many notices, as a detail's head says it: 在盯着 · 3 分钟 · 2 条通知." }],
     ["outputSaid", opt("String"), { doc: "When its output last grew, in words: 最后输出 · 3 分钟前." }],
+    ["outputAgo", opt("String"), { skipNone: true, doc: "When its output last grew, how long ago alone (3 min ago)." }],
+    ["outputSpan", opt("String"), { skipNone: true, doc: "How long since its output last grew (3 hr)." }],
+    ["outputStale", opt("bool"), { skipNone: true, doc: "Running, its output still for half an hour or more: true alone." }],
     ["age", opt("String"), { doc: "How long it has been up: 3 小时." }],
     ["station", opt("String"), { doc: "Among the open ones (`longJobs`): its station, that station's name when there are several, the chat it is in as\nthe viewer's sidebar has it, and all that in a line (willow · 修登录 · 已归档)." }],
     ["stationName", opt("String"), { said: true }],
@@ -212,6 +215,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["title", opt("String"), { said: true }],
     ["archived", "bool", { default: true }],
     ["station", opt("String"), { doc: "The station the chat is on, when not the job's: a task another station's chat runs there." }],
+    ["working", opt("bool"), { skipNone: true, doc: "Among the open ones (`longJobs`): its chat's agent at work now (true alone)." }],
   ], { doc: "The chat an open job is in." }),
   JobNotice: struct([
     ["at", "i64", { client: "I54" }],

@@ -2003,7 +2003,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     _ if m.starts_with("settings-new-hub-connect") => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
-    "settings-jobs-queued" => "jobs"
+    "settings-jobs-queued" | "settings-jobs-dense" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
     _ if m.starts_with("settings-mcp") => "mcp"
     _ =>

@@ -7034,11 +7034,23 @@ let words_keys : String =
 "web-main.island.started\u{1e}" +
 "web-main.island.stop\u{1e}" +
 "web-main.island.unavailable\u{1e}" +
+"web-main.jobs.all\u{1e}" +
+"web-main.jobs.archived\u{1e}" +
+"web-main.jobs.chatWorking\u{1e}" +
 "web-main.jobs.chip\u{1e}" +
 "web-main.jobs.config\u{1e}" +
+"web-main.jobs.failed\u{1e}" +
+"web-main.jobs.group.jobs\u{1e}" +
+"web-main.jobs.group.queued\u{1e}" +
+"web-main.jobs.group.services\u{1e}" +
+"web-main.jobs.group.simulators\u{1e}" +
+"web-main.jobs.group.terminals\u{1e}" +
+"web-main.jobs.group.views\u{1e}" +
+"web-main.jobs.group.watches\u{1e}" +
 "web-main.jobs.inPanel\u{1e}" +
 "web-main.jobs.jobs\u{1e}" +
 "web-main.jobs.long\u{1e}" +
+"web-main.jobs.machines\u{1e}" +
 "web-main.jobs.more\u{1e}" +
 "web-main.jobs.noNotices.after\u{1e}" +
 "web-main.jobs.noNotices.before\u{1e}" +
@@ -7049,6 +7061,7 @@ let words_keys : String =
 "web-main.jobs.noopFolded\u{1e}" +
 "web-main.jobs.notices\u{1e}" +
 "web-main.jobs.others\u{1e}" +
+"web-main.jobs.othersHead\u{1e}" +
 "web-main.jobs.outcome.changed\u{1e}" +
 "web-main.jobs.outcome.failed\u{1e}" +
 "web-main.jobs.outcome.noop\u{1e}" +
@@ -7056,13 +7069,21 @@ let words_keys : String =
 "web-main.jobs.outcome.running\u{1e}" +
 "web-main.jobs.output\u{1e}" +
 "web-main.jobs.progress\u{1e}" +
+"web-main.jobs.quiet\u{1e}" +
+"web-main.jobs.restarting\u{1e}" +
+"web-main.jobs.restarts\u{1e}" +
 "web-main.jobs.runCount\u{1e}" +
 "web-main.jobs.runs\u{1e}" +
+"web-main.jobs.scope.mine\u{1e}" +
+"web-main.jobs.scope.others\u{1e}" +
+"web-main.jobs.seeAll\u{1e}" +
 "web-main.jobs.services\u{1e}" +
 "web-main.jobs.show\u{1e}" +
 "web-main.jobs.stop\u{1e}" +
 "web-main.jobs.stopNamed\u{1e}" +
 "web-main.jobs.stopWhat\u{1e}" +
+"web-main.jobs.troubled\u{1e}" +
+"web-main.jobs.wrote\u{1e}" +
 "web-main.keymap.chat.archive\u{1e}" +
 "web-main.keymap.chat.find\u{1e}" +
 "web-main.keymap.chat.history\u{1e}" +
@@ -12698,11 +12719,23 @@ let en_packed : String =
 "Following on Lock Screen\u{1e}" +
 "Stop following on Lock Screen\u{1e}" +
 "Couldn’t start the Live Activity.\u{1e}" +
+"All\u{1e}" +
+"Archived\u{1e}" +
+"Chat active\u{1e}" +
 "Running {n}\u{1e}" +
 "Setup & log\u{1e}" +
+"Failed\u{1e}" +
+"Background jobs\u{1e}" +
+"Queued\u{1e}" +
+"Web services\u{1e}" +
+"Simulators\u{1e}" +
+"Terminals\u{1e}" +
+"Remote connections\u{1e}" +
+"Scheduled watches\u{1e}" +
 "Open in panel\u{1e}" +
 "Jobs\u{1e}" +
 "Long-running services and jobs\u{1e}" +
+"{n} machines\u{1f}1 machine\u{1e}" +
 "{n} more\u{1f}1 more\u{1e}" +
 " appear here.\u{1e}" +
 "No notices yet. Messages it sends with \u{1e}" +
@@ -12713,6 +12746,7 @@ let en_packed : String =
 "{n} checks, nothing new\u{1e}" +
 "Notices\u{1e}" +
 "Other running · {n}\u{1e}" +
+"Other running\u{1e}" +
 "Progress\u{1e}" +
 "Failed\u{1e}" +
 "Nothing new\u{1e}" +
@@ -12720,13 +12754,21 @@ let en_packed : String =
 "Running\u{1e}" +
 "Output\u{1e}" +
 "Progress\u{1e}" +
+"No output for {span}\u{1e}" +
+"Restarting\u{1e}" +
+"Restarted {n} times\u{1f}Restarted once\u{1e}" +
 "{n} runs\u{1f}1 run\u{1e}" +
 "Runs\u{1e}" +
+"Mine\u{1e}" +
+"Others\u{1e}" +
+"View all background jobs\u{1e}" +
 "Services\u{1e}" +
 "Show\u{1e}" +
 "Stop\u{1e}" +
 "Stop \"{name}\"\u{1e}" +
 "stop \"{name}\"\u{1e}" +
+"{n} not well\u{1f}1 not well\u{1e}" +
+"Output {ago}\u{1e}" +
 "Archive chat\u{1e}" +
 "Find in chat\u{1e}" +
 "Run history\u{1e}" +
@@ -18350,11 +18392,23 @@ let ja_packed : String =
 "ロック画面でフォロー中\u{1e}" +
 "ロック画面でのフォローをやめる\u{1e}" +
 "ライブアクティビティを開始できませんでした。\u{1e}" +
+"すべて\u{1e}" +
+"アーカイブ済み\u{1e}" +
+"チャット実行中\u{1e}" +
 "実行中 {n}\u{1e}" +
 "設定とログ\u{1e}" +
+"失敗\u{1e}" +
+"バックグラウンドジョブ\u{1e}" +
+"待機中\u{1e}" +
+"Web サービス\u{1e}" +
+"シミュレータ\u{1e}" +
+"ターミナル\u{1e}" +
+"リモート接続\u{1e}" +
+"定期監視\u{1e}" +
 "パネルで開く\u{1e}" +
 "ジョブ\u{1e}" +
 "長時間実行中のサービスとジョブ\u{1e}" +
+"{n} 台のマシン\u{1e}" +
 "ほか {n} 件\u{1e}" +
 " で送信されたメッセージがここに表示されます。\u{1e}" +
 "通知はまだありません。\u{1e}" +
@@ -18365,6 +18419,7 @@ let ja_packed : String =
 "{n} 回チェック、変化なし\u{1e}" +
 "通知\u{1e}" +
 "その他の実行中 · {n}\u{1e}" +
+"その他の実行中\u{1e}" +
 "進展あり\u{1e}" +
 "失敗\u{1e}" +
 "変化なし\u{1e}" +
@@ -18372,13 +18427,21 @@ let ja_packed : String =
 "実行中\u{1e}" +
 "出力\u{1e}" +
 "進捗\u{1e}" +
+"{span} 出力なし\u{1e}" +
+"再起動中\u{1e}" +
+"{n} 回再起動\u{1e}" +
 "{n} 回実行\u{1e}" +
 "実行履歴\u{1e}" +
+"自分\u{1e}" +
+"他のメンバー\u{1e}" +
+"すべてのバックグラウンドジョブを表示\u{1e}" +
 "サービス\u{1e}" +
 "表示\u{1e}" +
 "停止\u{1e}" +
 "「{name}」を停止\u{1e}" +
 "「{name}」を停止\u{1e}" +
+"{n} 件の異常\u{1e}" +
+"{ago}に出力\u{1e}" +
 "チャットをアーカイブ\u{1e}" +
 "チャット内を検索\u{1e}" +
 "実行履歴\u{1e}" +
@@ -24002,11 +24065,23 @@ let ko_packed : String =
 "잠금 화면에서 팔로우 중\u{1e}" +
 "잠금 화면에서 팔로우 중단\u{1e}" +
 "실시간 현황을 시작할 수 없습니다.\u{1e}" +
+"전체\u{1e}" +
+"보관됨\u{1e}" +
+"대화 진행 중\u{1e}" +
 "실행 중 {n}\u{1e}" +
 "설정 및 로그\u{1e}" +
+"실패\u{1e}" +
+"백그라운드 작업\u{1e}" +
+"대기 중\u{1e}" +
+"웹 서비스\u{1e}" +
+"시뮬레이터\u{1e}" +
+"터미널\u{1e}" +
+"원격 연결\u{1e}" +
+"예약 모니터링\u{1e}" +
 "패널에서 열기\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "장기 실행 서비스 및 작업\u{1e}" +
+"기기 {n}대\u{1e}" +
 "{n}개 더\u{1e}" +
 " 명령으로 보낸 메시지가 여기에 표시됩니다.\u{1e}" +
 "아직 알림이 없습니다. \u{1e}" +
@@ -24017,6 +24092,7 @@ let ko_packed : String =
 "{n}회 확인, 새 소식 없음\u{1e}" +
 "알림\u{1e}" +
 "기타 실행 중 · {n}\u{1e}" +
+"기타 실행 중\u{1e}" +
 "진전 있음\u{1e}" +
 "실패\u{1e}" +
 "새 소식 없음\u{1e}" +
@@ -24024,13 +24100,21 @@ let ko_packed : String =
 "실행 중\u{1e}" +
 "출력\u{1e}" +
 "진행\u{1e}" +
+"{span} 출력 없음\u{1e}" +
+"다시 시작 중\u{1e}" +
+"{n}회 다시 시작\u{1e}" +
 "{n}회 실행\u{1e}" +
 "실행 기록\u{1e}" +
+"내 작업\u{1e}" +
+"다른 멤버\u{1e}" +
+"모든 백그라운드 작업 보기\u{1e}" +
 "서비스\u{1e}" +
 "내용 보기\u{1e}" +
 "중지\u{1e}" +
 "\"{name}\" 중지\u{1e}" +
 "\"{name}\" 중지\u{1e}" +
+"이상 {n}건\u{1e}" +
+"{ago} 출력\u{1e}" +
 "대화 보관\u{1e}" +
 "대화 내 찾기\u{1e}" +
 "실행 기록\u{1e}" +
@@ -29654,11 +29738,23 @@ let zh_packed : String =
 "已在锁屏上关注\u{1e}" +
 "停止在锁屏上关注\u{1e}" +
 "无法启动实时活动。\u{1e}" +
+"全部\u{1e}" +
+"已归档\u{1e}" +
+"对话进行中\u{1e}" +
 "运行中 {n}\u{1e}" +
 "配置与日志\u{1e}" +
+"已失败\u{1e}" +
+"后台任务\u{1e}" +
+"排队中\u{1e}" +
+"网页服务\u{1e}" +
+"模拟器\u{1e}" +
+"终端\u{1e}" +
+"远程连接\u{1e}" +
+"定时监控\u{1e}" +
 "在侧栏查看\u{1e}" +
 "后台任务\u{1e}" +
 "长时间运行的服务和任务\u{1e}" +
+"{n} 台机器\u{1e}" +
 "还有 {n} 个\u{1e}" +
 " 发送的内容会列在这里。\u{1e}" +
 "暂无通知。它通过 \u{1e}" +
@@ -29669,6 +29765,7 @@ let zh_packed : String =
 "{n} 次检查无新进展\u{1e}" +
 "通知\u{1e}" +
 "其他运行中 · {n}\u{1e}" +
+"其他运行中\u{1e}" +
 "有进展\u{1e}" +
 "失败\u{1e}" +
 "无新进展\u{1e}" +
@@ -29676,13 +29773,21 @@ let zh_packed : String =
 "运行中\u{1e}" +
 "输出\u{1e}" +
 "进度\u{1e}" +
+"已 {span}无输出\u{1e}" +
+"正在重启\u{1e}" +
+"重启 {n} 次\u{1e}" +
 "{n} 次运行\u{1e}" +
 "执行记录\u{1e}" +
+"我的\u{1e}" +
+"其他成员\u{1e}" +
+"查看全部后台任务\u{1e}" +
 "服务\u{1e}" +
 "显示内容\u{1e}" +
 "停止\u{1e}" +
 "停止「{name}」\u{1e}" +
 "停止「{name}」\u{1e}" +
+"{n} 个异常\u{1e}" +
+"{ago}有输出\u{1e}" +
 "归档对话\u{1e}" +
 "在对话中查找\u{1e}" +
 "执行历史\u{1e}" +
@@ -35306,11 +35411,23 @@ let zh_tw_packed : String =
 "已在鎖定畫面上追蹤\u{1e}" +
 "停止在鎖定畫面上追蹤\u{1e}" +
 "無法啟動即時動態。\u{1e}" +
+"全部\u{1e}" +
+"已封存\u{1e}" +
+"對話進行中\u{1e}" +
 "執行中 {n}\u{1e}" +
 "設定與日誌\u{1e}" +
+"已失敗\u{1e}" +
+"背景任務\u{1e}" +
+"排隊中\u{1e}" +
+"網頁服務\u{1e}" +
+"模擬器\u{1e}" +
+"終端機\u{1e}" +
+"遠端連線\u{1e}" +
+"定時監控\u{1e}" +
 "在側欄查看\u{1e}" +
 "背景任務\u{1e}" +
 "長時間執行的服務和任務\u{1e}" +
+"{n} 台機器\u{1e}" +
 "還有 {n} 個\u{1e}" +
 " 傳送的內容會列在這裡。\u{1e}" +
 "暫無通知。它透過 \u{1e}" +
@@ -35321,6 +35438,7 @@ let zh_tw_packed : String =
 "{n} 次檢查無新進展\u{1e}" +
 "通知\u{1e}" +
 "其他執行中 · {n}\u{1e}" +
+"其他執行中\u{1e}" +
 "有進展\u{1e}" +
 "失敗\u{1e}" +
 "無新進展\u{1e}" +
@@ -35328,13 +35446,21 @@ let zh_tw_packed : String =
 "執行中\u{1e}" +
 "輸出\u{1e}" +
 "進度\u{1e}" +
+"已 {span}無輸出\u{1e}" +
+"正在重新啟動\u{1e}" +
+"重新啟動 {n} 次\u{1e}" +
 "{n} 次執行\u{1e}" +
 "執行記錄\u{1e}" +
+"我的\u{1e}" +
+"其他成員\u{1e}" +
+"查看全部背景任務\u{1e}" +
 "服務\u{1e}" +
 "顯示內容\u{1e}" +
 "停止\u{1e}" +
 "停止「{name}」\u{1e}" +
 "停止「{name}」\u{1e}" +
+"{n} 個異常\u{1e}" +
+"{ago}有輸出\u{1e}" +
 "封存對話\u{1e}" +
 "在對話中尋找\u{1e}" +
 "執行歷史\u{1e}" +

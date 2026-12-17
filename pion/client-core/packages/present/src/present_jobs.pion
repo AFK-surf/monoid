@@ -219,6 +219,9 @@ fn merge_job_fields(input : base_codec::Json, fields : Array[(String, base_codec
   base_codec::json_obj(out)
 }
 
+/// How long a running job's output may be still before it is said to be (`outputStale`): half an hour.
+let JOB_OUTPUT_STALE_MS : Double = 1800000.0
+
 fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base_codec::Json)] {
   let now = c.now.to_double()
   let lang = c.lang
@@ -330,6 +333,18 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
   fields.push(("meta", base_codec::json_arr(meta)))
   fields.push(("detail", base_codec::json_str(w + " · " + when + told)))
   fields.push(("outputSaid", output_said))
+  // (when its output last grew, how long ago and how long since apart; still half an hour or more while it runs: a job
+  // perhaps stuck or forgotten)
+  match out_at {
+    Some(oa) => {
+      fields.push(("outputAgo", base_codec::json_str(job_ago(oa, now, lang))))
+      fields.push(("outputSpan", base_codec::json_str(job_span(now - oa, lang))))
+      if st == "running" && now - oa >= JOB_OUTPUT_STALE_MS {
+        fields.push(("outputStale", base_codec::json_bool(true)))
+      }
+    }
+    None => ()
+  }
   fields.push(("age", base_codec::json_str(age)))
   fields.push(("kind", base_codec::json_str(job_kind(input))))
   match cj_get(input, "runs") {

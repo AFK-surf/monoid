@@ -1307,7 +1307,7 @@ let open_jobs_others : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let open_jobs_shown : Int = 3
 
 // origin: open_jobs.mbt:227:1:32:32
-let open_jobs_pop_w : Double = 280.0
+let open_jobs_pop_w : Double = 360.0
 
 // origin: open_jobs.mbt:230:1:35:35
 let open_jobs_pop_most : Double = 420.0
@@ -1329,8 +1329,55 @@ fn open_job_row() -> ui::Style {
 
 // origin: open_jobs.mbt:254:1:38:38
 fn open_job_row_alone() -> ui::Style {
-  css_kept("row w=Full pl=S3 pr=S4 py=S1_25 gap=S2_5 radius=Inner align=AStart")
+  css_kept("row w=Full px=S3 py=S1_5 gap=S2 radius=Inner align=AStart")
 }
+
+// The 运行中 list alone (open_jobs_alone_node): one column of marks (a heading's icon, a row's dot, the foot's icon), 16
+// wide, each in its middle, 8 before the words; the words of headings, rows and the foot on one line down, their ends on
+// another; the kinds' chips over it out to the panel's own padding, a hairline under them across the panel.
+let open_job_dot_alone : Double = 6.0
+
+fn open_job_mark_alone() -> ui::Style {
+  css_kept("w=S4 align=ACenter justify=JCenter")
+}
+
+fn open_jobs_kinds() -> ui::Style {
+  css_kept("w=Full pb=S1_5")
+}
+
+let open_jobs_head_icon : Double = 14.0
+
+fn open_job_name_alone() -> ui::Style {
+  style_kept("open_job_name_alone", fn() { ui::css("row gap=S1_5 align=ACenter").then(ui::style(w=sf::grow)) })
+}
+
+let open_job_name_medium : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, max_lines=1, w=.Cut)
+
+fn open_jobs_head_alone() -> ui::Style {
+  css_kept("row w=Full px=S3 pt=S2 pb=S1 gap=S2 align=ACenter")
+}
+
+let open_jobs_head_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, max_lines=1, w=.Cut)
+
+let open_jobs_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_rule_alone() -> ui::Style {
+  css_kept("w=Full px=S3 py=S1_5")
+}
+
+fn open_job_end_alone() -> ui::Style {
+  css_kept("row pl=S3 gap=S2 align=ACenter justify=JEnd")
+}
+
+let open_job_age : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, tabular=true)
+
+fn open_jobs_all_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter radius=Inner")
+}
+
+pub let open_jobs_chevron_in : Double = 3.0
+
+let open_jobs_all_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, max_lines=1, w=.Cut)
 
 // origin: open_jobs.mbt:262:1:33:33
 fn open_job_mark() -> ui::Style {
