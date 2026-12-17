@@ -1,4 +1,5 @@
 import "codec"
+import "comma_ui"
 import "collections"
 import "dmath"
 import "text"
@@ -735,9 +736,17 @@ fn web() -> Palette {
 ///|
 /// The light tones a message's Markdown is drawn in, apart from the theme (a message's words as a picture keeps them
 /// whatever the theme is): the light palette its words, code grounds and rules take (`theme().p`'s, unaccented) and the
-/// web's light one its muted parts take (web()'s).
+/// web's light one its muted parts take (web()'s). In Comma's look the first is Comma's light palette (its code in the
+/// words' ink on Comma's code ground, its rules Comma's).
 pub fn md_light_palettes() -> (Palette, Palette) {
-  (light_palette, web_light)
+  (if comma_look_set.untracked() { comma_light_palette } else { light_palette }, web_light)
+}
+
+///|
+/// The ground and scale inline code is drawn in on md_light_palettes' light: in Comma's look Comma's light chip at 0.92
+/// (table_runs_look's), else no ground at 0.9.
+pub fn md_light_inline_code() -> (Int64, Double) {
+  if comma_look_set.untracked() { (comma_ui::inline_code_ground(dark=false), 0.92) } else { (0L, 0.9) }
 }
 
 ///|

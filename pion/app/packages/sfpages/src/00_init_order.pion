@@ -9901,11 +9901,17 @@ fn looks_ring() -> ui::Style {
 
 // origin: share_looks.mbt:676:1:33:33
 fn looks_ring_on() -> ui::Style {
-  style_kept("looks_ring_on", fn() { looks_ring().then(ui::style(border_color=.Data(sf::share_ink))) })
+  // (on the night its white; in Comma's dialog the theme's ink: sf::stage_comma_node)
+  style_kept("looks_ring_on", fn() { looks_ring().then(ui::style(border_color=if sf::comma_look_now() { .Fg } else { .Data(sf::share_ink) })) })
 }
 
 // origin: share_looks.mbt:681:1:34:34
 let looks_name : ui::TextStyle = ui::text_style(size=.Xs, color=.Data(sf::share_dim), wrap=false)
+
+// (in Comma's dialog: the theme's inks over its well, sf::stage_comma_node)
+let looks_name_comma : ui::TextStyle = ui::text_style(size=.Xs, color=.Muted, wrap=false)
+
+let looks_name_comma_on : ui::TextStyle = looks_name_comma.then(ui::text_style(color=.Fg))
 
 // origin: share_looks.mbt:685:1:37:37
 let looks_name_on : ui::TextStyle = looks_name.then(ui::text_style(color=.Data(sf::share_ink)))
