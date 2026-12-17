@@ -108,6 +108,18 @@ ready() {
   until [ -e "$tmp/prep.$1.done" ]; do sleep 0.1; done
   [ "$(cat "$tmp/prep.$1.done")" = 0 ]
 }
+# parsed <name> <command…>: a step reading code by TypeScript's parser, after the root's packages. Where none may be
+# made (STILLFAIL_NO_PREP: plan's inline guards, standing in for check-linux) it runs on those already there, and with
+# none it says it did not run here, rather than stop the whole check (an error in what CI plans without them).
+parsed() {
+  pname=$1; shift
+  if [ -n "${STILLFAIL_NO_PREP:-}" ]; then
+    if node -e 'require.resolve("typescript")' > /dev/null 2>&1; then step "$pname" "$@"; else echo "· $pname … not run here: no root packages under STILLFAIL_NO_PREP"; fi
+    return 0
+  fi
+  prep root deps .
+  step "$pname" after root "$@"
+}
 # The steps started and not done, with how long each has run (and with `tail`, the end of each one's output so far).
 running() {
   now=$(date +%s)
@@ -387,12 +399,10 @@ if part ts; then
       push|full) sleeps_base="--base ${range%%..*}" ;;
       *) sleeps_base="" ;;
     esac
-    prep root deps .
-    step "the tests' real waits only fall (scripts/test-sleeps.allow.json)" after root node scripts/test-sleeps.ts $sleeps_base
+    parsed "the tests' real waits only fall (scripts/test-sleeps.allow.json)" node scripts/test-sleeps.ts $sleeps_base
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
-    prep root deps .
-    step "the tests' real waits check's own test" after root node --test test/test-sleeps.test.ts
+    parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^(scripts/legacy-names\.(ts|allow)|test/legacy-names\.test\.ts)$'; then
     step "the retired name's guard test" node --test test/legacy-names.test.ts
@@ -657,12 +667,10 @@ if part ts; then
     # says on its line which it is with "timer:" (scripts/timers.ts says what a timer is).
     # (read by TypeScript's parser: after the root's packages, and failing should it not run)
     added 'station/src/*.ts' 'cloud/src/*.ts' > "$tmp/timers.added"
-    prep root deps .
-    step "no polling between still.fail's parts (in what this adds)" after root sh -c "node scripts/timers.ts < '$tmp/timers.added'"
+    parsed "no polling between still.fail's parts (in what this adds)" sh -c "node scripts/timers.ts < '$tmp/timers.added'"
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/timers\.ts$|^test/timers\.test\.ts$'; then
-    prep root deps .
-    step "timers check's own test" after root node --test test/timers.test.ts
+    parsed "timers check's own test" node --test test/timers.test.ts
   fi
   # The station's main thread waits on nothing (station/AGENTS.md): what a change adds there calls no synchronous file
   # call, process or compression of node's (fs, child_process, zlib) unless its line says why with "sync:". What runs on
@@ -762,12 +770,10 @@ if part ts; then
   # each listening call's arguments (scripts/check-listeners.ts says which); the mesh's endpoint is bound by
   # mesh/native.ts. No tunnel in the station or the cloud.
   if touches '^(station/src|station/native|cloud/src)/|^scripts/check-listeners\.ts$'; then
-    prep root deps .
-    step "stations listen on this machine only, and name no tunnel" after root node scripts/check-listeners.ts
+    parsed "stations listen on this machine only, and name no tunnel" node scripts/check-listeners.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/check-listeners\.ts$|^test/check-listeners\.test\.ts$'; then
-    prep root deps .
-    step "listeners guard test" after root node --test test/check-listeners.test.ts
+    parsed "listeners guard test" node --test test/check-listeners.test.ts
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
@@ -1122,9 +1128,8 @@ if [ $full = 1 ]; then
   fi
   # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
   if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
-    prep root deps .
-    step "station tests: the reader's skips through prereq.ts" after root node scripts/reader-skips.ts
-    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then step "reader skips guard test" after root node --test test/reader-skips.test.ts; fi
+    parsed "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts
+    if [ $tests_ran = 0 ] && touches '^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then parsed "reader skips guard test" node --test test/reader-skips.test.ts; fi
   fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,
