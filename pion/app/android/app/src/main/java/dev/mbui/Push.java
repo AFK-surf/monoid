@@ -1,5 +1,6 @@
 package dev.mbui;
 
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.os.SystemClock;
@@ -14,6 +15,8 @@ import org.json.JSONObject;
 
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -22,10 +25,83 @@ import java.util.concurrent.TimeUnit;
  * stable and beta apps (still.fail's in res/values/push.xml, monoid's in src/monoid/res/values/push.xml). Other
  * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to Invar's host (dev.invar.Notices.token),
  * which the app registers as the core's {@code notify} says (src/sfapp/notices.mbt push_sync: {@code push.register},
- * a new token registered again).
+ * a new token registered again). The app also sends the notification channel's name in its language ({@code push.texts}
+ * via {@code dev.invar.Natives}), kept here for pushes that arrive while the app's frames are stopped.
  */
 final class Push {
     private Push() {}
+
+    private static final String PREFS = "push";
+    private static final String K_CHANNEL = "channel";
+    private static final String CHANNEL_KEY = "android-misc.notify.channel";
+    private static final String CHANNEL_FALLBACK = "Messages";
+    private static volatile String channel = null;
+
+    /** Invar's notice channel (dev.invar.Notices.CHANNEL), whose name the app's language gives. */
+    private static final String CHANNEL_ID = "messages";
+    /** Renames the channel off the app's thread: the system call is a Binder one. */
+    private static final ExecutorService renamer = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "push-channel");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** Whether {@code v} is a real channel name: not blank, not an untranslated catalog key. */
+    private static boolean usable(String v) {
+        return v != null && !v.trim().isEmpty() && !v.startsWith("android-misc.");
+    }
+
+    /** Registers {@code push.texts}, which the app calls with the channel's name in its language. */
+    static void install(Context c) {
+        final Context app = c.getApplicationContext();
+        Natives.put("push.texts", (params, reply) -> {
+            try {
+                JSONObject o = new JSONObject(params);
+                String v = o.isNull(CHANNEL_KEY) ? "" : o.optString(CHANNEL_KEY, "");
+                if (usable(v)) {
+                    channel = v;
+                    app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(K_CHANNEL, v).apply();
+                    rename(app, v);
+                }
+                reply.ok("{}");
+            } catch (Exception e) {
+                reply.fail(String.valueOf(e));
+            }
+        });
+    }
+
+    /**
+     * Gives a channel Invar already made the new name: Invar makes it only when it is missing, so one made in
+     * another language keeps that name. Re-creating a channel changes its name alone, never the person's settings
+     * for it. A channel not made yet is left for Invar.
+     */
+    private static void rename(Context app, String name) {
+        try {
+            renamer.execute(() -> {
+                try {
+                    NotificationManager m = app.getSystemService(NotificationManager.class);
+                    if (m == null) return;
+                    NotificationChannel existing = m.getNotificationChannel(CHANNEL_ID);
+                    if (existing == null || name.contentEquals(existing.getName())) return;
+                    m.createNotificationChannel(new NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_HIGH));
+                } catch (RuntimeException e) {
+                    Host.log("push: channel rename failed: " + e);
+                }
+            });
+        } catch (RuntimeException e) {
+            Host.log("push: channel rename not run: " + e);
+        }
+    }
+
+    /** The channel's name to show: the app's last words, kept, else English. */
+    static String channelName(Context c) {
+        String v = channel;
+        if (usable(v)) return v;
+        v = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_CHANNEL, null);
+        if (!usable(v)) return CHANNEL_FALLBACK;
+        channel = v;
+        return v;
+    }
 
     /** The Firebase app of this package, from its product's resources: "" where none is registered. */
     private static String appId(Context c) {
@@ -216,8 +292,8 @@ final class Push {
                 String seq = data.get("seq");
                 if (said.opt("title") instanceof String) title = said.optString("title");
                 String body = data.get("body");
-                // (the channel named as the app names it, its words only Chinese so far: sfapp strings.mbt)
-                Notices.show(this, "消息", tag, title == null ? "" : title, body == null ? "" : body,
+                // (the channel named as the app names it, in the app's language: push.texts)
+                Notices.show(this, channelName(this), tag, title == null ? "" : title, body == null ? "" : body,
                         url + "\n" + (seq == null ? "" : seq));
                 if (core) bring(data.get("workspace"), data.get("station"), data.get("session"), seq);
             } finally {

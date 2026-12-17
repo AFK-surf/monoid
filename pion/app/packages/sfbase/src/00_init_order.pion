@@ -5508,6 +5508,10 @@ let activity_bridge : ActivityBridge = ActivityBridge::{ items: signals::signal(
 // Android watched-chat live notification state (live_watch.pion)
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: the language Android's host was last told the push channel's name in (notices.pion push_texts_sync), one host for the process
+let push_texts_lang : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: a test's switch for push_texts_sync, one host for the process
+let push_texts_forced : signals::Ref[Bool] = signals::ref_new(false)
 
 // monoid-process-global: the native worker serves every window in this process.
 pub let core_stalled : signals::Signal[Bool] = signals::signal(false)
