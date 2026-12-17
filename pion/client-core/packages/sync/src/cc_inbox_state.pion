@@ -230,13 +230,7 @@ fn inbox_state_equal(a : InboxState, b : InboxState) -> Bool {
   for k in a.kept.keys() {
     let x = match a.kept.get(k) { Some(v) => v; None => continue }
     match b.kept.get(k) {
-      Some(y) if x.at == y.at && x.seq == y.seq && x.dots.length() == y.dots.length() => {
-        for i in 0..<x.dots.length() {
-          let d = x.dots[i]
-          let e = y.dots[i]
-          if d.actor != e.actor || d.counter != e.counter || d.at != e.at || d.seq != e.seq { return false }
-        }
-      }
+      Some(y) if x.at == y.at && x.seq == y.seq && inbox_dots_equal(x.dots, y.dots) => ()
       _ => return false
     }
   }
@@ -245,156 +239,6 @@ fn inbox_state_equal(a : InboxState, b : InboxState) -> Bool {
     if b.kept_ctx.get(k) != Some(x) { return false }
   }
   true
-}
-
-// Allow six bytes per control byte, two per quote or backslash, and UTF-8 verbatim otherwise.
-fn inbox_key_bytes(key : String) -> Int64 {
-  let bytes = key.to_bytes()
-  let mut n = 0L
-  for i in 0..<bytes.length() {
-    let c = bytes[i].to_int()
-    n += if c < 32 { 6L } else if c == 34 || c == 92 { 2L } else { 1L }
-  }
-  n
-}
-
-// Root names and braces fit in 64 bytes. Each entry allows its key delimiters, field
-// names, punctuation and 20 bytes per signed integer, even for absent optional fields.
-fn inbox_json_upper_bound(s : InboxState) -> Int64 {
-  let mut n = 64L
-  for k in s.dismissed.keys() { n += 48L + inbox_key_bytes(k) }
-  for k in s.snoozed.keys() { n += 100L + inbox_key_bytes(k) }
-  for k in s.kept.keys() {
-    let e = match s.kept.get(k) { Some(v) => v; None => continue }
-    n += 72L + inbox_key_bytes(k)
-    for d in e.dots { n += 72L + inbox_key_bytes(d.actor) }
-  }
-  for k in s.kept_ctx.keys() { n += 24L + inbox_key_bytes(k) }
-  n
-}
-
-struct InboxTrimTag {
-  kind : String
-  key : String
-  at : Int64
-  tier : Int
-}
-
-fn inbox_trim_less(a : InboxTrimTag, b : InboxTrimTag) -> Bool {
-  if a.tier != b.tier { return a.tier < b.tier }
-  if a.at != b.at { return a.at < b.at }
-  if a.kind != b.kind { return a.kind < b.kind }
-  a.key < b.key
-}
-
-fn inbox_sort_tags(items : Array[InboxTrimTag]) -> Unit {
-  let n = items.length()
-  let mut i = 1
-  while i < n {
-    let cur = items[i]
-    let mut j = i
-    while j > 0 && inbox_trim_less(cur, items[j - 1]) {
-      items[j] = items[j - 1]
-      j -= 1
-    }
-    items[j] = cur
-    i += 1
-  }
-}
-
-/// Trimmed to `INBOX_ENTRIES_MOST`, then the fewest more entries in the same order that bring its canonical JSON under
-/// `INBOX_JSON_MOST`, found by halving (`inbox-state.ts` `trimInboxState`).
-fn inbox_trim(s : InboxState, now_ms : Int64) -> InboxState {
-  let res = inbox_trim_to(s, now_ms, INBOX_ENTRIES_MOST)
-  if inbox_json_upper_bound(res) <= INBOX_JSON_MOST.to_int64() || inbox_canonical(res).to_bytes().length() <= INBOX_JSON_MOST {
-    return res
-  }
-  let n = res.dismissed.length() + res.snoozed.length() + res.kept.length()
-  let mut lo = 1
-  let mut hi = n
-  while lo < hi {
-    let mid = (lo + hi) / 2
-    if inbox_canonical(inbox_trim_to(res, now_ms, n - mid)).to_bytes().length() <= INBOX_JSON_MOST {
-      hi = mid
-    } else {
-      lo = mid + 1
-    }
-  }
-  inbox_trim_to(res, now_ms, n - lo)
-}
-
-fn inbox_trim_to(s : InboxState, now_ms : Int64, most : Int) -> InboxState {
-  let dismissed : Map[String, InboxDismissed] = Map::new()
-  for k in s.dismissed.keys() {
-    match s.dismissed.get(k) {
-      Some(e) => dismissed.set(k, e)
-      None => ()
-    }
-  }
-  let snoozed : Map[String, InboxSnoozed] = Map::new()
-  for k in s.snoozed.keys() {
-    match s.snoozed.get(k) {
-      Some(e) => {
-        if now_ms > 0L && e.until > 0L && e.until <= now_ms {
-          continue
-        }
-        snoozed.set(k, e)
-      }
-      None => ()
-    }
-  }
-  let items : Array[InboxTrimTag] = []
-  let sk = snoozed.keys()
-  sk.sort()
-  for k in sk {
-    match snoozed.get(k) {
-      Some(e) => {
-        let tier = if e.until == 0L || (now_ms > 0L && e.until <= now_ms) { 0 } else { 2 }
-        items.push(InboxTrimTag::{ kind: "s", key: k, at: e.at, tier })
-      }
-      None => ()
-    }
-  }
-  let dk = dismissed.keys()
-  dk.sort()
-  for k in dk {
-    match dismissed.get(k) {
-      Some(e) => {
-        let tier = if e.deleted { 1 } else { 2 }
-        items.push(InboxTrimTag::{ kind: "d", key: k, at: e.at, tier })
-      }
-      None => ()
-    }
-  }
-  // (a chat kept is let go of as any live entry: its dot stays in the context, so no copy brings it back)
-  let kept : Map[String, InboxKept] = Map::new()
-  let kk = s.kept.keys()
-  kk.sort()
-  for k in kk {
-    match s.kept.get(k) {
-      Some(e) => {
-        kept.set(k, e)
-        items.push(InboxTrimTag::{ kind: "k", key: k, at: e.at, tier: 2 })
-      }
-      None => ()
-    }
-  }
-  if items.length() > most {
-    inbox_sort_tags(items)
-    let drop_n = items.length() - most
-    for i in 0..<drop_n {
-      let it = items[i]
-      if it.kind == "d" {
-        dismissed.remove(it.key)
-      } else if it.kind == "k" {
-        kept.remove(it.key)
-      } else {
-        snoozed.remove(it.key)
-      }
-    }
-  }
-  let kept_ctx = inbox_bound_ctx(kept, s.kept_ctx)
-  InboxState::{ dismissed, snoozed, kept, kept_ctx }
 }
 
 fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState, String] {
@@ -574,6 +418,7 @@ fn inbox_newer_dismissed(a : InboxDismissed, b : InboxDismissed) -> InboxDismiss
   if a.at != b.at {
     return if a.at > b.at { a } else { b }
   }
+  if a.deleted == b.deleted { return a }
   if views::preset_records_canonical(inbox_dismissed_json(a)) >= views::preset_records_canonical(inbox_dismissed_json(b)) { a } else { b }
 }
 
@@ -581,6 +426,7 @@ fn inbox_newer_snoozed(a : InboxSnoozed, b : InboxSnoozed) -> InboxSnoozed {
   if a.at != b.at {
     return if a.at > b.at { a } else { b }
   }
+  if a.until == b.until && a.wake_seq == b.wake_seq { return a }
   if views::preset_records_canonical(inbox_snoozed_json(a)) >= views::preset_records_canonical(inbox_snoozed_json(b)) { a } else { b }
 }
 
@@ -588,7 +434,41 @@ fn inbox_newer_kept(a : InboxKept, b : InboxKept) -> InboxKept {
   if a.at != b.at {
     return if a.at > b.at { a } else { b }
   }
+  if a.seq == b.seq && a.dots.length() == 0 && b.dots.length() == 0 { return a }
   if views::preset_records_canonical(inbox_kept_json(a)) >= views::preset_records_canonical(inbox_kept_json(b)) { a } else { b }
+}
+
+fn inbox_dots_equal(a : Array[KeptDot], b : Array[KeptDot]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.actor != y.actor || x.counter != y.counter || x.at != y.at || x.seq != y.seq { return false }
+  }
+  true
+}
+
+// Reusing an entry must give exactly what inbox_kept_of_dots would build, including its derived fields.
+fn inbox_kept_is_normalized(e : InboxKept) -> Bool {
+  if e.dots.length() == 0 { return false }
+  let mut at = 0L
+  let mut seq : Option[Int64] = None
+  for i, d in e.dots {
+    if i > 0 && kept_dot_before(e.dots[i - 1], d) >= 0 { return false }
+    if d.at > at { at = d.at }
+    match d.seq {
+      Some(q) if seq.is_none() || q > seq.unwrap_or(0L) => seq = d.seq
+      _ => ()
+    }
+  }
+  e.at == at && e.seq == seq
+}
+
+fn inbox_all_unseen(e : InboxKept, ctx : Map[String, Int64]) -> Bool {
+  for d in e.dots {
+    if d.counter <= ctx.get(d.actor).unwrap_or(0L) { return false }
+  }
+  true
 }
 
 fn kept_dots_have(ds : Array[KeptDot], d : KeptDot) -> Bool {
@@ -616,6 +496,21 @@ fn inbox_merge_kept(a : InboxState, b : InboxState) -> (Map[String, InboxKept], 
   for k in keys {
     let ea = a.kept.get(k)
     let eb = b.kept.get(k)
+    match (ea, eb) {
+      (Some(x), Some(y)) if inbox_dots_equal(x.dots, y.dots) && inbox_kept_is_normalized(x) => {
+        kept.set(k, x)
+        continue
+      }
+      (Some(x), None) if inbox_kept_is_normalized(x) && inbox_all_unseen(x, b.kept_ctx) => {
+        kept.set(k, x)
+        continue
+      }
+      (None, Some(y)) if inbox_kept_is_normalized(y) && inbox_all_unseen(y, a.kept_ctx) => {
+        kept.set(k, y)
+        continue
+      }
+      _ => ()
+    }
     let da = match ea { Some(e) => e.dots; None => [] }
     let db = match eb { Some(e) => e.dots; None => [] }
     let live : Array[KeptDot] = []
@@ -1114,7 +1009,15 @@ fn ClientCore::inbox_carry(self : ClientCore, address : String) -> Unit {
         let now_ms = self.choose_now()
         let bring = match (kept, there) {
           (Some(now), None) => Some(now)
-          (Some(now), Some(t)) => if inbox_canonical(inbox_merge(t, now, now_ms)) != inbox_canonical(t) { Some(now) } else { None }
+          (Some(now), Some(t)) =>
+          // inbox_state_said has already normalized and bounded t. Only expiry can change a self-merge.
+          if inbox_state_equal(now, t) && !inbox_has_expired_snoozed(t, now_ms) {
+            None
+          } else if !inbox_state_equal(inbox_merge(t, now, now_ms), t) {
+            Some(now)
+          } else {
+            None
+          }
           _ => None
         }
         match bring {
