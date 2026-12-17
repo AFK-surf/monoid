@@ -17,7 +17,8 @@ import "sql_db"
 import "station_connects"
 import "station_sys"
 
-test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, and stop_all" {
+test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, and stop_all" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   let key = "channel:c:cm-w:cmft:router:waiter-1"
   let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
@@ -74,7 +75,8 @@ test "CmftMcpWaiter: park, wake on settle, timeout, gone pruning, delay, drop, a
   }
 }
 
-test "CmftMcpWaiter: each waits its own CMFT_MCP_WAKE_MS for its own server, whatever the session's delivery hold says" {
+test "CmftMcpWaiter: each waits its own CMFT_MCP_WAKE_MS for its own server, whatever the session's delivery hold says" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   let key = "channel:c:cm-w:cmft:router:waiter-2"
   st.mount(key, [CmftMcpSpec::{ name: "slow", kind: "http", url: "https://comma.example/a", headers: [] }, CmftMcpSpec::{ name: "fast", kind: "http", url: "https://comma.example/b", headers: [] }], 1000L)
@@ -104,7 +106,8 @@ test "CmftMcpWaiter: each waits its own CMFT_MCP_WAKE_MS for its own server, wha
   debug_assert(!st.is_connecting(key, "slow"), "a failed server is not still opening")
 }
 
-test "cmft_reopen clears owner.left via end_left_of" {
+test "cmft_reopen clears owner.left via end_left_of" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-reopen-left")
   let owner = wt_test_owner(dir)
   let key = "channel:c:cm-r:cmft:worker:reopen-left"
@@ -114,7 +117,8 @@ test "cmft_reopen clears owner.left via end_left_of" {
   debug_assert(!owner.left.contains("claude-reopen-left"), "cmft_reopen removed idle left runner for key")
 }
 
-test "CmftMcpConn: a 404 for the session sent opens it again once and asks again; a failed opening is opened again by the next request" {
+test "CmftMcpConn: a 404 for the session sent opens it again once and asks again; a failed opening is opened again by the next request" (w : World) {
+  station_sys::set_world(w)
   let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [("Authorization", "Bearer tok-1")] }
   let conn = CmftMcpConn::new(spec, host_runtime::CancelToken::new())
   let inits = AtomicInt::new(0)
@@ -177,7 +181,8 @@ test "CmftMcpConn: a 404 for the session sent opens it again once and asks again
   debug_assert(inits.load() == 4, "opened once for that request")
 }
 
-test "cmft_adopt_running_turn_at keeps every message of the turn: cmft_call_meta pages past 256 deliveries in order, one id each; no blank draft" {
+test "cmft_adopt_running_turn_at keeps every message of the turn: cmft_call_meta pages past 256 deliveries in order, one id each; no blank draft" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-adopt-turn")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)
@@ -246,7 +251,8 @@ test "cmft_adopt_running_turn_at keeps every message of the turn: cmft_call_meta
   db.close()
 }
 
-test "CMFT pool isolation: full mcp_call_pool refuses Call without blocking Handshake on mcp_pool" {
+test "CMFT pool isolation: full mcp_call_pool refuses Call without blocking Handshake on mcp_pool" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   // Zero-capacity mcp_call_pool simulates saturated 900s tool-call pool; mcp_pool has room for Handshake.
   st.mcp_pool = Some(WaitPool::new(1, 4))
@@ -261,7 +267,8 @@ test "CMFT pool isolation: full mcp_call_pool refuses Call without blocking Hand
   debug_assert(st.submit(conn, CmftMcpWork::Close, None), "Close still accepted by dedicated mcp_pool")
 }
 
-test "CMFT lazy hydration populates claude_mounts and shadows only same-name global servers" {
+test "CMFT lazy hydration populates claude_mounts and shadows only same-name global servers" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-lazy-claude-mcp")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)
@@ -297,7 +304,8 @@ test "CMFT lazy hydration populates claude_mounts and shadows only same-name glo
   db.close()
 }
 
-test "CMFT servers a session declared whose connect is off stay its own: a global server of that name hidden, a call of it to be asked again" {
+test "CMFT servers a session declared whose connect is off stay its own: a global server of that name hidden, a call of it to be asked again" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-declared")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)
@@ -318,7 +326,8 @@ test "CMFT servers a session declared whose connect is off stay its own: a globa
   db.close()
 }
 
-test "CmftState::mount: a session's servers renamed reopen its warm process, new headers alone do not" {
+test "CmftState::mount: a session's servers renamed reopen its warm process, new headers alone do not" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   let key = "channel:c:cm-r:cmft:worker:r"
   let spec = fn(name : String, token : String) -> CmftMcpSpec { CmftMcpSpec::{ name, kind: "http", url: "https://comma.example/mcp", headers: [("Authorization", "Bearer " + token)] } }
@@ -331,7 +340,8 @@ test "CmftState::mount: a session's servers renamed reopen its warm process, new
   debug_assert(st.take_reopen() == [key], "a server added reopens it")
 }
 
-test "a CMFT session's merged /mcp list: its own server's tools beside the managed servers', a global server of a name it mounts left out" {
+test "a CMFT session's merged /mcp list: its own server's tools beside the managed servers', a global server of a name it mounts left out" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   let key = "channel:c:cm-l:cmft:worker:l"
   st.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 1000L)
@@ -351,7 +361,8 @@ test "a CMFT session's merged /mcp list: its own server's tools beside the manag
   debug_assert(names == ["chat_state", "cft__reply", "docs__search"], "its own cft beside the managed docs, no global cft: " + names.join(","))
 }
 
-test "CmftState: a session's first server added or its last taken away reopens it; one server listed empty is reopened alone once it has tools" {
+test "CmftState: a session's first server added or its last taken away reopens it; one server listed empty is reopened alone once it has tools" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   let key = "channel:c:cm-z:cmft:worker:z"
   let spec = fn(name : String) -> CmftMcpSpec { CmftMcpSpec::{ name, kind: "http", url: "https://comma.example/" + name, headers: [] } }
@@ -373,7 +384,8 @@ test "CmftState: a session's first server added or its last taken away reopens i
   debug_assert(st.take_reopen() == [key], "reopened once the late server has tools")
 }
 
-test "a CMFT session whose session_mcp could not be read is marked so: none of its asks of a server goes to a global one meanwhile" {
+test "a CMFT session whose session_mcp could not be read is marked so: none of its asks of a server goes to a global one meanwhile" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("sf-cmft-unreadable")
   let db = cmft_iso_seed_db()
   let owner = wt_test_owner(dir)
@@ -391,7 +403,8 @@ test "a CMFT session whose session_mcp could not be read is marked so: none of i
   db.close()
 }
 
-test "a turn's idle draft its connect could not take is sent once it can, never after the session's next turn began" {
+test "a turn's idle draft its connect could not take is sent once it can, never after the session's next turn began" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-idle"))
   let t = cmft_test_turn(1L, "channel:c:cm:cmft:worker:idle")
   owner.cmft.draft(owner, t, "idle", "", 1000L, None)
@@ -416,7 +429,8 @@ fn reopen_followed_slot(owner : TurnOwner, key : String, id : String, stamp : St
   slot
 }
 
-test "cmft_reopen of a session whose followed turn runs: its process ended at that turn's own end, never at a hand-over" {
+test "cmft_reopen of a session whose followed turn runs: its process ended at that turn's own end, never at a hand-over" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-reopen-on-end"))
   let key = "channel:c:cm:cmft:worker:reopen"
   cmft_reopen(owner, key)
@@ -443,7 +457,8 @@ test "cmft_reopen of a session whose followed turn runs: its process ended at th
   debug_assert(!owner.cmft.reopen_on_end.contains(key), "let go with the session")
 }
 
-test "warm_signature: a CMFT session's mounted servers, sorted, are part of it; none mounted leaves it as before" {
+test "warm_signature: a CMFT session's mounted servers, sorted, are part of it; none mounted leaves it as before" (w : World) {
+  station_sys::set_world(w)
   let row : Map[String, base_codec::Json] = Map::new()
   for k in ["profile", "runtime", "model", "effort", "speed", "fast", "cwd", "token"] { row.set(k, base_codec::json_str(k)) }
   let kind = station_drivers::RuntimeKind::Claude
@@ -457,7 +472,8 @@ test "warm_signature: a CMFT session's mounted servers, sorted, are part of it; 
   debug_assert(warm_signature(kind, row, cmft_mounts=st.shadowed_servers("k")) == warm_signature(kind, row, cmft_mounts=["alpha", "zeta"]), "the session's own")
 }
 
-test "a session server whose handshake the full pool refused is to be asked again, never an unknown tool, and opened once the pool has room" {
+test "a session server whose handshake the full pool refused is to be asked again, never an unknown tool, and opened once the pool has room" (w : World) {
+  station_sys::set_world(w)
   let st = CmftState::new()
   st.mcp_pool = Some(WaitPool::new(1, 0))
   let key = "channel:c:cm-p:cmft:worker:p"
@@ -470,7 +486,8 @@ test "a session server whose handshake the full pool refused is to be asked agai
   debug_assert(!st.servers[key]["cft"].busy && st.is_connecting(key, "cft"), "opened once the pool has room")
 }
 
-test "the sessions actor never waits on a full connect queue: usage and idle kept to send again, sent once it has room" {
+test "the sessions actor never waits on a full connect queue: usage and idle kept to send again, sent once it has room" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-full-queue"))
   let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(1)
   owner.comma_bridge.register_worker("cm", ch)
@@ -497,7 +514,8 @@ fn stale_test_runner(owner : TurnOwner, key : String, stamp : String) -> (String
   (runners, id, spec, reopen_followed_slot(owner, key, id, stamp))
 }
 
-test "a session reopened while its turn runs, then handed over: the next process follows that turn on the same runner, never a later one" {
+test "a session reopened while its turn runs, then handed over: the next process follows that turn on the same runner, never a later one" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-reopen"))
   let key = "channel:c:cm:cmft:worker:stale"
   let (runners, id, spec, slot) = stale_test_runner(owner, key, "t-1")
@@ -514,7 +532,8 @@ test "a session reopened while its turn runs, then handed over: the next process
   debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok() && runs_as(runners, id, spec, "sig"), "written anew, taken up")
 }
 
-test "a session server newly listed with no tools keeps its warm process stale for a hand-over; listed empty again writes nothing more" {
+test "a session server newly listed with no tools keeps its warm process stale for a hand-over; listed empty again writes nothing more" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-empty"))
   let key = "channel:c:cm:cmft:worker:empty"
   let (runners, id, spec, _) = stale_test_runner(owner, key, "t-1")
@@ -527,7 +546,8 @@ test "a session server newly listed with no tools keeps its warm process stale f
   debug_assert(runs_as(runners, id, spec, "sig"), "an empty list told again marks nothing")
 }
 
-test "a relayed connect refuses the sessions actor's notices at once, queuing nothing" {
+test "a relayed connect refuses the sessions actor's notices at once, queuing nothing" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-relayed-notice"))
   match owner.comma_bridge.try_send_outbound("cm@other-station", host_connects::CommaOutboundCmd::Notify("cmft.usage", "{}")) {
     Err(e) => debug_assert(e.contains("does not accept notices"), "refused: " + e)
@@ -536,7 +556,8 @@ test "a relayed connect refuses the sessions actor's notices at once, queuing no
   debug_assert(owner.comma_bridge.relayed_out.try_recv() is Err(_), "nothing relayed")
 }
 
-test "a hand-over owing a reopen says it as Node's `stale` and `restart`; one read so (Node's or this host's) follows the turn and takes up no later one" {
+test "a hand-over owing a reopen says it as Node's `stale` and `restart`; one read so (Node's or this host's) follows the turn and takes up no later one" (w : World) {
+  station_sys::set_world(w)
   // Written: what is owed a reopen (`reopen_on_end` alone, the servers let go before: the stop order's test below).
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-handed-reopen"))
   owner.cmft.reopen_on_end.set("k-reopen", true)
@@ -568,7 +589,8 @@ test "a hand-over owing a reopen says it as Node's `stale` and `restart`; one re
   debug_assert(next.cmft.reopen_on_end.contains("k-idle") && cmft_reopen_owed(next).contains("k-idle"), "and said again at the next hand-over")
 }
 
-test "a server listed with no tools keeps each new warm process stale once: runner A once, runner B again" {
+test "a server listed with no tools keeps each new warm process stale once: runner A once, runner B again" (w : World) {
+  station_sys::set_world(w)
   let owner = wt_test_owner(lrm_tmp_dir("sf-cmft-stale-ab"))
   let key = "channel:c:cm:cmft:worker:ab"
   let (runners, id, spec, _) = stale_test_runner(owner, key, "t-A")
@@ -587,7 +609,8 @@ test "a server listed with no tools keeps each new warm process stale once: runn
   debug_assert(!runs_as(runners, id, spec, "sig") && runs_as(runners, id, spec, "sig", allow_stale=true), "B kept stale on its first list")
 }
 
-test "as the station stops, its servers let go before the hand-over is written: the reopen owed a server listed empty is said all the same, taken up, said again, and let go with its process" {
+test "as the station stops, its servers let go before the hand-over is written: the reopen owed a server listed empty is said all the same, taken up, said again, and let go with its process" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("cmft-reopen-stop-order")
   let run_dir = dir + "/run"
   let runners_dir = run_dir + "/runners"
