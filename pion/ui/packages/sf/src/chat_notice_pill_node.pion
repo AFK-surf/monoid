@@ -44,12 +44,21 @@ pub fn labeled_rule_node(parent : view::View, words : () -> String, loc~ : Strin
 
 ///|
 /// A page of a list coming (the one before it where `older` says so, as it is now, else the one after it): a spinner
-/// in the middle, the room round it the side's it comes on. The node.
+/// in the middle while `active` says a fetch is in flight, else a same-size calm spacer so toggling active causes zero
+/// layout shift and runs no idle animation. The room round it is the side's it comes on. The node.
 
-pub fn list_coming_node(parent : view::View, older : () -> Bool, loc~ : String = "") -> view::View {
+pub fn list_coming_node(parent : view::View, older : () -> Bool, active : () -> Bool = fn() { true }, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(r) {
     style_node(r, fn() { if older() { list_older_row() } else { list_newer_row() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
-    spinner_node(r, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+    r.pick(active, at_once=true, fn(p, spinning) {
+      if spinning {
+        spinner_node(p, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+      } else {
+        p.box(fn(s) {
+          s.width(.Is(Some(14.0)), loc="src/controls/chat_notice_pill_node.pion@ui").height(.Is(Some(14.0)), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+        }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+      }
+    }, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
 
