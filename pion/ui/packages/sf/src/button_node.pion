@@ -229,7 +229,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     let gap = fn() { if theme().touch { 8.0 } else { 6.0 } }
     let padx = match pad_x {
       Some(x) => x
-      Option::None => if card_words && icon == "" && !across { card_foot_words_in(height) } else { button_padx }
+      // (in Comma's look a card's foot's buttons stand on its words' line (card_foot_node), their words a button's in)
+      Option::None => if card_words && icon == "" && !across && !comma_made { card_foot_words_in(height) } else { button_padx }
     }
     v
     .row(.Is(true), loc="src/controls/button_node.pion@ui")

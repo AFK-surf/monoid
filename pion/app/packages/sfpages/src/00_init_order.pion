@@ -4580,7 +4580,7 @@ fn ls_more_at() -> ui::Style {
   style_kept("ls_more_at", fn() {
     ui::css("w=S8 h=S8 align=ACenter justify=JCenter")
     .then(ui::style(radius=sf::look_radius(sf::small_radius)))
-    .then(sf::card_top_end_out)
+    .then(sf::card_top_end_out())
   })
 }
 
@@ -17868,7 +17868,7 @@ let look_needs : sf::LiveMap[String, Array[String]] = sf::LiveMap::new()
 
 // origin: stations_now.mbt:405:1:27:27
 fn pic_box() -> ui::Style {
-  style_kept("pic_box", fn() { ui::css("w=Full gap=S3 radius=Xl3 clip border=B1").then(ui::style(p=sf::room_of(sf::card_pad))).then(ui::style(bg=.Data(sf::share_ground), border_color=.Data(sf::stage_edge))) })
+  style_kept("pic_box", fn() { ui::css("w=Full gap=S3 radius=Xl3 clip border=B1").then(ui::style(p=sf::room_of(sf::card_pad_now()))).then(ui::style(bg=.Data(sf::share_ground), border_color=.Data(sf::stage_edge))) })
 }
 
 // origin: stations_now.mbt:412:1:32:32
@@ -18755,7 +18755,7 @@ let vi_risk_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight
 
 // origin: vault_item.mbt:553:1:29:29
 fn vi_fields() -> ui::Style {
-  style_kept("vi_fields", fn() { ui::css("w=Full gap=S3_5").then(sf::card_foot_out) })
+  style_kept("vi_fields", fn() { ui::css("w=Full gap=S3_5").then(sf::card_foot_out()) })
 }
 
 // origin: vault_item.mbt:557:1:28:28

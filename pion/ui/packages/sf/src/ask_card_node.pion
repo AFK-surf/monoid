@@ -25,7 +25,7 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
 
   parent.box(made_for=loc, fn(k) {
     k
-    .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/ask_card_node.pion@ui")
+    .padding(.Is((card_pad_now(), card_pad_now(), card_pad_now(), card_pad_now())), loc="src/controls/ask_card_node.pion@ui")
     .gap(.Is(ask_card_gap), loc="src/controls/ask_card_node.pion@ui")
     |> ignore
     if comma_made {
@@ -33,7 +33,7 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
     } else {
       k.radius(.Is(look_corner(card_corner))).ground(.By(ground)) |> ignore
     }
-    corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad })
+    corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad_now() })
     body(k)
   }, loc="src/controls/ask_card_node.pion@ui")
 }
@@ -61,7 +61,7 @@ pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::
 
 pub fn ask_glass_card_node(parent : view::View, body : (view::View) -> Unit, radius? : Double, inset? : Double, loc~ : String = "") -> view::View {
   let r = match radius { Some(v) => v, None => look_corner(card_corner) }
-  let pad = match inset { Some(v) => v, None => card_pad }
+  let pad = match inset { Some(v) => v, None => card_pad_now() }
   parent.box(made_for=loc, fn(k) {
     ask_glass_surface_decorate(k, radius=r) |> ignore
     corner_card_node(k, fn() { r }, inset=fn() { pad })

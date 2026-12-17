@@ -666,6 +666,24 @@ pub fn pane_foot_card() -> ui::Style {
 }
 
 ///|
+/// A page card's words' room in from its sides (card_pad; in Comma's look a group's, text_in): what a card's parts reach
+/// out from to its edges and corners.
+pub fn card_pad_now() -> Double {
+  if comma_look_set.untracked() { text_in } else { card_pad }
+}
+
+///|
+/// How far a small block in a card's corner stands out from the card's words to where its corner (the ladder's small
+/// step) is concentric with the card's: still.fail's card and small corners, or Comma's card and row corners.
+pub fn card_corner_out() -> Double {
+  if comma_look_set.untracked() {
+    comma_card_corner - comma_menu_row_corner - card_pad_now()
+  } else {
+    card_corner - small_corner - card_pad
+  }
+}
+
+///|
 /// How far in a capsule `height` high stands from a card's sides and foot where it is in the card's foot corners (a
 /// button, a field there: concentric with the card's corner), and its ground reaching past the card's words (card_pad
 /// in) to there: across the card, or at its start with its words where they were (`words_in`: its own padding).
@@ -681,13 +699,15 @@ pub fn held_in() -> ui::Style {
 
 ///|
 pub fn foot_across(height : Double) -> ui::Style {
-  ui::style(mx=room(card_foot_in(height) - card_pad))
+  // (in Comma's look a card's foot's capsules stand on its words' line: card_foot_node)
+  if comma_look_set.untracked() { return ui::style() }
+  ui::style(mx=room(card_foot_in(height) - card_pad_now()))
 }
 
 ///|
 /// How much room a control in the card's corner leaves before its words, so they start at the card's words.
 fn card_foot_words_in(height : Double) -> Double {
-  card_pad - card_foot_in(height)
+  card_pad_now() - card_foot_in(height)
 }
 
 ///|
@@ -706,14 +726,16 @@ pub fn foot_pad(height : Double) -> ui::Style {
 pub fn foot_reach(height : Double, start? : Double, end? : Double, words_first? : Bool) -> ui::Style {
   let words_first = match words_first { Some(v) => v, None => false }
 
+  // (in Comma's look on the card's words' line and over its foot's room: card_foot_node)
+  if comma_look_set.untracked() { return ui::style() }
   let last = end.unwrap_or(height)
-  let out = room(card_foot_in(last) - card_pad)
+  let out = room(card_foot_in(last) - card_pad_now())
   if words_first {
-    return ui::style(mr=out, mb=room(card_foot_in(dmax(height, last)) - card_pad))
+    return ui::style(mr=out, mb=room(card_foot_in(dmax(height, last)) - card_pad_now()))
   }
   let lead = start.unwrap_or(height)
-  let under = room(card_foot_in(dmax(dmax(height, lead), last)) - card_pad)
-  ui::style(ml=room(card_foot_in(lead) - card_pad), mr=out, mb=under)
+  let under = room(card_foot_in(dmax(dmax(height, lead), last)) - card_pad_now())
+  ui::style(ml=room(card_foot_in(lead) - card_pad_now()), mr=out, mb=under)
 }
 
 ///|
@@ -721,7 +743,8 @@ pub fn foot_reach(height : Double, start? : Double, end? : Double, words_first? 
 /// they reach (foot_reach), so that its ends and theirs line up, the buttons' words then where the field's are, not at
 /// its edge.
 pub fn over_foot_reach(height : Double) -> ui::Style {
-  let out = room(card_foot_in(height) - card_pad)
+  if comma_look_set.untracked() { return ui::style() }
+  let out = room(card_foot_in(height) - card_pad_now())
   ui::style(ml=out, mr=out)
 }
 
@@ -730,7 +753,7 @@ pub fn over_foot_reach(height : Double) -> ui::Style {
 /// made of, its answer's buttons under it): out to the card's corner inset (`corner_inset`) so its own corner lands on
 /// the theme ladder (`row_corner = 18`, concentric with `card_corner = 26`).
 pub fn top_reach(_height : Double) -> ui::Style {
-  let out = room(corner_inset - card_pad)
+  let out = room(corner_inset - card_pad_now())
   ui::style(ml=out, mr=out, mt=out)
 }
 
@@ -813,7 +836,7 @@ pub fn card_block_out(top? : Bool, foot? : Bool) -> ui::Style {
   let top = match top { Some(v) => v, None => false }
   let foot = match foot { Some(v) => v, None => false }
 
-  let out = room(corner_inset - card_pad)
+  let out = room(corner_inset - card_pad_now())
   ui::style(w=.Full, mx=out, mt?=if top { Some(out) } else { Option::None }, mb?=if foot { Some(out) } else { Option::None })
 }
 

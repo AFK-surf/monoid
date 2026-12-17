@@ -41818,7 +41818,7 @@ let invite_line_email : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: workspace_row_node.mbt:293:1:34:34
 fn provider_badge() -> ui::Style {
-  style_kept("provider_badge", fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out) })
+  style_kept("provider_badge", fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out()) })
 }
 
 // origin: workspace_switch.mbt:22:5:35:35

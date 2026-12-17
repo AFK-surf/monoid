@@ -1826,10 +1826,10 @@ fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Doub
 /// 用量, which opens that page), moment scrubbed to and station; no station's rows under it, the board below says
 /// every machine.
 fn so_workload_node(b : view::View, wl : () -> Option[codec::Json], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
-  so_card_node(b, pad=sf::card_pad, foot=so_section_foot, fn(card) {
+  so_card_node(b, pad=sf::card_pad_now(), foot=so_section_foot, fn(card) {
     card.by_room(fn(inner, room) {
       inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
-      workload_charts_body(inner, wl, fn() { room.width() + 2.0 * sf::card_pad }, scrub, station, false, head_trailing=fn(end) {
+      workload_charts_body(inner, wl, fn() { room.width() + 2.0 * sf::card_pad_now() }, scrub, station, false, head_trailing=fn(end) {
         // (its span: as wide as its two words wide, or narrow what its line leaves beside 用量, never pushing it out)
         end.box(fn(span) {
           span.grow(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
@@ -2101,7 +2101,7 @@ fn so_piece_rules_node(held : view::View, piece : () -> sf::CardPiece) -> Unit {
   }
   let half = sf::rule_w / 2.0
   // (out past the card's sides: the card cuts it to them)
-  let out = -2.0 * sf::card_pad
+  let out = -2.0 * sf::card_pad_now()
   let ink = fn(shown : Bool) { if shown && sf::comma_look() { sf::rule_color() } else { 0L } }
   held.box(fn(over) {
     over.over_at(.Is((Some(out), Some(-half), Some(out), Option::None)), loc="src/sfpages/stations_overview.pion@stillfail").height(.Is(Some(sf::rule_w)), loc="src/sfpages/stations_overview.pion@stillfail").ground(.By(fn() { ink((match piece() { .CardBetween | .CardFoot => true, _ => false })) }), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
