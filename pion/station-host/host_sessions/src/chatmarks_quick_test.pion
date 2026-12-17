@@ -7,7 +7,6 @@ import "readops_chats"
 import "readops_core"
 import "readops_views"
 import "sql_db"
-import "station_sys"
 
 fn cmq_entry(db : sql_db::Db, thread : Int, n : Int, card : Bool, options : Bool) -> Unit {
   cmk_ok(
@@ -114,8 +113,7 @@ fn cmq_ran(ran : Array[String], want : Array[String], label : String) -> Unit {
 }
 
 test "chatmarks: marks_cards reads nothing of a chat where the store never had a card" (w : World) {
-  station_sys::set_world(w)
-  let db = cmk_db("cmq-none")
+  let db = cmk_db(w, "cmq-none")
   let ids = cmq_fill(db, false, false)
   let exists = [readops_views::CARDS_EXISTS_WITH_SYS_SQL]
   cmq_ran(cmq_same(db, ids, Some(0.0), "no cards"), exists, "no cards: the probe alone")
@@ -139,11 +137,10 @@ test "chatmarks: marks_cards reads nothing of a chat where the store never had a
 }
 
 test "chatmarks: marks_cards reads the one index the store fills, and the first card only where one may come before" (w : World) {
-  station_sys::set_world(w)
   for kinds in [(true, false), (false, true), (true, true)] {
     let (card, opts) = kinds
     let label = if card && opts { "both" } else if card { "card" } else { "options" }
-    let db = cmk_db("cmq-" + label)
+    let db = cmk_db(w, "cmq-" + label)
     let ids = cmq_fill(db, card, opts)
     let (which, rows) = if card && opts {
       (readops_chats::THREADS_WITH_CARDS_SQL, readops_views::CARDS_ONLY_AT_ONCE_SQL)
@@ -172,8 +169,7 @@ test "chatmarks: marks_cards reads the one index the store fills, and the first 
 }
 
 test "chatmarks: marks_cards reads each chat's system card where the store keeps some, and none of a store before them" (w : World) {
-  station_sys::set_world(w)
-  let db = cmk_db("cmq-system")
+  let db = cmk_db(w, "cmq-system")
   let ids = cmq_fill(db, true, true)
   // (63's waits, 65's was closed, 61 has two, the later waiting)
   cmk_ok(db, "INSERT INTO pending_system_cards(thread,n) VALUES(63,9),(65,6),(61,7),(61,8)", [])
@@ -189,8 +185,7 @@ test "chatmarks: marks_cards reads each chat's system card where the store keeps
 }
 
 test "chatmarks: CLOSED_CARDS_ONCE_SQL looks up no chat where no card was closed" (w : World) {
-  station_sys::set_world(w)
-  let db = cmk_db("cmq-closed")
+  let db = cmk_db(w, "cmq-closed")
   cmk_ok(db, "CREATE INDEX IF NOT EXISTS closed_cards_thread_at ON closed_cards (thread, at)", [])
   let many : Array[Int] = []
   for i in 0..<200 { many.push(1000 + i) }

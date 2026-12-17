@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
 fn cxd_make_turn(
   sessions : host_runtime::Mailbox[Request],
@@ -64,7 +65,8 @@ fn cxd_parse(s : String) -> base_codec::Json {
   }
 }
 
-test "codex diagnostics: error notifications update ThreadTurn without altering turn state and log start/interrupt/end" {
+test "codex diagnostics: error notifications update ThreadTurn without altering turn state and log start/interrupt/end" (w : World) {
+  station_sys::set_world(w)
   let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
