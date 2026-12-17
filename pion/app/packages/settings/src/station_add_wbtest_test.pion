@@ -184,7 +184,12 @@ test "first station on a phone offers reuse first when available and keeps the d
     let (_, tip) = first_at(t, tr("android-settings.station.phoneDesktopTip"))
     let (cx, cy) = first_at(t, copy)
     if !(y < tip && tip < cy) || t.find(op_host_of(app_download_url())) is None { panic("missing desktop tip or domain") }
-    if t.find(tr("android-settings.station.relayShare")) is Some(_) || t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("old share actions") }
+    if t.query(.Button, label=copy) is None { panic("copy the desktop address") }
+    for s in t.semantics() {
+      if s.role == view::Role::Button && s.label != command && s.label != copy && !(offered && s.label == reuse) {
+        panic("unexpected phone action: " + s.label)
+      }
+    }
     t.tap(cx, cy)
     t.frame()
     if t.clipboard() != app_download_url() { panic("copy the full download address") }
@@ -208,7 +213,7 @@ test "first station in a browser on a Mac (station_relay 2): the desktop app's c
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ty < dy && dy < ny && ny < my) { panic("the card (its title, 下载), then the name's field, then 生成命令") }
-  if t.find(tr("android-settings.station.relayShare")) is Some(_) { panic("no share sheet's capsule in a browser on a computer") }
+  if t.find(tr("android-settings.station.copySite")) is Some(_) { panic("no phone address card in a desktop browser") }
   if t.find(tr("android-settings.station.byCommand")) is Some(_) { panic("the command is not folded under the card") }
 }
 
@@ -218,7 +223,7 @@ test "first station where there is nothing to relay to (station_relay 0, no stat
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ny < my) { panic("the name's field, then 生成命令") }
-  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.relayShare"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
+  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.copySite"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
     if t.find(w) is Some(_) { panic("nothing offered over the command: " + w) }
   }
 }

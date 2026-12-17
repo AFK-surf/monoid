@@ -1035,11 +1035,16 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
 }
 
 ///|
-/// Wait for the station list before taking over the workspace. A task-only rig or an enabled Hub has work of its own.
+/// Wait for the station list, workspace and any enabled Hub before showing setup. A task-only rig or an enabled Hub has work of its own.
 pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) -> Bool {
   guard station_ids(core, here) is Some(ids) else { return false }
+  guard workspace_view(core, here).value is Some(_) else { return false }
   if !ids.is_empty() || !rigs_listed(core, here).is_empty() {
     return false
   }
-  !(hub_enabled.unwrap_or(false) && hub_of(core, here.workspace).value is Some(codec::Json::Object(_)))
+  if hub_enabled.unwrap_or(false) {
+    guard hub_of(core, here.workspace).value is Some(hub) else { return false }
+    if hub is codec::Json::Object(_) { return false }
+  }
+  true
 }

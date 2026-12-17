@@ -649,10 +649,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       })
       |> ignore
     }),)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (workspace_gate_node)
-    // the chats' lists under Home's top bar (home_node); a device waiting to be confirmed in the workspace's safe mode
-    // sees that instead (workspace_gate_node)
+    // Home shows chats under its top bar unless workspace_gate_node shows confirmation or first-station setup.
     sfbase::Page::Home => made_at("home", place, fn(_p, _core, _here, _frame, _stint, _acts, _serial) { () })
     .Settings | .Setting(settings::Route::Home) =>
     made("settings", fn(p, core, here, frame, stint, _acts) {

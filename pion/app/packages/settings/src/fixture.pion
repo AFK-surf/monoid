@@ -4189,6 +4189,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }
     "hub" if mode == "settings-first-station-hub" || mode == "place-first-station-hub-profiles" =>
     Some(obj([("id", str("hub")), ("name", str("Monoid Hub")), ("online", codec::Json::True)]))
+    "hub" => Some(codec::Json::Null)
     // (a workspace with no station yet: no connect on any, settings-first-station)
     "connects" if fx_no_station(mode) =>
     Some(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))]))

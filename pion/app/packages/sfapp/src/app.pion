@@ -2011,9 +2011,8 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 }
 
 ///|
-/// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
-/// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
-/// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
+/// Show the safe-mode confirmation wait or first-station setup in place of the workspace page.
+/// Keep Home's top bar so settings and the workspace switcher stay available without the bottom bar.
 fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
