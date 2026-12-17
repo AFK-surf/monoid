@@ -121,8 +121,8 @@ fn StationEvents::apply_sse_session_pending(
   match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
-      if found is Some((_, summary, _)) {
-        match base_codec::json_parse(summary) {
+      if found is Some(row) {
+        match base_codec::json_parse(row.summary) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             let same_pending = match prev_pending {

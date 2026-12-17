@@ -48,8 +48,8 @@ fn tr_rows_of(db : SimAccountDb, st : String, key : String) -> Array[(Int, Strin
 
 /// What the stand-in database answers of `store`'s `transcript.pion` (a transcript by number, a session's detail and
 /// its place among the listed); none for any other statement.
-/// A session's row as `put_summary_in_burst` reads it (`ord, summary, listed`, its key first where asked): listed
-/// and placed where the list holds it.
+/// A session's row as `put_summary_in_burst` reads it (`ord, summary, listed`, its key first where asked; no more, so
+/// never `exact`): listed and placed where the list holds it.
 fn tr_session_row(self : SimAccountDb, rk : String, summary : String, key : Option[String]) -> base_codec::Json {
   let (ord, listed) = match self.tr_listed.get(rk) { Some(o) => (o, 1); None => (0, 0) }
   let cols : Array[base_codec::Json] = []
@@ -155,12 +155,12 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
     for r in kept {
       self.transcripts.push(r)
     }
-  } else if stmt == "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?" {
+  } else if stmt == HOT_SESSION_ONE {
     match self.sessions.get(k) {
       Some(s) => rows.push(tr_session_row(self, k, s, None))
       None => ()
     }
-  } else if stmt == "SELECT key, ord, summary, listed FROM session WHERE station = ? AND key IN (SELECT value FROM json_each(?))" {
+  } else if stmt == HOT_SESSION_MANY {
     let keys = match base_codec::json_parse(p_str(p, 1)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
       _ => []
@@ -241,7 +241,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
       changed += 1
       at += 9
     }
-  } else if stmt == "SELECT key, ord, last_active, process, connect, archived_at, turns, summary FROM session WHERE station = ? AND listed = 1" {
+  } else if stmt == "SELECT key, ord, last_active, process, connect, archived_at, turns, summary, typeof(last_active), typeof(archived_at), typeof(turns) FROM session WHERE station = ? AND listed = 1" {
     let prefix = p_str(p, 0) + ":"
     for key in self.tr_listed.keys() {
       if !key.starts_with(prefix) { continue }
@@ -256,9 +256,13 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
       let text = fn(f : String) -> base_codec::Json {
         match base_codec::json_get(sj, f) { Some(base_codec::Json::Str(v)) => base_codec::json_str(v); _ => base_codec::Json::Null }
       }
+      let kind = fn(f : String) -> base_codec::Json {
+        base_codec::json_str(match num(f) { base_codec::Json::Null => "null"; _ => "integer" })
+      }
       rows.push(base_codec::json_arr([
         base_codec::json_str(key.slice(prefix.length(), key.length())), base_codec::json_int(self.tr_listed.get(key).unwrap_or(0)),
         num("lastActiveAt"), text("process"), text("connect"), num("archivedAt"), num("turns"), base_codec::json_str(summary),
+        kind("lastActiveAt"), kind("archivedAt"), kind("turns"),
       ]))
     }
   } else if stmt.starts_with("UPDATE session SET listed = 0 WHERE station = ? AND key IN (") {

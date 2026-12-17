@@ -291,8 +291,9 @@ pub fn sql_is_thread_put(stmt : String) -> Bool {
   stmt == sql_thread_upsert() || stmt.starts_with(sql_thread_put([]))
 }
 
+/// A session's row put whole (`sql_session_put` of every column).
 pub fn sql_session_upsert() -> String {
-  "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+  sql_session_put(SESSION_SET)
 }
 
 /// A job's row put anew (a new `rowid`, the latest kept: `jobs.ts` `#putJobRow`) only where the row held differs in

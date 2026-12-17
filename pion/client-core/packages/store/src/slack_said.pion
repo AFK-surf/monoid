@@ -1323,7 +1323,7 @@ pub fn slack_said_range_many(
   let dest = match own { Some(o) => " AND s.dest != " + bind(ss_t(o)); None => "" }
   let filtered = params.length() > 2
   // A time index is not in transcript order. Force the primary key for
-  // complete sessions, and sort only filtered windows in memory.
+  // complete sessions; a session's rows out of order (a filtered window) are sorted in memory.
   let index = if filtered { "" } else { " INDEXED BY sqlite_autoindex_slack_said_1" }
   let read = fn(bot : Bool) -> sql::SqlResult[Unit] {
     let base = "SELECT s.session, s.i, s.k, s.out, s.call, s.user, s.who, s.at, s.dest, s.text, s.failed, s.refused, s.agent_identity" + (if bot { ", s.bot" } else { "" }) + " FROM json_each(?1) AS j CROSS JOIN slack_said AS s" + index + " WHERE s.station = ?2 AND s.session = j.value"
@@ -1343,12 +1343,15 @@ pub fn slack_said_range_many(
     }
     _ => ()
   }
-  if filtered {
-    for key in out.keys() {
-      if out.get(key) is Some(rows) && rows.length() > 1 { ss_sort_by_ik(rows) }
-    }
+  for key in out.keys() {
+    if out.get(key) is Some(rows) && !ss_in_ik_order(rows) { ss_sort_by_ik(rows) }
   }
   sql::SqlResult::Ok(out)
+}
+
+fn ss_in_ik_order(arr : Array[SlackSaid]) -> Bool {
+  for x in 1..<arr.length() { if !ss_less_ik(arr[x - 1], arr[x]) { return false } }
+  true
 }
 
 fn ss_less_ik(a : SlackSaid, b : SlackSaid) -> Bool {
