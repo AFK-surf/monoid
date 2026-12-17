@@ -5338,7 +5338,7 @@ fn happy_eyeballs_virtual_clock_stagger_fast_fail_and_cancellation() {
         tokio::task::yield_now().await;
         assert!(cancelled.load(Ordering::Acquire), "blackholed loser must be cancelled immediately");
 
-        // 2. Fast-fail on first address immediately advances to second at 0 ms virtual time.
+        // 2. Fast-fail on first address respects RFC 8305 §5 10 ms minimum attempt delay (not 250 ms stagger).
         let fast_started = tokio::time::Instant::now();
         let winner2 = crate::net::race_happy_eyeballs(
             vec![v6_1, v4_1],
@@ -5353,11 +5353,101 @@ fn happy_eyeballs_virtual_clock_stagger_fast_fail_and_cancellation() {
             },
         )
         .await
-        .expect("fast-fail should advance immediately");
+        .expect("fast-fail should advance after 10 ms min delay");
         assert_eq!(winner2, v4_1);
-        assert_eq!(fast_started.elapsed(), Duration::ZERO, "fast-fail must not wait for 250 ms stagger");
+        assert_eq!(fast_started.elapsed(), crate::net::HAPPY_EYEBALLS_MIN_DELAY, "fast-fail must honor 10 ms min delay");
 
-        // 3. All failures propagate the error cleanly.
+        // 3. Consecutive fast failures space each attempt by exactly 10 ms (0 -> 10 -> 20 ms).
+        let burst_started = tokio::time::Instant::now();
+        let launch_times = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        let lt = launch_times.clone();
+        let winner3 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let lt = lt.clone();
+                async move {
+                    lt.lock().unwrap().push(burst_started.elapsed());
+                    if addr == v6_2 {
+                        Ok(addr)
+                    } else {
+                        Err("connection refused".to_string())
+                    }
+                }
+            },
+        )
+        .await
+        .expect("third attempt should win after two fast fails");
+        assert_eq!(winner3, v6_2);
+        assert_eq!(
+            *launch_times.lock().unwrap(),
+            vec![Duration::ZERO, Duration::from_millis(10), Duration::from_millis(20)],
+            "consecutive fast failures must be rate-limited by 10 ms min delay"
+        );
+
+        // 4. Winner arriving during the 10 ms rate-limit wait returns immediately without waiting for the 10 ms timer.
+        let win_during_wait_started = tokio::time::Instant::now();
+        let third_launched = Arc::new(AtomicBool::new(false));
+        let tl = third_launched.clone();
+        let winner4 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let tl = tl.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails 5 ms after v4_1 launches at 250 ms (i.e. at t=255 ms), triggering a 5 ms remaining min_delay wait.
+                        tokio::time::sleep(Duration::from_millis(255)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        // Succeeds at t=257 ms (2 ms into the 5 ms remaining min_delay wait).
+                        tokio::time::sleep(Duration::from_millis(7)).await;
+                        Ok(addr)
+                    } else {
+                        tl.store(true, Ordering::Release);
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("in-flight v4_1 must win during 10 ms min-delay wait");
+        assert_eq!(winner4, v4_1);
+        assert_eq!(win_during_wait_started.elapsed(), Duration::from_millis(257), "must return immediately on winner during wait");
+        assert!(!third_launched.load(Ordering::Acquire), "must not launch third attempt after winner arrives");
+
+        // 5. Late failure of an older attempt while a newer attempt is < 10 ms old still respects 10 ms since last_started.
+        let late_started = tokio::time::Instant::now();
+        let third_at = Arc::new(std::sync::Mutex::new(None::<Duration>));
+        let ta = third_at.clone();
+        let winner5 = crate::net::race_happy_eyeballs(
+            vec![v6_1, v6_2, v4_1],
+            crate::net::HAPPY_EYEBALLS_DELAY,
+            "no address",
+            move |addr| {
+                let ta = ta.clone();
+                async move {
+                    if addr == v6_1 {
+                        // Fails at t=253 ms, only 3 ms after v4_1 launched at t=250 ms.
+                        tokio::time::sleep(Duration::from_millis(253)).await;
+                        Err("late v6_1 fail".to_string())
+                    } else if addr == v4_1 {
+                        std::future::pending::<Result<SocketAddr, String>>().await
+                    } else {
+                        *ta.lock().unwrap() = Some(late_started.elapsed());
+                        Ok(addr)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("v6_2 should launch at 260 ms and win");
+        assert_eq!(winner5, v6_2);
+        assert_eq!(*third_at.lock().unwrap(), Some(Duration::from_millis(260)), "late failure must wait until 10 ms after v4_1 started");
+
+        // 6. All failures propagate the error cleanly.
         let err = crate::net::race_happy_eyeballs::<SocketAddr, _, _>(
             vec![v6_1, v4_1],
             crate::net::HAPPY_EYEBALLS_DELAY,

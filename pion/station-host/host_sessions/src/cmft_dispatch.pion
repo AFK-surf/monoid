@@ -245,17 +245,15 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       for t in TIERS { targets.set(t, cmft_resolve_target(msg.runtime, msg.model, msg.effort, Some(cmft_bind_of(a.tiers.get(t).unwrap_or(base_codec::json_null()))), infer)) }
       let tier = if srow.is_none() { "medium" } else { match cc { Some(r) => cmft_read_auto_tier(text_column(r, "meta_json")).unwrap_or("medium"); None => "medium" } }
       auto_tier = Some(tier)
-      let req = match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }
       let snap = ProfileStatusSnapshot::load(db)
-      let med = if tier != "medium" { targets.get("medium") } else { None }
-      let (eff, fb) = cmft_resolve_auto_target(snap, cfg, owner.data, accounts, req, med, cmft_bind_fallbacks(cfg, cid, infer))
-      let base_sig = cmft_auto_signature(targets)
-      let sig = match fb {
-        Some((kind, unserved)) => {
-          fb_warn = Some((tier, req.runtime, unserved, kind, eff.runtime, eff.model))
-          cmft_auto_fallback_signature(base_sig, eff)
-        }
-        None => base_sig
+      let req = match targets.get(tier) { Some(x) => x; None => return Err("automatic run without its tier") }
+      let (eff, sig, fb) = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg.effort, targets, tier, infer) {
+        Some(r) => r
+        None => return Err("automatic run without its tier")
+      }
+      match fb {
+        Some((kind, unserved)) => fb_warn = Some((tier, req.runtime, unserved, kind, eff.runtime, eff.model))
+        None => ()
       }
       (eff, sig)
     }
@@ -323,7 +321,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   }
   let converged = sig_changed || !existed
   if converged {
-    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_matches_target(r, target) => (); _ => applied = false }
+    match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) if cmft_row_landed(db, r, target) => (); _ => applied = false }
   }
   let applied_sig = if applied { Some(next_sig) } else if converged { Some("") } else { prev_sig }
   let meta_json = base_codec::json_stringify(msg.metadata)
@@ -369,7 +367,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (its servers' names changed: its warm process opened again before its turn is given it, never after)
   for k in owner.cmft.take_reopen() { cmft_reopen(owner, k) }
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
-  if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid) }
+  if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid, effort=msg.effort) }
   told_session(owner, key)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
   Ok(ok)

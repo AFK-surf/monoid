@@ -419,6 +419,9 @@ const TCP_HAPPY_EYEBALLS_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Durat
 /// RFC 8305 Happy Eyeballs v2 connection attempt stagger delay.
 pub(crate) const HAPPY_EYEBALLS_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// RFC 8305 §5 minimum connection attempt delay (10 ms) to prevent SYN flooding on rapid failures.
+pub(crate) const HAPPY_EYEBALLS_MIN_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// RFC 8305 §4 address interleaving: alternate IPv6 and IPv4 starting with the family of the first DNS result.
 pub(crate) fn interleave_happy_eyeballs(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
     let Some(first) = addrs.first().copied() else {
@@ -537,8 +540,8 @@ pub(crate) async fn dial_tcp_keepalive_dscp(
 }
 
 /// RFC 8305 Happy Eyeballs staggered concurrent racer: interleaves address families, launches attempts
-/// `stagger` apart (or immediately when an in-flight attempt fails fast), cancels all losers as soon as
-/// the first attempt succeeds, and returns the last error if all attempts fail.
+/// `stagger` apart (or after RFC 8305 §5 `HAPPY_EYEBALLS_MIN_DELAY` when an in-flight attempt fails fast),
+/// cancels all losers as soon as the first attempt succeeds, and returns the last error if all attempts fail.
 pub(crate) async fn race_happy_eyeballs<T, F, Fut>(
     addrs: Vec<std::net::SocketAddr>,
     stagger: std::time::Duration,
@@ -557,20 +560,31 @@ where
     if ordered.len() == 1 {
         return dial(ordered[0]).await;
     }
+    let min_delay = HAPPY_EYEBALLS_MIN_DELAY.min(stagger);
     let mut set = tokio::task::JoinSet::new();
     let mut next_idx = 0usize;
     let mut last_err: Option<String> = None;
 
     set.spawn(dial(ordered[next_idx]));
     next_idx += 1;
+    let mut last_started = tokio::time::Instant::now();
+    let mut next_launch_at = last_started + stagger;
 
     while !set.is_empty() || next_idx < ordered.len() {
         if next_idx < ordered.len() {
-            // timer: RFC 8305 Happy Eyeballs stagger delay before starting the next address-family attempt
-            let delay = tokio::time::sleep(stagger);
+            let now = tokio::time::Instant::now();
+            if now >= next_launch_at {
+                set.spawn(dial(ordered[next_idx]));
+                next_idx += 1;
+                last_started = now;
+                next_launch_at = last_started + stagger;
+                continue;
+            }
+            // timer: RFC 8305 Happy Eyeballs stagger (250 ms) or minimum attempt delay (10 ms) after fast failure
+            let delay = tokio::time::sleep_until(next_launch_at);
             tokio::pin!(delay);
             tokio::select! {
-                res = set.join_next() => {
+                res = set.join_next(), if !set.is_empty() => {
                     match res {
                         Some(Ok(Ok(val))) => {
                             drop(set);
@@ -578,27 +592,26 @@ where
                         }
                         Some(Ok(Err(e))) => {
                             last_err = Some(e);
-                            if next_idx < ordered.len() {
-                                set.spawn(dial(ordered[next_idx]));
-                                next_idx += 1;
+                            let min_at = last_started + min_delay;
+                            if min_at < next_launch_at {
+                                next_launch_at = min_at;
                             }
                         }
                         Some(Err(join_err)) => {
                             last_err = Some(join_err.to_string());
-                            if next_idx < ordered.len() {
-                                set.spawn(dial(ordered[next_idx]));
-                                next_idx += 1;
+                            let min_at = last_started + min_delay;
+                            if min_at < next_launch_at {
+                                next_launch_at = min_at;
                             }
                         }
-                        None => {
-                            set.spawn(dial(ordered[next_idx]));
-                            next_idx += 1;
-                        }
+                        None => {}
                     }
                 }
                 _ = &mut delay => {
                     set.spawn(dial(ordered[next_idx]));
                     next_idx += 1;
+                    last_started = tokio::time::Instant::now();
+                    next_launch_at = last_started + stagger;
                 }
             }
         } else {

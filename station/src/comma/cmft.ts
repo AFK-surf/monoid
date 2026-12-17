@@ -1788,15 +1788,16 @@ export class CmftConnectRuntime {
 
   private bindFallbacksFor(
     connectId: string,
+    effort: string,
     infer: (model: string, preferredRuntime: string) => string,
   ): CmftSessionTarget[] {
     const out: CmftSessionTarget[] = [];
-    const emptyMsg = { runtime: "", model: "", effort: "" };
+    const fallbackMsg = { runtime: "", model: "", effort };
     const wb = this.connectBindFor(connectId, true);
-    if (wb !== null) out.push(resolveCmftConnectTarget(emptyMsg, wb, infer));
+    if (wb !== null) out.push(resolveCmftConnectTarget(fallbackMsg, wb, infer));
     const rb = this.connectBindFor(connectId, false);
     if (rb !== null) {
-      const t = resolveCmftConnectTarget(emptyMsg, rb, infer);
+      const t = resolveCmftConnectTarget(fallbackMsg, rb, infer);
       if (out.length === 0 || cmftTargetSignature(out[0]!) !== cmftTargetSignature(t)) out.push(t);
     }
     return out;
@@ -1810,17 +1811,18 @@ export class CmftConnectRuntime {
     tier: Tier,
     requested: CmftSessionTarget,
     medium: CmftSessionTarget | null,
+    effort: string,
     infer: (model: string, preferredRuntime: string) => string,
   ): { target: CmftSessionTarget; warn: Record<string, unknown> | null } {
     if (requested.model === null) return { target: requested, warn: null };
     if (this.isTargetServed(targetWs, requested)) return { target: requested, warn: null };
-    let effective = requested;
+    let effective: CmftSessionTarget = { ...requested, model: null };
     let fallback: "medium" | "bind" | "runtime_default" = "runtime_default";
     if (medium !== null && medium.model !== null && this.isTargetServed(targetWs, medium)) {
       effective = medium;
       fallback = "medium";
     } else {
-      for (const b of this.bindFallbacksFor(connectId, infer)) {
+      for (const b of this.bindFallbacksFor(connectId, effort, infer)) {
         if (b.model !== null && this.isTargetServed(targetWs, b)) {
           effective = b;
           fallback = "bind";
@@ -1840,6 +1842,31 @@ export class CmftConnectRuntime {
         fallback_model: effective.model,
       },
     };
+  }
+
+  /// Shared auto-tier decision resolver for both `dispatchNow` and `putOnTier`:
+  /// computes the effective target and matching `_applied_target_sig` (`auto` or `auto_fb(auto, effective)`).
+  private resolveAutoDecision(
+    targetWs: string | null,
+    connectId: string,
+    tier: Tier,
+    targets: Record<Tier, CmftSessionTarget>,
+    effort: string,
+    infer: (model: string, preferredRuntime: string) => string,
+  ): { target: CmftSessionTarget; nextSig: string; warn: Record<string, unknown> | null } {
+    const requested = targets[tier];
+    const { target: effective, warn } = this.resolveAutoTarget(
+      targetWs,
+      connectId,
+      tier,
+      requested,
+      tier !== "medium" ? targets.medium : null,
+      effort,
+      infer,
+    );
+    const baseSig = cmftAutoSignature(targets);
+    const nextSig = warn !== null ? cmftAutoFallbackSignature(baseSig, effective) : baseSig;
+    return { target: effective, nextSig, warn };
   }
 
   private inferRuntimeForModel(
@@ -1907,14 +1934,18 @@ export class CmftConnectRuntime {
       return { runtime: wantedRt, profileId: profile.id, model: wantModel, profilePinned: true, profiles: [profile.id] };
     }
     if (wantedRt !== null) {
-      const fitsModel = enabled.filter((p) => p.runtimes.includes(wantedRt) && serves(p, wantModel));
+      const boundRt =
+        boundProfileIds !== null && boundProfileIds.length > 0
+          ? enabled.filter((p) => boundProfileIds.includes(p.id) && p.runtimes.includes(wantedRt))
+          : [];
+      const rtCandidates = boundRt.length > 0 ? boundRt : enabled.filter((p) => p.runtimes.includes(wantedRt));
+      const fitsModel = rtCandidates.filter((p) => serves(p, wantModel));
       if (fitsModel.length > 0) {
         const chosen = pickFrom(fitsModel, wantModel, wantedRt);
         return { runtime: wantedRt, model: wantModel, ...chosen };
       }
-      const fitsRt = enabled.filter((p) => p.runtimes.includes(wantedRt));
-      if (fitsRt.length > 0) {
-        const chosen = pickFrom(fitsRt, null, wantedRt);
+      if (rtCandidates.length > 0) {
+        const chosen = pickFrom(rtCandidates, null, wantedRt);
         return { runtime: wantedRt, model: null, ...chosen };
       }
     }
@@ -1957,6 +1988,13 @@ export class CmftConnectRuntime {
       } catch {}
     }
     return normalized;
+  }
+
+  /// Checks whether `row` landed on `target`, validating `target.effort` against what `row`'s actual
+  /// `(runtime, model, profile)` allows so a legally downgraded effort still counts as landed.
+  private rowLandedOnTarget(targetWs: string | null, row: SessionRow, target: CmftSessionTarget): boolean {
+    const allowed = this.resolveAllowedEffort(targetWs, row.runtime, row.model, target.effort, row.profile);
+    return matchesCmftTarget(row, { ...target, effort: allowed ?? "" });
   }
 
   /// Wakes a still-pending delivery when a replayed `cmft.dispatch` hits dedupe after an interrupted wake.
@@ -2040,7 +2078,7 @@ export class CmftConnectRuntime {
   /// is still as it was made (no turn, not changed by a person, not archived), then its pending input is delivered.
   /// Its listing asked with its tier where its connect's `visibility` is `auto` (sessions/visibility.ts), and the chat
   /// `thread` kept out of the lists where so decided.
-  private async tierThenWake(chatKey: string, cid: string, auto: AutoBind, targets: Record<Tier, CmftSessionTarget>, text: string, targetWs: string, made: SessionRow, wake: () => void, visibility: DefaultVisibility, thread: number): Promise<void> {
+  private async tierThenWake(chatKey: string, cid: string, auto: AutoBind, targets: Record<Tier, CmftSessionTarget>, effort: string, text: string, targetWs: string, made: SessionRow, wake: () => void, visibility: DefaultVisibility, thread: number): Promise<void> {
     // (held before anything is awaited: a dispatch after it delivers nothing of its own until this lets it go)
     const hold = ++this.tierHoldsMade;
     this.tierHolds.set(chatKey, hold);
@@ -2056,7 +2094,7 @@ export class CmftConnectRuntime {
         return;
       }
       log.info("cmft", "automatic run's tier chosen", { chat: chatKey, tier: choice.tier, ...(choice.decided ? {} : { fallback: choice.why }) });
-      if (choice.tier !== "medium") this.putOnTier(chatKey, cid, choice.tier, targets, targetWs, made);
+      if (choice.tier !== "medium") this.putOnTier(chatKey, cid, choice.tier, targets, effort, targetWs, made);
     } catch (error) {
       log.warn("cmft", "automatic run's tier not put", { chat: chatKey, error: (error as Error).message });
     } finally {
@@ -2102,25 +2140,52 @@ export class CmftConnectRuntime {
     log.info("cmft", "automatic run's tier let go", { chat: chatKey });
   }
 
-  private putOnTier(chatKey: string, cid: string, tier: Tier, targets: Record<Tier, CmftSessionTarget>, targetWs: string, made: SessionRow): void {
+  private putOnTier(chatKey: string, cid: string, tier: Tier, targets: Record<Tier, CmftSessionTarget>, msgEffort: string, targetWs: string, made: SessionRow): void {
     const now = this.deps.store.getSession(chatKey);
     if (now === null || now.archivedAt !== null || now.runtime !== made.runtime || now.model !== made.model || now.effort !== made.effort || now.profile !== made.profile) return;
     if (this.deps.store.db.prepare("SELECT 1 FROM turns WHERE session_key = ?1 LIMIT 1").get(chatKey) !== undefined) return;
-    const requested = targets[tier];
     const infer = (model: string, preferredRuntime: string) => this.inferRuntimeForModel(targetWs || null, model, preferredRuntime);
-    const { target: effective, warn } = this.resolveAutoTarget(targetWs || null, cid, tier, requested, targets.medium, infer);
+    const { target: effective, nextSig, warn } = this.resolveAutoDecision(targetWs || null, cid, tier, targets, msgEffort, infer);
     if (warn !== null) log.warn("cmft", "auto tier model unserved, falling back", warn);
-    if (!matchesCmftTarget(now, effective)) {
-      const picked = this.pickRuntimeAndProfile(targetWs || null, effective.runtime, effective.model, effective.profileIds);
-      const effort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, effective.effort, picked.profileId);
-      this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, now.context, picked.profiles);
+    let picked: ReturnType<CmftConnectRuntime["pickRuntimeAndProfile"]> | null = null;
+    try {
+      picked = this.pickRuntimeAndProfile(targetWs || null, effective.runtime, effective.model, effective.profileIds);
+    } catch (error) {
+      log.warn("cmft", "auto tier profile unavailable, deferring convergence", {
+        chat: chatKey,
+        tier,
+        runtime: effective.runtime,
+        error: (error as Error).message,
+      });
     }
-    // Fallback never writes `_auto_tier` for the unserved tier so `_auto_tier` stays on the tier that actually landed.
+    if (picked !== null) {
+      const effort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, effective.effort, picked.profileId);
+      const nowProfiles = now.profiles ?? null;
+      const pickedProfiles = picked.profiles ?? null;
+      const sameProfiles =
+        (nowProfiles === null && pickedProfiles === null) ||
+        (nowProfiles !== null &&
+          pickedProfiles !== null &&
+          nowProfiles.length === pickedProfiles.length &&
+          nowProfiles.every((id, i) => id === pickedProfiles[i]));
+      const unchanged =
+        now.runtime === picked.runtime &&
+        now.profile === picked.profileId &&
+        now.profilePinned === picked.profilePinned &&
+        now.model === picked.model &&
+        now.effort === effort &&
+        sameProfiles;
+      if (!unchanged) {
+        this.deps.store.setSessionRuntime(chatKey, picked.runtime, picked.profileId, picked.profilePinned, picked.model, effort, now.fast, now.context, picked.profiles);
+      }
+    }
     const after = this.deps.store.getSession(chatKey);
-    if (after === null || !matchesCmftTarget(after, requested)) return;
+    if (after === null) return;
+    const landed = picked !== null && this.rowLandedOnTarget(targetWs || null, after, effective);
+    const sigToStore = landed ? nextSig : "";
     this.deps.store.db
-      .prepare("UPDATE cloud_channel_sessions SET meta_json = json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, '$._auto_tier', ?1) WHERE chat_key = ?2")
-      .run(tier, chatKey);
+      .prepare("UPDATE cloud_channel_sessions SET meta_json = json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, '$._auto_tier', ?1, '$._applied_target_sig', ?2) WHERE chat_key = ?3")
+      .run(tier, sigToStore, chatKey);
   }
 
   private async dispatchNow(
@@ -2193,12 +2258,10 @@ export class CmftConnectRuntime {
       autoTier = existingSrow === null ? "medium" : (readAutoTier(existingCcRow?.metaJson) ?? "medium");
       const targets = Object.fromEntries(TIERS.map((t) => [t, resolveCmftConnectTarget(msg, cmftBindOf(auto.tiers[t]), infer)])) as Record<Tier, CmftSessionTarget>;
       if (existingSrow === null) tiering = { auto, targets };
-      const requestedTarget = targets[autoTier];
-      const resolved = this.resolveAutoTarget(targetWs || null, cid, autoTier, requestedTarget, autoTier !== "medium" ? targets.medium : null, infer);
+      const resolved = this.resolveAutoDecision(targetWs || null, cid, autoTier, targets, msg.effort, infer);
       target = resolved.target;
+      nextTargetSig = resolved.nextSig;
       fbWarn = resolved.warn;
-      const baseSig = cmftAutoSignature(targets);
-      nextTargetSig = fbWarn !== null ? cmftAutoFallbackSignature(baseSig, target) : baseSig;
     } else {
       target = resolveCmftConnectTarget(msg, connectBind, infer);
       nextTargetSig = cmftTargetSignature(target);
@@ -2411,7 +2474,7 @@ export class CmftConnectRuntime {
     const converged = targetSigChanged || !existedBefore;
     if (converged) {
       const landed = this.deps.store.getSession(chatKey);
-      if (landed === null || !matchesCmftTarget(landed, target)) targetApplied = false;
+      if (landed === null || !this.rowLandedOnTarget(targetWs || null, landed, target)) targetApplied = false;
     }
 
     const metaJson = JSON.stringify(msg.metadata);
@@ -2541,7 +2604,7 @@ export class CmftConnectRuntime {
     if (visibility === "hide") this.hideNew(chatKey, threadId);
     const made = tiering !== null && !existedBefore ? this.deps.store.getSession(chatKey) : null;
     if (tiering !== null && made !== null) {
-      const asked = this.tierThenWake(chatKey, cid, tiering.auto, tiering.targets, promptText, targetWs, made, wake, visibility, threadId).catch((error) => {
+      const asked = this.tierThenWake(chatKey, cid, tiering.auto, tiering.targets, msg.effort, promptText, targetWs, made, wake, visibility, threadId).catch((error) => {
         log.warn("cmft", "automatic run's tier failed", { chat: chatKey, error: (error as Error).message });
       });
       if (this.tierHeld.has(chatKey)) this.tierHeld.set(chatKey, asked);
