@@ -65,6 +65,8 @@ export async function harness(
     /** Sign in with Apple (apple.ts): its keys and endpoints mocked deterministically; `appleRevokeFail` makes /auth/revoke return 500. */
     apple?: boolean;
     afk?: boolean;
+    /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
+    afkName?: string;
     afkDiscovery?: () => number | "wrong-issuer";
     appleRevokeFail?: boolean;
     /** LOGIN_LIMIT_TIMES: the sign-ins an address may start, times this (env.ts). */
@@ -147,6 +149,8 @@ export async function harness(
   const previewOrigin = options.previewOrigin ?? "https://preview.relay.example";
   const betaOrigin = options.betaOrigin ?? "https://app.beta-domain.example";
   const oldOrigin = options.oldOrigin ?? "https://old.relay.example";
+  /** The organization console's host (ORG_ORIGIN): its /v1/ calls come to the API as on Cloudflare (wrangler.jsonc). */
+  const orgOrigin = "https://org.relay.example";
   const oldAdminOrigin = options.oldAdminOrigin ?? "https://admin.old.relay.example";
   const oldPreviewOrigin = options.oldPreviewOrigin ?? "https://preview.old.relay.example";
   /** still.fail cloud's time, in seconds: what a station signs with, say. */
@@ -192,7 +196,7 @@ export async function harness(
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
   // and its old one.
-  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host;
+  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host;
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const mf = new Miniflare(
     convertV4MiniflareOptions({
@@ -221,17 +225,17 @@ export async function harness(
           { type: "ESModule", path: "api.js", contents: scripts.api },
           { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
         ],
-        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
+        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`)],
         bindings: {
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
-        ORG_ORIGIN: "https://org.relay.example",
+        ORG_ORIGIN: orgOrigin,
         ADMIN_ORIGIN_ALIASES: oldAdminOrigin,
         BETA_ORIGIN: betaOrigin,
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
-        ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n" } : {}),
+        ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n", ...(options.afkName !== undefined ? { AFK_OIDC_NAME: options.afkName } : {}) } : {}),
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,
@@ -451,6 +455,8 @@ export async function harness(
   /** A request to the console's host. */
   const fetchAdmin = (path: string, init?: RequestInit) => mf.dispatchFetch(adminOrigin + path, init as any);
   const fetchPreview = (path: string, init?: RequestInit) => mf.dispatchFetch(previewOrigin + path, init as any);
+  /** A request to the organization console's host. */
+  const fetchOrg = (path: string, init?: RequestInit) => mf.dispatchFetch(orgOrigin + path, init as any);
   /** A request to the test channel's host. */
   const fetchBeta = (path: string, init?: RequestInit) => mf.dispatchFetch(betaOrigin + path, init as any);
   /** A request to a host's old name (before the rename): "main", "admin" or "preview". */
@@ -604,6 +610,7 @@ export async function harness(
     fetchAdmin,
     fetchPreview,
     fetchBeta,
+    fetchOrg,
     fetchOld,
     fetchWorker,
     object,

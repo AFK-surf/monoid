@@ -106,10 +106,15 @@ struct App {
   mut bindings : Array[codec::Json]
   mut selected : Array[String]
   mut pending : (codec::Json) -> Unit
+  // The ways this cloud signs in, as the bridge last read them (`auth`).
+  mut auth_afk : Bool
+  mut auth_afk_name : String
+  mut auth_other : Bool
+  mut auth_password : Bool
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -117,6 +122,32 @@ fn inputs() -> Array[ui::Field] {
 }
 
 fn tr(a : App, key : String) -> String { word(a.lang, key) }
+
+// A reply that leads to the sign-in page says how to sign in (the bridge's `auth`); one that does not keeps what is known.
+fn apply_auth(a : App, data : codec::Json) -> Unit {
+  let m = get(data, "auth")
+  match m {
+    codec::Json::Object(_) => ()
+    _ => return
+  }
+  a.auth_afk = str(m, "afk") == "true"
+  let name = str(m, "afk_name").trim()
+  a.auth_afk_name = if name == "" { "AFK" } else { name }
+  a.auth_other = str(m, "other") == "true"
+  a.auth_password = str(m, "password") == "true"
+}
+
+fn apply_prefs(a : App, v : codec::Json) -> Unit {
+  a.dark = str(v, "dark") == "true"
+  a.reduce = str(v, "reduce") == "true"
+  a.lang = match str(v, "lang") {
+    "zh-TW" => "zh-TW"
+    "zh" | "zh-CN" => "zh"
+    "ko" | "ko-KR" => "ko"
+    "ja" | "ja-JP" => "ja"
+    _ => "en"
+  }
+}
 
 fn draw(a : App) -> Unit {
   let tick=a.redraw.get()+1
@@ -210,6 +241,12 @@ fn receive(a : App, raw : String) -> Unit {
     draw(a)
     return
   }
+  // Signing out never waits: its reply only says how to sign in again.
+  if id == "logout" {
+    apply_auth(a, get(r, "data"))
+    if a.page == "login" { draw(a) }
+    return
+  }
   if id == "oauth" && a.page == "login" {
     a.error = tr(a, "offline")
     draw(a)
@@ -228,7 +265,12 @@ fn receive(a : App, raw : String) -> Unit {
     a.orgs = []
     a.org = ""
     a.page = "login"
-    a.error = tr(a, "failed")
+    apply_auth(a, data)
+    // A sign-in that came back unfinished says why in the language the console was left in.
+    if str(data, "lang") != "" { apply_prefs(a, data) }
+    let key = "err." + str(data, "error")
+    let message = tr(a, key)
+    a.error = if key != "err." && message != key { message } else { tr(a, "failed") }
   } else if status != "200" && status != "201" && status != "204" {
     let code = str(data, "error")
     let key = "err." + code
@@ -407,15 +449,8 @@ fn signed(a : App) -> Unit {
 
 fn start(a : App) -> Unit {
   ask(a, "start", [], fn(v) {
-    a.dark = str(v, "dark") == "true"
-    a.reduce = str(v, "reduce") == "true"
-    a.lang = match str(v, "lang") {
-      "zh-TW" => "zh-TW"
-      "zh" | "zh-CN" => "zh"
-      "ko" | "ko-KR" => "ko"
-      "ja" | "ja-JP" => "ja"
-      _ => "en"
-    }
+    apply_prefs(a, v)
+    apply_auth(a, v)
     if str(v, "signed") == "true" {
       a.org = str(v, "org")
       a.page = str(v, "tab")

@@ -29,9 +29,10 @@ import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, 
 import { logAdminDenied } from "./admin";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
-import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
+import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
-import { passwordSignIn } from "./password";
+import { mailConfigured } from "./mail";
+import { passwordAccounts, passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, orgOrigin, header, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
@@ -79,7 +80,7 @@ const WHY_REFUSED = { reason: "stillfail.ws.reason", skewSec: "stillfail.ws.skew
 // calls back to PUBLIC_ORIGIN, which then sends the browser on to the console's /auth/callback. Its core keeps its events
 // socket there too (the console's lists read again when told: `admin`, `relays`), and a review account signs in with
 // its password there as anywhere.
-const CONSOLE_CALLS = new Set(["/v1/auth/token", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password", "/v1/me", "/v1/events"]);
+const CONSOLE_CALLS = new Set(["/v1/auth/methods", "/v1/auth/token", "/v1/auth/refresh", "/v1/auth/logout", "/v1/auth/password", "/v1/me", "/v1/events"]);
 
 const notFound = () => new Response("Not found", { status: 404 });
 
@@ -360,13 +361,26 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   }
   const onOrg = url.origin === orgOrigin(env);
   if (onOrg && path === "/v1/me" && request.method !== "GET") return notFound();
-  if (onOrg && !CONSOLE_CALLS.has(path) && path !== "/v1/auth/google/start" && path !== "/v1/auth/apple/start" && path !== "/v1/orgs" && !path.startsWith("/v1/orgs/")) return notFound();
+  if (onOrg && !CONSOLE_CALLS.has(path) && path !== "/v1/auth/google/start" && path !== "/v1/auth/afk/start" && path !== "/v1/auth/apple/start" && path !== "/v1/orgs" && !path.startsWith("/v1/orgs/")) return notFound();
   const onConsole = adminOrigins(env).includes(url.origin);
   if (path.startsWith("/v1/")) {
     if (!onPublic && !onConsole && !onOrg && !onBeta) return reply({ error: "invalid_origin" }, 421);
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
     if (env.MOVING && !path.startsWith("/v1/icons/")) return moving();
+    // The ways to sign in here, for a page that offers them before sending a browser to sign in (the org console):
+    // nothing but whether each is set up, so any host the API answers may ask.
+    if (path === "/v1/auth/methods" && request.method === "GET") {
+      const enabled = authConfigured(env);
+      return reply({
+        afk: enabled && afkConfigured(env),
+        afk_name: env.AFK_OIDC_NAME?.trim() || "AFK",
+        google: enabled && providerConfigured(env),
+        apple: enabled && appleConfigured(env),
+        email: enabled && mailConfigured(env),
+        password: enabled && passwordAccounts(env).length > 0,
+      });
+    }
     if (path.startsWith("/v1/auth/") && !authConfigured(env)) return reply({ error: "login_not_configured" }, 503);
     // Signing in, refreshing and signing out stay open to it, so a login completes and the page or app can be told.
     const ofBeta = onBeta || header(request, "channel") === "beta";

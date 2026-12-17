@@ -37,8 +37,8 @@ fn locked(a : App) -> Bool {
   a.writing
 }
 
-fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false) -> Unit {
-  let style = if primary { comma_ui::Hierarchy::Primary } else if quiet || risk { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
+fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, tertiary~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false) -> Unit {
+  let style = if primary { comma_ui::Hierarchy::Primary } else if quiet || risk || tertiary { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
   let button = comma_ui::button_node(n,fn(){ label },press,hierarchy=style,size=comma_ui::Size::Xs,
     height=if a.narrow { 44.0 } else { comma_tokens::space_4xl },
     disabled=fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) },
