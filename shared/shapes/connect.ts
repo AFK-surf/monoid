@@ -320,6 +320,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
   ConnectAutoRun: struct([
     ["decisionModel", "String"],
     ["decisionName", "String", { said: true, doc: "Its decision model as people call it." }],
+    ["tiers", opt(map("String")), { skipNone: true, said: true, doc: "Per-tier run summary (high, medium, low) for offline fallback and read-only display." }],
   ]),
   HubModel: struct([
     ["id", "String"],

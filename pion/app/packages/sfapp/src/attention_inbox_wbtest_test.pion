@@ -11,7 +11,7 @@ import "ui"
 // Phase 1 inbox (attention_side_node, graded bell badge, one stream under one filter menu, hover actions, auto-advance).
 
 ///|
-test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its menu and muted workspace, zero audit/corner faults at 1280x800" {
+test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its panel and muted workspace, zero audit/corner faults at 1280x800" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="triage-place", w=1280.0, h=800.0, platform=0)
   t.host_says_finger(Some(false))
@@ -39,12 +39,24 @@ test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its
   let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
   if !(audits == []) { panic("1280x800 audit faults: " + audits.join("; ")) }
   if !(t.corner_faults() == []) { panic("1280x800 corner faults: " + t.corner_faults().join("; ")) }
+  // (the filter panel opened, `pick` chosen in it (a state's chip, or a space through its select), and closed)
   let menu = fn(pick : String) {
     let f = collections::opt_unwrap(t.query(.Button, label="筛选")).rect
     t.tap(f.0 + f.2 / 2.0, f.1 + f.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    t.tap_text(pick)
+    if t.query(.Radio, label=pick) is Some(_) {
+      t.click(.Radio, label=pick)
+    } else {
+      let key = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(x) { x.role == .Button && x.label.starts_with("空间") })).rect
+      t.tap(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      let row = collections::opt_unwrap(collections::arr_iter(t.semantics()).filter(fn(x) { x.label == pick }).last()).rect
+      t.tap(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
+    }
     t.run_for(ui::move_most_ms)
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Dialog, label="筛选") is Some(_) { panic("the filter panel stays open after " + pick) }
   }
 
   // 仅需处理: done items and 全部标为已读 gone, its pill there
@@ -65,7 +77,7 @@ test "attention_inbox: desktop opens dual-pane inbox, one stream filtered by its
   if !(sfdesk::wide.attention_tab.untracked() == "all") { panic("pill pressed left tab " + sfdesk::wide.attention_tab.untracked()) }
   if t.find("仅未读") is Some(_) { panic("仅未读's pill left once cleared") }
 
-  // the muted workspace through the same menu
+  // the muted workspace through the same panel
   menu("实验（已静音）")
   if !(t.find("压测脚本") is Some(_)) { panic("explicitly selected muted workspace must show its items") }
   if !(t.find("整理发布清单") is Option::None) { panic("other workspace items must be hidden when one workspace is picked") }

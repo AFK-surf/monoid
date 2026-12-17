@@ -33,6 +33,7 @@ pub enum Live {
   RemoteJobsNoticeUnits
   SharedEventsRows
   ToldOverviewsBytes
+  CmftServerSessions
 }
 
 // Every count, in the order a snapshot says them.
@@ -41,7 +42,7 @@ pub let LIVE_ALL : ImmArray[Live] = [
   EventLogSlots, EventLogBytes, EventStreams, TurnsActive, RunnersWarm, WaitingTimers, WaitPoolHeld, UsageCounterFiles,
   MeshFrontAsks, MeshForwards, MeshForwardConns, ChatsCacheEntries, ChatsCacheBytes, UsageCacheEntries, UsageCacheBytes,
   WorkloadCacheBytes, RemoteJobsEndsEntries, RemoteJobsNoticesEntries, RemoteJobsNoticeUnits, SharedEventsRows,
-  ToldOverviewsBytes,
+  ToldOverviewsBytes, CmftServerSessions,
 ]
 
 let LIVE_JOBS_IN_MEMORY : AtomicInt = AtomicInt::new(0)
@@ -72,6 +73,7 @@ let LIVE_REMOTE_JOBS_NOTICES_ENTRIES : AtomicInt = AtomicInt::new(0)
 let LIVE_REMOTE_JOBS_NOTICE_UNITS : AtomicInt = AtomicInt::new(0)
 let LIVE_SHARED_EVENTS_ROWS : AtomicInt = AtomicInt::new(0)
 let LIVE_TOLD_OVERVIEWS_BYTES : AtomicInt = AtomicInt::new(0)
+let LIVE_CMFT_SERVER_SESSIONS : AtomicInt = AtomicInt::new(0)
 
 fn live_cell(k : Live) -> AtomicInt {
   match k {
@@ -103,6 +105,7 @@ fn live_cell(k : Live) -> AtomicInt {
     RemoteJobsNoticeUnits => LIVE_REMOTE_JOBS_NOTICE_UNITS
     SharedEventsRows => LIVE_SHARED_EVENTS_ROWS
     ToldOverviewsBytes => LIVE_TOLD_OVERVIEWS_BYTES
+    CmftServerSessions => LIVE_CMFT_SERVER_SESSIONS
   }
 }
 
@@ -137,6 +140,7 @@ pub fn live_name(k : Live) -> String {
     RemoteJobsNoticeUnits => "remoteJobsNoticeUnits"
     SharedEventsRows => "sharedEventsRows"
     ToldOverviewsBytes => "toldOverviewsBytes"
+    CmftServerSessions => "cmftServerSessions"
   }
 }
 

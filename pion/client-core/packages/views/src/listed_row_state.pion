@@ -95,22 +95,10 @@ fn lr_state_about(agent : session_state::RawSession, thread : Option[Int]) -> Op
 
 /// `present.ts` `stateWhat`: an agent's state line without its lead (what it needs, why it stopped); else as it is.
 fn lr_state_what(raw : session_state::RawSession, lang : String) -> Option[String] {
-  let a = raw.as_json()
-  let status = session_state::shown_status(raw)
-  if !session_state::is_session_waiting(raw) {
-    let need = lr_non_empty(lr_turn(a, "need"))
-    if status == "block" && need.is_some() { return need }
-    if status == "failed" {
-      return Some(if session_state::failed_start(raw) {
-        i18n::tr(lang, "station.notice.cannotStart")
-      } else {
-        failure_text(lr_non_empty(lr_turn(a, "detail")).unwrap_or(""), lang)
-      })
-    }
-    if status == "aborted" { return Some(i18n::tr(lang, "core-logic.format.status.aborted.what")) }
-    if status == "unexpected" { return Some(i18n::tr(lang, "core-logic.format.status.unexpected.what")) }
+  match lr_state_what_of(raw, lang) {
+    Some(w) => Some(w)
+    None => lr_str(raw.as_json(), "statusText")
   }
-  lr_str(a, "statusText")
 }
 
 /// `leadOf`: what an agent's stated words lead with.
@@ -209,6 +197,95 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
     }
   }
   Some(RowLine::{ text, about, what: text, lead: Some(lead) })
+}
+
+/// `row_state_line(row with its agents stated).what` (`marks.ts` `stateText`'s `what`), `""` where it says none:
+/// `agents` are the row's own (`session_state::raw_sessions_of_row(row)`), stated as `agent_stated` would state them,
+/// though only the one whose words it says is put in words, and nothing of the row or its agents is made again.
+pub fn row_state_what(row : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
+  let card : Option[String] = match card_of_row(row) {
+    Some(p) if !j_bool(p, "dismissed") => Some(match lr_str(p, "text") {
+      Some(g) => {
+        let lead_line = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
+        if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
+      }
+      None => ask_question(lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
+    })
+    _ => None
+  }
+  let mut at_work = false
+  for a in agents {
+    if a.at_work() { at_work = true }
+  }
+  if !at_work {
+    let let_go = match asked_of_row(row) { Some(d) => j_bool(d, "dismissed"); None => false }
+    if !let_go {
+      for a in agents {
+        if session_state::shown_status(a) != "block" { continue }
+        let need = lr_non_empty(lr_turn(a.as_json(), "need")).is_some()
+        match card { Some(w) if !need => return w; _ => () }
+        return lr_said_what(a, lang)
+      }
+    }
+    for a in agents {
+      let s = session_state::shown_status(a)
+      if s == "failed" || s == "unexpected" || s == "aborted" { return lr_said_what(a, lang) }
+    }
+  }
+  match card { Some(w) => return w; None => () }
+  if at_work { return "" }
+  for a in agents {
+    if session_state::is_session_waiting(a) { return lr_said_what(a, lang) }
+  }
+  // (`settled_row` of the row with these agents)
+  if agents.length() == 0 || j_bool(row, "unread") || card_waits(row) { return "" }
+  for a in agents {
+    if session_state::shown_status(a) != "final" { return "" }
+  }
+  for a in agents {
+    if lr_non_empty(lr_turn(a.as_json(), "need")).is_some() {
+      match a.as_json() {
+        base_codec::Json::Obj(_) => {
+          let text = agent_status(a, lang).0
+          if text.length() > 0 { return text }
+        }
+        _ => ()
+      }
+      break
+    }
+  }
+  i18n::tr(lang, "core-views.present.done")
+}
+
+/// `lr_said(agent_stated(a, lang), _, lang)`'s `what`: `""` where it is no object (stated, it says no words).
+fn lr_said_what(a : session_state::RawSession, lang : String) -> String {
+  match a.as_json() {
+    base_codec::Json::Obj(_) => ()
+    _ => return ""
+  }
+  match lr_state_what_of(a, lang) {
+    Some(w) => w
+    None => agent_status(a, lang).0
+  }
+}
+
+/// `lr_state_what` but for what its stated words say (`statusText`), left to the caller.
+fn lr_state_what_of(raw : session_state::RawSession, lang : String) -> Option[String] {
+  if session_state::is_session_waiting(raw) { return None }
+  let a = raw.as_json()
+  let status = session_state::shown_status(raw)
+  let need = lr_non_empty(lr_turn(a, "need"))
+  if status == "block" && need.is_some() { return need }
+  if status == "failed" {
+    return Some(if session_state::failed_start(raw) {
+      i18n::tr(lang, "station.notice.cannotStart")
+    } else {
+      failure_text(lr_non_empty(lr_turn(a, "detail")).unwrap_or(""), lang)
+    })
+  }
+  if status == "aborted" { return Some(i18n::tr(lang, "core-logic.format.status.aborted.what")) }
+  if status == "unexpected" { return Some(i18n::tr(lang, "core-logic.format.status.unexpected.what")) }
+  None
 }
 
 /// `present.ts` `memberOf`: the member whose e-mail is `email`, whatever its case: the first in the list.

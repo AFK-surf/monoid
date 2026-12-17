@@ -14,14 +14,15 @@ import "settings"
 // other), "chat-letters" (their sheet: the chats written with), "chat-letters-open" (one of them opened); the wide
 // frame's "chat-letters-pop" (the chat's "…" open), "chat-jobs-pop" (its services' popover), "chat-jobs-bar" (the
 // chat with its services, their popover not open: its bar's button to open it), "chat-letters-side",
-// "chat-jobs-side", "chat-history-side", "chat-history-side-working" (that with its agent at work: what its history's head
+// "chat-jobs-side" ("chat-jobs-reflect-side", "chat-jobs-many-side" and the phone's "chat-job-reflect": a long-running
+// watch's, jobs_watch_fixture.pion), "chat-history-side", "chat-history-side-working" (that with its agent at work: what its history's head
 // shows only then), "chat-service-side" (what is opened beside it: its web service's page, its bar
 // at the panel's width), "chat-tabs-side" (two of them: the history behind
 // 任务), "chat-model-pop" (its agent's model control's panel
 // open), "chat-model-accounts" (its accounts open over it), "chat-find" (⌘F's bar, a word typed in it), "chat-agent-card" (the chat, its agent's details and card read:
 // what its card over its picture says); "home-foot" (the wide frame's rail with no bell: the sidebar's foot with
 // Maple offline and a service left up long, home-jobs's; "home-foot-many": sixteen of them, more than its panel's
-// room); "home-jobs"
+// room; "home-foot-dense": its panel open on the viewer's own nineteen beside the others' seventy-eight); "home-jobs"
 // (Home with the jobs left up a long while at its top); "home-jobs-screens" (and simulators and views of screens
 // left up long, each with its 关闭 or 断开); "home-attention" (the wide frame's 待处理 open: a decision to let
 // go, a failure looked at, a station offline); "home-syncing" (Home catching up on what changed while away: the line
@@ -39,8 +40,8 @@ pub fn decide_mode(mode : String) -> Bool {
     "chat-info", "chat-detail", "chat-actions", "chat-publish", "chat-agent", "chat-agent-working", "chat-agent-unsaid", "chat-agent-context", "chat-agent-compacted", "chat-agent-compacted-amber", "chat-agent-compacted-red", "chat-peek", "chat-jobs", "chat-job", "home-jobs", "home-jobs-screens", "history-link",
     "chat-letters-info", "chat-letters", "chat-letters-many", "chat-letters-open", "chat-letters-pop", "chat-letters-side", "chat-jobs-pop",
     "chat-jobs-bar", "chat-things", "chat-things-side", "chat-info-pulls", "chat-info-bare",
-    "chat-jobs-side", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
-    "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-shared", "home-shared-bell",
+    "chat-jobs-side", "chat-jobs-reflect-side", "chat-jobs-many-side", "chat-jobs-task-side", "chat-job-reflect", "chat-history-side", "chat-history-side-working", "chat-service-side", "chat-tabs-side", "chat-model-pop", "chat-model-pop-acp", "chat-model-accounts", "chat-find", "chat-agent-card",
+    "chat-station-tag", "home-attention", "home-syncing", "home-foot", "home-foot-many", "home-foot-dense", "home-shared", "home-shared-bell",
     "triage-home", "triage-place", "triage-phase2", "triage-linear", "triage-review",
   ].contains(mode)
 }
@@ -57,11 +58,11 @@ pub fn fix_agent() -> codec::Json {
 pub fn fix_job(id : String) -> codec::Json {
   match id {
     "j-web" =>
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("web")), ("state", codec::Json::String("running")), ("port", codec::Json::Number(Double::from_bits(0x40B4350000000000UL.reinterpret_as_int64()), Option::None)), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("pnpm dev --port 5173")), ("tone", codec::Json::String("up")), ("service", codec::Json::True), ("open", codec::Json::True), ("word", codec::Json::String("在线")), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("在线")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · 3 小时"))]))])), ("notices", codec::Json::Array([]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("web")), ("state", codec::Json::String("running")), ("port", codec::Json::Number(Double::from_bits(0x40B4350000000000UL.reinterpret_as_int64()), Option::None)), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("pnpm dev --port 5173")), ("tone", codec::Json::String("up")), ("service", codec::Json::True), ("open", codec::Json::True), ("word", codec::Json::String("在线")), ("age", codec::Json::String("3 小时")), ("detail", codec::Json::String("在线 · 3 小时")), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("在线")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · 3 小时"))]))])), ("notices", codec::Json::Array([]))]))
     "j-ci" =>
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-ci")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("盯 CI")), ("state", codec::Json::String("running")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("gh run watch 4821 --exit-status")), ("tone", codec::Json::String("live")), ("watch", codec::Json::True), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("在盯着")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("第 3 步通过")), ("kind", codec::Json::String("notice"))]))])), ("notices", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("第 3 步通过：单元测试全部通过")), ("clock", codec::Json::String("14:05")), ("ago", codec::Json::String("3 分钟前"))])), codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("开始跑：构建、测试、截图")), ("clock", codec::Json::String("13:58")), ("ago", codec::Json::String("10 分钟前"))]))])), ("outputSaid", codec::Json::String("最后输出 · 3 分钟前"))]))
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-ci")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("盯 CI")), ("state", codec::Json::String("running")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("gh run watch 4821 --exit-status")), ("tone", codec::Json::String("live")), ("watch", codec::Json::True), ("word", codec::Json::String("在盯着")), ("age", codec::Json::String("12 分钟")), ("detail", codec::Json::String("在盯着 · 12 分钟 · 2 条通知")), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("在盯着")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · "))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("第 3 步通过")), ("kind", codec::Json::String("notice"))]))])), ("notices", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("第 3 步通过：单元测试全部通过")), ("clock", codec::Json::String("14:05")), ("ago", codec::Json::String("3 分钟前"))])), codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("开始跑：构建、测试、截图")), ("clock", codec::Json::String("13:58")), ("ago", codec::Json::String("10 分钟前"))]))])), ("outputSaid", codec::Json::String("最后输出 · 3 分钟前"))]))
     _ =>
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("构建安装包")), ("state", codec::Json::String("exited")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("scripts/android.sh build")), ("tone", codec::Json::String("off")), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("已结束")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · 20 分钟前"))]))])), ("notices", codec::Json::Array([]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("构建安装包")), ("state", codec::Json::String("exited")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("command", codec::Json::String("scripts/android.sh build")), ("tone", codec::Json::String("off")), ("word", codec::Json::String("已结束")), ("detail", codec::Json::String("已结束 · 20 分钟前")), ("meta", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("已结束")), ("kind", codec::Json::String("word"))])), codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" · 20 分钟前"))]))])), ("notices", codec::Json::Array([]))]))
   }
 }
 
@@ -282,7 +283,13 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("work", codec::Json::String("共工作 1 小时 12 分")), ("cost", codec::Json::String("$4.20")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4056C00000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("91%")), ("level", codec::Json::String("ok"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x4050000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("64%")), ("level", codec::Json::String("ok"))]))), ("jobs", codec::Json::String("服务在线：web · 在盯着：CI")), ("latest", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k1")), ("text", codec::Json::String("读了 src/ui/list.mbt"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k2")), ("text", codec::Json::String("跑了列表的测试"))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k3")), ("text", codec::Json::String("改了 src/ui/list.mbt"))]))])), ("attention", codec::Json::Array([]))]))),)
     "host" => Some(Some(codec::Json::Object(collections::ordered_map_from_array([("identity", codec::Json::String("MacBook Pro · macOS 26 · M1 Pro"))]))))
     "chatJobs" =>
-    if f.mode.starts_with("chat-jobs") || f.mode == "chat-job" || f.mode == "chat-agent" || f.mode == "chat-agent-working" {
+    if f.mode == "chat-jobs-reflect-side" || f.mode == "chat-job-reflect" {
+      Some(Some(fix_chat_jobs_reflect()))
+    } else if f.mode == "chat-jobs-many-side" {
+      Some(Some(fix_chat_jobs_many()))
+    } else if f.mode == "chat-jobs-task-side" {
+      Some(Some(fix_chat_jobs_task()))
+    } else if f.mode.starts_with("chat-jobs") || f.mode == "chat-job" || f.mode == "chat-agent" || f.mode == "chat-agent-working" {
       Some(Some(fix_chat_jobs()))
     } else {
       Option::None
@@ -299,6 +306,8 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
       Some(Some(long_screens_view()))
     } else if f.mode == "home-foot-many" {
       Some(Some(long_many_view()))
+    } else if f.mode == "home-foot-dense" {
+      Some(Some(long_dense_view(false)))
     } else if f.mode.starts_with("home-shared") {
       Some(Some(long_shared_view()))
     } else if f.mode == "home-jobs" || f.mode == "home-foot" {
@@ -318,6 +327,7 @@ pub fn long_job() -> codec::Json {
     _ => collections::ordered_map_new()
   }
   m.set("station", codec::Json::String("ws1/st1"))
+  m.set("stationName", codec::Json::String("Willow"))
   m.set("whereText", codec::Json::String("Willow · 整理发布清单"))
   m.set("age", codec::Json::String("3 小时"))
   m.set("chat", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("s-c1")), ("title", codec::Json::String("整理发布清单")), ("archived", codec::Json::False)])))
@@ -337,6 +347,8 @@ pub fn long_shared_view() -> codec::Json {
     m.set("id", codec::Json::String(id))
     m.set("name", codec::Json::String(name))
     m.set("whereText", codec::Json::String(where_text))
+    // (the station's name as a workspace of several says it, where it is said first)
+    m.set("stationName", codec::Json::String(where_text.split(" · ")[0]))
     m.set("age", codec::Json::String(age))
     m.set("service", (if service { codec::Json::True } else { codec::Json::False }))
     if !service {
@@ -390,6 +402,8 @@ pub fn long_every_view() -> codec::Json {
     m.set("id", codec::Json::String(id))
     m.set("name", codec::Json::String(name))
     m.set("whereText", codec::Json::String(where_text))
+    // (the station's name as a workspace of several says it, where it is said first)
+    m.set("stationName", codec::Json::String(where_text.split(" · ")[0]))
     m.set("age", codec::Json::String(age))
     m.set("service", (if service { codec::Json::True } else { codec::Json::False }))
     m.set("tone", codec::Json::String(tone))
@@ -417,7 +431,7 @@ pub fn long_every_view() -> codec::Json {
 
 ///|
 /// The `longJobs` view with more left up long than its panel has the room for (home-foot-many): two groups of eight
-/// services, each but its first three under 还有 N 个.
+/// services (in 待处理 each but its first three under 还有 N 个; in the sidebar foot's list all of them, scrolling).
 pub fn long_many_view() -> codec::Json {
   let group = fn(key : String, head : String, from : Int) -> codec::Json {
     let jobs : Array[codec::Json] = []
@@ -441,6 +455,128 @@ pub fn long_many_view() -> codec::Json {
 }
 
 ///|
+/// The `longJobs` view of a busy workspace (home-foot-dense, settings-jobs-dense): the viewer's own nineteen (web
+/// services, background jobs, simulators) beside the others' seventy-eight, long names among them; `every` heads them
+/// as the 后台任务 page's view does, else as what is left up long.
+pub fn long_dense_view(every : Bool) -> codec::Json {
+  let places = ["Willow", "Maple", "Cedar", "Birch", "Aspen"]
+  let chats = ["整理发布清单", "新官网首页改版与多语言落地页", "安卓测试版回归", "用量日报", "支付回调排查", "设计系统令牌迁移"]
+  let services = ["发布清单预览", "官网首页预览（多语言落地页，含暗色主题与英文版本对照）", "docs-site 本地预览", "storybook 组件样张", "支付回调沙箱", "看板演示环境", "图表页热重载"]
+  let tasks = ["全量回归测试", "打包 Android 测试版", "e2e soak", "迁移设计令牌并重新生成所有平台的样式表", "夜间索引重建", "截图对比基线", "依赖升级试跑", "日志归档", "性能基准对拍"]
+  let ages = ["3 分钟", "12 分钟", "47 分钟", "1 小时", "3 小时", "6 小时", "9 小时", "1 天", "2 天", "5 天"]
+  let ports = [5173, 3000, 4173, 6006, 8787, 3001, 5174]
+  let commands = ["pionc test --release packages/sfapp", "sh pion/app/scripts/android.sh beta", "node scripts/soak.mjs --hours 4", "node scripts/tokens.mjs --all-platforms", "pnpm index:rebuild", "sh scripts/screens.sh rec", "pnpm up --latest --dry-run", "tar -czf logs.tgz logs/", "node bench/run.mjs --against main"]
+  let saids = ["最后输出 · 2 分钟前", "最后输出 · 14 分钟前", "最后输出 · 3 小时前"]
+  let job = fn(id : String, name : String, n : Int, service : Bool) -> codec::Json {
+    let m = match long_job() {
+      codec::Json::Object(m) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    let chat = chats[n % chats.length()]
+    // (the fifth and the thirteenth run for a chat since archived: what is left behind)
+    let archived = n == 4 || n == 12
+    m.set("id", codec::Json::String(id))
+    m.set("name", codec::Json::String(name))
+    m.set("stationName", codec::Json::String(places[n % places.length()]))
+    m.set("station", codec::Json::String("ws1/" + places[n % places.length()]))
+    m.set("whereText", codec::Json::String(places[n % places.length()] + " · " + chat + (if archived { " · 已归档" } else { "" })))
+    // (the first's and the second's chats at work now: their jobs not to be stopped lightly)
+    let chat_f : Array[(String, codec::Json)] = [("id", codec::Json::String("s-\{id}")), ("title", codec::Json::String(chat)), ("archived", if archived { codec::Json::True } else { codec::Json::False })]
+    if n == 0 || n == 1 { chat_f.push(("working", codec::Json::True)) }
+    m.set("chat", codec::Json::Object(collections::ordered_map_from_array(chat_f)))
+    // (when it last wrote: two of them still three hours, a job perhaps stuck and a service idle)
+    let agos = ["刚刚", "2 分钟前", "14 分钟前", "40 分钟前", "6 分钟前"]
+    if n == 3 || n == 5 {
+      m.set("outputAgo", codec::Json::String("3 小时前"))
+      m.set("outputSpan", codec::Json::String("3 小时"))
+      m.set("outputStale", codec::Json::True)
+    } else {
+      m.set("outputAgo", codec::Json::String(agos[n % agos.length()]))
+    }
+    m.set("age", codec::Json::String(ages[n % ages.length()]))
+    m.set("service", if service { codec::Json::True } else { codec::Json::False })
+    if service {
+      let port = ports[n % ports.length()]
+      m.set("port", codec::Json::Number(port.to_double(), Option::None))
+      m.set("command", codec::Json::String("pnpm dev --port \{port}"))
+      m.set("outputSaid", codec::Json::Null)
+      // (the third restarted twice and up again)
+      if n == 2 {
+        m.set("restarts", codec::Json::Number(2.0, Option::None))
+        m.set("tone", codec::Json::String("restart"))
+      }
+    } else {
+      m.set("port", codec::Json::Null)
+      m.set("tone", codec::Json::String("live"))
+      m.set("command", codec::Json::String(commands[n % commands.length()]))
+      m.set("outputSaid", codec::Json::String(saids[n % saids.length()]))
+      // (the first says how far it got)
+      if n == 0 {
+        m.set("notices", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(0.0, Option::None)), ("text", codec::Json::String("已通过 142/160 用例")), ("ago", codec::Json::String("4 分钟前"))]))]))
+      }
+    }
+    codec::Json::Object(m)
+  }
+  let sim = fn(id : String, n : Int) -> codec::Json {
+    let names = ["Demo iPhone · iOS 27.2", "fold · Android 16", "Pixel 11 · Android 16", "iPad Pro 13 · iPadOS 27"]
+    match long_screen("screen:simulator:\{id}", names[n % names.length()], places[n % places.length()] + " · " + (if n % 2 == 0 { "iOS 模拟器" } else { "安卓模拟器" }), ages[(n + 3) % ages.length()], "screen.close", "simulator:\{id}", "", "关闭") {
+      codec::Json::Object(m) => {
+        let m = m.copy()
+        m.set("station", codec::Json::String("ws1/" + places[n % places.length()]))
+        codec::Json::Object(m)
+      }
+      other => other
+    }
+  }
+  let view = fn(id : String, n : Int) -> codec::Json {
+    match long_screen("view:desktop/\{id}", places[n % places.length()] + " 的桌面", places[(n + 1) % places.length()] + " · Ana · iPhone", ages[(n + 5) % ages.length()], "screen.endView", "desktop", id, "断开") {
+      codec::Json::Object(m) => {
+        let m = m.copy()
+        m.set("station", codec::Json::String("ws1/" + places[(n + 1) % places.length()]))
+        codec::Json::Object(m)
+      }
+      other => other
+    }
+  }
+  let head = fn(key : String, n : Int) -> String {
+    let word = match (key, every) {
+      ("services", true) => "网页服务"
+      ("services", false) => "长时间运行的网页服务"
+      ("jobs", true) => "后台任务"
+      ("jobs", false) => "长时间运行的后台任务"
+      ("simulators", _) => "长时间开着的模拟器"
+      _ => "长时间开着的远程连接"
+    }
+    word + " · " + n.to_string()
+  }
+  let group = fn(key : String, jobs : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("head", codec::Json::String(head(key, jobs.length()))), ("jobs", codec::Json::Array(jobs))]))
+  }
+  let make = fn(from : Int, count : Int, prefix : String, kind : Int) -> Array[codec::Json] {
+    let out : Array[codec::Json] = []
+    for i in 0..<count {
+      let n = from + i
+      out.push(match kind {
+        0 => job("\{prefix}-web-\{n}", services[n % services.length()], n, true)
+        1 => job("\{prefix}-job-\{n}", tasks[n % tasks.length()], n, false)
+        2 => sim("\{prefix}\{n}", n)
+        _ => view("\{prefix}\{n}", n)
+      })
+    }
+    out
+  }
+  let own = [group("services", make(0, 7, "m", 0)), group("jobs", make(0, 9, "m", 1)), group("simulators", make(0, 3, "m", 2))]
+  let others = [group("services", make(7, 30, "o", 0)), group("jobs", make(9, 36, "o", 1)), group("simulators", make(3, 6, "o", 2)), group("views", make(0, 6, "o", 3))]
+  let ids : Array[codec::Json] = []
+  for g in own {
+    for j in settings::items(Some(g), "jobs") {
+      ids.push(codec::Json::String("ws1/st1/" + settings::text(Some(j), "id")))
+    }
+  }
+  codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array(own)), ("lit", codec::Json::True), ("ids", codec::Json::Array(ids)), ("otherGroups", codec::Json::Array(others)), ("otherCount", codec::Json::Number(78.0, Option::None)), ("otherText", codec::Json::String("其他运行中 · 78"))]))
+}
+
+///|
 /// The `longJobs` view with simulators and views of screens left up long besides a service (home-jobs-screens).
 pub fn long_screens_view() -> codec::Json {
   codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([long_job()]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("simulators")), ("head", codec::Json::String("长时间开着的模拟器 · 2")), ("jobs", codec::Json::Array([long_screen("screen:simulator:A", "Demo iPhone · iOS 27.2", "Willow · iOS 模拟器", "5 小时", "screen.close", "simulator:A", "", "关闭"), long_screen("screen:android:emulator-5580", "comma-findn6-fold · Android 16", "Willow · 安卓模拟器", "4 小时", "screen.close", "android:emulator-5580", "", "关闭")]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("views")), ("head", codec::Json::String("长时间开着的远程连接 · 1")), ("jobs", codec::Json::Array([long_screen("view:desktop/v1", "Willow 的桌面", "Willow · Peng · iPhone", "2 小时", "screen.endView", "desktop", "v1", "断开")]))]))])), ("lit", codec::Json::True), ("ids", codec::Json::Array([codec::Json::String("ws1/st1/j-web"), codec::Json::String("ws1/st1/screen:simulator:A"), codec::Json::String("ws1/st1/screen:android:emulator-5580"), codec::Json::String("ws1/st1/view:desktop/v1")]))]))
@@ -453,7 +589,7 @@ pub fn long_screen(id : String, name : String, where_text : String, age : String
   if view != "" {
     stop.set("view", codec::Json::String(view))
   }
-  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("state", codec::Json::String("running")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("live")), ("service", codec::Json::False), ("age", codec::Json::String(age)), ("station", codec::Json::String("ws1/st1")), ("whereText", codec::Json::String(where_text)), ("stop", codec::Json::Object(stop))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("state", codec::Json::String("running")), ("startedAt", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("live")), ("service", codec::Json::False), ("age", codec::Json::String(age)), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String(where_text.split(" · ")[0])), ("whereText", codec::Json::String(where_text)), ("stop", codec::Json::Object(stop))]))
 }
 
 ///|

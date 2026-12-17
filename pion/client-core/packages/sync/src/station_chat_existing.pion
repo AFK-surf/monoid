@@ -218,9 +218,10 @@ fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -
   if shape < 0 || shape != self.count_shape { None } else { self.count_old }
 }
 
-/// A targeted update keeps creator. Compare the old record already parsed for the merge.
-fn ChatExistingRow::creator_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
+/// A targeted update keeps creator and creation time. Compare the old record already parsed for the merge.
+fn ChatExistingRow::creator_and_time_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
   let prev = match self.prev_fields() { Some(doc) => doc; None => return false }
+  if j_opt_int64(prev, "createdAt") != j_opt_int64(merged, "createdAt") { return false }
   match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
     (None, None) => true
     (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
@@ -257,8 +258,8 @@ fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Js
 }
 
 /// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
-/// `kept`), its `creator` (`creator_unchanged`) and its `tags` (`chat_tags_match`).
-let PREV_FIELDS : Array[String] = ["hidden", "muted", "kept", "creator", "tags"]
+/// `kept`), its `creator` (`creator_and_time_unchanged`) and its `tags` (`chat_tags_match`).
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "kept", "creator", "createdAt", "tags"]
 
 /// `chat_row_held` of it, of its `chat.json` parsed once.
 fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {

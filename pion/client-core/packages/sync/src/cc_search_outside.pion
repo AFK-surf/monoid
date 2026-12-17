@@ -14,7 +14,7 @@ let OUTSIDE_SHOWN : Int = 3
 
 /// The chats of the viewer's workspaces other than `scope` that `query` finds, each saying whose (`outside`, its mark,
 /// `outsideWorkspace`): of every account's workspaces here (`xshare_places`), each read of its owner's core.
-fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None) -> Array[base_codec::Json] {
+fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   if words.length() == 0 {
     return out
@@ -31,7 +31,7 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
         continue
       }
       seen.set(place.id, true)
-      for item in self.chat_find_asked_of(c, fn() -> Array[base_codec::Json] { c.outside_found_in(place, ws_scope, query, words, active, project=project) }) {
+      for item in self.chat_find_asked_of(c, fn() -> Array[base_codec::Json] { c.outside_found_in(place, ws_scope, query, words, active, project=project, filters=filters) }) {
         out.push(item)
       }
     }
@@ -40,7 +40,7 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
 }
 
 /// One workspace's chats `query` finds, as its own chat search lists them, marked as of `place`.
-fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None) -> Array[base_codec::Json] {
+fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None, filters : Option[SearchFilters] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let briefs = self.confirmed_station_briefs(place.id)
   if briefs.length() == 0 {
@@ -69,6 +69,7 @@ fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope
     opened=self.refs_opened_in(place.id),
     show_chat=Some(self.search_chat_output(active, ctx)),
     cached_chats=Some(hits),
+    accept_chat=search_chat_predicate(filters,self.lang),
     prepare_chats=Some(self.search_chat_prepare(ctx)),
   )
   match found {
@@ -176,7 +177,7 @@ fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Jso
   let firsts : Array[base_codec::Json] = []
   let rest : Array[base_codec::Json] = []
   for i in outside {
-    if !search_titled(i, words) {
+    if search_title_rank(i, words) == 0 {
       continue
     }
     if shared(i) { firsts.push(i) } else { rest.push(i) }
@@ -190,13 +191,13 @@ fn with_outside(local : Array[base_codec::Json], outside : Array[base_codec::Jso
   }
   let all : Array[base_codec::Json] = []
   for i in local {
-    if search_titled(i, words) { all.push(i) }
+    if search_title_rank(i, words) > 0 { all.push(i) }
   }
   for i in offered {
     all.push(i)
   }
   for i in local {
-    if !search_titled(i, words) { all.push(i) }
+    if search_title_rank(i, words) == 0 { all.push(i) }
   }
   match limit {
     Some(n) => search_take(all, n)
@@ -217,4 +218,15 @@ fn search_elsewhere(topic : protocol::Topic, words : Array[String]) -> Bool {
 /// typed, unless it says not to (`elsewhere: false`; `views.ts` `search`).
 fn search_found_elsewhere(topic : protocol::Topic, words : Array[String]) -> Bool {
   words.length() > 0 && !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false)))
+}
+
+fn ClientCore::has_other_workspaces(self : ClientCore, ws_scope : String) -> Bool {
+  let cores = match self.slot_peers { Some(p) => (p.cores)(); None => [] }
+  let all = if cores.length() <= 1 { [self] } else { cores }
+  for core in all {
+    for place in core.own_xshare_places() {
+      if place.id != ws_scope { return true }
+    }
+  }
+  false
 }

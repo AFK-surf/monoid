@@ -905,6 +905,9 @@ fn HubWrappedStation::route_k(
                 let why = i18n::tr(self.lang(), "station.core.wakeForbidden")
                 k(effect::Exit::Failed(mesh::MeshError::new("forbidden", why, cause=HUB_WAKE_FORBIDDEN).to_effect_error()))
               }
+              // (a wake the Hub did not finish in time, or whose socket closed: failed here as any, the write asked again)
+              effect::Exit::Failed(effect::EffectError::Custom(code)) if code == "station_wake_timeout" || code == "station_wake_dropped" =>
+              k(effect::Exit::Failed(hub_error("station_wake_failed")))
               other => k(other)
             }
           })

@@ -15,6 +15,7 @@ import { HOST_QUARTER_MS, HostWorkloadAccumulator, flushHost15m, hasActiveWorklo
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
+import { readerSkip } from "./prereq.ts";
 
 const Q0 = 1_795_860_000_000; // aligned to 900,000 ms (quarter 1,995,400)
 
@@ -393,7 +394,7 @@ const nativeReaderBinary = pionBinary();
 
 test(
   "native reader usageWorkload matches TypeScript reference bit-for-bit across viewer visibility modes and edge cases",
-  { skip: nativeReaderBinary === null ? "the native reader program is not built here" : false },
+  { skip: readerSkip(nativeReaderBinary, "the native reader program is not built here") },
   async () => {
     const data = mkdtempSync(join(tmpdir(), "usage-workload-parity-"));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

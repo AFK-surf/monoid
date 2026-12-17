@@ -372,12 +372,23 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
       }
     }
     _ => {
-      let rig = rig_workspace_role(self.door.data,ws) is WorkspaceRole::Rig(_)
-      let authorize = if rig { rig_vault_authorization(self.door.data,devices,ws,peer) } else { GrantAuthority::Any }
+      let (rig, authorize) = incoming_vault_authority(self.door.data,devices,ws,peer)?
       receive_incoming_vault(w,self.sent,peer,ws,request,work,fn(job : IncomingGrant) -> Bool {
         pool.submit(Grant(Incoming(job)))
       },rig=rig,authorize=authorize)
     }
+  }
+}
+
+// Whether another station's `vault.` request runs here as a rig's, and what it is checked against as it starts: a
+// personal rig, and a workspace an organization's compute node serves one way, run it as a rig does, checked against
+// its grants (or `vault_allow`) again as it starts, within a rig's limits; a whole station's runs as any; a role that
+// cannot be read runs nothing.
+fn incoming_vault_authority(data : String, devices : Option[host_devices::DevicesService], ws : String, peer : String) -> Result[(Bool, GrantAuthority), String] {
+  match rig_workspace_role(data,ws) {
+    WorkspaceRole::Rig(_) | WorkspaceRole::OrgOneway(_, _) => Ok((true, rig_vault_authorization(data,devices,ws,peer)))
+    WorkspaceRole::Full(_) => Ok((false, GrantAuthority::Any))
+    WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
   }
 }
 

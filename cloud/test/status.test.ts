@@ -3,6 +3,8 @@ import test from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { harness, NOW_MS } from "./harness.ts";
 
+let actionsKeys: ReturnType<typeof generateKeyPair> | undefined;
+
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
 // clock's minute made the hourly catalog's fetch of models.dev run in the test at :07 (2026-11-08, run 42469996303).
 const EVERY_MINUTE_ONLY = new Date(Date.UTC(2026, 0, 1, 0, 1));
@@ -79,7 +81,7 @@ test("the status page's numbers: what the cron found of each service, a failure 
 });
 
 test("incidents come from the repository's workflow alone, and show as its issues say: opened, then closed", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({
     statusRepoId: "42",
@@ -122,7 +124,7 @@ test("incidents come from the repository's workflow alone, and show as its issue
 });
 
 test("a branch pipeline hands an R2 chunk to its readers by a receipt", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const h = await harness({ statusRepoId: "42", push: () => ({ status: 200, body: JSON.stringify({ keys: [jwk] }) }) });
   try {
@@ -206,7 +208,7 @@ test("a branch pipeline hands an R2 chunk to its readers by a receipt", async ()
 });
 
 test("the branch pipeline gets a short PUT link for a single immutable CI object", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const signer = { accessKeyId: "b".repeat(32), secretAccessKey: "c".repeat(64), sessionToken: "test-session-token" };
   const fixture = (seconds: number) => harness({
@@ -278,7 +280,7 @@ test("the branch pipeline gets a short PUT link for a single immutable CI object
 });
 
 test("a pipeline's token stands with GitHub's clock a little ahead, and GitHub's keys not had are a 503, not a refusal", async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (actionsKeys ??= generateKeyPair("RS256"));
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
   const ref = "refs/heads/branch";
   const claims = { repository: "o/r", repository_id: "42", ref, event_name: "push", sha: "a".repeat(40), workflow_ref: `o/r/.github/workflows/pipeline.yml@${ref}` };

@@ -513,6 +513,32 @@ pub fn chat_named_many(
   read_named_many(db, targets, archived_records, columns_only, false, opened_meta, archived_agents~)
 }
 
+/// Which of the listed chats `targets` names (`[station, id]` pairs) have their agent at work now (`state` 'run'), each
+/// `station \u{1} id`: what an open job's chat is said to be doing (`longJobs` `chat.working`). One statement of the
+/// chats asked alone, each by its key, however many chats a station keeps.
+pub fn chat_running_of(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, Bool]] {
+  let out : Map[String, Bool] = Map::new()
+  if targets.length() == 0 {
+    return sql::SqlResult::Ok(out)
+  }
+  let pairs : Array[base_codec::Json] = []
+  for t in targets {
+    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  match db.query_each(sql_chat_running_of(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_text(0) + "\u{1}" + r.col_text(1), true)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// `chat_running_of`'s statement, `?1` the keys `[[station, id], …]` as JSON.
+pub fn sql_chat_running_of() -> String {
+  "SELECT c.station, c.id FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(k.value, '$[1]') AND c.state = 'run'"
+}
+
 /// All stations' jobs in batches, with just the columns JOB_CHAT_READS.named projects.
 pub fn chat_job_many(db : sql::Sql, targets : Array[(String, String)], creator~ : Bool = true) -> sql::SqlResult[Map[String, ChatNamed]] {
   read_named_many(db, targets, false, true, true, None, creator=creator)

@@ -1,0 +1,590 @@
+// Workspaces: the list (narrowed to a department), and a workspace's own page: its members and access (the org tree
+// checked on one side, who is let in and why on the other), its one agent station and the compute pools serving it,
+// and its settings (RFD v3.1 §3.2, §6).
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "codec"
+import "ui"
+import "view"
+
+fn spaces_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(12.0)
+    compact(col,fn(r){
+      r.gap(8.0)
+      team_picker(r,a,layer)
+      if a.tight {search_box(r,a,layer)}
+    })
+    let data=shown(a)
+    if data.length()==0 {
+      if a.busy {loading_line(col,a)}
+      else if searched(a)!="" || a.team_filter!="" {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";draw(a)})})}
+      else {
+        empty_state(col,a,comma_icons::outlined_folder_1,tr(a,"noSpaces"),tr(a,"noSpacesHint"),fn(r){
+          if can_place(a) {
+            command(r,a,tr(a,"adopt"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })
+            command(r,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=true)
+          }
+        })
+      }
+    } else {table(col,a,layer,data)}
+  })
+}
+
+fn open_space(a : App,x : codec::Json) -> Unit {
+  if a.writing {return}
+  if a.page!="workspaces" {close(a);reset_view(a);a.page="workspaces"} else {close(a)}
+  a.detail=""
+  a.subview="ws"
+  a.sub_id=str(x,"id")
+  a.sub_tab="access"
+  a.rules=[]
+  a.review=json("{}")
+  a.edit=ui::Field::new()
+  a.edit.set(str(x,"name"))
+  a.scroll.put(0.0)
+  load_page(a)
+}
+
+// (a label 12/16 over its value, the detail pages' meta line)
+fn meta(n : view::View,label : String,body : (view::View) -> Unit) -> Unit {
+  n.box(fn(m){
+    m.rigid().gap(2.0)
+    text(m,label,page_colors().text_tertiary,role=small_type)
+    m.box(fn(v){v.row(true).lines_up(view::Along::Middle).gap(6.0).min_height(20.0);body(v)})
+  })
+}
+
+fn meta_line(n : view::View,a : App,body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r){
+    r.rigid().row(true).lines_up(view::Along::Start).gap(if a.narrow {16.0} else {24.0}).wrap_on(line_gap=12.0)
+    body(r)
+  })
+}
+
+fn copyable(n : view::View,a : App,id : String) -> Unit {
+  mono_cell(n,short_id(id))
+  comma_ui::icon_button_node(n,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)}).margin((-4.0,-6.0,0.0,-6.0)) |> ignore
+}
+
+fn on_off(n : view::View,a : App,on : Bool) -> Unit {
+  let c=page_colors()
+  dot(n,if on {c.fg_success_primary} else {c.fg_quaternary})
+  text(n,tr(a,if on {"on"} else {"off"}),c.text_primary)
+}
+
+// A section's heading: its title, a line of what it is, and its actions at the trailing edge.
+fn section_head(n : view::View,a : App,title : String,hint : String,actions : (view::View) -> Unit) -> Unit {
+  let c=page_colors()
+  line(n,a,fn(h){
+    h.gap(12.0)
+    h.box(fn(t){
+      if !a.narrow {t.fill()}
+      t.min_width(0.0).gap(2.0)
+      text(t,title,c.text_primary,weight=500)
+      if hint!="" {text(t,hint,c.text_tertiary,role=small_type)}
+    })
+    h.box(fn(k){k.rigid().row(true).lines_up(view::Along::Middle).gap(8.0);actions(k)})
+  })
+}
+
+fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let ws=current_space(a)
+  let id=a.sub_id
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(24.0)
+    meta_line(col,a,fn(r){
+      meta(r,"ID",fn(v){copyable(v,a,id)})
+      meta(r,tr(a,"col.team"),fn(v){single(v,value_of(a,ws,"team"),page_colors().text_primary)})
+      meta(r,tr(a,"hub"),fn(v){on_off(v,a,str(ws,"hub_enabled")=="true")})
+      meta(r,tr(a,"col.members"),fn(v){text(v,str(ws,"members"),page_colors().text_primary)})
+      meta(r,tr(a,"guests"),fn(v){text(v,str(ws,"guests"),page_colors().text_primary)})
+    })
+    let keys=if manages_space(a,ws) {["access","infra","settings"]} else {["access","infra"]}
+    let labels : Array[String]=[]
+    for k in keys {labels.push(tr(a,"wsTab."+k))}
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"access"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)},stretch=a.narrow)})
+    match a.sub_tab {
+      "infra" => space_infra(col,a,layer,ws)
+      "settings" => space_settings(col,a,ws)
+      _ => space_access(col,a,layer,ws)
+    }
+  })
+}
+
+// ---- members and access: the org tree checked on the left, who is in on the right ----
+
+fn rule_expiry(a : App,x : codec::Json) -> String {
+  if str(x,"expires_at")=="" {tr(a,"never")} else {tr(a,"until").replace("{t}",timestamp(x,"expires_at"))}
+}
+
+// A department's own rule in this workspace (an admin's first, as it is the one that counts).
+fn direct_rule(a : App,id : String) -> Option[codec::Json] {
+  let mut found : Option[codec::Json]=None
+  for r in a.rules {
+    if str(r,"principal_type")=="team" && str(r,"principal_id")==id {
+      if str(r,"role")=="admin" {return Some(r)}
+      if found is None {found=Some(r)}
+    }
+  }
+  found
+}
+
+// The nearest department above `id` with a rule of its own here, and that rule: what `id`'s people come in by.
+fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
+  let path=team_path(a,id)
+  let mut best : Option[(codec::Json,codec::Json)]=None
+  let mut depth=-1
+  for t in a.teams {
+    let tid=str(t,"id")
+    if tid==id || !path.starts_with(str(t,"path")) || str(t,"path")=="" {continue}
+    match direct_rule(a,tid) {
+      Some(r) => if depth_of(t)>depth {depth=depth_of(t);best=Some((t,r))}
+      None => ()
+    }
+  }
+  best
+}
+
+// (`expires` the rule's end in seconds, or "null" for always)
+fn rule_body(kind : String,id : String,role : String,expires~ : String = "null") -> String {
+  obj([("principal_type",q(kind)),("principal_id",q(id)),("role",q(role)),("expires_at",expires)])
+}
+
+// Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
+// rule asks before it goes (its people's credentials go with it).
+fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
+  if a.busy {return}
+  let id=str(t,"id")
+  match direct_rule(a,id) {
+    Some(r) => open_dialog(a,"accessRemove",r)
+    None => {
+      let role=if inherited_from(a,id) is Some(_) {"admin"} else {"member"}
+      write(a,"POST","/workspaces/"+ws+"/access",rule_body("team",id,role))
+    }
+  }
+}
+
+// A rule's role changed in the order that never leaves its people out: the new rule first, then the old one taken away.
+// The new rule ends when the old one did: a rule for a while never becomes one for always.
+fn switch_role(a : App,ws : String,r : codec::Json,role : String) -> Unit {
+  if a.busy || str(r,"role")==role {return}
+  let ends=str(r,"expires_at")
+  write_chain(a,[("POST","/workspaces/"+ws+"/access",rule_body(str(r,"principal_type"),str(r,"principal_id"),role,expires=if ends=="" {"null"} else {ends})),("DELETE","/workspaces/"+ws+"/access/"+str(r,"id"),"")])
+}
+
+fn space_access(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
+  let split=!a.tight
+  n.box(fn(row){
+    row.rigid().gap(24.0)
+    if split {row.row(true).lines_up(view::Along::Start)}
+    row.box(fn(left){
+      if split {left.width(360.0).rigid()}
+      left.gap(12.0)
+      grant_tree(left,a,layer,ws)
+    })
+    row.box(fn(right){
+      right.fill().min_width(0.0).gap(12.0)
+      members_in_space(right,a,ws)
+    })
+  })
+}
+
+// (a quiet card for what is not there yet, or not the caller's to see)
+fn quiet_card(n : view::View,a : App,icon : comma_icons::Icon,title : String,hint : String,act : (view::View) -> Unit) -> Unit {
+  let c=page_colors()
+  n.box(fn(e){
+    e.rigid().pad(16.0).gap(8.0).radius(comma_tokens::radius_lg).edge((0.5,c.border_primary))
+    e.box(fn(h){
+      h.rigid().row(true).lines_up(view::Along::Start).gap(8.0)
+      h.box(fn(i){i.margin((0.0,2.0,0.0,0.0));comma_ui::icon_node(i,icon,16.0,fn(){c.text_tertiary}) |> ignore})
+      h.box(fn(t){t.fill().min_width(0.0).gap(2.0);text(t,title,c.text_primary,weight=500);if hint!="" {text(t,hint,c.text_tertiary,role=small_type)}})
+    })
+    e.box(fn(r){r.rigid().row(true).padding((24.0,0.0,0.0,0.0));act(r)})
+  })
+}
+
+fn grant_tree(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
+  section_head(n,a,tr(a,"byTree"),tr(a,"byTreeHint"),fn(_){()})
+  if !sees_access(a,ws) {
+    quiet_card(n,a,comma_icons::outlined_lock,tr(a,"accessReadOnly"),"",fn(_){()})
+    return
+  }
+  if a.teams.length()==0 {
+    quiet_card(n,a,comma_icons::outlined_branch,tr(a,"noTree"),tr(a,"noTreeHint"),fn(r){command(r,a,tr(a,"toDirectory"),fn(){go(a,"teams")})})
+    return
+  }
+  let can=manages_space(a,ws)
+  panel(n,a,fn(box){
+    for i in 0..<a.teams.length() {
+      if i>0 {comma_ui::divider_node(box)}
+      tree_grant_row(box,a,layer,ws,a.teams[i],can)
+    }
+  }) |> ignore
+}
+
+fn tree_grant_row(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json,t : codec::Json,can : Bool) -> Unit {
+  let c=page_colors()
+  let id=str(t,"id")
+  let rule=direct_rule(a,id)
+  let inherited=if rule is None {inherited_from(a,id)} else {None}
+  n.box(fn(r){
+    // (the box, the role and the menu on the name's line; what it inherits or when it ends beneath it)
+    r.rigid().row(true).lines_up(view::Along::Start).gap(10.0).min_height(44.0).padding((12.0+16.0*depth_of(t).to_double(),12.0,12.0,12.0))
+    r.box(fn(k){
+      k.rigid().margin((0.0,2.0,0.0,0.0))
+      comma_ui::check_node(k,fn(){rule is Some(_)},fn(_){ if can {tree_press(a,str(ws,"id"),t)} },fn(){str(t,"name")},
+        mixed=fn(){inherited is Some(_)},disabled=fn(){let _=a.redraw.get();a.busy || !can},
+        checked_ground=fn(){ink_of(a.dark,false)},checked_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+    })
+    r.box(fn(l){
+      l.fill().min_width(0.0).gap(2.0)
+      l.box(fn(h){
+        h.row(true).lines_up(view::Along::Start).gap(6.0).min_width(0.0)
+        h.box(fn(nm){nm.min_width(0.0).shrink(1.0);single(nm,str(t,"name"),c.text_primary,strong=rule is Some(_))})
+        h.box(fn(k){k.rigid();text(k,members_in(a,id).to_string(),c.text_tertiary,role=small_type)})
+      })
+      match (rule,inherited) {
+        (Some(x),_) => if str(x,"expires_at")!="" {
+          l.box(fn(e){
+            e.row(true).lines_up(view::Along::Middle).gap(4.0)
+            comma_ui::icon_node(e,comma_icons::outlined_clock,12.0,fn(){c.fg_warning_primary}) |> ignore
+            single(e,rule_expiry(a,x),c.text_tertiary,small=true)
+          })
+        }
+        (_,Some((up,_))) => single(l,tr(a,"inheritedFrom").replace("{t}",str(up,"name")),c.text_tertiary,small=true)
+        _ => ()
+      }
+    })
+    match rule {
+      Some(x) => r.box(fn(k){k.rigid().margin((0.0,-6.0,0.0,-6.0));role_control(k,a,layer,str(ws,"id"),x,can)})
+      None => match inherited {
+        Some((_,up)) => r.box(fn(k){k.rigid();comma_ui::badge_node(k,fn(){tr(a,"ws."+str(up,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+        None => ()
+      }
+    }
+  })
+}
+
+// A direct rule's role: a menu to switch it or take the rule away where the caller manages the workspace, its badge
+// alone where it reads.
+fn role_control(n : view::View,a : App,layer : comma_ui::Layer,ws : String,x : codec::Json,can : Bool) -> Unit {
+  if !can {
+    n.box(fn(b){b.margin((0.0,6.0,0.0,6.0));comma_ui::badge_node(b,fn(){tr(a,"ws."+str(x,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+    return
+  }
+  let open=signals::signal(false)
+  let b=comma_ui::button_node(n,fn(){tr(a,"ws."+str(x,"role"))},fn(){open.set(!open.get())},trailing=comma_icons::outlined_chevron_down_small,
+    hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},disabled=fn(){let _=a.redraw.get();a.busy})
+  b.pad_xy(8.0,0.0)
+  comma_ui::menu_node(layer,b,open,fn(){
+    [comma_ui::menu_item(tr(a,"ws.member"),fn(){switch_role(a,ws,x,"member")},checked=str(x,"role")=="member"),
+      comma_ui::menu_item(tr(a,"ws.admin"),fn(){switch_role(a,ws,x,"admin")},checked=str(x,"role")=="admin"),
+      comma_ui::menu_item(tr(a,"unGrant"),fn(){open_dialog(a,"accessRemove",x)},danger=true,divided=true)]
+  },along=view::Along::End,width=180.0)
+}
+
+// Who is let in now, each with the ways they are (GET /access?workspace=): a department's chain, a rule of their own,
+// an intervention and its reason; a rule of their own taken away from their row.
+fn members_in_space(n : view::View,a : App,ws : codec::Json) -> Unit {
+  let c=page_colors()
+  let people=rows(a.review,"members")
+  let guests=rows(a.review,"guests")
+  let can=manages_space(a,ws)
+  let seen=sees_access(a,ws)
+  // (a line beneath the title as the tree's has, so the two columns' heads stand level)
+  section_head(n,a,tr(a,"spaceMembers"),if seen {tr(a,"spaceMembersHint").replace("{n}",people.length().to_string())} else {""},fn(k){
+    if can {
+      command(k,a,tr(a,"intervene"),fn(){ if !a.busy {open_dialog(a,"intervene",ws)} },leading=comma_icons::outlined_clock)
+      command(k,a,tr(a,"accessAdd"),fn(){ if !a.busy {open_dialog(a,"accessAdd",ws)} },primary=true,leading?=plus(a))
+    }
+  })
+  if !seen {
+    quiet_card(n,a,comma_icons::outlined_lock,tr(a,"accessReadOnly"),"",fn(_){()})
+    return
+  }
+  if people.length()==0 && guests.length()==0 {
+    n.box(fn(e){e.rigid().pad_xy(0.0,8.0);text(e,tr(a,if a.busy {"loading"} else {"noEffective"}),c.text_tertiary)})
+    return
+  }
+  panel(n,a,fn(box){
+    for i in 0..<people.length() {
+      let m=people[i]
+      if i>0 {comma_ui::divider_node(box)}
+      line(box,a,fn(r){
+        r.pad_xy(16.0,10.0).gap(12.0).lines_up(view::Along::Start)
+        r.box(fn(who){
+          who.row(true).lines_up(view::Along::Start).gap(8.0).min_width(0.0)
+          if !a.narrow {who.fill()}
+          who.box(fn(av){av.margin((0.0,-2.0,0.0,0.0));comma_ui::avatar_node(av,fn(){let nm=str(m,"name");if nm=="" {str(m,"email")} else {nm}},size=comma_ui::AvatarSize::AvatarXs) |> ignore})
+          who.box(fn(t){
+            t.fill().min_width(0.0).gap(4.0)
+            // (the name first and the email beneath it; an email alone where no name is known)
+            let named=str(m,"name")!=""
+            single(t,if named {str(m,"name")} else {str(m,"email")},c.text_primary,strong=true)
+            if named && str(m,"email")!="" {single(t,str(m,"email"),c.text_tertiary,small=true)}
+            for s in rows(m,"sources") {
+              t.box(fn(chain){
+                chain.row(true).lines_up(view::Along::Middle).gap(6.0).min_width(0.0)
+                let why=reason_of(a,s)
+                comma_ui::icon_node(chain,if str(s,"principal_type")=="team" {comma_icons::outlined_branch} else if why!="" {comma_icons::outlined_clock} else {comma_icons::outlined_circle_check},12.0,fn(){if why!="" {c.fg_warning_primary} else {c.text_tertiary}}) |> ignore
+                single(chain,source_words(a,s),c.text_tertiary,small=true)
+              })
+            }
+          })
+        })
+        compact(r,fn(tail){
+          tail.gap(12.0).margin((0.0,-2.0,0.0,-2.0))
+          comma_ui::badge_node(tail,fn(){tr(a,"ws."+str(m,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+          tail.box(fn(e){
+            e.row(true).lines_up(view::Along::Middle).gap(4.0)
+            if !a.narrow {e.width(148.0)}
+            if str(m,"expires_at")!="" {comma_ui::icon_node(e,comma_icons::outlined_clock,14.0,fn(){c.fg_warning_primary}) |> ignore}
+            single(e,rule_expiry(a,m),c.text_secondary,small=true)
+          })
+          // (a rule of their own is taken away here; what a department gives, the tree on the left takes)
+          if can {
+            match own_rule(a,m) {
+              Some(x) => comma_ui::icon_button_node(tail,comma_icons::outlined_trash_can,fn(){tr(a,"accessRemove")+" "+principal_words(a,x)},fn(){ if !a.busy {open_dialog(a,"accessRemove",x)} },size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs},disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
+              None => if !a.narrow {tail.box(fn(k){k.width(32.0).height(32.0).rigid()})}
+            }
+          }
+        })
+      })
+    }
+    // Guests are not of the organization: apart, under their own heading.
+    if guests.length()>0 {
+      if people.length()>0 {comma_ui::divider_node(box)}
+      box.box(fn(h){h.rigid().pad_xy(16.0,8.0).ground(if a.dark {c.bg_primary} else {c.bg_secondary});text(h,tr(a,"guestsGroup").replace("{n}",guests.length().to_string()),c.text_tertiary,role=small_type,weight=500)})
+      for g in guests {
+        comma_ui::divider_node(box)
+        compact(box,fn(r){
+          r.pad_xy(16.0,10.0).min_height(44.0).gap(8.0)
+          comma_ui::avatar_node(r,fn(){let nm=str(g,"name");if nm=="" {str(g,"email")} else {nm}},size=comma_ui::AvatarSize::AvatarXs) |> ignore
+          r.box(fn(l){l.fill().min_width(0.0);single(l,str(g,"email"),c.text_primary)})
+          comma_ui::badge_node(r,fn(){tr(a,"guest")},tone=comma_ui::Tone::Warning,kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+        })
+      }
+    }
+  }) |> ignore
+}
+
+// The rule of a member's own that lets them in (a direct one or an intervention), as the rules list has it.
+fn own_rule(a : App,m : codec::Json) -> Option[codec::Json] {
+  for s in rows(m,"sources") {
+    if str(s,"principal_type")=="user" {
+      match find(a.rules,"id",str(s,"rule")) { Some(r) => return Some(r), None => () }
+    }
+  }
+  None
+}
+
+fn reason_of(a : App,s : codec::Json) -> String {
+  if str(s,"principal_type")=="team" {return ""}
+  match find(a.rules,"id",str(s,"rule")) {Some(r)=>str(r,"reason"),None=>""}
+}
+
+// One way a member is let in: through the departments from the rule's down to theirs, a rule of their own, or an
+// intervention with its reason.
+fn source_words(a : App,s : codec::Json) -> String {
+  if str(s,"principal_type")!="team" {
+    let why=reason_of(a,s)
+    return if why!="" {tr(a,"intervenedWhy").replace("{r}",why)} else {tr(a,"directRule")}
+  }
+  let names : Array[String]=[]
+  for t in rows(s,"teams") {names.push(str(t,"name"))}
+  names.join(" › ")
+}
+
+// ---- its agent station and the pools serving it ----
+
+fn station_line(n : view::View,a : App,s : codec::Json) -> Unit {
+  let c=page_colors()
+  n.box(fn(t){
+    t.fill().min_width(0.0).row(true).lines_up(view::Along::Middle).gap(8.0)
+    dot(t,if online(s) {c.fg_success_primary} else {c.fg_quaternary})
+    single(t,str(s,"name"),c.text_primary,strong=true)
+    if !a.narrow {mono_cell(t,str(s,"version"))}
+    if !a.narrow {single(t,timestamp(s,"last_seen"),c.text_tertiary,small=true)}
+  })
+}
+
+fn space_infra(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
+  let c=page_colors()
+  let agent=str(ws,"agent_station")
+  n.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"agentStation"),tr(a,"agentHint"),fn(k){
+      if manages_space(a,ws) && agent=="" {
+        if org_admin(a) && free_agents(a).length()>0 {command(k,a,tr(a,"agentPick"),fn(){ if !a.busy {open_dialog(a,"agentPick",ws)} })}
+        command(k,a,tr(a,"enrollAgent"),fn(){ if !a.busy {open_dialog(a,"enroll",json(obj([("mode",q("agent")),("workspace",q(str(ws,"id")))])))} },primary=true,leading?=plus(a))
+      }
+    })
+    if agent=="" {
+      sec.box(fn(e){
+        e.rigid().pad_xy(16.0,14.0).radius(comma_tokens::radius_lg).edge((0.5,c.border_primary)).row(true).lines_up(view::Along::Middle).gap(8.0)
+        comma_ui::icon_node(e,comma_icons::outlined_devices,16.0,fn(){c.text_tertiary}) |> ignore
+        e.box(fn(t){t.fill();text(t,tr(a,"noAgent"),c.text_tertiary)})
+      })
+    } else {
+      let s=station(a,agent)
+      panel(sec,a,fn(box){
+        compact(box,fn(r){
+          r.pad_xy(16.0,8.0).min_height(if a.narrow {56.0} else {48.0}).gap(12.0)
+          station_line(r,a,s)
+          if org_admin(a) {
+            let open=signals::signal(false)
+            let b=comma_ui::icon_button_node(r,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(s,"name")},fn(){open.set(!open.get())},disabled=fn(){a.busy})
+            comma_ui::menu_node(layer,b,open,fn(){
+              [comma_ui::menu_item(tr(a,"agentSwap"),fn(){open_dialog(a,"agentPick",ws)},disabled=free_agents(a).length()==0),
+                comma_ui::menu_item(tr(a,"agentRelease"),fn(){open_dialog(a,"agentRelease",s)},danger=true,divided=true)]
+            },along=view::Along::End,width=200.0)
+          }
+        })
+      }) |> ignore
+    }
+  })
+  let bound=rows(ws,"pools")
+  n.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"boundPools"),tr(a,"poolsHint"),fn(k){
+      if bindable_pools(a,ws).length()>0 {
+        command(k,a,tr(a,"bindPool"),fn(){ if !a.busy {open_dialog(a,"bind",json(obj([("workspace",q(str(ws,"id")))])))} },leading=comma_icons::outlined_plus_small)
+      }
+    })
+    if bound.length()==0 {
+      sec.box(fn(e){e.rigid().pad_xy(0.0,8.0);text(e,tr(a,"noBoundPools"),c.text_tertiary)})
+      return
+    }
+    panel(sec,a,fn(box){
+      for i in 0..<bound.length() {
+        let b=bound[i]
+        let p=pool(a,str(b,"id"))
+        if i>0 {comma_ui::divider_node(box)}
+        vault_row(box,a,p,str(ws,"id"),str(p,"name"),str(b,"allow_vault_inject")=="true",true)
+      }
+    }) |> ignore
+  })
+}
+
+// One workspace a pool serves: the pool or workspace named, whether its tasks may take the vault's secrets (a sandboxed
+// pool's alone: a shared system says why not), and letting it go.
+fn vault_row(n : view::View,a : App,p : codec::Json,ws : String,name : String,vault : Bool,show_iso : Bool) -> Unit {
+  let c=page_colors()
+  let pid=str(p,"id")
+  // (a binding is changed by who manages both the pool and the workspace)
+  let can=manages_pool(a,p) && manages_space(a,space(a,ws))
+  line(n,a,fn(r){
+    r.pad_xy(16.0,10.0).min_height(52.0).gap(12.0)
+    r.box(fn(t){
+      t.row(true).lines_up(view::Along::Middle).gap(8.0).min_width(0.0)
+      if !a.narrow {t.fill()}
+      comma_ui::icon_node(t,if show_iso {comma_icons::outlined_3d_box_top} else {comma_icons::outlined_folder_1},16.0,fn(){c.text_tertiary}) |> ignore
+      single(t,name,c.text_primary,strong=true)
+      if show_iso {iso_badge(t,a,p)}
+    })
+    compact(r,fn(tail){
+      tail.gap(12.0)
+      if sandboxed(p) {
+        tail.box(fn(l){text(l,tr(a,"vault"),c.text_secondary,role=small_type)})
+        comma_ui::toggle_node(tail,fn(){vault},fn(v){ if can {set_vault(a,pid,ws,v)} },fn(){tr(a,"vault")+" "+name},disabled=fn(){let _=a.redraw.get();a.busy || !can},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+      } else {
+        tail.box(fn(l){
+          l.row(true).lines_up(view::Along::Middle).gap(4.0).min_width(0.0)
+          comma_ui::icon_node(l,comma_icons::outlined_lock,14.0,fn(){c.text_tertiary}) |> ignore
+          single(l,tr(a,"noVaultShared"),c.text_tertiary,small=true)
+        })
+      }
+      if can {
+        let item=json(obj([("pool",q(pid)),("workspace",q(ws)),("name",q(name))]))
+        command(tail,a,tr(a,"unbind"),fn(){ if !a.busy {open_dialog(a,"unbind",item)} },quiet=true,trailing=true)
+      }
+    })
+  })
+}
+
+// ---- settings ----
+
+// One row of a settings block: its title and hint, and its control at the trailing edge.
+fn setting_row(n : view::View,a : App,title : String,hint : String,control : (view::View) -> Unit) -> Unit {
+  let c=page_colors()
+  line(n,a,fn(r){
+    r.pad_xy(20.0,12.0).gap(if a.narrow {12.0} else {24.0})
+    r.box(fn(t){
+      if !a.narrow {t.fill()}
+      t.min_width(0.0).gap(2.0)
+      text(t,title,c.text_primary,weight=500)
+      if hint!="" {text(t,hint,c.text_tertiary,role=small_type)}
+    })
+    r.box(fn(k){k.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(32.0);control(k)})
+  })
+}
+
+// (the save beside a name tracks the field as it is typed)
+fn live_save(n : view::View,a : App,current : () -> String,save : (String) -> Unit) -> Unit {
+  n.box(fn(f){f.width(if a.narrow {180.0} else {240.0});toolbar_field(comma_ui::input_node(f,a.edit,label=tr(a,"name"),placeholder=tr(a,"name"),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)},disabled=fn(){let _=a.redraw.get();a.writing}),a.narrow)})
+  comma_ui::button_node(n,fn(){tr(a,"save")},fn(){ let v=a.edit.text().trim(); if v!="" && v!=current() && !a.busy {save(v)} },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
+    disabled=fn(){ let _=a.redraw.get(); let v=a.edit.text().trim(); a.busy || v=="" || v==current() }) |> ignore
+}
+
+// The danger zone at a settings page's foot: a thin red edge, one irreversible action.
+fn danger_zone(n : view::View,a : App,title : String,hint : String,label : String,press : () -> Unit,enabled~ : Bool = true) -> Unit {
+  let c=page_colors()
+  n.box(fn(z){
+    z.rigid().radius(comma_tokens::radius_lg).edge((0.5,comma_ui::alpha(c.fg_error_primary,0.45)))
+    line(z,a,fn(r){
+      r.pad_xy(20.0,16.0).gap(if a.narrow {12.0} else {24.0})
+      r.box(fn(t){
+        if !a.narrow {t.fill()}
+        t.min_width(0.0).gap(2.0)
+        text(t,title,c.text_primary,weight=500)
+        text(t,hint,c.text_tertiary,role=small_type)
+      })
+      command(r,a,label,press,risk=true,enabled=enabled)
+    })
+  })
+}
+
+// A workspace's own say on guests or external sharing, where the organization leaves it to each (`by_workspace`):
+// under `deny` the guardrail holds it off, under `allow` on, and either says so.
+fn override_row(n : view::View,a : App,ws : codec::Json,key : String,policy : String,title : String) -> Unit {
+  let c=page_colors()
+  let mode=str(a.info,policy)
+  let hint=match mode {"deny"=>tr(a,"lockedDeny"),"allow"=>tr(a,"lockedAllow"),_=>tr(a,"overrideHint")}
+  setting_row(n,a,title,hint,fn(k){
+    if mode=="by_workspace" {
+      let on=str(ws,key)=="true"
+      comma_ui::toggle_node(k,fn(){on},fn(v){set_override(a,str(ws,"id"),key,v)},fn(){title},disabled=fn(){let _=a.redraw.get();a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+    } else {
+      comma_ui::icon_node(k,comma_icons::outlined_lock,14.0,fn(){c.text_tertiary}) |> ignore
+      text(k,tr(a,if mode=="allow" {"on"} else {"off"}),c.text_tertiary)
+    }
+  })
+}
+
+fn space_settings(n : view::View,a : App,ws : codec::Json) -> Unit {
+  let id=str(ws,"id")
+  n.box(fn(form){
+    form.rigid().max_width(720.0).gap(24.0)
+    panel(form,a,fn(box){
+      setting_row(box,a,tr(a,"name"),"",fn(k){live_save(k,a,fn(){str(current_space(a),"name")},fn(v){write(a,"PATCH","/workspaces/"+id,obj([("name",q(v))]))})})
+      comma_ui::divider_node(box)
+      setting_row(box,a,tr(a,"col.team"),tr(a,"teamOwnsHint"),fn(k){
+        command(k,a,value_of(a,ws,"team"),fn(){ if !a.busy {open_dialog(a,"spaceTeam",ws)} },leading=comma_icons::outlined_people_group_2)
+      })
+      comma_ui::divider_node(box)
+      setting_row(box,a,tr(a,"hub"),tr(a,"hubHint"),fn(k){
+        let on=str(ws,"hub_enabled")=="true"
+        comma_ui::toggle_node(k,fn(){on},fn(v){ if !a.busy {write(a,"PATCH","/workspaces/"+id,obj([("hub_enabled",v.to_string())]))} },fn(){tr(a,"hub")},disabled=fn(){let _=a.redraw.get();a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+      })
+      comma_ui::divider_node(box)
+      override_row(box,a,ws,"allow_guests_override","guests_policy",tr(a,"guestsOverride"))
+      comma_ui::divider_node(box)
+      override_row(box,a,ws,"allow_external_xshare_override","xshare_policy",tr(a,"xshareOverride"))
+    }) |> ignore
+    danger_zone(form,a,tr(a,"delete"),tr(a,"deleteHint"),tr(a,"delete"),fn(){ if !a.busy {open_dialog(a,"delete",ws)} })
+  })
+}

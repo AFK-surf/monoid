@@ -4,11 +4,7 @@ import "sql"
 let JOBS_JOIN : String = " LEFT JOIN session_detail_jobs sdj ON sdj.station=s.station AND sdj.key=s.key"
 let JOBS_INSERT : String = "INSERT OR REPLACE INTO session_detail_jobs (station, key, jobs) VALUES (?, ?, ?)"
 let JOBS_LOOKUP : String = "SELECT jobs FROM session_detail_jobs WHERE station=?1 AND key=?2"
-let DETAIL_LOOKUP : String = "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2"
-
-// The subquery yields one row even on a miss. OFFSET prevents flattening,
-// so SQLite probes the jobs key once and skips the detail cursor on a hit.
-let JOBS_PATCH_READ : String = "SELECT s.detail IS NOT NULL, COALESCE(s.detail, (" + DETAIL_LOOKUP + ")) FROM (SELECT (" + JOBS_LOOKUP + ") AS detail LIMIT 1 OFFSET 0) s"
+let JOBS_MANY_LOOKUP : String = "SELECT k.value, sdj.jobs FROM json_each(?1) AS k CROSS JOIN main.session_detail_jobs AS sdj ON sdj.station=?2 AND sdj.key=k.value"
 
 fn jobs_params(st : String, key : String, text : String) -> Array[sql::SqlParam] {
   [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(text)]
@@ -32,35 +28,121 @@ fn jobs_generation(db : sql::Sql) -> Int64 {
   db.table_generation("session_detail") + db.table_generation("session_detail_jobs")
 }
 
-fn patch_split_jobs(b : sql::Burst, st : String, key : String, change : (Array[base_codec::Json]) -> Array[base_codec::Json]) -> sql::SqlResult[Bool] {
+// (`!hit`: the jobs array of the detail as SQLite reads it, so megabytes of detail never cross into Pion; NULL where
+// there is no session, no valid detail or no array, as `json_parse_fields` found none)
+let DETAIL_JOBS_LOOKUP : String = "SELECT CASE WHEN json_valid(d) AND json_type(d, '$.jobs') = 'array' THEN json_extract(d, '$.jobs') END FROM (" +
+"SELECT COALESCE(sd.detail, s.detail) AS d FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2)"
+let JOBS_EDIT_READ : String = "SELECT s.detail IS NOT NULL, COALESCE(s.detail, (" + DETAIL_JOBS_LOOKUP + ")) FROM (SELECT (" + JOBS_LOOKUP + ") AS detail LIMIT 1 OFFSET 0) s"
+
+// The jobs text a job event last read or wrote of a session, `"1"` before it where it is the split row and `"0"`
+// where the detail's array (no split row yet): by the session's generation, each entry by `jobs_generation`. Few and
+// small, so a phone keeps at most `JOBS_EDIT_KEPT` of at most `JOBS_EDIT_TEXT_MOST` bytes, `JOBS_EDIT_BYTES_MOST` in all.
+let CACHE_JOBS_EDIT : String = "jobs_edit"
+let JOBS_EDIT_KEPT : Int = 16
+let JOBS_EDIT_TEXT_MOST : Int = 1048576
+let JOBS_EDIT_BYTES_MOST : Int = 2097152
+
+fn jobs_edit_cached(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[(Bool, String)] {
+  match projection_hit(db, CACHE_JOBS_EDIT, sg, jg, entry) {
+    Some(t) if t.length() > 0 => Some((t.code_unit_at(0) == 49, t.slice(1, t.length())))
+    _ => None
+  }
+}
+
+fn jobs_edit_keep(db : sql::Sql, sg : Int64, jg : Int64, entry : String, hit : Bool, raw : String) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || jobs_generation(db) != jg { return }
+  let rows = match db.row_caches.get(CACHE_JOBS_EDIT) {
+    Some((g, m)) if g == sg => m
+    _ => Map::new()
+  }
+  rows.remove(entry)
+  if raw.length() > JOBS_EDIT_TEXT_MOST {
+    db.row_caches.set(CACHE_JOBS_EDIT, (sg, rows))
+    return
+  }
+  let mut bytes = raw.length()
+  for k in rows.keys() {
+    match rows.get(k) { Some((_, t)) => bytes += t.length(); None => () }
+  }
+  if rows.length() >= JOBS_EDIT_KEPT || bytes > JOBS_EDIT_BYTES_MOST { rows.clear() }
+  rows.set(entry, (Some(jg), (if hit { "1" } else { "0" }) + raw))
+  db.row_caches.set(CACHE_JOBS_EDIT, (sg, rows))
+}
+
+// After this event's own write of the split row alone (one statement, nothing else moved): its text kept as written,
+// and every other session's kept text still standing (no other row changed).
+fn jobs_edit_written(db : sql::Sql, sg : Int64, dg : Int64, jg : Int64, entry : String, next : String) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || db.table_generation("session_detail") != dg ||
+  jobs_generation(db) != jg + 1L { return }
+  match db.row_caches.get(CACHE_JOBS_EDIT) {
+    Some((g, rows)) if g == sg => {
+      for k in rows.keys() {
+        match rows.get(k) {
+          Some((Some(tag), t)) if tag == jg => rows.set(k, (Some(jg + 1L), t))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  jobs_edit_keep(db, sg, jg + 1L, entry, true, next)
+}
+
+fn patch_split_jobs(b : sql::Burst, st : String, key : String, edit : JobsEdit) -> sql::SqlResult[Bool] {
   let sg = b.db.table_generation("session")
   let dg = b.db.table_generation("session_detail")
-  let (hit, raw) = match row_typed(b.db, JOBS_PATCH_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
-    (r.col_int(0) == 1, r.col_opt_text(1))
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
-  }
-  let value = if hit { parsed_opt(raw) } else {
-    match base_codec::json_parse_fields(raw.unwrap_or(""), ["jobs"]) {
-      Some(d) => base_codec::json_get(d, "jobs")
-      None => None
+  let jg = jobs_generation(b.db)
+  let entry = open_reads_key(st, key)
+  let (hit, raw) = match jobs_edit_cached(b.db, sg, jg, entry) {
+    Some((h, t)) => (h, Some(t))
+    None => {
+      let read = match row_typed(b.db, JOBS_EDIT_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
+        (r.col_int(0) == 1, r.col_opt_text(1))
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(row) => row.unwrap_or((false, None))
+      }
+      match read.1 {
+        Some(t) => jobs_edit_keep(b.db, sg, jg, entry, read.0, t)
+        None => ()
+      }
+      read
     }
   }
-  let jobs = match value {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => {
+  let text = match raw {
+    Some(t) => t
+    None => {
       if !hit { session_detail_no_jobs_note(b.db, sg, dg, st, key) }
       return sql::SqlResult::Ok(false)
     }
   }
-  let current = if hit { raw.unwrap_or("") } else { base_codec::json_stringify(base_codec::json_arr(jobs)) }
-  let next = base_codec::json_stringify(base_codec::json_arr(change(jobs)))
-  if current == next { return sql::SqlResult::Ok(false) }
+  let next = match jobs_text_scan(text) {
+    Some(t) => match jobs_text_edit(text, t, edit) {
+      Some(n) => n
+      None => return sql::SqlResult::Ok(false)
+    }
+    None => {
+      // (text `json_stringify` would write otherwise: parsed and written whole, as ever)
+      let jobs = match parsed_opt(Some(text)) {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => {
+          if !hit { session_detail_no_jobs_note(b.db, sg, dg, st, key) }
+          return sql::SqlResult::Ok(false)
+        }
+      }
+      let current = if hit { text } else { base_codec::json_stringify(base_codec::json_arr(jobs)) }
+      let n = base_codec::json_stringify(base_codec::json_arr(jobs_edit_apply(edit, jobs)))
+      if current == n { return sql::SqlResult::Ok(false) }
+      n
+    }
+  }
   let stmt = if hit { "UPDATE session_detail_jobs SET jobs=?3 WHERE station=?1 AND key=?2" } else { JOBS_INSERT }
   match b.run_typed(stmt, params=jobs_params(st, key, next)) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+    sql::SqlResult::Ok(_) => {
+      jobs_edit_written(b.db, sg, dg, jg, entry, next)
+      sql::SqlResult::Ok(true)
+    }
   }
 }
 

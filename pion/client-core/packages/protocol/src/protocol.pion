@@ -393,6 +393,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("query", ParamKind::PStr, ParamHow::HDef),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
       ("station", ParamKind::PStr, ParamHow::HSkip),
       ("archived", ParamKind::PBool, ParamHow::HSkip),
@@ -405,6 +406,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("q", ParamKind::PStr, ParamHow::HReq),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
+      ("offset", ParamKind::PU32, ParamHow::HSkip),
       ("archived", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }

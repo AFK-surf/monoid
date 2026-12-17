@@ -1395,7 +1395,8 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-stations-existing" => up("add-existing", "", 0)
     "settings-stations-command" => up("add-command", "", 0)
-    "settings-first-station" => fx.none = true
+    // (-hub: none yet but the workspace's Monoid Hub: the places' own ways to the first station, no page across them)
+    "settings-first-station" | "settings-first-station-hub" | "place-first-station-home" | "place-first-station-profiles" | "place-first-station-connects" | "place-first-station-hub-profiles" => fx.none = true
     "settings-profile-lower" => up("", "settings/profile/ws1/st1/cc", 2)
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
     // The sharing section of the made-up subscription, for reviewing its on-screen layout.
@@ -1899,7 +1900,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
+    "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -1949,6 +1950,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks-trusted" | "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
+    "settings-station-tasks-org" => "station:ws1/cc33"
     "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-pending-approval" | "settings-pending-approval-other" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
     "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
@@ -1997,11 +1999,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-overview-fleet" => "stations-overview"
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
-    "settings-connect-hub-hosted" | "settings-connect-hub-codex" => "connect:hub#k1"
+    "settings-connect-hub-hosted" | "settings-connect-hub-codex" | "settings-connect-hub-auto" | "settings-connect-hub-auto-on" => "connect:hub#k1"
     "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     _ if m.starts_with("settings-new-hub-connect") => "connects"
     // (the jobs page with jobs waiting for room: their own group first)
-    "settings-jobs-queued" => "jobs"
+    "settings-jobs-queued" | "settings-jobs-dense" => "jobs"
     // (MCP 服务 of a workspace of many stations, each of its cases: fx_mcp_stations)
     _ if m.starts_with("settings-mcp") => "mcp"
     _ =>
@@ -3817,6 +3819,12 @@ fn pairing_places() -> Array[codec::Json] {
 }
 
 ///|
+/// The shell can read the first topic before fixture_page opens the requested place.
+pub fn fx_no_station(mode : String) -> Bool {
+  fx.none || mode == "settings-first-station" || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
+}
+
+///|
 /// A made-up settings topic, None for one these do not make.
 pub fn fixture_topic(mode : String, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   fixture_open.on_reset = fixture_reset
@@ -3867,7 +3875,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -3962,7 +3970,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (远程 at real size: twenty machines online, remote20_fixture.pion)
     "stations" if remote20_mode(mode) => Some(remote20_stations_topic())
     "stations" =>
-    if fx.none {
+    if fx_no_station(mode) {
       Some(codec::Json::Array([]))
     } else if mode.starts_with("settings-mcp") {
       Some(codec::Json::Array(fx_mcp_stations(mode)))
@@ -4146,6 +4154,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode.starts_with("settings-new-hub-connect") =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
+    "connects" if mode == "settings-connect-hub-auto" || mode == "settings-connect-hub-auto-on" =>
+    match fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connect-hub-hosted") {
+      Some(v) => Some(fx_with_auto(v, mode == "settings-connect-hub-auto-on"))
+      None => None
+    }
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" || mode == "settings-connect-hub-codex" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
     // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
@@ -4180,6 +4193,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(v) => Some(fx_with_auto(v, true, worker=mode == "settings-connect-comma-auto-worker"))
       None => None
     }
+    "hub" if mode == "settings-first-station-hub" || mode == "place-first-station-hub-profiles" =>
+    Some(obj([("id", str("hub")), ("name", str("Monoid Hub")), ("online", codec::Json::True)]))
+    "hub" => Some(codec::Json::Null)
+    // (a workspace with no station yet: no connect on any, settings-first-station)
+    "connects" if fx_no_station(mode) =>
+    Some(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))]))
     "connects" =>
     Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
       "settings-connect-comma" => fx_connect_as("comma")
@@ -4263,6 +4282,9 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 
     "vaultItems" =>
     Some(fx_moved(obj([("vault", str("v1")), ("name", str("林的库")), ("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("lastUse", obj([("at", stamp_of("昨天")), ("session", str("s-c1")), ("chatTitle", str("修 CI")), ("mode", str("proxy")), ("hosts", codec::Json::Array([]))])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••")), ("secret", codec::Json::False), ("mono", codec::Json::False)]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••")), ("secret", codec::Json::True), ("mono", codec::Json::True)])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("version", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None)), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
+    // (a workspace with no station yet: no profile on any, settings-first-station)
+    "profiles" if fx_no_station(mode) =>
+    Some(obj([("items", codec::Json::Array([])), ("attention", codec::Json::Number(0.0, Option::None)), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])), ("manages", codec::Json::True)]))
     "profiles" => {
       let row = fn(p : codec::Json) -> codec::Json {
         // how it is, as the core says it (views/profiles.ts stateOf): its trouble, in its check's words where the check
@@ -6302,7 +6324,16 @@ fn fx_with_auto(v : codec::Json, on : Bool, worker : Bool = false) -> codec::Jso
               let models = codec::Json::Array([obj([("id", str("jev-latest")), ("name", str("Jev"))]), obj([("id", str("qwen3.6-flash")), ("name", str("Qwen3.6 Flash"))])])
               let fs : Array[(String, codec::Json)] = [("models", models)]
               if run != "" {
-                fs.push(("run", obj([("decisionModel", str(run)), ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" }))])))
+                let tiers = obj([
+                  ("high", str("Claude · Opus 5.5 · high")),
+                  ("medium", str("Claude · Sonnet 5.5")),
+                  ("low", str("Claude · Haiku 4.5")),
+                ])
+                fs.push(("run", obj([
+                  ("decisionModel", str(run)),
+                  ("decisionName", str(if run == "jev-latest" { "Jev" } else { "Qwen3.6 Flash" })),
+                  ("tiers", tiers),
+                ])))
               }
               if worker {
                 fs.push(("worker", obj([("decisionModel", str("qwen3.6-flash")), ("decisionName", str("Qwen3.6 Flash"))])))

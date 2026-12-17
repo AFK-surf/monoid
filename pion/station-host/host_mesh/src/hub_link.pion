@@ -286,6 +286,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.inbox.is_dark_wake() { return }
   self.sync_marks_tick(now, secs)
   self.sync_records_tick(now, secs)
   self.hub_peer_tick(now, secs)
@@ -445,7 +446,7 @@ fn Plane::hub_completed(self : Plane, d : host_shim::ShellDone, now : Int64, sec
   let h = self.hub
   if d.id == h.opening {
     h.opening = 0L
-    let stale = h.stale_open
+    let stale = h.stale_open || self.inbox.is_dark_wake()
     h.stale_open = false
     match station_http::decode_ws_open_done(d) {
       Ok(id) if stale => { let _ = self.call("ws.close", socket_arg(id)) }

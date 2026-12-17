@@ -776,6 +776,7 @@ pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : Stri
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen), said=said)
+  match res { Ok(c) => self.actor.publish_vault_request_from_db(db, caller.workspace, c.request_id); Err(_) => () }
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
@@ -798,6 +799,7 @@ pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : 
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt, said=said)
+  match res { Ok(c) => self.actor.publish_vault_request_from_db(db, caller.workspace, c.request_id); Err(_) => () }
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
@@ -806,6 +808,7 @@ pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : St
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
   let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt, said=said)
+  match res { Ok(c) => self.actor.publish_vault_request_from_db(db, caller.workspace, c.request_id); Err(_) => () }
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }

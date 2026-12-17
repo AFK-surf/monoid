@@ -50,9 +50,12 @@ const STATUS: Record<string, number> = {
   referral_invalid: 404, referral_self: 409, referral_already_claimed: 409, referral_cycle: 409, referral_ineligible: 403,
   invalid_note: 400, invalid_expiry: 400, invalid_limits: 400, invalid_days: 400, invalid_scopes: 400, too_many_keys: 409, key_not_found: 404,
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
-  break_glass_required: 403, org_managed_workspace: 403, org_not_found: 404, org_suspended: 403, org_guests_disabled: 403, org_managed_stations_only: 403, org_station_boundary: 403, org_managed_no_lock: 409,
+  org_managed_workspace: 403, org_iam_managed_member: 403, team_not_found: 404, pool_not_found: 404, grant_not_found: 404, access_not_found: 404,
+  team_depth_exceeded: 400, team_cycle: 409, team_has_children: 409, shared_pool_no_vault: 409, pool_has_stations: 409, name_taken: 409,
+  agent_station_single_workspace: 409, compute_station_pool_managed: 409, workspace_has_external_members: 409, org_policy_locked: 409,
+  invalid_policy: 400, invalid_expires: 400, org_not_found: 404, org_suspended: 403, org_guests_disabled: 403, org_managed_stations_only: 403, org_station_boundary: 403, org_managed_no_lock: 409,
   locked_workspace_must_unlock_first: 409, workspace_in_other_org: 409, already_in_org: 409, workspace_owner_required: 403, last_org_owner: 409,
-  org_seats_full: 429, org_workspaces_full: 429, reason_required: 400, invalid_status: 400, invalid_mode: 400, invalid_access: 400, invalid_caps: 400,
+  org_seats_full: 429, org_workspaces_full: 429, reason_required: 400, invalid_status: 400, invalid_mode: 400,
   binding_not_found: 404, station_in_other_org: 409, station_outside_org: 409,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
@@ -485,7 +488,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
             fail(401, "unauthorized");
           }
           const beta = betaOrigin(env);
-          return { org: made!.org, workspace: made!.workspace, ...withCommands(env, { token: made!.token, expires_at: made!.expires_at }, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
+          return { org: made!.org, mode: made!.mode, workspace: made!.workspace, pool: made!.pool, ...withCommands(env, { token: made!.token, expires_at: made!.expires_at }, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request)) };
         });
         if (failedAuth) await recordApiKeyFailure(env, request, "sfpk");
         return response;
@@ -592,7 +595,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         workspaces: ctx.workspaces,
         admin_workspaces: ctx.adminWorkspaces,
         pk_sha256: pkSha256,
-      }, ctx.keyId);
+      }, ctx.keyId, ctx.expiresAt);
       return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };
     });
   }
@@ -760,8 +763,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
-      const { role, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
-      const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid });
+      const { role, credential_expires_at, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said));
+      const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid }, "EdDSA", credential_expires_at);
       // The device's relay token (grants.ts signRelayToken), renewed with its credential.
       const relay = await signRelayToken(env, input.device as string, { acc: sub });
       return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };
@@ -1317,6 +1320,12 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   if (wsHub && method === "POST") {
     if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
     return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
+  }
+  // Turns a workspace's app switches on or off for its members, a merge of what it has: { chats_mine_only: boolean | null }.
+  const wsUi = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/ui-config$/.exec(path);
+  if (wsUi && method === "POST") {
+    const detail = Object.entries(input).map(([key, value]) => `${key}=${value === true ? "on" : "off"}`).join(" ");
+    return audited(env, by, "workspace.ui_config", `workspace:${wsUi[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceUiConfig(wsUi[1]!, input)));
   }
   // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
   // Enterprise orgs (org-api.ts): listed, one made ({ name, owner_email, max_seats, max_workspaces, max_stations,

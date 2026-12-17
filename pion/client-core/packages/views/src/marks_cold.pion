@@ -10,15 +10,47 @@ pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.
 pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
 pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"
 
+/// A marked chat as 待处理 reads it cold: its record's text, or where `chat_marks_row` missed it, the record as
+/// `store::chat_marks_slim_parsed` read it (`parsed`, `text` then ""), so it is never written out and read back.
+struct ColdMarkRow {
+  station : String
+  id : String
+  last_active : Int64
+  text : String
+  parsed : Option[base_codec::Json]
+  unread : Option[Int64]
+}
+
+/// `read_marked_row` of a row read cold, of its record where it was read without its text.
+fn cold_marked_row(r : ColdMarkRow, me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
+  match r.parsed {
+    Some(raw) => read_marked_row_parsed(r.station, r.id, r.last_active, raw, None, r.unread, me, lang, said)
+    None => read_marked_row(r.station, r.id, r.last_active, r.text, r.unread, me, lang, said)
+  }
+}
+
+/// `marked_answered` of a row read cold (`cold_marked_row`): one answered is read again of its record answered.
+fn MarksMemo::cold_marked_answered(self : MarksMemo, db : sql::Sql, r : ColdMarkRow, row : MarkedRow, me : base_codec::Json,
+  lang : String, said : Bool) -> Option[MarkedRow] {
+  match r.parsed {
+    Some(raw) => match marked_asks(row) {
+      Some((th, seq)) if answered_after(db, self, r.station, th, seq, false) =>
+      read_marked_row_parsed(r.station, r.id, r.last_active, row_answered(raw), None, r.unread, me, lang, said)
+      _ => Some(row)
+    }
+    None => self.marked_answered(db, r.station, row, r.id, r.last_active, r.text, r.unread, me, lang, said)
+  }
+}
+
 pub fn MarksMemo::flush_marks_rows(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Int] {
   self.marks_pending.flush(db)
 }
 
 // Keep the index order even when hits and misses alternate. The second read addresses
 // each missing record by its full primary key and puts it back in its original slot.
-fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bool) -> Option[Array[(String, String, Int64, String, Option[Int64])]] {
+fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bool) -> Option[Array[ColdMarkRow]] {
   if !db.verified_tables.contains(store::CHAT_MARKS_ROW) || !db.verified_tables.contains("chat_marks") || db.indexes_later.contains("chat_marks") { return None }
-  let rows : Array[(String, String, Int64, String, Option[Int64])] = []
+  let rows : Array[ColdMarkRow] = []
   let missing : Array[base_codec::Json] = []
   let slots : Array[Int] = []
   let offset = if many { 1 } else { 0 }
@@ -27,11 +59,11 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     let st = if many { r.col_text(0) } else { arg }
     let id = r.col_text(offset)
     match r.col_opt_text(offset + 2) {
-      Some(raw) => rows.push((st, id, r.col_int64(offset + 1), raw, r.col_opt_int64(offset + 3)))
+      Some(raw) => rows.push(ColdMarkRow::{ station: st, id, last_active: r.col_int64(offset + 1), text: raw, parsed: None, unread: r.col_opt_int64(offset + 3) })
       None => {
         slots.push(rows.length())
         missing.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(id)]))
-        rows.push((st, id, 0L, "", None))
+        rows.push(ColdMarkRow::{ station: st, id, last_active: 0L, text: "", parsed: None, unread: None })
       }
     }
     true
@@ -53,8 +85,10 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     let slot = slots[r.col_int(0)]
     let row = rows[slot]
     let raw = r.col_text(2)
-    let text = if db.is_read_only() { raw } else { store::chat_marks_slim_json(raw) }
-    rows[slot] = (row.0, row.1, r.col_int64(1), text, r.col_opt_int64(3))
+    // (its record kept as it is read, written out only as it is kept: `MarksRowPending::flush`)
+    let parsed = if db.is_read_only() { None } else { store::chat_marks_slim_parsed(raw) }
+    let text = match parsed { Some(_) => ""; None => raw }
+    rows[slot] = ColdMarkRow::{ station: row.station, id: row.id, last_active: r.col_int64(1), text, parsed, unread: r.col_opt_int64(3) }
     found[0] += 1
     true
   }) {
@@ -65,7 +99,10 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
   if !db.is_read_only() {
     for slot in slots {
       let row = rows[slot]
-      self.marks_pending.hold(db, row.0, row.1, row.2, row.4, row.3)
+      match row.parsed {
+        Some(slim) => self.marks_pending.hold_parsed(db, row.station, row.id, row.last_active, row.unread, slim)
+        None => self.marks_pending.hold(db, row.station, row.id, row.last_active, row.unread, row.text)
+      }
     }
   }
   Some(rows)

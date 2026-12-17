@@ -158,7 +158,8 @@ fn ClientCore::vault_request_k(self : ClientCore, ws : String, id : String, k : 
     k(found())
     return
   }
-  // (every station read again, done as soon as one brought it, `OTHERS_MS` after one that did not)
+  // (every station read again, done as soon as one brought it, as all were read, or `TAKEN_MS` at most: never
+  // `OTHERS_MS` after one that did not, as only the station that asked has it and every other says so at once)
   self.vault_fan_k(self.vault_station_ids(ws), fn(s : String, got : (VaultSaid) -> Unit) -> Unit {
     self.vault_read_station_k(ws + "/" + s, true, fn() -> Unit {
       match found() {
@@ -166,7 +167,7 @@ fn ClientCore::vault_request_k(self : ClientCore, ws : String, id : String, k : 
         Err(e) => got(VaultSaid::Refused(s, 0, e))
       }
     })
-  }, fn(_all : Array[VaultSaid]) -> Unit { k(found()) })
+  }, fn(_all : Array[VaultSaid]) -> Unit { k(found()) }, refusal_deadline=false)
 }
 
 /// A decision told to the station that asked (`#postDecision`): one it says is gone let go of here, and that station

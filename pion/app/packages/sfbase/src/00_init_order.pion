@@ -97,6 +97,11 @@ let rainbow_seeded : signals::Ref[Bool] = signals::ref_new(false)
 // origin: app_frame.mbt:291:1:39:51
 let accent_preview_owner : signals::Ref[Int] = signals::ref_new(0)
 
+// monoid-process-global: the device palette is shared, only its current drag owner may restore it.
+let comma_preview_owner : signals::Ref[Int] = signals::ref_new(0)
+// monoid-process-global: the same device theme drives every window during a drag.
+let comma_preview : signals::Signal[Option[sf::CommaStudio]] = signals::signal(None, same=fn(a, b) { a == b })
+
 // origin: app_frame.mbt:351:1:37:56
 let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
 
@@ -5508,6 +5513,10 @@ let activity_bridge : ActivityBridge = ActivityBridge::{ items: signals::signal(
 // Android watched-chat live notification state (live_watch.pion)
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: the language Android's host was last told the push channel's name in (notices.pion push_texts_sync), one host for the process
+let push_texts_lang : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: a test's switch for push_texts_sync, one host for the process
+let push_texts_forced : signals::Ref[Bool] = signals::ref_new(false)
 
 // monoid-process-global: the native worker serves every window in this process.
 pub let core_stalled : signals::Signal[Bool] = signals::signal(false)
@@ -6427,6 +6436,8 @@ let words_keys : String =
 "core-logic.jobs.every.jobs\u{1e}" +
 "core-logic.jobs.every.services\u{1e}" +
 "core-logic.jobs.every.watches\u{1e}" +
+"core-logic.jobs.exit_code\u{1e}" +
+"core-logic.jobs.notices\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
 "core-misc.connect.feishu.denied\u{1e}" +
 "core-misc.connect.feishu.expired\u{1e}" +
@@ -6587,6 +6598,7 @@ let words_keys : String =
 "web-main.attention.filter.action\u{1e}" +
 "web-main.attention.filter.all\u{1e}" +
 "web-main.attention.filter.history\u{1e}" +
+"web-main.attention.filter.status\u{1e}" +
 "web-main.attention.filter.unread\u{1e}" +
 "web-main.attention.inboxTitle\u{1e}" +
 "web-main.attention.label\u{1e}" +
@@ -6623,7 +6635,9 @@ let words_keys : String =
 "web-main.attention.snooze.tomorrow\u{1e}" +
 "web-main.attention.snoozedHeader\u{1e}" +
 "web-main.attention.space.all\u{1e}" +
-"web-main.attention.space.current\u{1e}" +
+"web-main.attention.space.currentMuted\u{1e}" +
+"web-main.attention.space.currentNamed\u{1e}" +
+"web-main.attention.space.label\u{1e}" +
 "web-main.attention.space.muted\u{1e}" +
 "web-main.attention.unsnooze\u{1e}" +
 "web-main.attention.untitled\u{1e}" +
@@ -7021,10 +7035,23 @@ let words_keys : String =
 "web-main.island.started\u{1e}" +
 "web-main.island.stop\u{1e}" +
 "web-main.island.unavailable\u{1e}" +
+"web-main.jobs.all\u{1e}" +
+"web-main.jobs.archived\u{1e}" +
+"web-main.jobs.chatWorking\u{1e}" +
 "web-main.jobs.chip\u{1e}" +
+"web-main.jobs.config\u{1e}" +
+"web-main.jobs.failed\u{1e}" +
+"web-main.jobs.group.jobs\u{1e}" +
+"web-main.jobs.group.queued\u{1e}" +
+"web-main.jobs.group.services\u{1e}" +
+"web-main.jobs.group.simulators\u{1e}" +
+"web-main.jobs.group.terminals\u{1e}" +
+"web-main.jobs.group.views\u{1e}" +
+"web-main.jobs.group.watches\u{1e}" +
 "web-main.jobs.inPanel\u{1e}" +
 "web-main.jobs.jobs\u{1e}" +
 "web-main.jobs.long\u{1e}" +
+"web-main.jobs.machines\u{1e}" +
 "web-main.jobs.more\u{1e}" +
 "web-main.jobs.noNotices.after\u{1e}" +
 "web-main.jobs.noNotices.before\u{1e}" +
@@ -7032,14 +7059,32 @@ let words_keys : String =
 "web-main.jobs.none\u{1e}" +
 "web-main.jobs.noneInChat\u{1e}" +
 "web-main.jobs.noneNote\u{1e}" +
+"web-main.jobs.noopFolded\u{1e}" +
 "web-main.jobs.notices\u{1e}" +
 "web-main.jobs.others\u{1e}" +
+"web-main.jobs.othersHead\u{1e}" +
+"web-main.jobs.outcome.changed\u{1e}" +
+"web-main.jobs.outcome.failed\u{1e}" +
+"web-main.jobs.outcome.noop\u{1e}" +
+"web-main.jobs.outcome.ok\u{1e}" +
+"web-main.jobs.outcome.running\u{1e}" +
 "web-main.jobs.output\u{1e}" +
+"web-main.jobs.progress\u{1e}" +
+"web-main.jobs.quiet\u{1e}" +
+"web-main.jobs.restarting\u{1e}" +
+"web-main.jobs.restarts\u{1e}" +
+"web-main.jobs.runCount\u{1e}" +
+"web-main.jobs.runs\u{1e}" +
+"web-main.jobs.scope.mine\u{1e}" +
+"web-main.jobs.scope.others\u{1e}" +
+"web-main.jobs.seeAll\u{1e}" +
 "web-main.jobs.services\u{1e}" +
 "web-main.jobs.show\u{1e}" +
 "web-main.jobs.stop\u{1e}" +
 "web-main.jobs.stopNamed\u{1e}" +
 "web-main.jobs.stopWhat\u{1e}" +
+"web-main.jobs.troubled\u{1e}" +
+"web-main.jobs.wrote\u{1e}" +
 "web-main.keymap.chat.archive\u{1e}" +
 "web-main.keymap.chat.find\u{1e}" +
 "web-main.keymap.chat.history\u{1e}" +
@@ -7230,6 +7275,8 @@ let words_keys : String =
 "web-main.newChat.placeholder\u{1e}" +
 "web-main.newChat.profilesDisabled\u{1e}" +
 "web-main.newChat.seeStations\u{1e}" +
+"web-main.newChat.serverlessAsleep\u{1e}" +
+"web-main.newChat.serverlessWaking\u{1e}" +
 "web-main.newChat.startHere\u{1e}" +
 "web-main.newChat.stationAutoCount\u{1e}" +
 "web-main.newChat.stationColCpu\u{1e}" +
@@ -7246,6 +7293,7 @@ let words_keys : String =
 "web-main.newChat.thisMachine\u{1e}" +
 "web-main.newChat.title\u{1e}" +
 "web-main.newChat.visibleToAll\u{1e}" +
+"web-main.newChat.wakeServerless\u{1e}" +
 "web-main.noel.blessingFormula\u{1e}" +
 "web-main.noel.blessingFull\u{1e}" +
 "web-main.noel.blessingTail\u{1e}" +
@@ -7512,6 +7560,53 @@ let words_keys : String =
 "web-main.rail.reset\u{1e}" +
 "web-main.rail.title\u{1e}" +
 "web-main.rail.unpinWorkspace\u{1e}" +
+"web-main.recap.activeDaysLabel\u{1e}" +
+"web-main.recap.badge30d\u{1e}" +
+"web-main.recap.badgeSpecial\u{1e}" +
+"web-main.recap.bentoActiveDays\u{1e}" +
+"web-main.recap.bentoBusiest\u{1e}" +
+"web-main.recap.bentoDaysUnit\u{1e}" +
+"web-main.recap.bentoHighlight\u{1e}" +
+"web-main.recap.bentoHolidayBadge\u{1e}" +
+"web-main.recap.bentoHolidayTitle\u{1e}" +
+"web-main.recap.bentoMachines\u{1e}" +
+"web-main.recap.bentoModel\u{1e}" +
+"web-main.recap.bentoModelDist\u{1e}" +
+"web-main.recap.bentoStreak\u{1e}" +
+"web-main.recap.bentoTokens\u{1e}" +
+"web-main.recap.bentoUsage\u{1e}" +
+"web-main.recap.close\u{1e}" +
+"web-main.recap.copiedImage\u{1e}" +
+"web-main.recap.copyImage\u{1e}" +
+"web-main.recap.daysAgo30\u{1e}" +
+"web-main.recap.earliestPrompt\u{1e}" +
+"web-main.recap.exampleNote\u{1e}" +
+"web-main.recap.footerSummary\u{1e}" +
+"web-main.recap.latestPrompt\u{1e}" +
+"web-main.recap.loadFailed\u{1e}" +
+"web-main.recap.loading\u{1e}" +
+"web-main.recap.machinesIdle\u{1e}" +
+"web-main.recap.machinesOnline\u{1e}" +
+"web-main.recap.peopleCount\u{1e}" +
+"web-main.recap.replay\u{1e}" +
+"web-main.recap.saveFailed\u{1e}" +
+"web-main.recap.savePoster3x\u{1e}" +
+"web-main.recap.saving\u{1e}" +
+"web-main.recap.skip\u{1e}" +
+"web-main.recap.statCost\u{1e}" +
+"web-main.recap.statMachines\u{1e}" +
+"web-main.recap.statModel\u{1e}" +
+"web-main.recap.streakDays\u{1e}" +
+"web-main.recap.title\u{1e}" +
+"web-main.recap.today\u{1e}" +
+"web-main.recap.topChatsTitle\u{1e}" +
+"web-main.recap.topModelLabel\u{1e}" +
+"web-main.recap.totalTokens\u{1e}" +
+"web-main.recap.unavailable\u{1e}" +
+"web-main.recap.usageLabel\u{1e}" +
+"web-main.recap.window30d\u{1e}" +
+"web-main.recap.workDuration\u{1e}" +
+"web-main.recap.workHours\u{1e}" +
 "web-main.relay.action\u{1e}" +
 "web-main.relay.addConnect\u{1e}" +
 "web-main.relay.bot.in\u{1e}" +
@@ -8126,7 +8221,12 @@ let words_keys : String =
 "web-main.switcher.actions\u{1e}" +
 "web-main.switcher.archived\u{1e}" +
 "web-main.switcher.back\u{1e}" +
+"web-main.switcher.broadenAll\u{1e}" +
+"web-main.switcher.broadenArchived\u{1e}" +
+"web-main.switcher.broadenClearFilters\u{1e}" +
+"web-main.switcher.broadenEverywhere\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
+"web-main.switcher.clearRecent\u{1e}" +
 "web-main.switcher.filterSummary\u{1e}" +
 "web-main.switcher.group.chat\u{1e}" +
 "web-main.switcher.group.global\u{1e}" +
@@ -8138,13 +8238,32 @@ let words_keys : String =
 "web-main.switcher.hintOpen\u{1e}" +
 "web-main.switcher.hintScope\u{1e}" +
 "web-main.switcher.jobs\u{1e}" +
+"web-main.switcher.lateReordered\u{1e}" +
+"web-main.switcher.lateResults\u{1e}" +
 "web-main.switcher.messages\u{1e}" +
 "web-main.switcher.more\u{1e}" +
+"web-main.switcher.moreInChat\u{1e}" +
 "web-main.switcher.noMatch\u{1e}" +
 "web-main.switcher.none\u{1e}" +
 "web-main.switcher.onlyHere\u{1e}" +
+"web-main.switcher.opAfter\u{1e}" +
+"web-main.switcher.opBefore\u{1e}" +
+"web-main.switcher.opExclude\u{1e}" +
+"web-main.switcher.opFrom\u{1e}" +
+"web-main.switcher.opHeader\u{1e}" +
+"web-main.switcher.opIn\u{1e}" +
+"web-main.switcher.opMe\u{1e}" +
+"web-main.switcher.opMonth\u{1e}" +
+"web-main.switcher.opPhrase\u{1e}" +
+"web-main.switcher.opToday\u{1e}" +
+"web-main.switcher.opWeek\u{1e}" +
+"web-main.switcher.opYesterday\u{1e}" +
 "web-main.switcher.outside\u{1e}" +
+"web-main.switcher.pageEnd\u{1e}" +
+"web-main.switcher.pageLoading\u{1e}" +
 "web-main.switcher.recent\u{1e}" +
+"web-main.switcher.recentSearches\u{1e}" +
+"web-main.switcher.removeRecent\u{1e}" +
 "web-main.switcher.search\u{1e}" +
 "web-main.switcher.stationScope\u{1e}" +
 "web-main.switcher.stationUnavailable\u{1e}" +
@@ -10278,6 +10397,7 @@ let words_keys : String =
 "web-pages.settings.serverless.starting\u{1e}" +
 "web-pages.settings.serverless.system\u{1e}" +
 "web-pages.settings.stations.add\u{1e}" +
+"web-pages.settings.stations.addOtherShort\u{1e}" +
 "web-pages.settings.stations.namePrompt\u{1e}" +
 "web-pages.settings.stations.noneYet\u{1e}" +
 "web-pages.settings.stations.remove\u{1e}" +
@@ -11904,7 +12024,7 @@ let en_packed : String =
 "Keep your agents working\u{1e}" +
 "Finish signing in in your browser\u{1e}" +
 "Add your first station\u{1e}" +
-"Agents work on your machines. Start by adding a Mac, Windows or Linux machine.\u{1e}" +
+"Agents run on your computer or server. Connect a machine to get started.\u{1e}" +
 "Settings\u{1e}" +
 "Check for updates\u{1e}" +
 "Checking\u{1e}" +
@@ -12002,6 +12122,8 @@ let en_packed : String =
 "Background jobs\u{1e}" +
 "Web services\u{1e}" +
 "Scheduled watches\u{1e}" +
+"Exit code {code}\u{1e}" +
+"{n} notices\u{1f}1 notice\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
 "Authorization was declined in Feishu\u{1e}" +
 "QR code expired\u{1e}" +
@@ -12162,6 +12284,7 @@ let en_packed : String =
 "Needs attention\u{1e}" +
 "All\u{1e}" +
 "Recent notifications\u{1e}" +
+"Status\u{1e}" +
 "Unread only\u{1e}" +
 "Inbox\u{1e}" +
 "{n} items to do, click to view\u{1f}1 item to do, click to view\u{1e}" +
@@ -12198,7 +12321,9 @@ let en_packed : String =
 "Tomorrow 9:00\u{1e}" +
 "Snoozed {n}\u{1e}" +
 "All workspaces\u{1e}" +
-"This workspace\u{1e}" +
+"{name} (current, muted)\u{1e}" +
+"{name} (current)\u{1e}" +
+"Workspace\u{1e}" +
 "{name} (muted)\u{1e}" +
 "Restore\u{1e}" +
 "New chat\u{1e}" +
@@ -12517,7 +12642,7 @@ let en_packed : String =
 "{n} / {max}\u{1e}" +
 "New chats in this project start with it; a chat moved in is told only what changed.\u{1e}" +
 "Project prompt (optional)\u{1e}" +
-"Tell the agent what these chats are about and what to follow…\u{1e}" +
+"Goals and rules…\u{1e}" +
 "A project prompt is at most {max} characters\u{1e}" +
 "Rename\u{1e}" +
 "Retry\u{1e}" +
@@ -12596,10 +12721,23 @@ let en_packed : String =
 "Following on Lock Screen\u{1e}" +
 "Stop following on Lock Screen\u{1e}" +
 "Couldn’t start the Live Activity.\u{1e}" +
+"All\u{1e}" +
+"Archived\u{1e}" +
+"Chat active\u{1e}" +
 "Running {n}\u{1e}" +
+"Setup & log\u{1e}" +
+"Failed\u{1e}" +
+"Background jobs\u{1e}" +
+"Queued\u{1e}" +
+"Web services\u{1e}" +
+"Simulators\u{1e}" +
+"Terminals\u{1e}" +
+"Remote connections\u{1e}" +
+"Scheduled watches\u{1e}" +
 "Open in panel\u{1e}" +
 "Jobs\u{1e}" +
 "Long-running services and jobs\u{1e}" +
+"{n} machines\u{1f}1 machine\u{1e}" +
 "{n} more\u{1f}1 more\u{1e}" +
 " appear here.\u{1e}" +
 "No notices yet. Messages it sends with \u{1e}" +
@@ -12607,14 +12745,32 @@ let en_packed : String =
 "No services or jobs yet\u{1e}" +
 "No services or jobs in this chat yet\u{1e}" +
 "Web pages and long-running jobs started by agents appear here\u{1e}" +
+"{n} checks, nothing new\u{1e}" +
 "Notices\u{1e}" +
 "Other running · {n}\u{1e}" +
+"Other running\u{1e}" +
+"Progress\u{1e}" +
+"Failed\u{1e}" +
+"Nothing new\u{1e}" +
+"Done\u{1e}" +
+"Running\u{1e}" +
 "Output\u{1e}" +
+"Progress\u{1e}" +
+"No output for {span}\u{1e}" +
+"Restarting\u{1e}" +
+"Restarted {n} times\u{1f}Restarted once\u{1e}" +
+"{n} runs\u{1f}1 run\u{1e}" +
+"Runs\u{1e}" +
+"Mine\u{1e}" +
+"Others\u{1e}" +
+"View all background jobs\u{1e}" +
 "Services\u{1e}" +
 "Show\u{1e}" +
 "Stop\u{1e}" +
 "Stop \"{name}\"\u{1e}" +
 "stop \"{name}\"\u{1e}" +
+"{n} not well\u{1f}1 not well\u{1e}" +
+"Output {ago}\u{1e}" +
 "Archive chat\u{1e}" +
 "Find in chat\u{1e}" +
 "Run history\u{1e}" +
@@ -12805,6 +12961,8 @@ let en_packed : String =
 "Do anything\u{1e}" +
 "Profiles are disabled\u{1e}" +
 "View station status\u{1e}" +
+"{name} is a serverless station. It sleeps when idle. Wake it to begin chatting.\u{1e}" +
+"Waking {name}. This can take a few minutes.\u{1e}" +
 "Start this machine's station\u{1e}" +
 "Auto ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -12821,6 +12979,7 @@ let en_packed : String =
 "this machine\u{1e}" +
 "New chat\u{1e}" +
 "Everyone in this workspace can read this chat. Keep credentials in Secrets\u{1e}" +
+"Wake {name}\u{1e}" +
 "e ∘ you = you\u{1e}" +
 "e ∘ you = you. Merry Christmas, see you next year.\u{1e}" +
 ". Merry Christmas, see you next year.\u{1e}" +
@@ -13087,6 +13246,53 @@ let en_packed : String =
 "Reset the rail\u{1e}" +
 "Rail\u{1e}" +
 "Remove from the rail\u{1e}" +
+"Active Days\u{1e}" +
+"Last 30 days\u{1e}" +
+"Holiday Edition\u{1e}" +
+"ACTIVE DAYS · 30D\u{1e}" +
+"PEAK DAY\u{1e}" +
+"{n} days\u{1e}" +
+"TOP CHAT\u{1e}" +
+"HOLIDAY BADGE\u{1e}" +
+"Winter Glow · 2026\u{1e}" +
+"STATIONS\u{1e}" +
+"TOP MODEL\u{1e}" +
+"MODELS\u{1e}" +
+"{n}-day streak\u{1e}" +
+"TOKENS · 30D\u{1e}" +
+"USAGE · 30D\u{1e}" +
+"Close\u{1e}" +
+"Copied\u{1e}" +
+"Copy Image\u{1e}" +
+"30d ago\u{1e}" +
+"Earliest Prompt\u{1e}" +
+"Open in a 3D-capable client to watch the full 2026 Christmas Recap animation.\u{1e}" +
+"Summary View\u{1e}" +
+"Latest Prompt\u{1e}" +
+"Could not load the Christmas Recap asset. Please try again later.\u{1e}" +
+"Preparing Christmas Recap…\u{1e}" +
+"Connected\u{1e}" +
+"Online\u{1e}" +
+"{n} members\u{1e}" +
+"Replay 2026 Christmas Recap\u{1e}" +
+"Failed to export image\u{1e}" +
+"Save 3x PNG\u{1e}" +
+"Exporting…\u{1e}" +
+"Skip\u{1e}" +
+"Usage (30d)\u{1e}" +
+"Online / Stations\u{1e}" +
+"Top model (30d)\u{1e}" +
+"{n}-day streak\u{1e}" +
+"2026 Christmas Recap\u{1e}" +
+"Today\u{1e}" +
+"Top Chats\u{1e}" +
+"Top Model\u{1e}" +
+"Total Tokens\u{1e}" +
+"3D view is unavailable here; your year-in-review summary is ready below\u{1e}" +
+"Estimated Usage\u{1e}" +
+"Last 30 days\u{1e}" +
+"Work Time\u{1e}" +
+"{n}h\u{1e}" +
 "Continue in channel\u{1e}" +
 "Add a connection\u{1e}" +
 "In the channel\u{1e}" +
@@ -13701,7 +13907,12 @@ let en_packed : String =
 "Actions\u{1e}" +
 "Archived\u{1e}" +
 "All results\u{1e}" +
+"Search all categories\u{1e}" +
+"Include archived chats\u{1e}" +
+"Clear all filters\u{1e}" +
+"Include other workspaces\u{1e}" +
 "Chats\u{1e}" +
+"Clear recent searches\u{1e}" +
 "Filters: {named}\u{1e}" +
 "This chat\u{1e}" +
 "General\u{1e}" +
@@ -13713,13 +13924,32 @@ let en_packed : String =
 "Open\u{1e}" +
 "Switch tab\u{1e}" +
 "Tasks\u{1e}" +
+"Results reordered · Refresh\u{1e}" +
+"{n} new results · Refresh\u{1e}" +
 "Messages\u{1e}" +
 "Show more\u{1e}" +
+"{n} more\u{1e}" +
 "No results\u{1e}" +
 "No chats yet\u{1e}" +
 "This workspace only\u{1e}" +
+"On or after a date\u{1e}" +
+"Before a date\u{1e}" +
+"Exclude a word\u{1e}" +
+"Filter by sender\u{1e}" +
+"Search filters\u{1e}" +
+"Search in a chat\u{1e}" +
+"Sent by me\u{1e}" +
+"30 days ago\u{1e}" +
+"Match an exact phrase\u{1e}" +
+"Today\u{1e}" +
+"7 days ago\u{1e}" +
+"Yesterday\u{1e}" +
 "In {name}\u{1e}" +
+"Showing the first 200 results. Add keywords or filters.\u{1e}" +
+"Loading more…\u{1e}" +
 "Recent chats\u{1e}" +
+"Recent searches\u{1e}" +
+"Remove from recent\u{1e}" +
 "Search everything and actions\u{1e}" +
 "Limited to the selected station\u{1e}" +
 "Station unavailable\u{1e}" +
@@ -15853,6 +16083,7 @@ let en_packed : String =
 "Starting\u{1e}" +
 "System\u{1e}" +
 "Add station\u{1e}" +
+"Add another machine\u{1e}" +
 "Station name\u{1e}" +
 "No stations yet. An admin needs to add one.\u{1e}" +
 "Remove\u{1e}" +
@@ -17467,7 +17698,7 @@ let ja_packed : String =
 "agent を動かし続ける\u{1e}" +
 "ブラウザでサインインを完了してください\u{1e}" +
 "最初の station を追加\u{1e}" +
-"agent はあなたのマシン上で動作します。まずは Mac、Windows または Linux マシンを 1 台追加しましょう。\u{1e}" +
+"agent はパソコンまたはサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
 "設定\u{1e}" +
 "アップデートを確認\u{1e}" +
 "確認中\u{1e}" +
@@ -17565,6 +17796,8 @@ let ja_packed : String =
 "バックグラウンドジョブ\u{1e}" +
 "Web サービス\u{1e}" +
 "定期監視\u{1e}" +
+"終了コード {code}\u{1e}" +
+"{n} 件の通知\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
 "Feishu で認可が拒否されました\u{1e}" +
 "QR コードの有効期限が切れました\u{1e}" +
@@ -17725,6 +17958,7 @@ let ja_packed : String =
 "要対応のみ\u{1e}" +
 "すべて\u{1e}" +
 "最近の通知履歴\u{1e}" +
+"状態\u{1e}" +
 "未読のみ\u{1e}" +
 "受信トレイ\u{1e}" +
 "{n} 件の要対応（クリックして表示）\u{1e}" +
@@ -17761,7 +17995,9 @@ let ja_packed : String =
 "明朝 9:00\u{1e}" +
 "スヌーズ中 {n}\u{1e}" +
 "すべてのワークスペース\u{1e}" +
-"このワークスペース\u{1e}" +
+"{name}（現在、ミュート中）\u{1e}" +
+"{name}（現在）\u{1e}" +
+"ワークスペース\u{1e}" +
 "{name}（ミュート中）\u{1e}" +
 "今すぐ戻す\u{1e}" +
 "新しいチャット\u{1e}" +
@@ -18080,7 +18316,7 @@ let ja_packed : String =
 "{n} / {max}\u{1e}" +
 "このプロジェクトの新しいチャットは自動的にこれを引き継ぎます。移ってきたチャットには変更点だけを伝えます。\u{1e}" +
 "プロジェクトの Prompt（任意）\u{1e}" +
-"ここのチャットの目的や守るべきことを agent に伝えます…\u{1e}" +
+"目標とルール…\u{1e}" +
 "プロジェクトの Prompt は最大 {max} 文字です\u{1e}" +
 "名前を変更\u{1e}" +
 "再試行\u{1e}" +
@@ -18159,10 +18395,23 @@ let ja_packed : String =
 "ロック画面でフォロー中\u{1e}" +
 "ロック画面でのフォローをやめる\u{1e}" +
 "ライブアクティビティを開始できませんでした。\u{1e}" +
+"すべて\u{1e}" +
+"アーカイブ済み\u{1e}" +
+"チャット実行中\u{1e}" +
 "実行中 {n}\u{1e}" +
+"設定とログ\u{1e}" +
+"失敗\u{1e}" +
+"バックグラウンドジョブ\u{1e}" +
+"待機中\u{1e}" +
+"Web サービス\u{1e}" +
+"シミュレータ\u{1e}" +
+"ターミナル\u{1e}" +
+"リモート接続\u{1e}" +
+"定期監視\u{1e}" +
 "パネルで開く\u{1e}" +
 "ジョブ\u{1e}" +
 "長時間実行中のサービスとジョブ\u{1e}" +
+"{n} 台のマシン\u{1e}" +
 "ほか {n} 件\u{1e}" +
 " で送信されたメッセージがここに表示されます。\u{1e}" +
 "通知はまだありません。\u{1e}" +
@@ -18170,14 +18419,32 @@ let ja_packed : String =
 "サービスやジョブはまだありません\u{1e}" +
 "このチャットにはサービスやジョブがまだありません\u{1e}" +
 "Agent が起動した Web ページや長時間監視のジョブがここに表示されます\u{1e}" +
+"{n} 回チェック、変化なし\u{1e}" +
 "通知\u{1e}" +
 "その他の実行中 · {n}\u{1e}" +
+"その他の実行中\u{1e}" +
+"進展あり\u{1e}" +
+"失敗\u{1e}" +
+"変化なし\u{1e}" +
+"完了\u{1e}" +
+"実行中\u{1e}" +
 "出力\u{1e}" +
+"進捗\u{1e}" +
+"{span} 出力なし\u{1e}" +
+"再起動中\u{1e}" +
+"{n} 回再起動\u{1e}" +
+"{n} 回実行\u{1e}" +
+"実行履歴\u{1e}" +
+"自分\u{1e}" +
+"他のメンバー\u{1e}" +
+"すべてのバックグラウンドジョブを表示\u{1e}" +
 "サービス\u{1e}" +
 "表示\u{1e}" +
 "停止\u{1e}" +
 "「{name}」を停止\u{1e}" +
 "「{name}」を停止\u{1e}" +
+"{n} 件の異常\u{1e}" +
+"{ago}に出力\u{1e}" +
 "チャットをアーカイブ\u{1e}" +
 "チャット内を検索\u{1e}" +
 "実行履歴\u{1e}" +
@@ -18368,6 +18635,8 @@ let ja_packed : String =
 "何でも依頼してください\u{1e}" +
 "Profile が無効になっています\u{1e}" +
 "Station の状態を見る\u{1e}" +
+"{name} はサーバーレス Station で、アイドル時はスリープします。起動するとチャットを始められます。\u{1e}" +
+"{name} を起動しています。数分かかることがあります。\u{1e}" +
 "このマシンの Station を起動\u{1e}" +
 "自動割り当て ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -18384,6 +18653,7 @@ let ja_packed : String =
 "このマシン\u{1e}" +
 "新規チャット\u{1e}" +
 "このワークスペースのメンバー全員がこのチャットを読めます。機密情報は「シークレット」へ\u{1e}" +
+"{name} を起動\u{1e}" +
 "e ∘ あなた = あなた\u{1e}" +
 "e ∘ あなた = あなた。メリークリスマス、また来年。\u{1e}" +
 "。メリークリスマス、また来年。\u{1e}" +
@@ -18650,6 +18920,53 @@ let ja_packed : String =
 "サイドレールを初期設定に戻す\u{1e}" +
 "サイドレール\u{1e}" +
 "サイドバーの常駐を解除\u{1e}" +
+"稼働日数\u{1e}" +
+"直近 30 日間\u{1e}" +
+"ホリデー特集\u{1e}" +
+"稼働日数 · 30日\u{1e}" +
+"最忙日\u{1e}" +
+"{n} 日\u{1e}" +
+"注目チャット\u{1e}" +
+"ホリデーバッジ\u{1e}" +
+"冬夜の灯り · 2026\u{1e}" +
+"マシン\u{1e}" +
+"最頻モデル\u{1e}" +
+"モデル比率\u{1e}" +
+"最長 {n} 日連続\u{1e}" +
+"トークン · 30日\u{1e}" +
+"利用量 · 30日\u{1e}" +
+"閉じる\u{1e}" +
+"コピー済み\u{1e}" +
+"画像をコピー\u{1e}" +
+"30日前\u{1e}" +
+"最早プロンプト\u{1e}" +
+"3D表示対応クライアントで2026年クリスマス振り返りの全編をご覧いただけます。\u{1e}" +
+"サマリー表示\u{1e}" +
+"最遅プロンプト\u{1e}" +
+"クリスマス振り返りリソースの読み込みに失敗しました。しばらくしてから再試行してください。\u{1e}" +
+"クリスマス振り返りを準備しています…\u{1e}" +
+"接続済み\u{1e}" +
+"オンライン\u{1e}" +
+"{n} 人のメンバー\u{1e}" +
+"2026 クリスマス振り返りを再生\u{1e}" +
+"画像の書き出しに失敗しました\u{1e}" +
+"3x 画像を保存\u{1e}" +
+"書き出し中…\u{1e}" +
+"スキップ\u{1e}" +
+"利用量（30日間）\u{1e}" +
+"オンライン / マシン\u{1e}" +
+"最頻モデル（30日間）\u{1e}" +
+"最長 {n} 日連続\u{1e}" +
+"2026 クリスマス振り返り\u{1e}" +
+"今日\u{1e}" +
+"注目チャット\u{1e}" +
+"主力モデル\u{1e}" +
+"総トークン数\u{1e}" +
+"この環境では 3D 表示に対応していないため、年間振り返りの概要を表示しています\u{1e}" +
+"推定利用量\u{1e}" +
+"直近 30 日間\u{1e}" +
+"作業時間\u{1e}" +
+"{n} 時間\u{1e}" +
 "チャンネルで続ける\u{1e}" +
 "外部接続を追加\u{1e}" +
 "参加済み\u{1e}" +
@@ -19264,7 +19581,12 @@ let ja_packed : String =
 "操作\u{1e}" +
 "アーカイブ済み\u{1e}" +
 "すべての結果\u{1e}" +
+"「すべて」で検索\u{1e}" +
+"アーカイブ済みを含める\u{1e}" +
+"すべてのフィルターを解除\u{1e}" +
+"他のワークスペースを含める\u{1e}" +
 "チャット\u{1e}" +
+"最近の検索をクリア\u{1e}" +
 "絞り込み：{named}\u{1e}" +
 "現在のチャット\u{1e}" +
 "一般\u{1e}" +
@@ -19276,13 +19598,32 @@ let ja_packed : String =
 "開く\u{1e}" +
 "タブ切替\u{1e}" +
 "タスク\u{1e}" +
+"並び順が更新されました · 更新\u{1e}" +
+"新着 {n} 件 · 更新\u{1e}" +
 "メッセージ\u{1e}" +
 "さらに表示\u{1e}" +
+"他 {n} 件\u{1e}" +
 "一致する結果がありません\u{1e}" +
 "チャットはまだありません\u{1e}" +
 "このワークスペースのみ\u{1e}" +
+"指定日以降\u{1e}" +
+"指定日より前\u{1e}" +
+"キーワードを除外\u{1e}" +
+"送信者で絞り込む\u{1e}" +
+"検索フィルター\u{1e}" +
+"チャット内を検索\u{1e}" +
+"自分が送信\u{1e}" +
+"30 日前\u{1e}" +
+"フレーズに完全一致\u{1e}" +
+"今日\u{1e}" +
+"7 日前\u{1e}" +
+"昨日\u{1e}" +
 "{name} から\u{1e}" +
+"最初の 200 件を表示中。条件を追加してください。\u{1e}" +
+"さらに読み込み中…\u{1e}" +
 "最近のチャット\u{1e}" +
+"最近の検索\u{1e}" +
+"履歴から削除\u{1e}" +
 "すべての内容と操作を検索\u{1e}" +
 "選択した Station に限定\u{1e}" +
 "利用できない Station\u{1e}" +
@@ -21416,6 +21757,7 @@ let ja_packed : String =
 "起動中\u{1e}" +
 "システム\u{1e}" +
 "station を追加\u{1e}" +
+"別のマシンを追加\u{1e}" +
 "station 名\u{1e}" +
 "このワークスペースにはまだ station がありません。管理者が追加する必要があります。\u{1e}" +
 "ワークスペースから削除\u{1e}" +
@@ -23030,7 +23372,7 @@ let ko_packed : String =
 "agent가 멈추지 않고 일하도록\u{1e}" +
 "브라우저에서 로그인을 완료하세요\u{1e}" +
 "첫 station 추가\u{1e}" +
-"agent는 사용자의 기기에서 실행됩니다. 먼저 Mac, Windows 또는 Linux 기기를 추가하세요.\u{1e}" +
+"agent는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
 "설정\u{1e}" +
 "업데이트 확인\u{1e}" +
 "확인 중\u{1e}" +
@@ -23128,6 +23470,8 @@ let ko_packed : String =
 "백그라운드 작업\u{1e}" +
 "웹 서비스\u{1e}" +
 "예약 모니터링\u{1e}" +
+"종료 코드 {code}\u{1e}" +
+"알림 {n}개\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
 "Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
 "QR 코드가 만료되었습니다\u{1e}" +
@@ -23288,6 +23632,7 @@ let ko_packed : String =
 "처리 필요만\u{1e}" +
 "전체\u{1e}" +
 "최근 알림 기록\u{1e}" +
+"상태\u{1e}" +
 "읽지 않음만\u{1e}" +
 "받은 편지함\u{1e}" +
 "할 일 {n}개, 클릭하여 보기\u{1e}" +
@@ -23324,7 +23669,9 @@ let ko_packed : String =
 "내일 오전 9:00\u{1e}" +
 "보류됨 {n}\u{1e}" +
 "모든 워크스페이스\u{1e}" +
-"현재 워크스페이스\u{1e}" +
+"{name} (현재, 음소거됨)\u{1e}" +
+"{name} (현재)\u{1e}" +
+"워크스페이스\u{1e}" +
 "{name} (음소거됨)\u{1e}" +
 "지금 복원\u{1e}" +
 "새 대화\u{1e}" +
@@ -23643,7 +23990,7 @@ let ko_packed : String =
 "{n} / {max}\u{1e}" +
 "이 프로젝트의 새 대화는 자동으로 이 내용을 이어받고, 옮겨 온 대화에는 바뀐 점만 알려 줍니다.\u{1e}" +
 "프로젝트 Prompt (선택)\u{1e}" +
-"이 대화들이 무엇을 하는지, 무엇을 지켜야 하는지 agent에게 알려 주세요…\u{1e}" +
+"목표와 규칙…\u{1e}" +
 "프로젝트 Prompt는 최대 {max}자입니다\u{1e}" +
 "이름 바꾸기\u{1e}" +
 "다시 시도\u{1e}" +
@@ -23722,10 +24069,23 @@ let ko_packed : String =
 "잠금 화면에서 팔로우 중\u{1e}" +
 "잠금 화면에서 팔로우 중단\u{1e}" +
 "실시간 현황을 시작할 수 없습니다.\u{1e}" +
+"전체\u{1e}" +
+"보관됨\u{1e}" +
+"대화 진행 중\u{1e}" +
 "실행 중 {n}\u{1e}" +
+"설정 및 로그\u{1e}" +
+"실패\u{1e}" +
+"백그라운드 작업\u{1e}" +
+"대기 중\u{1e}" +
+"웹 서비스\u{1e}" +
+"시뮬레이터\u{1e}" +
+"터미널\u{1e}" +
+"원격 연결\u{1e}" +
+"예약 모니터링\u{1e}" +
 "패널에서 열기\u{1e}" +
 "백그라운드 작업\u{1e}" +
 "장기 실행 서비스 및 작업\u{1e}" +
+"기기 {n}대\u{1e}" +
 "{n}개 더\u{1e}" +
 " 명령으로 보낸 메시지가 여기에 표시됩니다.\u{1e}" +
 "아직 알림이 없습니다. \u{1e}" +
@@ -23733,14 +24093,32 @@ let ko_packed : String =
 "아직 서비스나 백그라운드 작업이 없습니다\u{1e}" +
 "이 대화에는 아직 서비스나 백그라운드 작업이 없습니다\u{1e}" +
 "agent가 시작한 웹페이지와 장기 모니터링 작업이 여기에 표시됩니다\u{1e}" +
+"{n}회 확인, 새 소식 없음\u{1e}" +
 "알림\u{1e}" +
 "기타 실행 중 · {n}\u{1e}" +
+"기타 실행 중\u{1e}" +
+"진전 있음\u{1e}" +
+"실패\u{1e}" +
+"새 소식 없음\u{1e}" +
+"완료\u{1e}" +
+"실행 중\u{1e}" +
 "출력\u{1e}" +
+"진행\u{1e}" +
+"{span} 출력 없음\u{1e}" +
+"다시 시작 중\u{1e}" +
+"{n}회 다시 시작\u{1e}" +
+"{n}회 실행\u{1e}" +
+"실행 기록\u{1e}" +
+"내 작업\u{1e}" +
+"다른 멤버\u{1e}" +
+"모든 백그라운드 작업 보기\u{1e}" +
 "서비스\u{1e}" +
 "내용 보기\u{1e}" +
 "중지\u{1e}" +
 "\"{name}\" 중지\u{1e}" +
 "\"{name}\" 중지\u{1e}" +
+"이상 {n}건\u{1e}" +
+"{ago} 출력\u{1e}" +
 "대화 보관\u{1e}" +
 "대화 내 찾기\u{1e}" +
 "실행 기록\u{1e}" +
@@ -23931,6 +24309,8 @@ let ko_packed : String =
 "무엇이든 해보세요\u{1e}" +
 "Profile이 비활성화됨\u{1e}" +
 "Station 상태 보기\u{1e}" +
+"{name}은(는) 서버리스 Station이며 유휴 시 절전합니다. 깨우면 대화를 시작할 수 있습니다.\u{1e}" +
+"{name}을(를) 깨우는 중입니다. 몇 분 걸릴 수 있습니다.\u{1e}" +
 "이 기기의 Station 시작\u{1e}" +
 "자동 배정 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -23947,6 +24327,7 @@ let ko_packed : String =
 "이 기기\u{1e}" +
 "새 대화\u{1e}" +
 "이 워크스페이스의 모든 멤버가 이 대화를 볼 수 있습니다. 민감한 값은 ‘시크릿’에 보관하세요\u{1e}" +
+"{name} 깨우기\u{1e}" +
 "e ∘ 당신 = 당신\u{1e}" +
 "e ∘ 당신 = 당신. 메리 크리스마스, 내년에 만나요.\u{1e}" +
 ". 메리 크리스마스, 내년에 만나요.\u{1e}" +
@@ -24213,6 +24594,53 @@ let ko_packed : String =
 "사이드바 기본값 복원\u{1e}" +
 "사이드바\u{1e}" +
 "사이드바 고정 해제\u{1e}" +
+"활동 일수\u{1e}" +
+"최근 30일\u{1e}" +
+"홀리데이 에디션\u{1e}" +
+"활동 일수 · 30일\u{1e}" +
+"피크 데이\u{1e}" +
+"{n}일\u{1e}" +
+"인기 대화\u{1e}" +
+"홀리데이 배지\u{1e}" +
+"겨울밤의 불빛 · 2026\u{1e}" +
+"머신\u{1e}" +
+"최다 모델\u{1e}" +
+"모델 분포\u{1e}" +
+"최장 {n}일 연속\u{1e}" +
+"토큰 · 30일\u{1e}" +
+"사용량 · 30일\u{1e}" +
+"닫기\u{1e}" +
+"복사됨\u{1e}" +
+"이미지 복사\u{1e}" +
+"30일 전\u{1e}" +
+"가장 이른 프롬프트\u{1e}" +
+"3D 화면을 지원하는 클라이언트에서 2026 크리스마스 회고 전체 애니메이션을 감상할 수 있습니다.\u{1e}" +
+"요약 보기\u{1e}" +
+"가장 늦은 프롬프트\u{1e}" +
+"크리스마스 회고 리소스를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.\u{1e}" +
+"크리스마스 돌아보기를 준비하는 중…\u{1e}" +
+"연결됨\u{1e}" +
+"온라인\u{1e}" +
+"{n}명\u{1e}" +
+"2026 크리스마스 돌아보기 다시 재생\u{1e}" +
+"이미지 내보내기에 실패했습니다\u{1e}" +
+"3x 이미지 저장\u{1e}" +
+"내보내는 중…\u{1e}" +
+"건너뛰기\u{1e}" +
+"사용량 (30일)\u{1e}" +
+"온라인 / 머신\u{1e}" +
+"최다 모델 (30일)\u{1e}" +
+"최장 {n}일 연속\u{1e}" +
+"2026 크리스마스 돌아보기\u{1e}" +
+"오늘\u{1e}" +
+"인기 대화\u{1e}" +
+"주력 모델\u{1e}" +
+"총 토큰\u{1e}" +
+"현재 환경에서는 3D 화면을 지원하지 않아 연간 요약으로 보여드립니다\u{1e}" +
+"예상 사용량\u{1e}" +
+"최근 30일\u{1e}" +
+"작업 시간\u{1e}" +
+"{n}시간\u{1e}" +
 "채널에서 이어가기\u{1e}" +
 "외부 연결 추가\u{1e}" +
 "채널에 참여 중\u{1e}" +
@@ -24827,7 +25255,12 @@ let ko_packed : String =
 "작업\u{1e}" +
 "보관됨\u{1e}" +
 "전체 결과\u{1e}" +
+"전체에서 검색\u{1e}" +
+"보관된 대화 포함\u{1e}" +
+"모든 필터 지우기\u{1e}" +
+"다른 워크스페이스 포함\u{1e}" +
 "대화\u{1e}" +
+"최근 검색 지우기\u{1e}" +
 "필터: {named}\u{1e}" +
 "현재 대화\u{1e}" +
 "일반\u{1e}" +
@@ -24839,13 +25272,32 @@ let ko_packed : String =
 "열기\u{1e}" +
 "탭 전환\u{1e}" +
 "태스크\u{1e}" +
+"결과 순서가 업데이트됨 · 새로고침\u{1e}" +
+"새 결과 {n}건 · 새로고침\u{1e}" +
 "메시지\u{1e}" +
 "더 보기\u{1e}" +
+"{n}건 더\u{1e}" +
 "검색 결과 없음\u{1e}" +
 "아직 대화가 없습니다\u{1e}" +
 "현재 워크스페이스만\u{1e}" +
+"지정한 날짜부터\u{1e}" +
+"지정한 날짜 이전\u{1e}" +
+"키워드 제외\u{1e}" +
+"보낸 사람으로 필터링\u{1e}" +
+"검색 필터\u{1e}" +
+"대화에서 검색\u{1e}" +
+"내가 보냄\u{1e}" +
+"30일 전\u{1e}" +
+"정확한 문구 검색\u{1e}" +
+"오늘\u{1e}" +
+"7일 전\u{1e}" +
+"어제\u{1e}" +
 "{name}에서\u{1e}" +
+"처음 200개만 표시됩니다. 검색어나 필터를 추가하세요.\u{1e}" +
+"더 불러오는 중…\u{1e}" +
 "최근 대화\u{1e}" +
+"최근 검색\u{1e}" +
+"최근 검색에서 제거\u{1e}" +
 "모든 항목 및 작업 검색\u{1e}" +
 "선택한 Station으로 제한됨\u{1e}" +
 "사용할 수 없는 Station\u{1e}" +
@@ -26979,6 +27431,7 @@ let ko_packed : String =
 "시작 중\u{1e}" +
 "시스템\u{1e}" +
 "station 추가\u{1e}" +
+"다른 기기 추가\u{1e}" +
 "station 이름\u{1e}" +
 "이 워크스페이스에는 아직 station이 없습니다. 관리자가 추가해야 합니다.\u{1e}" +
 "워크스페이스에서 제거\u{1e}" +
@@ -28593,7 +29046,7 @@ let zh_packed : String =
 "让 agent 持续工作\u{1e}" +
 "在浏览器中完成登录\u{1e}" +
 "添加第一台 station\u{1e}" +
-"agent 在你的机器上运行。首先添加一台 Mac、Windows 或 Linux 机器。\u{1e}" +
+"agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。\u{1e}" +
 "设置\u{1e}" +
 "检查更新\u{1e}" +
 "正在检查\u{1e}" +
@@ -28691,6 +29144,8 @@ let zh_packed : String =
 "后台任务\u{1e}" +
 "网页服务\u{1e}" +
 "定时监控\u{1e}" +
+"退出码 {code}\u{1e}" +
+"{n} 条通知\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
 "已在飞书中拒绝授权\u{1e}" +
 "二维码已过期\u{1e}" +
@@ -28851,6 +29306,7 @@ let zh_packed : String =
 "仅需处理\u{1e}" +
 "全部\u{1e}" +
 "最近通知记录\u{1e}" +
+"状态\u{1e}" +
 "仅未读\u{1e}" +
 "收件箱\u{1e}" +
 "{n} 个待处理，点击查看\u{1e}" +
@@ -28887,7 +29343,9 @@ let zh_packed : String =
 "明早 9:00\u{1e}" +
 "已延后 {n}\u{1e}" +
 "全部空间\u{1e}" +
-"当前空间\u{1e}" +
+"{name}（当前，已静音）\u{1e}" +
+"{name}（当前）\u{1e}" +
+"空间\u{1e}" +
 "{name}（已静音）\u{1e}" +
 "提前恢复\u{1e}" +
 "新对话\u{1e}" +
@@ -29206,7 +29664,7 @@ let zh_packed : String =
 "{n} / {max}\u{1e}" +
 "这个项目里的新对话会自动带上它；对话换进来时只补充告知变化。\u{1e}" +
 "项目 Prompt（可选）\u{1e}" +
-"告诉 agent 这里的对话在做什么、该遵守什么…\u{1e}" +
+"项目目标和规则…\u{1e}" +
 "项目 Prompt 最多 {max} 个字符\u{1e}" +
 "重命名\u{1e}" +
 "重试\u{1e}" +
@@ -29285,10 +29743,23 @@ let zh_packed : String =
 "已在锁屏上关注\u{1e}" +
 "停止在锁屏上关注\u{1e}" +
 "无法启动实时活动。\u{1e}" +
+"全部\u{1e}" +
+"已归档\u{1e}" +
+"对话进行中\u{1e}" +
 "运行中 {n}\u{1e}" +
+"配置与日志\u{1e}" +
+"已失败\u{1e}" +
+"后台任务\u{1e}" +
+"排队中\u{1e}" +
+"网页服务\u{1e}" +
+"模拟器\u{1e}" +
+"终端\u{1e}" +
+"远程连接\u{1e}" +
+"定时监控\u{1e}" +
 "在侧栏查看\u{1e}" +
 "后台任务\u{1e}" +
 "长时间运行的服务和任务\u{1e}" +
+"{n} 台机器\u{1e}" +
 "还有 {n} 个\u{1e}" +
 " 发送的内容会列在这里。\u{1e}" +
 "暂无通知。它通过 \u{1e}" +
@@ -29296,14 +29767,32 @@ let zh_packed : String =
 "暂无服务或后台任务\u{1e}" +
 "此对话中暂无服务或后台任务\u{1e}" +
 "agent 启动的网页和长期监控的任务会列在这里\u{1e}" +
+"{n} 次检查无新进展\u{1e}" +
 "通知\u{1e}" +
 "其他运行中 · {n}\u{1e}" +
+"其他运行中\u{1e}" +
+"有进展\u{1e}" +
+"失败\u{1e}" +
+"无新进展\u{1e}" +
+"已完成\u{1e}" +
+"运行中\u{1e}" +
 "输出\u{1e}" +
+"进度\u{1e}" +
+"已 {span}无输出\u{1e}" +
+"正在重启\u{1e}" +
+"重启 {n} 次\u{1e}" +
+"{n} 次运行\u{1e}" +
+"执行记录\u{1e}" +
+"我的\u{1e}" +
+"其他成员\u{1e}" +
+"查看全部后台任务\u{1e}" +
 "服务\u{1e}" +
 "显示内容\u{1e}" +
 "停止\u{1e}" +
 "停止「{name}」\u{1e}" +
 "停止「{name}」\u{1e}" +
+"{n} 个异常\u{1e}" +
+"{ago}有输出\u{1e}" +
 "归档对话\u{1e}" +
 "在对话中查找\u{1e}" +
 "执行历史\u{1e}" +
@@ -29494,6 +29983,8 @@ let zh_packed : String =
 "做任何事\u{1e}" +
 "Profile 已停用\u{1e}" +
 "查看 Station 状态\u{1e}" +
+"{name} 是无服务器 Station，空闲时会休眠。唤醒后就能开始对话。\u{1e}" +
+"正在唤醒 {name}，可能要几分钟。\u{1e}" +
 "启动本机 Station\u{1e}" +
 "自动分配 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -29510,6 +30001,7 @@ let zh_packed : String =
 "本机\u{1e}" +
 "新对话\u{1e}" +
 "工作区成员都能看到这个对话，敏感信息请存进「密钥」\u{1e}" +
+"唤醒 {name}\u{1e}" +
 "e ∘ 你 = 你\u{1e}" +
 "e ∘ 你 = 你。圣诞快乐，明年见。\u{1e}" +
 "。圣诞快乐，明年见。\u{1e}" +
@@ -29776,6 +30268,53 @@ let zh_packed : String =
 "侧边条恢复默认\u{1e}" +
 "侧边条\u{1e}" +
 "取消常驻侧边条\u{1e}" +
+"活跃天数\u{1e}" +
+"近 30 天实况\u{1e}" +
+"圣诞特辑\u{1e}" +
+"活跃天数 · 30 天\u{1e}" +
+"最忙一天\u{1e}" +
+"{n} 天\u{1e}" +
+"热门对话\u{1e}" +
+"圣诞徽章\u{1e}" +
+"冬夜常明 · 2026\u{1e}" +
+"在线机器\u{1e}" +
+"常用模型\u{1e}" +
+"模型分布\u{1e}" +
+"最长连肝 {n} 天\u{1e}" +
+"读写 Token · 30 天\u{1e}" +
+"估算用量 · 30 天\u{1e}" +
+"关闭\u{1e}" +
+"已复制\u{1e}" +
+"复制图片\u{1e}" +
+"30 天前\u{1e}" +
+"最早 Prompt\u{1e}" +
+"在支持三维画面的客户端中可完整体验 2026 圣诞开场与年度回顾。\u{1e}" +
+"摘要视图\u{1e}" +
+"最晚 Prompt\u{1e}" +
+"圣诞回顾资源加载失败，请稍后重试。\u{1e}" +
+"正在准备圣诞回顾…\u{1e}" +
+"已接入\u{1e}" +
+"在线中\u{1e}" +
+"{n} 位成员\u{1e}" +
+"重播 2026 圣诞回顾\u{1e}" +
+"图片导出失败，请稍后重试\u{1e}" +
+"保存 3x 图片\u{1e}" +
+"正在导出…\u{1e}" +
+"跳过\u{1e}" +
+"估算用量（近 30 天）\u{1e}" +
+"在线 / 机器\u{1e}" +
+"常用模型（近 30 天）\u{1e}" +
+"最长连续 {n} 天\u{1e}" +
+"2026 圣诞回顾\u{1e}" +
+"今天\u{1e}" +
+"热门对话\u{1e}" +
+"主力模型\u{1e}" +
+"Token 总量\u{1e}" +
+"当前环境不支持三维画面，已为你保留年度回顾摘要\u{1e}" +
+"估算用量\u{1e}" +
+"近 30 天\u{1e}" +
+"工作时长\u{1e}" +
+"{n} 小时\u{1e}" +
 "在频道中继续\u{1e}" +
 "去添加外部连接\u{1e}" +
 "在频道里\u{1e}" +
@@ -30390,7 +30929,12 @@ let zh_packed : String =
 "操作\u{1e}" +
 "已归档\u{1e}" +
 "全部结果\u{1e}" +
+"在「全部」中搜索\u{1e}" +
+"包含已归档对话\u{1e}" +
+"清除全部筛选条件\u{1e}" +
+"包含其他工作区\u{1e}" +
 "对话\u{1e}" +
+"清除最近搜索\u{1e}" +
 "筛选：{named}\u{1e}" +
 "当前对话\u{1e}" +
 "通用\u{1e}" +
@@ -30402,13 +30946,32 @@ let zh_packed : String =
 "打开\u{1e}" +
 "切换分类\u{1e}" +
 "任务\u{1e}" +
+"结果排序已更新 · 更新\u{1e}" +
+"有 {n} 条新结果 · 更新\u{1e}" +
 "消息\u{1e}" +
 "查看更多\u{1e}" +
+"另有 {n} 条\u{1e}" +
 "未找到结果\u{1e}" +
 "暂无对话\u{1e}" +
 "仅当前工作区\u{1e}" +
+"从指定日期开始\u{1e}" +
+"早于指定日期\u{1e}" +
+"排除关键词\u{1e}" +
+"按发送者筛选\u{1e}" +
+"筛选语法\u{1e}" +
+"在对话中搜索\u{1e}" +
+"我发送的\u{1e}" +
+"30 天前\u{1e}" +
+"精确匹配短语\u{1e}" +
+"今天\u{1e}" +
+"7 天前\u{1e}" +
+"昨天\u{1e}" +
 "来自 {name}\u{1e}" +
+"仅显示前 200 条，请添加关键词或筛选条件\u{1e}" +
+"正在加载更多…\u{1e}" +
 "最近对话\u{1e}" +
+"最近搜索\u{1e}" +
+"从最近搜索移除\u{1e}" +
 "搜索全部内容和操作\u{1e}" +
 "已限定为所选 Station\u{1e}" +
 "Station（已失效）\u{1e}" +
@@ -32542,6 +33105,7 @@ let zh_packed : String =
 "启动中\u{1e}" +
 "系统\u{1e}" +
 "添加 station\u{1e}" +
+"添加其他机器\u{1e}" +
 "station 名称\u{1e}" +
 "此 workspace 暂无 station，需由管理员添加\u{1e}" +
 "从 workspace 移除\u{1e}" +
@@ -34156,7 +34720,7 @@ let zh_tw_packed : String =
 "讓 agent 持續工作\u{1e}" +
 "在瀏覽器中完成登入\u{1e}" +
 "新增第一台 station\u{1e}" +
-"agent 在你的機器上執行。首先新增一台 Mac、Windows 或 Linux 機器。\u{1e}" +
+"agent 運行在你的電腦或伺服器上，先接入一台機器即可開始使用。\u{1e}" +
 "設定\u{1e}" +
 "檢查更新\u{1e}" +
 "正在檢查\u{1e}" +
@@ -34254,6 +34818,8 @@ let zh_tw_packed : String =
 "背景任務\u{1e}" +
 "網頁服務\u{1e}" +
 "定時監控\u{1e}" +
+"結束代碼 {code}\u{1e}" +
+"{n} 則通知\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
 "已在飛書中拒絕授權\u{1e}" +
 "QR Code 已過期\u{1e}" +
@@ -34414,6 +34980,7 @@ let zh_tw_packed : String =
 "僅需處理\u{1e}" +
 "全部\u{1e}" +
 "最近通知記錄\u{1e}" +
+"狀態\u{1e}" +
 "僅未讀\u{1e}" +
 "收件匣\u{1e}" +
 "{n} 個待處理，點擊查看\u{1e}" +
@@ -34450,7 +35017,9 @@ let zh_tw_packed : String =
 "明早 9:00\u{1e}" +
 "已延後 {n}\u{1e}" +
 "全部空間\u{1e}" +
-"目前空間\u{1e}" +
+"{name}（目前，已靜音）\u{1e}" +
+"{name}（目前）\u{1e}" +
+"空間\u{1e}" +
 "{name}（已靜音）\u{1e}" +
 "提前恢復\u{1e}" +
 "新對話\u{1e}" +
@@ -34769,7 +35338,7 @@ let zh_tw_packed : String =
 "{n} / {max}\u{1e}" +
 "這個專案裡的新對話會自動帶上它；對話換進來時只補充告知變化。\u{1e}" +
 "專案 Prompt（選填）\u{1e}" +
-"告訴 agent 這裡的對話在做什麼、該遵守什麼…\u{1e}" +
+"專案目標與規則…\u{1e}" +
 "專案 Prompt 最多 {max} 個字元\u{1e}" +
 "重新命名\u{1e}" +
 "重試\u{1e}" +
@@ -34848,10 +35417,23 @@ let zh_tw_packed : String =
 "已在鎖定畫面上追蹤\u{1e}" +
 "停止在鎖定畫面上追蹤\u{1e}" +
 "無法啟動即時動態。\u{1e}" +
+"全部\u{1e}" +
+"已封存\u{1e}" +
+"對話進行中\u{1e}" +
 "執行中 {n}\u{1e}" +
+"設定與日誌\u{1e}" +
+"已失敗\u{1e}" +
+"背景任務\u{1e}" +
+"排隊中\u{1e}" +
+"網頁服務\u{1e}" +
+"模擬器\u{1e}" +
+"終端機\u{1e}" +
+"遠端連線\u{1e}" +
+"定時監控\u{1e}" +
 "在側欄查看\u{1e}" +
 "背景任務\u{1e}" +
 "長時間執行的服務和任務\u{1e}" +
+"{n} 台機器\u{1e}" +
 "還有 {n} 個\u{1e}" +
 " 傳送的內容會列在這裡。\u{1e}" +
 "暫無通知。它透過 \u{1e}" +
@@ -34859,14 +35441,32 @@ let zh_tw_packed : String =
 "暫無服務或背景任務\u{1e}" +
 "此對話中暫無服務或背景任務\u{1e}" +
 "agent 啟動的網頁和長期監控的任務會列在這裡\u{1e}" +
+"{n} 次檢查無新進展\u{1e}" +
 "通知\u{1e}" +
 "其他執行中 · {n}\u{1e}" +
+"其他執行中\u{1e}" +
+"有進展\u{1e}" +
+"失敗\u{1e}" +
+"無新進展\u{1e}" +
+"已完成\u{1e}" +
+"執行中\u{1e}" +
 "輸出\u{1e}" +
+"進度\u{1e}" +
+"已 {span}無輸出\u{1e}" +
+"正在重新啟動\u{1e}" +
+"重新啟動 {n} 次\u{1e}" +
+"{n} 次執行\u{1e}" +
+"執行記錄\u{1e}" +
+"我的\u{1e}" +
+"其他成員\u{1e}" +
+"查看全部背景任務\u{1e}" +
 "服務\u{1e}" +
 "顯示內容\u{1e}" +
 "停止\u{1e}" +
 "停止「{name}」\u{1e}" +
 "停止「{name}」\u{1e}" +
+"{n} 個異常\u{1e}" +
+"{ago}有輸出\u{1e}" +
 "封存對話\u{1e}" +
 "在對話中尋找\u{1e}" +
 "執行歷史\u{1e}" +
@@ -35057,6 +35657,8 @@ let zh_tw_packed : String =
 "做任何事\u{1e}" +
 "Profile 已停用\u{1e}" +
 "查看 Station 狀態\u{1e}" +
+"{name} 是無伺服器 Station，閒置時會休眠。喚醒後就能開始對話。\u{1e}" +
+"正在喚醒 {name}，可能要幾分鐘。\u{1e}" +
 "啟動本機 Station\u{1e}" +
 "自動分配 ({n})\u{1e}" +
 "CPU\u{1e}" +
@@ -35073,6 +35675,7 @@ let zh_tw_packed : String =
 "本機\u{1e}" +
 "新對話\u{1e}" +
 "工作區成員都能看到這個對話，敏感資訊請存進「金鑰」\u{1e}" +
+"喚醒 {name}\u{1e}" +
 "e ∘ 你 = 你\u{1e}" +
 "e ∘ 你 = 你。聖誕快樂，明年見。\u{1e}" +
 "。聖誕快樂，明年見。\u{1e}" +
@@ -35339,6 +35942,53 @@ let zh_tw_packed : String =
 "側邊列恢復預設\u{1e}" +
 "側邊列\u{1e}" +
 "取消常駐側邊條\u{1e}" +
+"活躍天數\u{1e}" +
+"近 30 天實況\u{1e}" +
+"聖誕特輯\u{1e}" +
+"活躍天數 · 30 天\u{1e}" +
+"最忙一天\u{1e}" +
+"{n} 天\u{1e}" +
+"熱門對話\u{1e}" +
+"聖誕徽章\u{1e}" +
+"冬夜常明 · 2026\u{1e}" +
+"在線機器\u{1e}" +
+"常用模型\u{1e}" +
+"模型分佈\u{1e}" +
+"最長連肝 {n} 天\u{1e}" +
+"讀寫 Token · 30 天\u{1e}" +
+"估算用量 · 30 天\u{1e}" +
+"關閉\u{1e}" +
+"已複製\u{1e}" +
+"複製圖片\u{1e}" +
+"30 天前\u{1e}" +
+"最早 Prompt\u{1e}" +
+"在支援三維畫面的用戶端中可完整體驗 2026 聖誕開場與年度回顧。\u{1e}" +
+"摘要檢視\u{1e}" +
+"最晚 Prompt\u{1e}" +
+"聖誕回顧資源載入失敗，請稍後重試。\u{1e}" +
+"正在準備聖誕回顧…\u{1e}" +
+"已接入\u{1e}" +
+"在線中\u{1e}" +
+"{n} 位成員\u{1e}" +
+"重播 2026 聖誕回顧\u{1e}" +
+"圖片匯出失敗，請稍後重試\u{1e}" +
+"儲存 3x 圖片\u{1e}" +
+"正在匯出…\u{1e}" +
+"略過\u{1e}" +
+"估算用量（近 30 天）\u{1e}" +
+"在線 / 機器\u{1e}" +
+"常用模型（近 30 天）\u{1e}" +
+"最長連續 {n} 天\u{1e}" +
+"2026 聖誕回顧\u{1e}" +
+"今天\u{1e}" +
+"熱門對話\u{1e}" +
+"主力模型\u{1e}" +
+"Token 總量\u{1e}" +
+"目前環境不支援三維畫面，已為你保留年度回顧摘要\u{1e}" +
+"估算用量\u{1e}" +
+"近 30 天\u{1e}" +
+"工作時長\u{1e}" +
+"{n} 小時\u{1e}" +
 "在頻道中繼續\u{1e}" +
 "去新增外部連線\u{1e}" +
 "在頻道裡\u{1e}" +
@@ -35953,7 +36603,12 @@ let zh_tw_packed : String =
 "操作\u{1e}" +
 "已封存\u{1e}" +
 "全部結果\u{1e}" +
+"在「全部」中搜尋\u{1e}" +
+"包含已封存對話\u{1e}" +
+"清除全部篩選條件\u{1e}" +
+"包含其他工作區\u{1e}" +
 "對話\u{1e}" +
+"清除最近搜尋\u{1e}" +
 "篩選：{named}\u{1e}" +
 "目前對話\u{1e}" +
 "一般\u{1e}" +
@@ -35965,13 +36620,32 @@ let zh_tw_packed : String =
 "開啟\u{1e}" +
 "切換分類\u{1e}" +
 "任務\u{1e}" +
+"結果排序已更新 · 更新\u{1e}" +
+"有 {n} 筆新結果 · 更新\u{1e}" +
 "訊息\u{1e}" +
 "查看更多\u{1e}" +
+"另有 {n} 則\u{1e}" +
 "找不到結果\u{1e}" +
 "暫無對話\u{1e}" +
 "僅目前工作區\u{1e}" +
+"從指定日期開始\u{1e}" +
+"早於指定日期\u{1e}" +
+"排除關鍵字\u{1e}" +
+"依傳送者篩選\u{1e}" +
+"篩選語法\u{1e}" +
+"在對話中搜尋\u{1e}" +
+"我傳送的\u{1e}" +
+"30 天前\u{1e}" +
+"精確比對片語\u{1e}" +
+"今天\u{1e}" +
+"7 天前\u{1e}" +
+"昨天\u{1e}" +
 "來自 {name}\u{1e}" +
+"僅顯示前 200 筆，請新增關鍵字或篩選條件\u{1e}" +
+"正在載入更多…\u{1e}" +
 "最近對話\u{1e}" +
+"最近搜尋\u{1e}" +
+"從最近搜尋移除\u{1e}" +
 "搜尋全部內容和操作\u{1e}" +
 "已限定為所選 Station\u{1e}" +
 "Station（已失效）\u{1e}" +
@@ -38105,6 +38779,7 @@ let zh_tw_packed : String =
 "啟動中\u{1e}" +
 "系統\u{1e}" +
 "新增 station\u{1e}" +
+"新增其他機器\u{1e}" +
 "station 名稱\u{1e}" +
 "此 workspace 暫無 station，需由管理員新增\u{1e}" +
 "從 workspace 移除\u{1e}" +
@@ -41725,7 +42400,7 @@ let invite_line_email : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted,
 
 // origin: workspace_row_node.mbt:293:1:34:34
 fn provider_badge() -> ui::Style {
-  style_kept("provider_badge", fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out) })
+  style_kept("provider_badge", fn() { ui::css("w=S8 h=S8 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::look_radius(sf::small_radius))).then(sf::card_mark_out()) })
 }
 
 // origin: workspace_switch.mbt:22:5:35:35

@@ -623,9 +623,6 @@ let home_sheet_at_start : signals::Ref[Bool] = signals::ref_new(false)
 
 let find_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
 
-// origin: home.mbt:33:1:29:29
-let home_ws_mark : Double = 20.0
-
 // origin: home_node.mbt:539:1:33:33
 let home_bell_dot_at : Double = 5.0
 
@@ -668,9 +665,6 @@ let review_bar_key_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Me
 fn home_bell_dot() -> ui::Style {
   css_kept("w=S2 h=S2 radius=Full")
 }
-
-// origin: home_node.mbt:543:1:30:30
-let home_ws_dot_x : Double = 6.0
 
 // origin: home_node.mbt:547:5:41:41
 pub let first_reveal_fade_ms : Double = 220.0
@@ -1282,30 +1276,12 @@ let job_code_line : Double = 17.0
 
 // origin: sheets.mbt:2798:1:31:31
 fn job_notices() -> ui::Style {
-  css_kept("w=Full gap=S3")
+  css_kept("w=Full")
 }
 
 // origin: sheets.mbt:2802:1:34:34
 fn job_no_notices() -> ui::Style {
   css_kept("px=S5 py=S2")
-}
-
-// origin: sheets.mbt:2807:1:30:30
-fn job_notice() -> ui::Style {
-  css_kept("row w=Full gap=S2_5")
-}
-
-// origin: sheets.mbt:2810:1:28:28
-let job_clock_w : Double = 48.0
-
-// origin: sheets.mbt:2814:1:36:36
-fn job_notice_words() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: sheets.mbt:2819:1:28:28
-fn job_last() -> ui::Style {
-  css_kept("w=Full gap=S0_5")
 }
 
 // origin: sheets.mbt:2822:1:33:33

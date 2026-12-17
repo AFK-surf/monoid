@@ -477,3 +477,77 @@ test("delta-fast.c built with -DDELTA_DLOPEN_ZLIB (libz loaded at run time) make
   assert.match(res.stderr, /delta-fast/);
   assert.equal(existsSync(badPath), true, "--check-only keeps the chunks it refused");
 });
+
+test("delta-fast.c built with -DDELTA_NO_ZLIB (Windows') writes the records alone, which delta.ts deflates into its own delta byte for byte", { skip }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "delta-fast-raw-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const raw = join(dir, "stillfail-delta-fast-test-raw");
+  const source = fileURLToPath(new URL("../scripts/delta-fast.c", import.meta.url));
+  execFileSync("cc", ["-O3", "-std=c11", "-DDELTA_NO_ZLIB", "-o", raw, source], { stdio: ["ignore", "ignore", "pipe"] });
+  assert.equal(delta.rawOut(raw), true);
+  assert.equal(delta.rawOut(native!), false);
+  assert.equal(delta.rawOut(`${raw}.exe`), true);
+
+  const rand = prng(161803);
+  const shared = texty(rand, 300_000);
+  const { blob: old, ranges } = blobOf([random(rand, 5000), shared, Buffer.alloc(8192, 0), texty(rand, 40_000)]);
+  const made = Buffer.concat([edited(rand, shared, 4000), random(rand, 3000), Buffer.alloc(8192, 0), texty(rand, 2_000_000)]);
+  const oldPath = join(dir, "old"), madePath = join(dir, "made"), filesPath = join(dir, "files");
+  writeFileSync(oldPath, old);
+  writeFileSync(madePath, made);
+  const filesBin = Buffer.alloc(ranges.length * 8);
+  ranges.forEach((f, i) => { filesBin.writeUInt32LE(f.at, i * 8); filesBin.writeUInt32LE(f.len, i * 8 + 4); });
+  writeFileSync(filesPath, filesBin);
+
+  // without --raw-out it refuses, never writes chunks it cannot deflate
+  const refused = spawnSync(raw, ["--files", oldPath, madePath, filesPath, join(dir, "none")], { encoding: "utf8" });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /--raw-out/);
+  assert.equal(existsSync(join(dir, "none")), false);
+  assert.notEqual(spawnSync(raw, ["--check-only", oldPath, madePath, filesPath]).status, 0);
+
+  // its records are what the -lz build's chunks inflate to, verified or not
+  const outLz = join(dir, "lz.chunks"), outRaw = join(dir, "raw.records"), outRawV = join(dir, "rawv.records");
+  execFileSync(native!, ["--files", oldPath, madePath, filesPath, outLz], { stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync(raw, ["--files", "--raw-out", oldPath, madePath, filesPath, outRaw], { stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync(raw, ["--files", "--raw-out", "--verify", oldPath, madePath, filesPath, outRawV], { stdio: ["ignore", "ignore", "pipe"] });
+  const lzChunks = readFileSync(outLz), records_ = readFileSync(outRaw);
+  const inflated: Buffer[] = [];
+  for (let at = 0; at < lzChunks.length;) {
+    const packed = lzChunks.readUInt32LE(at + 4);
+    inflated.push(inflateRawSync(lzChunks.subarray(at + 8, at + 8 + packed)));
+    at += 8 + packed;
+  }
+  assert.ok(records_.length > CHUNK, "more than one chunk's records");
+  assert.ok(records_.equals(Buffer.concat(inflated)), "the records are the -lz build's chunks inflated");
+  assert.ok(readFileSync(outRawV).equals(records_), "--verify leaves them as they were");
+  // the -lz build checks its own chunks with --raw-out too
+  execFileSync(native!, ["--files", "--raw-out", oldPath, madePath, filesPath, join(dir, "lz.records")], { stdio: ["ignore", "ignore", "pipe"] });
+  assert.ok(readFileSync(join(dir, "lz.records")).equals(records_), "an -lz build's --raw-out is the same records");
+
+  // --check-only --raw-out: the records pass, a byte changed, one cut off or one more are refused and kept
+  for (const bin of [raw, native!]) assert.equal(spawnSync(bin, ["--check-only", "--raw-out", oldPath, madePath, outRaw]).status, 0, `${bin} checks the records`);
+  const flipped = Buffer.from(records_);
+  flipped[5000] = flipped[5000]! ^ 0x01;
+  for (const [what, bad] of [["a byte changed", flipped], ["cut short", records_.subarray(0, records_.length - 1)], ["one byte more", Buffer.concat([records_, Buffer.from([0])])]] as const) {
+    const badPath = join(dir, "bad.records");
+    writeFileSync(badPath, bad);
+    const res = spawnSync(raw, ["--check-only", "--raw-out", oldPath, madePath, badPath], { encoding: "utf8" });
+    assert.notEqual(res.status, 0, `${what}: refused`);
+    assert.match(res.stderr, /delta-fast/);
+    assert.equal(existsSync(badPath), true, `${what}: --check-only keeps the records it refused`);
+  }
+
+  // handed to delta.ts (as release-deltas.ts hands its makers one), the whole delta is the JavaScript one byte for byte
+  withEnv({ STILLFAIL_DELTA_FAST_BIN: raw }, () => {
+    assert.equal(ensureNativeDelta(), raw);
+    const c = inC(() => makeDelta(old, made, [], [], [], ranges));
+    const js = inJs(() => makeDelta(old, made, [], [], [], ranges));
+    gives(c, old, made);
+    assert.ok(c.equals(js), `the delta (${c.length} B) is delta.ts's (${js.length} B) byte for byte`);
+    const outC = join(dir, "tree-c.delta"), outJs = join(dir, "tree-js.delta");
+    inC(() => makeTreeFromBuffer(["a", "b", "c", "d"], ranges, old, madePath, outC));
+    inJs(() => makeTreeFromBuffer(["a", "b", "c", "d"], ranges, old, madePath, outJs));
+    assert.ok(readFileSync(outC).equals(readFileSync(outJs)), "a folder's delta is delta.ts's byte for byte");
+  });
+});

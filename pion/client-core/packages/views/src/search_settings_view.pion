@@ -1,3 +1,4 @@
+import "words"
 // Search, Chat Search, Settings, Station Updates, and Archive projections
 // (`search`, `chatSearch`, `settings`, `stationUpdates`, `archive`).
 //
@@ -18,6 +19,10 @@ let stale_build_ms_ssv : Int64 = (7 * 86400 * 1000).to_int64()
 /// JavaScript's Unicode lowercasing, shared between the search words and the indexed rows.
 pub fn search_fold(s : String) -> String {
   vault_core::js_lower(s)
+}
+
+pub fn search_title_score(title : String, words : Array[String]) -> Int {
+  words::match_title_score(title, words, folded=Some(search_fold(title)))
 }
 
 /// The words looked for (`q.split(/\s+/)`): between JavaScript's white space, the full-width space among it, each folded
@@ -120,6 +125,15 @@ pub fn search_message_chat(
 /// new chat's words it is shown with).
 fn search_title_of(doc : base_codec::Json, lang : String) -> String {
   chat_row_title_opt(doc, lang).unwrap_or("")
+}
+
+// Preserve the index walk's 2/1/0 contract. Only bounded candidates and
+// the unindexed list use the wider relevance scale.
+pub fn listed_search_score(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
+  let rank = listed_search_rank(doc, station_name, words, lang)
+  if rank == 2 { return 300 }
+  let score = search_title_score(search_title_of(doc, lang), words)
+  if rank == 1 && score < 150 { 150 } else { score }
 }
 
 pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
@@ -508,7 +522,7 @@ pub fn listed_search_ranked_hits(
         after = row.id
         let doc = parse_chat_find_doc(row.json)
         if eligible(doc) {
-          let rank = listed_search_rank(doc, brief.name, words, lang)
+          let rank = listed_search_score(doc, brief.name, words, lang)
           if rank > 0 {
             let orank = opened_rank_ssv(places, max_open, row.station, row.id, doc)
             best.push((rank, orank, row))
@@ -591,7 +605,7 @@ pub fn listed_search_outside_bounded(
         if !eligible(doc) {
           continue
         }
-        let rank = listed_search_rank(doc, brief.name, words, lang)
+        let rank = listed_search_score(doc, brief.name, words, lang)
         if rank <= 0 {
           continue
         }
@@ -650,6 +664,7 @@ pub fn project_search(
   cached_chats : Option[Array[store::SearchChatHit]] = None,
   show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
   exclude_led : Bool = false,
+  accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
   prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let words = terms.unwrap_or(split_words_ssv(query))
@@ -699,8 +714,10 @@ pub fn project_search(
     // together)
     let shown : Array[(store::SearchChatHit, base_codec::Json)] = []
     for i in 0..<hits.length() {
-      if i >= limit { break }
-      shown.push((hits[i], parse_json_or_null(hits[i].json)))
+      if shown.length() >= limit { break }
+      let doc = parse_json_or_null(hits[i].json)
+      if accept_chat is Some(accept) && !accept(hits[i],doc) { continue }
+      shown.push((hits[i], doc))
     }
     match prepare_chats {
       Some(prepare) => prepare(shown)
@@ -768,7 +785,7 @@ pub fn project_search(
     let st_items : Array[base_codec::Json] = []
     for i in 0..<briefs.length() {
       let b = briefs[i]
-      if contains_all_words_ssv(b.name, words) || contains_all_words_ssv(b.id, words) {
+      if search_title_score(b.name, words) > 0 || contains_all_words_ssv(b.id, words) {
         st_items.push(base_codec::json_obj([
           ("kind", base_codec::json_str("station")),
           ("key", base_codec::json_str(b.address)),
@@ -784,7 +801,7 @@ pub fn project_search(
       groups_out.push(base_codec::json_obj([
         ("kind", base_codec::json_str("station")),
         ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.station"))),
-        ("items", base_codec::json_arr(st_items)),
+        ("items", base_codec::json_arr(js_sort(st_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
         ("more", base_codec::json_bool(false)),
       ]))
     }
@@ -803,7 +820,7 @@ pub fn project_search(
             Some(nm) => nm
             None => email
           }
-          if email.length() > 0 && contains_all_words_ssv(name + " " + email, words) {
+          if email.length() > 0 && (search_title_score(name, words) > 0 || contains_all_words_ssv(name + " " + email, words)) {
             mem_items.push(base_codec::json_obj([
               ("kind", base_codec::json_str("member")),
               ("key", base_codec::json_str("member:" + email)),
@@ -820,7 +837,7 @@ pub fn project_search(
           groups_out.push(base_codec::json_obj([
             ("kind", base_codec::json_str("member")),
             ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.member"))),
-            ("items", base_codec::json_arr(mem_items)),
+            ("items", base_codec::json_arr(js_sort(mem_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
             ("more", base_codec::json_bool(false)),
           ]))
         }
@@ -867,6 +884,7 @@ pub fn project_chat_search(
   station : Option[String] = None,
   show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
   cached_chats : Option[Array[store::SearchChatHit]] = None,
+  accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
   prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let words = terms.unwrap_or(split_words_ssv(query))
@@ -892,7 +910,7 @@ pub fn project_chat_search(
   let full = match project_search(
     db, ws_scope, briefs, query, limit=limit, include_workspace_doc=include_workspace_doc,
     include_messages=include_messages, message_limit=message_limit, lang=lang, terms=Some(words),
-    exclude=exclude, cached_chats=cached, show_chat=show_chat, exclude_led=true, prepare_chats~,
+    exclude=exclude, cached_chats=cached, show_chat=show_chat, exclude_led=true, accept_chat~, prepare_chats~,
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v

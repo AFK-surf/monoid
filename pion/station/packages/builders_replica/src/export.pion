@@ -52,7 +52,7 @@ pub let COMPACT_PENDING_MAX : Int = 500
 /// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
 pub let FULL_TRANSCRIPT_SWEEP_MS : Double = 1800000.0
 
-let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
+let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS sealed_tr_runs (ws TEXT NOT NULL, session TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (ws, session, runtime, profile, id)) WITHOUT ROWID;"
 
 /// Exact `floor(ln(max(sz, 4096) / 4096) / ln(4))` using exact IEEE-754 division by 4.0.
 pub fn fold_level_of(sz : Double) -> Int {
@@ -349,6 +349,11 @@ pub struct Exporter {
   // Where each chunk the rows of `transcript_files` name is in its transcript, by path, offset and length
   // (`chunk_cache.pion`); None until a chunk gone from `chunks/` is asked for.
   mut chunk_origins : Option[Map[String, Array[(String, Int64, Int)]]]
+  // Chunks named in more places than `chunk_origins` keeps, or with kept places let go of: only for these may a row
+  // name them where `chunk_origins` does not say (`chunk_remade`).
+  mut chunk_origins_capped : Map[String, Bool]
+  // How many times every row of `transcript_files` was looked through for one chunk (`chunk_rows_naming`).
+  mut chunk_rows_naming_scans : Int
   // Chunks of rows packed again, by where they were and when (`chunk_retired`): a head made before may name them.
   retired : Array[(String, String, Int64, Int, Double)]
   // `export.db`'s `PRAGMA data_version` as this connection last saw it: another changes when another exporter of this
@@ -401,6 +406,10 @@ pub struct Exporter {
   mut tr_finder_hints : Option[base_codec::Json]
   // The runtime sessions a look at the sessions told found at rest (`SealedTrRun`), by `tr_seal_key`.
   mut sealed_tr_runs : Map[String, SealedTrRun]
+  // Whether `sealed_tr_runs` was read from its table since it was last let go of (`load_sealed_tr_runs`), and whether
+  // the table is to be emptied by the next pass (another exporter committed to `export.db`: `note_data_version`).
+  mut sealed_tr_loaded : Bool
+  mut sealed_tr_clear_db : Bool
   // How many transcript paths the looks at the sessions told read the rows of, and how many runtime sessions they took
   // as found before (`SealedTrRun`): counts tests read.
   mut tr_rows_asked : Int
@@ -417,6 +426,9 @@ pub struct Exporter {
   mut looks : Int
   // What the last pass spent its time on and counted (`pass_diag.pion`): telemetry, read by nothing here.
   mut diag : PassDiag
+  // The steps the last `sources` took: each hash asked, each row of `files` read, each file looked at (said beside its
+  // answer, `"diag":{"steps":n}`): what it does grows with what it is asked, counted rather than timed.
+  mut sources_steps : Int
 }
 
 pub fn Exporter::new(
@@ -528,6 +540,8 @@ pub fn Exporter::new(
     gc_whole: true,
     chunk_cache: None,
     chunk_origins: None,
+    chunk_origins_capped: Map::new(),
+    chunk_rows_naming_scans: 0,
     retired: [],
     data_version: None,
     transcript_cursor: Map::new(),
@@ -560,6 +574,8 @@ pub fn Exporter::new(
     dir_stamp_age_sec: None,
     tr_finder_hints: None,
     sealed_tr_runs: Map::new(),
+    sealed_tr_loaded: false,
+    sealed_tr_clear_db: false,
     tr_rows_asked: 0,
     tr_runs_sealed_skipped: 0,
     pass_synced_root: None,
@@ -569,6 +585,7 @@ pub fn Exporter::new(
     read: 0,
     looks: 0,
     diag: PassDiag::new(),
+    sources_steps: 0,
   }
   // Check if source DB rolled back under its exporter.
   let at = match e.meta("entries") {
@@ -656,6 +673,21 @@ pub fn Exporter::tr_runs_sealed(self : Exporter) -> Int {
   self.sealed_tr_runs.length()
 }
 
+/// How many times every row of `transcript_files` was looked through for one chunk to make again (`chunk_rows_naming`).
+pub fn Exporter::chunk_rows_naming_scans(self : Exporter) -> Int {
+  self.chunk_rows_naming_scans
+}
+
+/// Whether `chunk_origins` has been loaded from `transcript_files` since the last `forget_refs`.
+pub fn Exporter::chunk_origins_loaded(self : Exporter) -> Bool {
+  self.chunk_origins.is_some()
+}
+
+/// How many chunks may be named where `chunk_origins` does not say (`chunk_origins_capped`).
+pub fn Exporter::chunk_origins_capped_count(self : Exporter) -> Int {
+  self.chunk_origins_capped.length()
+}
+
 /// How many times `manifests/` was synced before a head named what it holds (`manifests_durable`).
 pub fn Exporter::manifest_dir_syncs(self : Exporter) -> Int {
   self.manifest_dir_syncs
@@ -703,7 +735,7 @@ fn Exporter::set_meta(self : Exporter, k : String, v : String) -> Result[Unit, S
 }
 
 fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
-  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc;") {
+  match self.state.exec("DELETE FROM meta WHERE k <> 'after'; DELETE FROM digests; DELETE FROM threads; DELETE FROM sent; DELETE FROM entering; DELETE FROM replaying; DELETE FROM transcript_files; DELETE FROM transcript_chunk_gc; DELETE FROM sealed_tr_runs;") {
     Ok(()) => ()
     Err(e) => return Err(e.message)
   }
@@ -725,6 +757,8 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_gc_listed = false
   self.manifest_older = Map::new()
   self.ipc_files_sent = Map::new()
+  self.sealed_tr_loaded = false
+  self.sealed_tr_clear_db = false
   Ok(())
 }
 
@@ -739,6 +773,8 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
     Some(seen) =>
     if seen != dv {
       self.forget_refs()
+      // (the runs kept at rest in `export.db` too, emptied by the next pass: this may be a read, never a write)
+      self.sealed_tr_clear_db = true
       // (what this exporter knew of `manifests/` too: another may have named again a manifest this one saw go, and
       // its grace starts again from now)
       self.manifest_cache = Map::new()
@@ -758,6 +794,7 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
 fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.refs = None
   self.chunk_origins = None
+  self.chunk_origins_capped = Map::new()
   // Made of the refs at their versions, which start again.
   self.tf_cache = Map::new()
   self.gc_gone = []
@@ -770,6 +807,7 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   // may be gone now)
   self.tr_finder_hints = None
   self.sealed_tr_runs = Map::new()
+  self.sealed_tr_loaded = false
   self.pass_synced_root = None
   self.manifests_synced_stamp = None
 }
@@ -1302,6 +1340,21 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(n) => n
     Err(e) => return Err(e.message)
   }
+  // (the runs of this workspace kept at rest were so by its rows, gone now)
+  match self.state.run("DELETE FROM sealed_tr_runs WHERE ws = ?", [base_codec::json_str(ws)]) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  let sealed_gone : Array[String] = []
+  for k in self.sealed_tr_runs.keys() {
+    match self.sealed_tr_runs.get(k) {
+      Some(run) => if run.key.ws == ws { sealed_gone.push(k) }
+      None => ()
+    }
+  }
+  for k in sealed_gone {
+    let _ = self.sealed_tr_runs.remove(k)
+  }
   let _ = self.tf_cache.remove(ws)
   let _ = self.manifest_cache.remove(ws)
   let _ = self.transcript_cursor.remove(ws)
@@ -1404,6 +1457,9 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
   let prev_transcripts_pending = self.transcripts_pending
   let prev_no_transcripts = self.no_transcripts
   let prev_pending_tr = self.pending_tr.copy()
+  // (a pass undone keeps the table to be emptied: as it was, or as another exporter's commit seen by this pass made it)
+  let prev_sealed_tr_clear_db = self.sealed_tr_clear_db
+  let prev_data_version = self.data_version
   let prev_seen_head : Map[String, (String, Double)] = Map::new()
   let prev_seen_head_keys : Array[String] = []
   for i in 0..<self.seen_head_keys.length() {
@@ -1443,6 +1499,11 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
       self.seen_head_keys = prev_seen_head_keys
       self.tf_cache = Map::new()
       self.forget_refs()
+      let dv_moved = match (prev_data_version, self.data_version) {
+        (Some(a), Some(b)) => a != b
+        _ => false
+      }
+      self.sealed_tr_clear_db = prev_sealed_tr_clear_db || dv_moved
       self.head_cache = Map::new()
       self.manifest_cache = Map::new()
       return Err(e)
@@ -1458,6 +1519,15 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
 fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> Result[js_json::JValue, String] {
   let t_db = host_shim::now_ms()
   self.pass_synced_root = None
+  if self.sealed_tr_clear_db {
+    match self.state.exec("DELETE FROM sealed_tr_runs;") {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+    self.sealed_tr_clear_db = false
+    self.sealed_tr_runs = Map::new()
+    self.sealed_tr_loaded = true
+  }
   let names = self.places.workspaces
   let ws_of_session = fn(ws : Option[js_json::JValue]) -> String {
     text_of(ws).unwrap_or(home)
@@ -4757,28 +4827,55 @@ fn Exporter::bytes(self : Exporter, ws : String, dir : String, h : js_json::JVal
   n
 }
 
-let SOURCES_POINT_MOST : Int = 32
+/// Up to this many hashes a `sources` reads the rows of by hash (`files_hash`), `TR_KEYS_CHUNK` a statement; past it
+/// the whole table once, in path order.
+let SOURCES_INDEX_MOST : Int = 2000
+
+/// The steps the last `sources` took (`sources_steps`).
+pub fn Exporter::last_sources_steps(self : Exporter) -> Int {
+  self.sources_steps
+}
 
 pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_json::JValue, String] {
-  let by_hash : Option[Map[String, Array[String]]] = if hashes.length() > SOURCES_POINT_MOST {
-    let m : Map[String, Array[String]] = Map::new()
-    for hi in 0..<hashes.length() {
-      m.set(hashes[hi], [])
+  self.sources_steps = 0
+  let uniq : Array[String] = []
+  let by_hash : Map[String, Array[String]] = Map::new()
+  for hi in 0..<hashes.length() {
+    if !by_hash.contains(hashes[hi]) {
+      by_hash.set(hashes[hi], [])
+      uniq.push(hashes[hi])
     }
-    let rows = match self.state.all("SELECT hash, path FROM files ORDER BY path", []) {
-      Ok(rs) => rs
+  }
+  if uniq.length() == 0 {
+    return Ok(jval_obj([]))
+  }
+  // (each hash's paths in path order either way: every row of a hash comes from one statement ordered by path)
+  let put = fn(c : sql_db::RowCursor) -> Unit {
+    self.sources_steps = self.sources_steps + 1
+    match by_hash.get(c.str(0)) {
+      Some(paths) => paths.push(c.str(1))
+      None => ()
+    }
+  }
+  if uniq.length() <= SOURCES_INDEX_MOST {
+    let mut at = 0
+    while at < uniq.length() {
+      let end = if at + TR_KEYS_CHUNK < uniq.length() { at + TR_KEYS_CHUNK } else { uniq.length() }
+      let params : Array[base_codec::Json] = []
+      for i in at..<end {
+        params.push(base_codec::json_str(uniq[i]))
+      }
+      match self.state.each_row("SELECT hash, path FROM files WHERE hash IN (" + placeholders(end - at) + ") ORDER BY path", params, put) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
+      }
+      at = end
+    }
+  } else {
+    match self.state.each_row("SELECT hash, path FROM files ORDER BY path", [], put) {
+      Ok(()) => ()
       Err(e) => return Err(e.message)
     }
-    for ri in 0..<rows.length() {
-      let h = field_text(rows[ri], "hash")
-      match m.get(h) {
-        Some(paths) => paths.push(field_text(rows[ri], "path"))
-        None => ()
-      }
-    }
-    Some(m)
-  } else {
-    None
   }
   let out : Array[(String, js_json::JValue)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -4786,32 +4883,19 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
   let mut noted = false
   for hi in 0..<hashes.length() {
     let h = hashes[hi]
+    self.sources_steps = self.sources_steps + 1
     if map_has(seen, h) {
       continue
     }
     seen.set(h, true)
-    let paths : Array[String] = match by_hash {
-      Some(m) => {
-        match m.get(h) {
-          Some(ps) => ps
-          None => []
-        }
-      }
-      None => {
-        let rows = match self.state.all("SELECT path FROM files WHERE hash = ? ORDER BY path", [base_codec::json_str(h)]) {
-          Ok(rs) => rs
-          Err(e) => return Err(e.message)
-        }
-        let ps : Array[String] = []
-        for ri in 0..<rows.length() {
-          ps.push(field_text(rows[ri], "path"))
-        }
-        ps
-      }
+    let paths : Array[String] = match by_hash.get(h) {
+      Some(ps) => ps
+      None => []
     }
     let mut found = false
     for pi in 0..<paths.length() {
       let path = paths[pi]
+      self.sources_steps = self.sources_steps + 1
       if self.files.is_regular_file(path) {
         out.push((h, jval_str(path)))
         found = true
@@ -4820,6 +4904,7 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
     }
     if !found {
       let chunk = self.files.join([self.replica, "chunks", h])
+      self.sources_steps = self.sources_steps + 1
       if self.files.is_regular_file(chunk) {
         self.chunk_used(h)
         out.push((h, jval_str(chunk)))
@@ -5270,6 +5355,12 @@ fn Exporter::export_transcript_sessions(
   }
   // Runs found at rest are taken as so while all they were found at is (`SealedTrRun`), where this process looks itself.
   let sealing = self.test_faults.is_none() && self.files.can_stamp_dirs()
+  if sealing && !self.sealed_tr_loaded {
+    match self.load_sealed_tr_runs() {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
   let now = (self.now)()
   let discovery = TrDiscovery::new(false, dir_stamp_age_sec=self.dir_stamp_age_sec)
   let mut done_files = 0
@@ -5489,7 +5580,12 @@ fn Exporter::export_transcript_sessions(
     }
     // Each run judged by what was reached, one with a path not reached yet kept for the look going on from there.
     let remaining : Array[TrSealRec] = match seals {
-      Some(sl) => self.seal_tr_runs(sl, ws_st, unchanged_at, seal_now, trunc_cursor, resumed_cursor)
+      Some(sl) => {
+        match self.seal_tr_runs(sl, ws_st, unchanged_at, seal_now, trunc_cursor, resumed_cursor) {
+          Ok(r) => r
+          Err(e) => return Err(e)
+        }
+      }
       None => []
     }
     match trunc_cursor {
@@ -5593,21 +5689,30 @@ fn Exporter::find_session_transcripts(
   let cur = sess.runtime_session_id.unwrap_or("")
   for i in 0..<sources.length() {
     let src = sources[i]
-    let sk = tr_seal_key(seals.ws, key, src)
+    let seal_key = SealedTrKey::of(seals.ws, key, src)
+    let sk = seal_key.joined()
     if src.id == cur || src.runtime != "agy" {
-      let _ = self.sealed_tr_runs.remove(sk)
+      match self.drop_sealed_tr(sk) {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
       match self.find_sources_transcripts([src], room, places, finder, ws_st, walked, agy_dir_cache, discovery, agy, None) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
       continue
     }
-    if self.sealed_still(sk, room) {
-      self.tr_runs_sealed_skipped = self.tr_runs_sealed_skipped + 1
-      continue
+    match self.sealed_still(sk, room) {
+      Ok(true) => {
+        self.tr_runs_sealed_skipped = self.tr_runs_sealed_skipped + 1
+        continue
+      }
+      Ok(false) => ()
+      Err(e) => return Err(e)
     }
     let rec = TrSealRec::{
       key: sk,
+      seal_key,
       session: key,
       id: src.id,
       room,
@@ -5895,6 +6000,7 @@ fn Exporter::find_sources_transcripts(
 /// under a directory not otherwise changed is taken up by the next whole sweep (`export_transcripts`), which never takes
 /// a run as found before.
 struct SealedTrRun {
+  key : SealedTrKey
   room : Option[String]
   direct : Array[(String, Option[(Double, Double)])]
   dir_stamps : Array[(String, Bytes)]
@@ -5910,6 +6016,7 @@ let TR_SEALED_MOST : Int = 4096
 /// look is through: the paths looked at by themselves, the directories walked (`stats`), the transcripts found.
 struct TrSealRec {
   key : String
+  seal_key : SealedTrKey
   // (its session's key and its own id: a run current again by a look going on is not kept)
   session : String
   id : String
@@ -5936,17 +6043,12 @@ struct TrSeals {
   recs : Array[TrSealRec]
 }
 
-/// A run's key in `Exporter::sealed_tr_runs`: its workspace, session, runtime, profile and id.
-fn tr_seal_key(ws : String, session : String, src : locate::Source) -> String {
-  ws + "\u{0000}" + session + "\u{0000}" + src.runtime + "\u{0000}" + src.profile.unwrap_or("") + "\u{0000}" + src.id
-}
-
 /// Whether the run kept by `key` is as it was found (`SealedTrRun`) with its session's room `room`: each path and
 /// directory looked at once. One not so is dropped, to be looked for whole.
-fn Exporter::sealed_still(self : Exporter, key : String, room : Option[String]) -> Bool {
+fn Exporter::sealed_still(self : Exporter, key : String, room : Option[String]) -> Result[Bool, String] {
   let sealed = match self.sealed_tr_runs.get(key) {
     Some(s) => s
-    None => return false
+    None => return Ok(false)
   }
   let mut still = host_shim::opt_str_eq(sealed.room, room)
   let mut i = 0
@@ -5970,9 +6072,12 @@ fn Exporter::sealed_still(self : Exporter, key : String, room : Option[String]) 
     i = i + 1
   }
   if !still {
-    let _ = self.sealed_tr_runs.remove(key)
+    match self.drop_sealed_tr(key) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
   }
-  still
+  Ok(still)
 }
 
 /// Keeps each run of `seals` found at rest (`SealedTrRun`) by the look at its workspace: every directory walked for it
@@ -5991,10 +6096,10 @@ fn Exporter::seal_tr_runs(
   now : Double,
   trunc_cursor : Option[String],
   resumed_cursor : Option[String],
-) -> Array[TrSealRec] {
+) -> Result[Array[TrSealRec], String] {
   let remaining : Array[TrSealRec] = []
   if ws_st.unreadable_dirs.length() > 0 {
-    return remaining
+    return Ok(remaining)
   }
   let quiet_before = now - TR_SEAL_QUIET_MS
   let failed = fn(p : String) -> Bool { map_has(ws_st.unreadable_paths, p) || map_has(ws_st.pack_failed, p) }
@@ -6065,13 +6170,12 @@ fn Exporter::seal_tr_runs(
       Some(rc) => if !self.tr_rec_still(rec, unchanged, rc) { continue }
       None => ()
     }
-    // (bounded: runs of sessions gone are never looked at again to be dropped)
-    if self.sealed_tr_runs.length() >= TR_SEALED_MOST {
-      self.sealed_tr_runs = Map::new()
+    match self.keep_sealed_tr(rec.key, SealedTrRun::{ key: rec.seal_key, room: rec.room, direct: rec.direct, dir_stamps: dirs }) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
     }
-    self.sealed_tr_runs.set(rec.key, SealedTrRun::{ room: rec.room, direct: rec.direct, dir_stamps: dirs })
   }
-  remaining
+  Ok(remaining)
 }
 
 // Listings and the stats they supply can serve several workspaces in one pass. Take the
@@ -7065,14 +7169,13 @@ fn hex_digit_of(c : Int) -> Int {
 /// printable ASCII (no escape when written) and no array index (none sorts first in a JSON object), so the hex buckets
 /// in their order hold the chunks in UTF-16 order; else `TF_ODD`.
 fn tf_bucket_of(ch : String) -> Int {
-  let b = ch.to_bytes()
-  let n = b.length()
+  let n = ch.length()
   if n < 2 {
     return TF_ODD
   }
   let mut digits = true
   for i in 0..<n {
-    let c = b[i].to_int() & 0xFF
+    let c = ch.code_unit_at(i)
     if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
       return TF_ODD
     }
@@ -7083,8 +7186,8 @@ fn tf_bucket_of(ch : String) -> Int {
   if digits && n <= 10 {
     return TF_ODD
   }
-  let hi = hex_digit_of(b[0].to_int() & 0xFF)
-  let lo = hex_digit_of(b[1].to_int() & 0xFF)
+  let hi = hex_digit_of(ch.code_unit_at(0))
+  let lo = hex_digit_of(ch.code_unit_at(1))
   if hi < 0 || lo < 0 {
     return TF_ODD
   }
@@ -7287,7 +7390,39 @@ fn cursor_text(c : sql_db::RowCursor, i : Int) -> Option[String] {
   }
 }
 
+/// The strings of a row's `chunks_json` (none where it is no array). A plain array of printable ASCII strings with no
+/// escape and no space (as `pack_transcript` writes it) is cut where its quotes are; anything else is parsed whole.
 fn chunks_of_json(raw : String) -> Array[String] {
+  let n = raw.length()
+  if n >= 2 && raw.code_unit_at(0) == 0x5B && raw.code_unit_at(n - 1) == 0x5D {
+    let out : Array[String] = []
+    if n == 2 {
+      return out
+    }
+    let mut i = 1
+    while raw.code_unit_at(i) == 0x22 {
+      let mut j = i + 1
+      while j < n - 1 {
+        let c = raw.code_unit_at(j)
+        if c < 0x20 || c > 0x7E || c == 0x22 || c == 0x5C {
+          break
+        }
+        j = j + 1
+      }
+      if j >= n - 1 || raw.code_unit_at(j) != 0x22 {
+        break
+      }
+      out.push(raw.slice(i + 1, j))
+      let k = j + 1
+      if k == n - 1 {
+        return out
+      }
+      if raw.code_unit_at(k) != 0x2C || k + 1 >= n - 1 {
+        break
+      }
+      i = k + 1
+    }
+  }
   match js_json::parse(raw) {
     Ok(v) => strings_of(Some(v))
     Err(_) => []
@@ -7360,23 +7495,29 @@ fn Exporter::chunk_refs(self : Exporter) -> Result[ChunkRefs, String] {
   for oi in 0..<order.length() {
     match (refs.ws.get(order[oi]), firsts.get(order[oi])) {
       (Some(wc), Some(keys)) => {
-        sort_strings_utf16(keys)
-        // (each bucket's keys a run of the sorted ones: in order too)
         let bkeys : Array[Array[String]] = []
-        let bsizes : Array[Array[Double]] = []
         for _ in 0..<(TF_ODD + 1) {
           bkeys.push([])
-          bsizes.push([])
         }
         for i in 0..<keys.length() {
-          let bi = tf_bucket_of(keys[i])
-          bkeys[bi].push(keys[i])
-          bsizes[bi].push(self.chunk_size(refs, keys[i]))
+          bkeys[tf_bucket_of(keys[i])].push(keys[i])
         }
+        // (each bucket sorted alone: a hex bucket's keys are printable ASCII, whose bytes sort as their UTF-16 units)
         for bi in 0..<(TF_ODD + 1) {
-          if bkeys[bi].length() > 0 {
-            wc.buckets[bi] = TfBucket::make(bkeys[bi], bsizes[bi])
+          let bk = bkeys[bi]
+          if bk.length() == 0 {
+            continue
           }
+          if bi == TF_ODD {
+            sort_strings_utf16(bk)
+          } else {
+            bk.sort()
+          }
+          let bs : Array[Double] = []
+          for j in 0..<bk.length() {
+            bs.push(self.chunk_size(refs, bk[j]))
+          }
+          wc.buckets[bi] = TfBucket::make(bk, bs)
         }
         wc.count = keys.length()
       }

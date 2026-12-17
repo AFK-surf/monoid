@@ -9,6 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
+// @ts-expect-error: the generator is plain JavaScript
+import { generateCarried } from "../pion/app/scripts/gen-carried.mjs";
+
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
 const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pion/app/packages/settings/src/00_init_order.pion"];
@@ -49,13 +52,21 @@ function putKeys(dir: string, keys: string[], table = TABLES[0]!): void {
   lines.splice(at + 1, end - at - 1, ...keys.map(keyLine));
   writeFileSync(f, lines.join("\n"));
 }
-const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
+const cli = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
+function run(dir: string, ...args: string[]) {
+  let stdout = "", stderr = "";
+  const status = generateCarried(dir, args.includes("--check"), {
+    log: (line: string) => { stdout += line + "\n"; },
+    error: (line: string) => { stderr += line + "\n"; },
+  });
+  return { status, stdout, stderr };
+}
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));
 
 test("current as checked in", () => {
   const dir = copy();
   try {
-    const r = run(dir, "--check");
+    const r = cli(dir, "--check");
     assert.equal(r.status, 0, r.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -70,9 +81,11 @@ test("a word changed in the catalog: --check fails, writing puts it in", () => {
     assert.ok(typeof words[KEY] === "string", `${KEY} is ja's`);
     words[KEY] = words[KEY] + "（改）";
     writeFileSync(f, JSON.stringify(words, null, 2) + "\n");
-    assert.equal(run(dir, "--check").status, 1);
-    assert.equal(run(dir).status, 0);
-    assert.equal(run(dir, "--check").status, 0);
+    const stale = cli(dir, "--check");
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /ja_packed is not what client\/i18n\/catalog\/ja says/);
+    assert.equal(cli(dir).status, 0);
+    assert.equal(cli(dir, "--check").status, 0);
     assert.ok(readFileSync(join(dir, TABLES[0]!), "utf8").includes("（改）"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -378,12 +391,25 @@ test("two changes that each add keys (at a table's start, its end, and one key a
     const both = readFileSync(join(dir, TABLES[0]!), "utf8");
     const sf = keysOf(dir);
     const free = freeKeys(dir);
-    const mid = free(sf.length >> 1, 1);
-    const twoOn = free(sf.indexOf(mid) + 2, 1);
+    const lines = both.split("\n");
+    const packedAt = PACKED.map((ident) => tableAt(lines, ident)[0] + 1);
+    const samePacked = (a: number, b: number) => packedAt.some((at) => lines[at + a] === lines[at + b]);
+    let mid = free(sf.length >> 1, 1);
+    let midAt = sf.indexOf(mid);
+    let twoOn = free(midAt + 2, 1);
+    let twoAt = sf.indexOf(twoOn);
+    // Avoid picking keys whose packed line equals the adjacent separating base line: git slides identical-line
+    // insertions across that base line into the neighbour's gap, causing a spurious merge conflict.
+    while (samePacked(midAt, midAt + 1) || samePacked(twoAt, twoAt - 1)) {
+      mid = free(midAt + 1, 1);
+      midAt = sf.indexOf(mid);
+      twoOn = free(midAt + 2, 1);
+      twoAt = sf.indexOf(twoOn);
+    }
     const ours = [free(0, 1), mid];
     const theirs = [free(sf.length - 1, -1), twoOn];
     // (one key of the base between the two added in the middle)
-    assert.ok(sf.indexOf(twoOn) - sf.indexOf(mid) >= 2);
+    assert.ok(twoAt - midAt >= 2);
     const [text, conflicted] = merge3(dropKeys(both, theirs), dropKeys(both, [...ours, ...theirs]), dropKeys(both, ours));
     assert.ok(!conflicted, "conflicts");
     assert.equal(text, both, "merged is not what both keys write");

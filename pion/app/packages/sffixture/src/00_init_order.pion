@@ -670,6 +670,9 @@ pub let fix_letters_link : String = "https://app.still.fail/o/w/s/chat%3Ac-4dbf0
 // origin: decide_fixture.mbt:1038:5:35:47
 pub let fix_job_more : signals::Ref[Int] = signals::ref_new(0)
 
+// origin: jobs_watch_fixture.pion: how many of the watch's runs the station has said yet (its newest), all where -1
+pub let fix_reflect_runs : signals::Ref[Int] = signals::ref_new(-1)
+
 // origin: downloads_fixture.mbt:35:5:46:46
 pub let fix_downloads : Array[FixDownload] = []
 
@@ -746,7 +749,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("arcSidebar", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("arcSidebar", false), ("christmasRecap", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]

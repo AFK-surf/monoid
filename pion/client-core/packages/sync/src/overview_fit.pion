@@ -453,7 +453,7 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.station_rows.unaccounted = 0
 }
 
-pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true) -> Unit {
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
   self.full.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
@@ -461,7 +461,7 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_
   self.connects.remove(station)
   self.profiled_shown.remove(station)
   self.full_shown.remove(station)
-  self.drop_borrow(station)
+  self.drop_borrow_delta(station, delta)
   self.station_rows.chat_parts.remove(station)
   self.station_rows.chat_parts_absent.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
@@ -537,14 +537,14 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true) -> Unit {
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
   self.chat_gpus_kept.stale(station)
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
     self.rows_accounted_now()
   } else {
-    self.overview_cache.drop_station(station, bump_row=bump_row)
+    self.overview_cache.drop_station(station, bump_row=bump_row, delta=delta)
     let tables = self.rows_tables()
     let prev_bumped = match self.overview_cache.invalidated_tables.get(station) {
       Some((prev_t, b)) if prev_t == tables => b
@@ -1268,6 +1268,7 @@ pub struct OverviewDelta {
   pub settings_changed : Bool
   pub row_changed : Bool
   pub connects_changed : Bool
+  pub trusted : Bool
 }
 
 pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> OverviewDelta {
@@ -1284,6 +1285,7 @@ pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> Over
     settings_changed: self.settings_changed || other.settings_changed,
     row_changed: self.row_changed || other.row_changed,
     connects_changed: self.connects_changed || other.connects_changed,
+    trusted: self.trusted && other.trusted,
   }
 }
 
@@ -1439,18 +1441,20 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
   // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`: none of another's read)
+  let split = self.db.verified_tables.contains("station_overview_profiles")
+  let source = if split { "SELECT s.address,s.json,op.json FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2)" } else { "SELECT s.address,s.json FROM station s" }
   let (stmt, params) = if workspace.length() > 0 {
     (
-      "SELECT s.address,s.json FROM station s WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
       [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")],
     )
   } else {
     (
-      "SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      source + " WHERE s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
       [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)],
     )
   }
-  let rows = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+  let rows = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), store::merge_overview_profiles_json(r.col_text(1), if split { r.col_opt_text(2) } else { None })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return false
   }

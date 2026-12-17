@@ -50,9 +50,12 @@ export const L4ES_CLIENT = { id: "cl_3f9a7c1e2b", secret: "s3cret:with/odd+chars
 const ACCESS_TEAM = "https://team.cloudflareaccess.example";
 
 // The mock providers keep their signing keys for the life of this test file. Each harness still exports
-// its own public JWKs and owns its codes, cloud keys and Worker state.
+// its own JWKs and owns its codes, session secret and Worker state.
 let providerKeys: ReturnType<typeof generateKeyPair> | undefined;
 let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
+let appleTeamKeys: ReturnType<typeof generateKeyPair> | undefined;
+let grantKeys: ReturnType<typeof generateKeyPair> | undefined;
+let telemetryPem: Promise<string> | undefined;
 
 export async function harness(
   options: {
@@ -171,7 +174,7 @@ export async function harness(
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
   const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
   const applePublicJwk = apple ? { ...(await exportJWK(apple.publicKey)), kid: "test-apple", alg: "RS256", use: "sig" } : null;
-  const appleTeamKey = options.apple ? await generateKeyPair("ES256", { extractable: true }) : null;
+  const appleTeamKey = options.apple ? await (appleTeamKeys ??= generateKeyPair("ES256", { extractable: true })) : null;
   const appleTeamPem = appleTeamKey ? await exportPKCS8(appleTeamKey.privateKey) : null;
   const appleCodes = new Map<string, { nonce: string; sub: string; email?: string; refreshToken?: string | null; emailVerified?: boolean | string; invalid?: string }>();
   const appleRevoked: { token: string; tokenTypeHint: string | null; clientId: string | null }[] = [];
@@ -186,9 +189,9 @@ export async function harness(
   const telemetryAccount = options.telemetry === "real"
     ? process.env.GCP_TELEMETRY!
     : options.telemetry
-      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: "telemetry@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey), token_uri: TELEMETRY_TOKEN_URI })
+      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: "telemetry@stillfail-test.iam.gserviceaccount.com", private_key: await (telemetryPem ??= generateKeyPair("RS256", { extractable: true }).then(({ privateKey }) => exportPKCS8(privateKey))), token_uri: TELEMETRY_TOKEN_URI })
       : null;
-  const grantPair = options.grantJwk ? null : await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
+  const grantPair = options.grantJwk ? null : await (grantKeys ??= generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true }));
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
   const { d: _d, ...grantPublicFields } = grantJwk as JsonWebKey & { kid: string };
   const grantPublicJwk = options.grantJwk ? { ...grantPublicFields, kid: "test-grant" } : { ...(await exportJWK(grantPair!.publicKey)), kid: "test-grant" };

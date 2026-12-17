@@ -68,3 +68,19 @@ test "win_program finds what Windows runs: PATHEXT's in each PATH directory, nev
   debug_assert(win_program("D:/w/none", path, "", is_file) == "D:/w/none", "a path with nothing found: as it is")
   debug_assert(win_program("absent", path, "", is_file) == "absent", "nothing found: as it is")
 }
+
+test "report takes its outcome first and its words, sent as JSON beside notify's endpoint" {
+  match report_args(["--outcome", "noop", "nothing", "new"]) {
+    Ok((o, t)) => debug_assert(o == "noop" && t == "nothing new", o + " " + t)
+    Err(e) => debug_assert(false, e)
+  }
+  match report_args(["合入", "PR"]) {
+    Ok((o, t)) => debug_assert(o == "changed" && t == "合入 PR", o)
+    Err(e) => debug_assert(false, e)
+  }
+  debug_assert(report_args(["--outcome", "great", "x"]) is Err(_), "an outcome it does not know")
+  debug_assert(report_args(["--outcome", "ok"]) is Err(_), "no words")
+  debug_assert(report_args(["--outcome"]) == Err("missing outcome"), "an outcome flag with none after it is no report")
+  debug_assert(report_url("http://127.0.0.1:9/jobs/notify") == "http://127.0.0.1:9/jobs/report", "beside notify")
+  debug_assert(json_quoted("a \"b\"\n\\ 中") == "\"a \\\"b\\\"\\n\\\\ 中\"", json_quoted("a \"b\"\n\\ 中"))
+}

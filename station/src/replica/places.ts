@@ -1002,6 +1002,9 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
 // Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
 // so a first upload of every chunk never makes them all again on disk at once.
 export const CHUNK_SOURCE_BATCH = 8;
+// Local attachments are asked for this many at a time: thousands in one `sources` ask hold the exporter's pipe for
+// seconds, and every pass waits behind it.
+export const LOCAL_SOURCE_BATCH = 32;
 
 const isEnoent = (e: unknown): boolean =>
   (e as { code?: unknown } | null)?.code === "ENOENT" || (e instanceof Error && e.message.startsWith("ENOENT:"));
@@ -1185,7 +1188,6 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
   const isChunk = (h: string) => resolvedTf !== undefined && Object.hasOwn(resolvedTf, h);
   const localChat = lackingChat.filter((h) => !isChunk(h));
   const sharedChat = lackingChat.filter(isChunk);
-  const localSources = localChat.length === 0 ? new Map<string, string>() : await own.sources(localChat);
   let missing = 0;
   let missingTranscripts = 0;
   const putFile = (hash: string, source: string) =>
@@ -1221,7 +1223,11 @@ async function publish(place: Place, ws: string, own: Own, known: Known | null, 
     uploaded++;
     opts.onProgress?.(k, uploaded);
   };
-  for (const hash of localChat) await send(hash, false, false, localSources.get(hash));
+  for (let i = 0; i < localChat.length; i += LOCAL_SOURCE_BATCH) {
+    const batch = localChat.slice(i, i + LOCAL_SOURCE_BATCH);
+    const found = await own.sources(batch);
+    for (const hash of batch) await send(hash, false, false, found.get(hash));
+  }
   for (let i = 0; i < sharedChat.length; i += CHUNK_SOURCE_BATCH) {
     const batch = sharedChat.slice(i, i + CHUNK_SOURCE_BATCH);
     const found = await own.sources(batch);

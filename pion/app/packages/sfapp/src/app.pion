@@ -562,6 +562,7 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   // the library's words, the app's catalog's; what its viewers ask of the page (viewer_host.mbt)
   sf::set_words(sfbase::fill)
   sfbase::live_watch_sync_texts()
+  sfbase::push_texts_sync()
   sf::set_viewer_host(viewer_host_of(src))
   // a chat's file downloaded by the core, all here: kept where the system keeps downloads, whatever page shows
   // (downloads.mbt)
@@ -790,6 +791,12 @@ struct AppearancePrefsKey {
   glass : String
   glass_frost : String
   comma_look : Bool
+  comma_theme : String
+  comma_custom_hue : String
+  comma_custom_chroma : String
+  comma_custom_lightness : String
+  comma_custom_scheme : String
+  comma_preview : Option[sf::CommaStudio]
   board : Bool
   cmd_quote : Bool
   plugins : Bool
@@ -836,7 +843,7 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
     Some(AppearancePrefsKey::{
       has_prefs: p.is_some(),
       sys: sys,
-      dark: settings::dark(p, sys),
+      dark: sfbase::comma_dark_from(p, sys, settings::dark(p, sys)),
       appearance: settings::appearance(p),
       motion: settings::text(p, "motion"),
       haptics: settings::text(p, "haptics"),
@@ -845,6 +852,12 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
       glass: settings::pref_from(p, "glass"),
       glass_frost: settings::pref_from(p, "glassFrost"),
       comma_look: settings::feature_from(p, "commaLook"),
+      comma_theme: settings::pref_from(p, "commaTheme"),
+      comma_custom_hue: settings::pref_from(p, "commaCustomHue"),
+      comma_custom_chroma: settings::pref_from(p, "commaCustomChroma"),
+      comma_custom_lightness: settings::pref_from(p, "commaCustomLightness"),
+      comma_custom_scheme: settings::pref_from(p, "commaCustomScheme"),
+      comma_preview: sfbase::comma_theme_preview(),
       board: settings::feature_from(p, "board"),
       cmd_quote: settings::feature_from(p, "cmdQuote"),
       plugins: settings::feature_from(p, "plugins"),
@@ -1336,6 +1349,23 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
   full_layers_node(root, src)
+  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window when enabled and unseen.
+  if first {
+    root.reacts(fn() {
+      let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+      (
+        sfbase::christmas_recap_feature.get(),
+        app_is(src) is .SignedIn,
+        prefs is Some(_),
+        settings::flag(prefs, "christmasRecapSeen"),
+        sfnoel::noel_open() || sfbase::preview_open() || sfbase::viz_full_open() || sf::presenting(),
+      )
+    }, fn(st) {
+      if st.0 && st.1 && st.2 && !st.3 && !st.4 {
+        sfnoel::recap_maybe_auto_open(src)
+      }
+    })
+  }
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -1363,7 +1393,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // at any width, as in a window's whole
   sf::window_keys_node(root, line=fn() {
     let sh = shell_is(src, root.window_w())
-    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() || sfnoel::noel_open() {
+    if sh is .Lone || sfbase::tab_full.get() is Option::Some(_) || sfbase::preview_open() || sfpages::publish_open() || sfnoel::noel_open() || sfnoel::recap_open() {
       .Bar
     } else if sh is .Stacked {
       .Band
@@ -1377,7 +1407,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     }
   }, dark=fn() {
-    if sfbase::preview_video_open() || sfnoel::noel_open() {
+    if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
       true
     } else if sfbase::preview_open() || sfbase::tab_full.get() is Option::Some(_) || sfpages::publish_open() {
       false
@@ -1718,7 +1748,7 @@ fn lone_closed(q : view::View) -> Unit {
 fn lone_chat_escape(root : view::View, wid : Int) -> Bool {
   guard wid > 0 && ui::current_window_id() == wid && sfbase::window_here_page(wid) is Some(.Chat(r)) else { return false }
   guard ui::window_tree_of(wid) is Some(tree) && tree.modal_top() is None else { return false }
-  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || ui::picked_now() is Some(_) { return false }
+  if sf::presenting() || sf::menu_open_key() != "" || sfbase::preview_open() || sfpages::publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open() || ui::picked_now() is Some(_) { return false }
   if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && w.field.focused() && w.field.composing() {
     return false
   }
@@ -1837,7 +1867,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { .Bar }, dark=fn() {
-      if sfbase::preview_video_open() || sfnoel::noel_open() {
+      if sfbase::preview_video_open() || sfnoel::noel_open() || sfnoel::recap_open() {
         true
       } else if sfbase::preview_open() {
         false
@@ -1999,10 +2029,9 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 }
 
 ///|
-/// What a device waiting to be confirmed in the workspace's safe mode sees in Home's place, in `q` (all of the page's
-/// room): sfpages' page over the navigation bar, Home's top bar over it (settings and the workspace's switcher: with no
-/// bottom bar either, a phone had no way out of the workspace, Security.kt SecurityWaitingScreen, 2026-10-23).
-fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -> Unit {
+/// Show the safe-mode confirmation wait or first-station setup in place of the workspace page.
+/// Keep Home's top bar so settings and the workspace switcher stay available without the bottom bar.
+fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
   q.box(fn(page) {
     page.over(.Is(true), loc="src/sfapp/app.pion@stillfail") |> ignore
@@ -2012,10 +2041,13 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
         let w = collections::opt_unwrap(signals::untracked(workspace))
         p.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
-        sfpages::lock_wait_node(p, core, settings::here_of(core, w.id, w.name), clear=fn() {
-          status_top_now(p.window_w()) + bar_h
-        })
-        |> ignore
+        let clear = fn() { status_top_now(p.window_w()) + bar_h }
+        let here = fn() { settings::here_of(core, w.id, w.name) }
+        if gate == .NoStation {
+          sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore
+        } else {
+          sfpages::lock_wait_node(p, core, here(), clear=clear) |> ignore
+        }
       }, loc="src/sfapp/app.pion@stillfail")
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore

@@ -3,9 +3,12 @@ name = "sfnoel"
 version = "0.1.0"
 
 [dependencies]
+codec = { workspace = true }
 collections = { workspace = true }
 dmath = { workspace = true }
 hostapi = { workspace = true }
+paint = { workspace = true }
+settings = { path = "../settings" }
 sf = { workspace = true }
 sfbase = { path = "../sfbase" }
 signals = { workspace = true }
@@ -17,3 +20,4 @@ words = { workspace = true }
 [dev-dependencies]
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
+sffixture = { path = "../sffixture" }

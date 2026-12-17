@@ -9,7 +9,7 @@ import test from "node:test";
 import { Catalog } from "../src/replica/catalog.ts";
 import type { CatalogAccess } from "../src/replica/catalog-access.ts";
 import type { Head } from "../src/replica/format.ts";
-import { CHUNK_SOURCE_BATCH, levelLive } from "../src/replica/live-publish.ts";
+import { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH, levelLive } from "../src/replica/live-publish.ts";
 import { liveRestore } from "../src/replica/live-restore.ts";
 import { readStreamBounded } from "../src/replica/manifest.ts";
 import { S3HttpError, S3Place } from "../src/replica/s3.ts";
@@ -97,6 +97,29 @@ test("Live asks for pending transcript chunks a batch at a time and uploads them
   assert.ok(asked.every((n) => n > 0 && n <= CHUNK_SOURCE_BATCH), `batches of at most ${CHUNK_SOURCE_BATCH}: ${asked}`);
   assert.equal(asked.reduce((a, b) => a + b, 0), 20);
   await readBack(place);
+});
+
+test("Live asks for local attachments a batch at a time and uploads them all", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "live-local-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { place, client, open } = bucket();
+  const files = Array.from({ length: 70 }, (_, i) => Buffer.from(`local attachment number ${i}`));
+  const byHash = new Map(files.map((f) => [digest(f), f]));
+  const h: Head = { ...head, files: Object.fromEntries(files.map((f) => [digest(f), f.length])), transcriptFiles: {} };
+  const asked: number[] = [];
+  const sources = async (hashes: string[]) => {
+    asked.push(hashes.length);
+    for (const x of hashes) await writeFile(join(dir, x), byHash.get(x)!);
+    return new Map(hashes.map((x) => [x, join(dir, x)]));
+  };
+  const result = await levelLive(client, { head: h, batch: async () => Buffer.from("log"), sources }, open, false, () => {});
+  assert.equal(result.behind, false);
+  assert.equal(result.missing, 0);
+  assert.deepEqual(asked, [LOCAL_SOURCE_BATCH, LOCAL_SOURCE_BATCH, 70 - 2 * LOCAL_SOURCE_BATCH]);
+  assert.ok(asked.every((n) => n > 0 && n <= LOCAL_SOURCE_BATCH), `batches of at most ${LOCAL_SOURCE_BATCH}: ${asked}`);
+  assert.equal(asked.reduce((a, b) => a + b, 0), 70);
+  const restore = await liveRestore(place, ws, origin, gen);
+  for (const f of files) assert.deepEqual(await readStreamBounded(await restore.stream(null, digest(f)), 100), f);
 });
 
 test("Live makes a staged small chunk again when the chunk cache evicted it before the bundle commit", async (t) => {

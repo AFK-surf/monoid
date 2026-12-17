@@ -81,7 +81,7 @@ test "arcSidebar is an experimental switch, off by default" {
 test "an Arc list: unclassified pins first in pin order" {
   let core = gp_core_with(effect::Runtime::new(), FileStation::new(), arc_rows())
   let v = arc_groups_of(core, 1, 40)
-  let want = arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a5,a4,a3,a2 project:beta=b0 project:gamma= unclassified=u1"
+  let want = arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a9,a8,a7,a6,a5,a4,a3,a2 project:beta=b2,b1,b0 project:gamma=g0 unclassified=u1,u2"
   gp_must(arc_shape(v) == want, "got " + arc_shape(v))
   gp_must(arc_n(arc_group(v, "project:alpha"), "chatCount") == 8 && arc_n(arc_group(v, "project:alpha"), "runningCount") == 4, "folder counts unchanged")
   gp_must(arc_n(arc_group(v, "unclassified"), "chatCount") == 2, "unclassified")
@@ -102,7 +102,7 @@ test "an Arc list's folder windows: loose pins take their place even as folders 
   let _ = gp_call(core, 1, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:beta\\\"]}\"}}")
   let s = arc_shape(arc_groups_of(core, 2, 6))
   // (its window 6: its 3 pinned take 3 of it, alpha the 3 left, nothing after it)
-  gp_must(s == arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a5,a4,a3", "got " + s)
+  gp_must(s == arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha=a9,a8,a7", "got " + s)
   let _ = gp_call(core, 4, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}\"}}")
   let again = arc_shape(arc_groups_of(core, 5, 6))
   gp_must(again.starts_with(arc_k("a0") + "=a0 " + arc_k("u0") + "=u0 " + arc_k("a1") + "=a1 project:alpha= "), "loose pins still at the top: " + again)
@@ -462,7 +462,7 @@ test "an Arc list: a window cut inside a folder shows no empty folder listed aft
     core
   }
   let w1 = arc_groups_of(mk(), 1, 1)
-  gp_must(arc_shape(w1) == "project:alpha=a0", "window 1: " + arc_shape(w1))
+  gp_must(arc_shape(w1) == "project:alpha=a1", "window 1: " + arc_shape(w1))
   gp_must(arc_n(w1, "more") == 2, "window 1 more " + arc_n(w1, "more").to_string())
   let w2 = arc_groups_of(mk(), 1, 2)
   gp_must(arc_shape(w2) == "project:alpha=a1,a0 project:zzz=", "window 2: " + arc_shape(w2))

@@ -17,6 +17,7 @@ import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-edits-build.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +34,7 @@ function parseSharedSqlConst(name: string, path = sharedSqlPath): string {
   return sql;
 }
 
-test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("D68 bulk readops matches TS reference 0-diff across all edge cases", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-parity-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -375,7 +376,7 @@ test("D68 bulk SQL constants from shared_sql.pion avoid full entries scans on st
   }
 });
 
-test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnostics", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-d68-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -559,7 +560,7 @@ test("the guarded shared statements give the unguarded ones' rows in their order
   }
 });
 
-test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-scale-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

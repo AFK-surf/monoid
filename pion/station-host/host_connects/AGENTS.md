@@ -51,6 +51,11 @@ and directory watching, Screens enumeration, and member PTY Terminals.
   logins (no home) open a separate context of the station's Chrome, saving cookies and passkeys before it is disposed.
   Only the opening workspace can list or view a sign-in's page. Pool sign-ins stay off member screens and use a
   request guard from the first navigation until they close.
+- Zero-CDP X11 pool browsers (`pool_x11_browser.pion`, `pool_egress_proxy.pion`; Node `pool-x11-browser.ts`, `pool-egress-proxy.ts`)
+  launch Chromium inside an isolated netns via `sudo -n /usr/lib/monoid/pool-netns` with `--watch-stdin` (stdin EOF triggers
+  graceful shutdown), `--env KEY=VAL`, `--proxy-sock <egress.sock>`, `--proxy-server=@POOL_PROXY_URL@`, and `--no-policy` for
+  `openTab` via `SingletonSocket`. `PoolEgressProxy` pins `CONNECT` to verified public IPs and admits plaintext loopback callbacks
+  only for the login's `callbackPort` with `Sec-Fetch-Dest: document` (blocking `/favicon.ico` and subresources).
 - Chrome opens at most one station-owned process beside the accounts' own (`ACCOUNT_BROWSERS_MOST`). On launcher handover it leaves the live browser running. The next host checks the process, its private profile and DevTools identity, then reconciles inherited contexts and vault grants before exposing them. The agents’ browser door admits an unarchived session and gates DevTools target, context and cookie commands to it. Never hand an agent the station browser’s upstream address.
 - Farview honors the station's `browser.farview`, `engine` and `sessions`, and stores the chat's choice in Node's
   `browser/farview/<chat>/engine`. The pinned release is checked before extraction and published by rename. The host

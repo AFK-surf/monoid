@@ -114,6 +114,8 @@ pub fn open_fixture(mode : String) -> Unit {
       sfdesk::open_job_pop("j-ci")
     }
     "home-attention" | "home-attention-login" | "home-shared-bell" => sfdesk::open_attention()
+    // (the sidebar foot's 运行中 list open over its chip)
+    "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {
@@ -233,6 +235,10 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     "chat-job" => {
       dui.job_tab = 0
       open_job(src, r, "j-ci")
+    }
+    "chat-job-reflect" => {
+      dui.job_tab = 0
+      open_job(src, r, "j-reflect")
     }
     _ => ()
   }
@@ -887,6 +893,14 @@ pub fn open_mode(mode : String) -> Unit {
     // them picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfdesk::place_pick_station("ws1", "ws1/aa11")
+  } else if mode == "place-first-station-home" || mode == "place-first-station-profiles" || mode == "place-first-station-connects" || mode == "place-first-station-hub-profiles" {
+    // a workspace with no station yet (settings-first-station's; -hub-: its Monoid Hub there): Home, or the place
+    settings::fixture_page(if mode == "place-first-station-hub-profiles" { "settings-first-station-hub" } else { "settings-first-station" }) |> ignore
+    if mode.ends_with("-profiles") {
+      sfbase::app.nav.replace(.Place("profiles"))
+    } else if mode.ends_with("-connects") {
+      sfbase::app.nav.replace(.Place("connects"))
+    }
   } else if mode == "place-stations-devices" {
     // the stations' place with the workspace's devices under its stations (the settings' devices_fixture.mbt)
     sfbase::app.nav.replace(.Place("stations"))

@@ -141,7 +141,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
-    let counter = UsageCounter::new(); let lengths = TranscriptLengthsGatherer::new(); let skills_sync = AgentSkillsSyncer::new()
+    let counter = UsageCounter::new(); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new()
     let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
     let traces_tail = !(traces_cfg is Some(Bool(true)))
@@ -306,14 +306,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       spawn(s, fn() -> Unit { run_catalog_and_feed_watcher(w, data, overview_dirty, stop, plane_said=plane_said, box=Some(box), plane=plane, on_rig_yield=on_rig_yield, app=app) })
       spawn(s, fn() -> Unit {
-        while true {
-          match connect_inbound.recv() {
-            None => break
-            Some(ev) => {
-              if box.send(Request::ConnectInbound(move ev)) { wake() }
-            }
-          }
-        }
+        forward_connect_inbound_loop(connect_inbound, box, wake)
       })
       spawn(s, fn() -> Unit {
         while true {
@@ -435,6 +428,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let expire_cursor = ExpireArchivedCursor::new()
       let system_cards = SystemCardsClock::new()
       let mut seen_recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
+      let mut seen_card_outbox_wake = CARD_OUTBOX_WAKE_SEQ.load()
       let settle_ended = fn(key : String, turn : String, error : Option[String], fail_kind : TurnFailKind) -> Unit {
         let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
           let usage_gen = counter.changed_seq(key)
@@ -509,6 +503,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           system_cards.recheck()
           card_worker.wake(owner.wall_ms(w))
         }
+        // (a decision queued a card's outcome: the outcome worker goes now, never at its idle wait's end)
+        seen_card_outbox_wake = card_outbox_woken(card_worker, seen_card_outbox_wake, owner.wall_ms(w))
         if serving && system_cards.delay(owner.wall_ms(w)) == 0L {
           let settled = system_cards.tick(remoting.system_cards(passwords, vault, quiet=system_cards.first()), owner.wall_ms(w))
           if settled.expired > 0 || settled.closed > 0 { card_worker.wake(owner.wall_ms(w)) }
@@ -529,7 +525,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let cmft_freed = owner.cmft.settle(w, owner.mono_ms())
         for waiter in owner.cmft.take_due_mcp_waiters(owner.mono_ms()) {
           if waiter.done.is_gone() { continue }
-          match mcp(w,s,stop,db,jobs,schedule,owner,waiter.auth,waiter.raw,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,waiter.done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=waiter.mcp_scope,allow_cmft_wait=false) {
+          match mcp(w,s,stop,db,jobs,schedule,owner,waiter.auth,waiter.raw,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,waiter.done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=waiter.mcp_scope,allow_cmft_wait=false,updates=ops.updates) {
             Some(rep) => { let _ = waiter.done.send(rep) }
             None => ()
           }
@@ -613,7 +609,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
-        tell_vault_browser_changes(remoting.events,vault)
+        tell_vault_browser_changes(remoting.events,vault,db)
+        // (a request the vault let go with no decision told, its card's outcome queued: vault request_told.pion)
+        match vault { Some(door) => if door.actor.take_card_outbox_dirty() { card_worker.wake(owner.wall_ms(w)) }; None => () }
         tell_stt_changes(remoting.events,plugins)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
         if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
@@ -651,7 +649,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let signin_due = signin_values_delay(owner,now_tick)
         if signin_due >= 0L && (wait_ms < 0L || signin_due < wait_ms) { wait_ms = signin_due }
-        let round_ms = profiles.round_delay(owner.wall_ms(w))
+        let round_ms = profiles.round_delay(owner.wall_ms(w),followed=remoting.events.followed())
         if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
         let circuit_ms = owner.failover.circuits_delay(owner.wall_ms(w)); let notify_ms = owner.failover.cloud_notifier.next_delay_ms(owner.wall_ms(w))
         if circuit_ms >= 0L && (wait_ms < 0L || circuit_ms < wait_ms) { wait_ms = circuit_ms }; if notify_ms >= 0L && (wait_ms < 0L || notify_ms < wait_ms) { wait_ms = notify_ms }
@@ -661,6 +659,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
         let cmft_wait_ms = owner.cmft.delay(owner.mono_ms())
         if cmft_wait_ms >= 0L && (wait_ms < 0L || cmft_wait_ms < wait_ms) { wait_ms = cmft_wait_ms }
+        // (a deadline: the soonest a session's servers idle past their grace are let go, cmft_idle.pion)
+        let cmft_idle_ms = owner.cmft.sweep_idle_servers(owner.mono_ms(), fn(k : String) -> Bool { cmft_session_busy(owner, k) })
+        if cmft_idle_ms >= 0L && (wait_ms < 0L || cmft_idle_ms < wait_ms) { wait_ms = cmft_idle_ms }
         if serving {
           let wait_timer_ms = waiting_delay_ms(owner,owner.mono_ms())
           if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
@@ -987,12 +988,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining)
-              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here)
+              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting))
+              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)
                 if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
@@ -1127,8 +1130,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) })) { Some(r) => r; None => continue }
-                  McpScoped(auth,body,mcp_scope) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=mcp_scope) { Some(r) => r; None => continue }
+                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),updates=ops.updates) { Some(r) => r; None => continue }
+                  McpScoped(auth,body,mcp_scope) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),mcp_scope=mcp_scope,updates=ops.updates) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   JobUpkeepFresh => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done, fresh=true) { Some(r) => r; None => continue }
                   StopJob(id) => admin_stop_job(w,db,jobs,id)
@@ -1244,7 +1247,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   DeleteSession(key) => match delete_local_session_deferred_at(Some(w),clock_now_ms(w),db,jobs,owner,key,connects,passwords,copies,done,devices=devices,waits=Some(waits),remoting=Some(remoting)) { Some(r) => r; None => continue }
                   Subchats(body) => subchats_route(db, owner, None, body)
                   DeleteCascade(body) => match delete_cascade_start_at(Some(w),clock_now_ms(w),db,jobs,owner,connects,passwords,copies,None,body,CascadeWaiter::Local(done),devices=devices,waits=Some(waits),remoting=Some(remoting)) { Some(r) => r; None => continue }
-                  JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
+                  JobNotify(auth,text) => job_notice(w,db,jobs,auth,text,notices=Some(notices))
+                  JobReport(auth,text) => job_report_at(db,jobs,auth,text,clock_now_ms(w),told=fn(key : String) -> Unit { told_rows(owner,[comma_session_row(key)]) })
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
                   Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }

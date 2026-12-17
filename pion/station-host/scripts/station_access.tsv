@@ -421,8 +421,9 @@ spawn	host_connects/src/actor.pion	with_connects_with_sink	screen_tools.run	resi
 spawn	host_connects/src/actor.pion	with_connects_with_sink	screens.run	resident	1
 spawn	host_connects/src/actor.pion	with_connects_with_sink	service.run	resident	1
 spawn	host_connects/src/chrome_account.pion	ChromeHost::account_pool	run_pool_chrome,Some	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::account_pool_x11	run_pool_x11	resource	1
 spawn	host_connects/src/chrome_account.pion	ChromeHost::account_tab	run_login_passkeys	resource	1
-spawn	host_connects/src/chrome_account.pion	ChromeHost::end_account	account_worker_stopped,account_keep_end	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::end_account	account_worker_stopped,kept_at.store	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_login_passkeys	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_pool_chrome	resource	1
 spawn	host_connects/src/chrome_proxy.pion	register_browser_door	conn.serve,browser_live_session	resource	1
@@ -457,6 +458,10 @@ spawn	host_connects/src/live_connects.pion	start_live_connects	Map::new,scope	re
 spawn	host_connects/src/live_connects.pion	start_live_connects	run_comma_worker,wc.local	resource	1
 spawn	host_connects/src/live_connects.pion	start_live_connects	run_group_worker,wc.local	resource	1
 spawn	host_connects/src/live_connects.pion	start_live_connects	sup_b.reconcile_ver.load,scope	resident	1
+spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressProxy::start	Some,l.note_asked	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	PoolEgressProxy::start	host_runtime::subscribe,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_egress_proxy.pion	pool_egress_pipe_bridge	host_runtime::subscribe,host_runtime::cancelled	resource	1
+spawn	host_connects/src/pool_x11_browser.pion	run_pool_x11_in	x11_pool_env_map,linux_desktop_options	resource	1
 spawn	host_connects/src/screen_stream.pion	run_screen_stream	run_screen_writer	resource	1
 spawn	host_connects/src/simulator_logs.pion	SimulatorDebug::run	follow_simulator_logs	resource	1
 spawn	host_connects/src/simulator_logs.pion	SimulatorDebug::run	run_simulator_recording	resource	1
@@ -602,7 +607,7 @@ spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.authority.wait,settle
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	h.latch.wait,h.box.rosters	resident	1
 spawn	host_plugins/src/plugins.pion	PluginsHandle::start	run_sync	resident	1
 spawn	host_sessions/src/actor.pion	run	Some,ch.recv_timeout	short	1
-spawn	host_sessions/src/actor.pion	run	connect_inbound.recv,Some	resident	1
+spawn	host_sessions/src/actor.pion	run	forward_connect_inbound_loop	resident	1
 spawn	host_sessions/src/actor.pion	run	counter.serve	resident	1
 spawn	host_sessions/src/actor.pion	run	dev_ev.wait,Some	resident	1
 spawn	host_sessions/src/actor.pion	run	fence_probe.resolve,box.send	startup	1
@@ -643,8 +648,8 @@ spawn	host_sessions/src/cmft_mcp.pion	CmftMcpConn::handshake	s.pump_stream,chang
 spawn	host_sessions/src/codex.pion	start_codex	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/codex_runner.pion	follow_codex_host	Map::new,codex_restore_interrupt	resource	1
 spawn	host_sessions/src/comma_files.pion	read_archived_member_async	clock_now_ms,Err	short	1
+spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	BuilderConns::new,worker.run_worker	resident	1
 spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	PeerNotifyTracker::new,worker.run_worker	resident	1
-spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	worker.run_worker,index_build	resident	1
 spawn	host_sessions/src/comma_live.pion	comma_stands_at	comma_recv_reply,Ok	short	1
 spawn	host_sessions/src/comma_peer_reads.pion	index_peer_pool	worker.run_worker,index_peer_rows	resident	1
 spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,comma_recv_reply	short	1

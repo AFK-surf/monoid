@@ -18,6 +18,8 @@ import "view"
 /// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
 /// theme follows it.
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+// monoid-process-global: all windows share the device palette and comma_ui theme.
+let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
 /// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
@@ -3474,7 +3476,7 @@ let steps_reshaping : collections::OrderedMap[Int, () -> Unit] = collections::or
 let button_reshape : motion::Spec = motion::moved()
 
 // origin: parts.mbt:27:1:28:28
-let button_padx : Double = 14.0
+pub let button_padx : Double = 14.0
 
 // origin: parts.mbt:37:1:28:28
 let button_icon : Double = 16.0
@@ -3668,6 +3670,7 @@ let first_title : ui::TextStyle = ui::text_style(size=ui::TextSize::Title, weigh
 
 // origin: parts.mbt:482:1:34:34
 let first_lead : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true)
+let first_lead_balanced : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, center=true, balance=true)
 
 // origin: parts.mbt:490:1:33:33
 fn first_actions() -> ui::Style {
@@ -4542,6 +4545,14 @@ let sheet_win_h : ui::WindowSlot[Double] = ui::WindowSlot::new(fn() { 0.0 }, sam
 
 // origin: presenters.mbt:2161:1:49:49
 let sheet_win_lent : view::Lent[() -> Double] = view::Lent::new()
+
+// (how tall a sheet's compact head drawn over what it holds stands over it: sheet_head_cover_of)
+let sheet_head_cover_lent : view::Lent[() -> Double] = view::Lent::new()
+
+// (a compact head's end key (a chat's ↗) as tall as it stands, and how far its blur goes on past it)
+let sheet_compact_head_end_h : Double = 32.0
+
+let sheet_head_blur_past : Double = 16.0
 
 let sheet_solid_ground_lent : view::Lent[() -> Option[Int64]] = view::Lent::new()
 
@@ -8476,6 +8487,7 @@ let init_icons : Unit = {
     accent_set.set("")
     grounds_plain.set(false)
     set_comma_look(false)
+    set_comma_theme(None)
     rainbow_hue.set(default_rainbow_hue)
     custom_hue_kept.v = 210
     { let r = current; r.v = (Theme::{
@@ -8516,11 +8528,11 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(437, fn() { ui::style(px=room(card_pad), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S4) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
-  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad)) })
+  style_kept(438, fn() { ui::style(w=.Full, px=room(card_pad_now())) })
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
@@ -8528,21 +8540,31 @@ fn choice_extra_panel_words_in() -> ui::Style {
 }
 
 // origin: tokens.mbt:783:5:37:37
-pub let card_mark_out : ui::Style = ui::style(ml=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_mark_out() -> ui::Style {
+  ui::style(ml=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:791:5:36:36
-pub let card_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad))
+pub fn card_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()))
+}
 
 // origin: secret_field_node.mbt:348:1:31:31
 fn secret_line() -> ui::Style {
-  style_kept(440, fn() { ui::css("row w=Full gap=S1 align=AStart").then(card_end_out) })
+  // (in Comma's look its keys at its foot, where they stand in the card's foot corner (card_end_out, card_foot_out): as
+  // far from the card's foot as from its side, however taller its words are than they)
+  style_kept(440, fn() { ui::css(if comma_look_set.untracked() { "row w=Full gap=S1 align=AEnd" } else { "row w=Full gap=S1 align=AStart" }).then(card_end_out()) })
 }
 
 // origin: tokens.mbt:796:5:40:40
-pub let card_top_end_out : ui::Style = ui::style(mr=room(card_corner - small_corner - card_pad), mt=room(card_corner - small_corner - card_pad))
+pub fn card_top_end_out() -> ui::Style {
+  ui::style(mr=room(card_corner_out()), mt=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:804:5:37:37
-pub let card_foot_out : ui::Style = ui::style(mb=room(card_corner - small_corner - card_pad))
+pub fn card_foot_out() -> ui::Style {
+  ui::style(mb=room(card_corner_out()))
+}
 
 // origin: tokens.mbt:810:5:32:32
 pub let panel_words : Double = card_pad

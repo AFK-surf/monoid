@@ -209,10 +209,10 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 13, "all 13 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 14, "all 14 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
-    ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
-    "the tab's workspace imports (mb_stillfail_web_tab_workspace, _set, _forget_stale) present",
+    ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale", "mb_stillfail_web_request_asset"].every((n) => coreImports.some((i) => i.name === n)),
+    "the tab's workspace and on-demand asset imports present",
   );
 }
 

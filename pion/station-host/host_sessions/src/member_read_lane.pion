@@ -109,7 +109,7 @@ fn ReadConn::attach(path : String, stop~ : Option[Ptr] = None) -> Result[ReadCon
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  match db.exec("PRAGMA query_only = ON; " + sql_db::READ_CONN_PRAGMAS) {
+  match db.set_read_pragmas(query_only=true) {
     Ok(_) => ()
     Err(e) => {
       db.close()

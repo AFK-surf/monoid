@@ -1,3 +1,4 @@
+import "words"
 // What was said in a chat besides words (the `chatThings` view), 1:1 with `client/core-ts/src/things.ts` (`thingsOf`,
 // `linksOf`, `wordsOf`, `thingsHaving`, `mediaDays`, `inDays`, `pullOf`, `siteOf`), the images a chat's preview steps
 // between (the `imageNear` view), 1:1 with `client/core-ts/src/placed.ts` (`near`, `placeFiles`, `nameOf`,
@@ -1015,6 +1016,11 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
   }
+  if !found {
+    for l in lines {
+      if !words::cjk_fallback_ranges(l, words, folded=Some(views::js_lower(l))).is_empty() { line = l; found = true; break }
+    }
+  }
   if !found && lines.length() > 0 {
     line = lines[0]
   }
@@ -1025,6 +1031,10 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     if i >= 0 && (first < 0 || i < first) {
       first = i
     }
+  }
+  if first < 0 {
+    let ranges = words::cjk_fallback_ranges(line, words, folded=Some(views::js_lower(line)))
+    if !ranges.is_empty() { first = ranges[0].0 }
   }
   let mut start = 0
   if first >= 0 && first > lead {
@@ -1084,6 +1094,9 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
     marks.push((from, to))
+  }
+  if marks.is_empty() || words::cjk_fallback_terms(words).is_some() {
+    return (shown, words::cjk_fallback_ranges(shown, words, folded=Some(views::js_lower(shown))))
   }
   (shown, marks)
 }

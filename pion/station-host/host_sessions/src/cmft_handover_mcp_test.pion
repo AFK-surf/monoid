@@ -651,3 +651,40 @@ test "as the station stops, its servers let go before the hand-over is written: 
   debug_assert(!cmft_reopen_owed(next).contains(key), "let go with its process")
   engine.close()
 }
+
+test "a CMFT session whose own servers could not be read, none mounted: no global managed tool listed for it, sync or async" (w : World) {
+  station_sys::set_world(w)
+  let dir = lrm_tmp_dir("sf-cmft-unreadable-list")
+  let db = cmft_iso_seed_db()
+  let owner = wt_test_owner(dir)
+  let key = "channel:c:cm-u:cmft:worker:ul"
+  let decl = fn(n : String) -> station_tools::ToolDecl { station_tools::ToolDecl::{ name: n, description: "", input_schema: base_codec::json_obj([]), outward: false } }
+  let exposed = fn() -> Array[station_tools::ToolDecl] { [decl("cft__reply"), decl("docs__search")] }
+  let names = fn(ds : Array[station_tools::ToolDecl]) -> String { let out : Array[String] = []; for d in ds { out.push(d.name) }; out.join(",") }
+  // (read: none of its own, every managed one listed)
+  debug_assert(!owner.cmft.hides_global_managed(key), "nothing unread")
+  debug_assert(names(cmft_managed_listed(owner.cmft, key, exposed)) == "cft__reply,docs__search", "all listed")
+  // (its session_mcp_json not read: let go idle before, so nothing mounted and nothing known to shadow)
+  debug_assert(db.run(
+    "INSERT INTO cloud_channel_sessions(chat_key,thread_key,outbound_mode,context_rev,system_instructions,session_mcp_json,meta_json,transport,connect_id,updated_at) VALUES(?1,'cmft:worker:ul','channel_outbound',1,'','not json','{}','connect','cm-u',100)",
+    [base_codec::json_str(key)],
+  ).is_ok(), "seed cc")
+  debug_assert(!cmft_hydrate_from_db(db, owner, key, 1000L) && owner.cmft.hides_global_managed(key) && owner.cmft.shadowed_servers(key).length() == 0, "unread, none mounted, none shadowed")
+  // (sync: `mcp_merged_decls` for `tools/list` and a `station_tool` with no name)
+  let asked : Array[Int] = [0]
+  debug_assert(cmft_managed_listed(owner.cmft, key, fn() { asked[0] = asked[0] + 1; exposed() }).length() == 0 && asked[0] == 0, "none listed, none asked for")
+  // (async: the list job `list_later` hands the wait pool)
+  let visible : Array[station_tools::ToolDecl] = [decl("chat_state")]
+  let seen : Map[String, Bool] = Map::new()
+  seen.set("chat_state", true)
+  mcp_list_job_merge(visible, seen, "", owner.cmft.hides_global_managed(key), owner.cmft.shadowed_servers(key), exposed)
+  debug_assert(names(visible) == "chat_state", "the list job adds none: " + names(visible))
+  mcp_list_job_merge(visible, seen, "", false, [], exposed)
+  debug_assert(names(visible) == "chat_state,cft__reply,docs__search", "one that can list them adds them: " + names(visible))
+  // (mounted again: its own shadow its name alone)
+  owner.cmft.mount(key, [CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }], 2000L)
+  debug_assert(!owner.cmft.hides_global_managed(key), "mounted: read")
+  debug_assert(names(cmft_managed_listed(owner.cmft, key, exposed)) == "docs__search", "the global one of its own server's name left out")
+  owner.cmft.stop_all()
+  db.close()
+}

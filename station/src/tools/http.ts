@@ -169,11 +169,12 @@ function bodyOf(req: IncomingMessage, limit: number): Promise<Buffer | null> {
 /// launcher's entrance (`shown`, its port, is then the one agents are told: launcher.ts `ports`). `peers`: where /peer
 /// requests go, once there is a way (the mesh's). `parts`: the parts' routes (parts.ts `door`), as they are now.
 /// `screened`: what /jobs/screen does (none: not here). `unixSocket`: optional path (e.g., `<data>/run/mcp.sock`) for
-/// a station-owned `0o600` Unix domain socket serving ONLY `/mcp`.
+/// a station-owned `0o600` Unix domain socket serving ONLY `/mcp`. `reported`: what /jobs/report does (a job's
+/// `stillfail-job report`).
 export function openAgentsDoor(
   at: { fd: number } | { port: number; shown?: number }, mcp: McpEndpoint, notified: Notified, peers: () => PeerRoute | null = () => null,
   parts: () => readonly DoorRoute[] = () => [], screened: Notified = () => ({ status: 404, body: { error: "no screen here" } }),
-  unixSocket?: string,
+  unixSocket?: string, reported: Notified = () => ({ status: 404, body: { error: "no reports here" } }),
 ): Promise<AgentsDoor> {
   let busy = 0;
   let closing = false;
@@ -342,6 +343,10 @@ export function openAgentsDoor(
           const answer = await notified(req.headers.authorization, body);
           send(answer.status, answer.body);
         }
+      } else if (path === "/jobs/report" && req.method === "POST") {
+        const body = await bodyOf(req, NOTIFY_LIMIT);
+        const answer = body === null ? { status: 400, body: { error: "length limit exceeded" } } : await reported(req.headers.authorization, body);
+        send(answer.status, answer.body);
       } else if (path === "/jobs/screen" && req.method === "POST") {
         const body = await bodyOf(req, SCREEN_LIMIT);
         const answer = body === null ? { status: 400, body: { error: "length limit exceeded" } } : await screened(req.headers.authorization, body);

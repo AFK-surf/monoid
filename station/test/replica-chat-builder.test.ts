@@ -18,6 +18,7 @@ import { Store } from "../src/store/store.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, ORIGIN, attach, chat, dataDir } from "./replica-fakes.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 type Json = any;
 const cleanup: string[] = [];
@@ -31,7 +32,7 @@ function binary(t: { skip: (msg: string) => void }): string | null {
   const pion = pionBinary();
   if (pion === null) {
     if (process.env.CI || pinnedPion()) assert.fail(`STILLFAIL_PION_READER is required (${pinnedPion() ?? "unset"}) but resolved to null`);
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   const ver = execFileSync(pion, ["--version"], { encoding: "utf8" });

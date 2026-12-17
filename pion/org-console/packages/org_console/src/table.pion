@@ -1,9 +1,25 @@
+// The lists: one column definition drives the header and every row; a row's whole ground (8pt past its columns, 2pt
+// clear of the lines between rows) lights under the pointer, under a finger's press and while it is chosen.
 import "comma_tokens"
 import "comma_ui"
 import "comma_icons"
 import "signals"
 import "codec"
+import "hostapi"
+import "ui"
 import "view"
+
+// A column: `width` fixed (0: sharing what remains by `grow`), `end` its words at the trailing edge.
+struct Col {
+  key : String
+  width : Double
+  grow : Double
+  end : Bool
+}
+
+fn col(key : String, width~ : Double = 0.0, grow~ : Double = 1.0, end~ : Bool = false) -> Col {
+  Col::{key, width, grow, end}
+}
 
 fn title_of(a : App,kind : String,item : codec::Json) -> String {
   if kind=="events" {
@@ -11,6 +27,9 @@ fn title_of(a : App,kind : String,item : codec::Json) -> String {
     let name=tr(a,key)
     return if name==key {str(item,"action")}else{name}
   }
+  if kind=="grants" {return principal_words(a,item)}
+  // (a member by their name, their email until they have one)
+  if kind=="members" && str(item,"name")!="" {return str(item,"name")}
   let name=str(item,if kind=="members" {"email"}else{"name"})
   if name=="" {str(item,"id")}else{name}
 }
@@ -28,46 +47,95 @@ fn key_status(x : codec::Json, now : Double) -> String {
   }
 }
 
+// (a member's state: `pending` until they first sign in)
+fn member_status(x : codec::Json) -> String {
+  if str(x,"sub")=="" || str(x,"status")=="pending" {"pending"} else if str(x,"status")=="suspended" {"suspended"} else {"active"}
+}
+
+fn status_ink(a : App, state : String) -> Int64 {
+  let c=page_colors()
+  let _ = a
+  match state {
+    "active" | "valid" | "online" => c.fg_success_primary
+    "pending" => c.fg_warning_primary
+    "suspended" | "revoked" => c.fg_error_primary
+    _ => c.fg_quaternary
+  }
+}
+
+// A control-plane grant's role as a person says it: a team's admin apart from the organization's.
+fn grant_role(a : App,x : codec::Json) -> String {
+  let role=str(x,"role")
+  tr(a,if role=="admin" && str(x,"scope_type")=="team" {"role.teamAdmin"} else {"role."+role})
+}
+
+fn grant_scope(a : App,x : codec::Json) -> String {
+  if str(x,"scope_type")=="team" {team_name(a,str(x,"scope_id"))} else {tr(a,"wholeOrg")}
+}
+
+// Where a key or an enrollment puts a station, in words.
+fn target_words(a : App,x : codec::Json) -> String {
+  if str(x,"mode")=="compute" {target_of(a,"mode.compute",str(pool(a,str(x,"pool_id")),"name"))}
+  else if str(x,"workspace_id")!="" {target_of(a,"mode.agent",space_name(a,str(x,"workspace_id")))}
+  else {tr(a,"mode.agent")}
+}
+
+// (a mode and where it leads, set apart by the words' own colon rather than a dot between them)
+fn target_of(a : App,mode : String,target : String) -> String {
+  tr(a,"targetOf").replace("{m}",tr(a,mode)).replace("{t}",target)
+}
+
 fn value_of(a : App,x : codec::Json,k : String) -> String {
   match k {
-    "owner"=>summary(rows(x,"owners"),"email")
-    "workspaces"=>summary(rows(x,"workspaces"),"name")
-    "hub"=>tr(a,if str(x,"hub_enabled")=="true" {"on"}else{"off"})
-    "role"=>tr(a,str(x,"role"))
-    "status"=>tr(a,if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)}else{str(x,k)})
+    "team"=>if str(x,"team_id")=="" {tr(a,"noTeam")} else {team_name(a,str(x,"team_id"))}
+    "teams"=>{
+      let names : Array[String]=[]
+      for t in words_of(x,"teams") {names.push(team_name(a,t))}
+      if names.length()==0 {"—"} else {names.join(", ")}
+    }
+    "spaces"=>rows(x,"workspaces").length().to_string()
+    "agent"=>if str(x,"agent_station")=="" {"—"} else {str(station(a,str(x,"agent_station")),"name")}
+    "pools"=>rows(x,"pools").length().to_string()
+    "nodes"=>words_of(x,"stations").length().to_string()
+    "served"=>rows(x,"workspaces").length().to_string()
+    "workspace"=>if section(a)=="agents" {if str(x,"workspace_id")=="" {tr(a,"unassigned")} else {space_name(a,str(x,"workspace_id"))}} else {title_of(a,section(a),x)}
+    "isolation"=>tr(a,"iso."+str(x,"isolation_mode"))
+    "role"=>grant_role(a,x)
+    "scope"=>grant_scope(a,x)
+    "target"=>if section(a)=="keys" {target_words(a,x)} else {str(x,"target_label")}
+    "status"=>tr(a,if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)}else{member_status(x)})
     "expires"=>if str(x,"expires_at")=="" {tr(a,"never")}else{timestamp(x,"expires_at")}
     "ver"=>str(x,"version")
     "activity"=>timestamp(x,"last_seen")
     "time"=>timestamp(x,"created_at")
     "actor"=>str(x,"actor_email")
-    "target"=>str(x,"target_label")
-    "bindings"=>{
-      let bs=rows(x,"bindings")
-      if bs.length()==0 { return tr(a,"noBindings") }
-      let mode=str(bs[0],"access")
-      for b in bs {
-        if str(b,"access")!=mode { return summary(bs,"workspace_name") }
-      }
-      summary(bs,"workspace_name")+" / "+tr(a,mode)
-    }
-    "name"|"email"|"action"|"station"|"workspace"=>title_of(a,section(a),x)
+    "name"|"email"|"action"|"station"|"pool"|"principal"=>title_of(a,section(a),x)
     _=>str(x,k)
   }
 }
 
 fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
-  if str(a.info,"role")=="auditor" {return []}
+  if !writer(a) {return []}
+  // (each write offered only where the cloud would take it: directory/orgs.ts `#manages` and its kin)
   match kind {
-    "workspaces"=>["rename","arrange","join","delete"]
-    "members"=>if str(x,"sub")=="" {["withdraw"]}else if str(x,"role")=="owner" && str(a.info,"role")!="owner" {[]}else if str(x,"status")=="suspended" {["restore","role","offboard"]}else{["role","offboard"]}
-    "stations"=>["matrix","stationDetails","release"]
-    "pendingStations"=>["claim"]
-    "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" {["revoke"]}else{[]}
+    "workspaces"=>if manages_space(a,x) {["open","delete"]} else {["open"]}
+    "pools"=>if manages_pool(a,x) {["open","poolDelete"]} else {["open"]}
+    "members"=>if !org_admin(a) {[]} else {match member_status(x) {"pending"=>["withdraw"],"suspended"=>["restore","offboard"],_=>["suspend","offboard"]}}
+    "agents"=>if manages_station(a,x) {["stationWorkspace","release"]} else {[]}
+    "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" && manages_key(a,x) {["revoke"]}else{[]}
+    "grants"=>if may_grant(a,x) {["grantRemove"]} else {[]}
     _=>[]
   }
 }
 
-fn danger(key : String) -> Bool {has(["delete","offboard","withdraw","release","revoke","remove"],key)}
+// (a key by where it puts machines: its pool, its workspace, or the organization's inventory)
+fn manages_key(a : App,x : codec::Json) -> Bool {
+  if str(x,"pool_id")!="" {manages_pool(a,pool(a,str(x,"pool_id")))}
+  else if str(x,"workspace_id")!="" {manages_space(a,space(a,str(x,"workspace_id")))}
+  else {org_admin(a)}
+}
+
+fn danger(key : String) -> Bool {has(["delete","offboard","withdraw","release","revoke","suspend","grantRemove","poolDelete","teamDelete","accessRemove","unbind","agentRelease"],key)}
 
 fn inspect(a : App,x : codec::Json) -> Unit {
   if a.writing {return}
@@ -76,95 +144,206 @@ fn inspect(a : App,x : codec::Json) -> Unit {
   draw(a)
 }
 
+// What pressing a row does: a workspace or pool opens its own page, the rest the drawer.
+fn press_row(a : App, kind : String, x : codec::Json) -> Unit {
+  match kind {
+    "workspaces" => open_space(a, x)
+    "pools" => open_pool(a, x)
+    _ => inspect(a, x)
+  }
+}
+
+fn action_label(key : String) -> String {
+  match key {"open"=>"details",_=>key}
+}
+
 fn row_menu(n : view::View,a : App,layer : comma_ui::Layer,x : codec::Json,name : String) -> Unit {
   let open=signals::signal(false)
   let kind=section(a)
   let title=tr(a,"actions")+" "+name
   let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){title},fn(){open.set(!open.get())},disabled=fn(){a.busy})
   comma_ui::menu_node(layer,button,open,fn(){
-    let items=[comma_ui::menu_item(tr(a,"details"),fn(){inspect(a,x)})]
+    let items : Array[comma_ui::MenuRow]=[]
+    if kind!="workspaces" && kind!="pools" { items.push(comma_ui::menu_item(tr(a,"details"),fn(){inspect(a,x)})) }
+    // (a member's departments, changed from their row by whoever manages one: an admin of teams too)
+    if kind=="members" { for pair in team_moves(a,x) { items.push(comma_ui::menu_item(tr(a,pair.0),fn(){if !a.busy {open_dialog(a,if pair.0=="teamJoin" {"teamJoin"} else {"teamLeave"},pair.1)}})) } }
+    // (one line before the first risky action alone: never two in a row)
+    let mut parted=false
     for key in actions_for(a,kind,x) {
-      let label=match key {"role"=>"changeRole","rename"=>"editSpace","stationDetails"=>"editStation","matrix"=>"accessSetup",_=>key}
-      items.push(comma_ui::menu_item(tr(a,label),fn(){if !a.busy {open_dialog(a,key,x)}},danger=danger(key),divided=danger(key)))
+      let press=if key=="open" {fn(){press_row(a,kind,x)}} else {fn(){if !a.busy {open_dialog(a,key,x)}}}
+      let part=danger(key) && !parted && items.length()>0
+      if danger(key) {parted=true}
+      items.push(comma_ui::menu_item(tr(a,action_label(key)),press,danger=danger(key),divided=part))
     }
     items
   },along=view::Along::End,width=212.0)
 }
 
-// One column definition drives both the header and every row. Flexible columns
-// share what remains after the numbers, dates and trailing actions.
-fn columns(a : App) -> Array[(String,Double)] {
-  // Secondary fields remain in the inspector at intermediate window sizes.
+// What a member's row offers of their departments: another to join, and leaving the one the roster is narrowed to
+// (`teamLeave`'s item, as the drawer makes it).
+fn team_moves(a : App,x : codec::Json) -> Array[(String,codec::Json)] {
+  let out : Array[(String,codec::Json)]=[]
+  let sub=str(x,"sub")
+  if !writer(a) || sub=="" {return out}
+  if member_status(x)=="active" && joinable(a,x) {out.push(("teamJoin",x))}
+  let t=a.team_filter
+  if t!="" && has(words_of(x,"teams"),t) && manages_team(a,t) {
+    out.push(("teamLeaveHere",json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))))
+  }
+  out
+}
+
+fn columns(a : App) -> Array[Col] {
+  // Secondary fields remain in the detail views at intermediate window sizes.
   if a.tight {
     match section(a) {
-      "workspaces"=>return [("workspace",0.0),("owner",0.0),("members",72.0)]
-      "members"=>return [("email",0.0),("role",104.0),("status",88.0)]
-      "stations"=>return [("station",0.0),("ver",68.0),("activity",156.0)]
-      "events"=>return [("action",0.0),("actor",0.0),("time",156.0)]
+      "workspaces"=>return [col("workspace",grow=2.0),col("team",grow=1.4),col("members",width=72.0,end=true)]
+      "members"=>return [col("email",grow=2.3),col("teams",grow=1.25),col("status",width=96.0)]
+      "pools"=>return [col("pool",grow=2.0),col("nodes",width=72.0,end=true),col("served",width=88.0,end=true)]
+      "agents"=>return [col("station",grow=1.6),col("workspace",grow=1.4),col("activity",width=148.0)]
+      "events"=>return [col("action",grow=1.4),col("actor",grow=1.2),col("time",width=132.0)]
+      "grants"=>return [col("principal",grow=1.6),col("role",width=120.0),col("scope",grow=1.0)]
       _=>()
     }
   }
   match section(a) {
-    "workspaces"=>[("workspace",0.0),("owner",200.0),("members",72.0),("stations",72.0),("hub",96.0)]
-    "members"=>[("email",0.0),("role",96.0),("workspaces",220.0),("status",88.0)]
-    "stations"=>[("station",0.0),("ver",104.0),("activity",168.0),("bindings",220.0)]
-    "pendingStations"=>[("station",0.0),("id",0.0)]
-    "keys"=>[("name",0.0),("prefix",180.0),("expires",168.0),("status",96.0)]
-    _=>[("action",0.0),("actor",0.0),("target",0.0),("time",168.0)]
+    "workspaces"=>[col("workspace",grow=2.0),col("team",grow=1.4),col("members",width=72.0,end=true),col("agent",grow=1.2),col("pools",width=80.0,end=true)]
+    // (the drawer shows a member's workspaces itself: their count gives its room to the names beside it)
+    "members"=>if a.detail!="" {[col("email",grow=2.3),col("teams",grow=1.25),col("status",width=96.0)]} else {[col("email",grow=2.3),col("teams",grow=1.25),col("spaces",width=80.0,end=true),col("status",width=96.0)]}
+    "pools"=>[col("pool",grow=2.0),col("team",grow=1.2),col("nodes",width=72.0,end=true),col("served",width=88.0,end=true)]
+    "agents"=>[col("station",grow=1.6),col("workspace",grow=1.4),col("ver",width=92.0),col("activity",width=148.0)]
+    "keys"=>[col("name",grow=1.6),col("target",grow=1.6),col("expires",width=136.0),col("status",width=88.0)]
+    "grants"=>[col("principal",grow=1.6),col("role",width=136.0),col("scope",grow=1.0),col("time",width=132.0)]
+    _=>[col("action",grow=1.4),col("actor",grow=1.2),col("target",grow=1.2),col("time",width=132.0)]
   }
 }
 
-fn single(n : view::View,s : String,ink : Int64,small~ : Bool=false,strong~ : Bool=false) -> Unit {
-  n.box(fn(t){
-    t.words(if s=="" {"—"}else{s},ink=ink,look=comma_ui::words_in(if small {comma_tokens::type_mini}else{body_type},weight=if strong {500}else{400},max_lines=1)).words_tabular(Some(true)).min_width(0.0)
-  })
+// (a station's state: seen within the last day)
+fn online(s : codec::Json) -> Bool {
+  match get(s,"last_seen") {
+    codec::Json::Number(x,_) => ui::wall_ms()/1000.0 - x < 86400.0
+    _ => false
+  }
+}
+
+fn iso_badge(n : view::View,a : App,p : codec::Json) -> Unit {
+  let tone=if sandboxed(p) {comma_ui::Tone::Success} else {comma_ui::Tone::Gray}
+  comma_ui::badge_node(n,fn(){tr(a,"iso."+str(p,"isolation_mode"))},tone=tone,kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
 }
 
 fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
   let c=page_colors()
   r.row(true).lines_up(view::Along::Middle).gap(12.0).fill().min_width(0.0)
   for spec in columns(a) {
-    let k=spec.0
+    let k=spec.key
     let date=k=="expires" || k=="time" || k=="activity"
-    r.box(fn(col){
-      col.row(true).lines_up(view::Along::Middle).gap(4.0).min_width(0.0)
-      if spec.1==0.0 {col.fill()}else{col.width(spec.1).rigid()}
-      if k=="hub" {col.pad_xy(12.0,0.0)}
-      if k=="members" || k=="stations" {col.lies_along(view::Lies::End)}
+    r.box(fn(cell){
+      cell.row(true).lines_up(view::Along::Middle).gap(8.0).min_width(0.0)
+      if spec.width==0.0 {cell.grow(spec.grow).basis(Some(0.0))}else{cell.width(spec.width).rigid()}
+      if spec.end {cell.lies_along(view::Lies::End)}
       if header {
-        single(col,if k=="id" {"ID"}else{tr(a,k)},c.text_tertiary,small=true)
-      } else {
-        let key=has(["action","workspace","email","name","station"],k)
-        if (k=="bindings" || a.tight && k=="station") && warned(x) {comma_ui::icon_node(col,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
-        single(col,value_of(a,x,k),if key {c.text_primary}else if k=="status" && str(x,"status")=="suspended" {c.utility_warning_700}else{c.text_secondary},small=date,strong=key)
-        if k=="email" && str(x,"name")!="" {single(col,str(x,"name"),c.text_tertiary,small=true)}
-        if k=="station" && str(x,"isolated")=="true" {single(col,tr(a,"isolatedTag"),c.text_tertiary,small=true)}
+        single(cell,tr(a,"col."+k),c.text_tertiary,small=true)
+        return
+      }
+      match k {
+        "email" => {
+          comma_ui::avatar_node(cell,fn(){ let n=str(x,"name"); if n=="" {str(x,"email")} else {n} },size=comma_ui::AvatarSize::AvatarXs) |> ignore
+          // (the name first, the email beside it while the drawer leaves room for both; an email alone until a name comes)
+          single(cell,title_of(a,"members",x),c.text_primary,strong=true)
+          if str(x,"name")!="" && !a.tight && a.detail=="" {single(cell,str(x,"email"),c.text_tertiary,small=true)}
+        }
+        "principal" => {
+          // (a team's glyph as wide as a member's avatar, so the names line up)
+          if str(x,"principal_type")=="team" {cell.box(fn(i){i.width(24.0).rigid().row(true).lies_along(view::Lies::Middle);comma_ui::icon_node(i,comma_icons::outlined_people_group_2,16.0,fn(){c.text_tertiary}) |> ignore}) |> ignore}
+          else {comma_ui::avatar_node(cell,fn(){principal_words(a,x)},size=comma_ui::AvatarSize::AvatarXs) |> ignore}
+          single(cell,principal_words(a,x),c.text_primary,strong=true)
+        }
+        "teams" => {
+          let ids=words_of(x,"teams")
+          if ids.length()==0 {single(cell,"—",c.text_tertiary)}
+          else {
+            cell.box(fn(t){t.min_width(0.0).shrink(1.0);comma_ui::badge_node(t,fn(){team_name(a,ids[0])},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+            if ids.length()>1 {single(cell,"+"+(ids.length()-1).to_string(),c.text_tertiary,small=true)}
+          }
+        }
+        "role" => { comma_ui::badge_node(cell,fn(){grant_role(a,x)},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore }
+        "status" => {
+          let state=if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)} else {member_status(x)}
+          dot(cell,status_ink(a,state))
+          single(cell,tr(a,state),c.text_secondary)
+        }
+        "pool" => {
+          single(cell,str(x,"name"),c.text_primary,strong=true)
+          if !a.tight {iso_badge(cell,a,x)}
+        }
+        "station" => {
+          dot(cell,if online(x) {c.fg_success_primary} else {c.fg_quaternary})
+          single(cell,str(x,"name"),c.text_primary,strong=true)
+        }
+        "workspace" => {
+          let none=section(a)=="agents" && str(x,"workspace_id")==""
+          single(cell,value_of(a,x,k),if section(a)=="workspaces" {c.text_primary} else if none {c.text_tertiary} else {c.text_secondary},strong=section(a)=="workspaces")
+        }
+        "ver" => mono_cell(cell,value_of(a,x,k))
+        _ => {
+          let key=has(["action","name"],k)
+          single(cell,value_of(a,x,k),if key {c.text_primary}else{c.text_secondary},small=date,strong=key)
+        }
       }
     })
   }
 }
 
-fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
-  let c=page_colors()
+fn mono_cell(n : view::View, s : String) -> Unit {
+  n.box(fn(t){
+    t.min_width(0.0).words(if s=="" {"—"} else {s},ink=page_colors().text_secondary,look=comma_ui::words_in(small_type,max_lines=1)).words_face(Some(hostapi::face_code)).words_tabular(Some(true))
+  })
+}
+
+fn search_hit(a : App, kind : String, x : codec::Json, query : String) -> Bool {
+  query=="" || fold_query(title_of(a,kind,x)+" "+str(x,"name")+" "+str(x,"id")+" "+str(x,"prefix")).contains(query)
+}
+
+// Whether a member is of a team or of one under it.
+fn in_team(a : App, x : codec::Json, id : String) -> Bool {
+  let under=subtree(a,id)
+  for t in words_of(x,"teams") { if has(under,t) { return true } }
+  false
+}
+
+// (the search as typed, read once as the page is made: the page is remade as it changes)
+fn searched(a : App) -> String { signals::untracked(fn() { a.search.text().trim() }) }
+
+// The rows of the list shown now, its filters applied.
+fn shown(a : App) -> Array[codec::Json] {
   let kind=section(a)
   let data : Array[codec::Json]=[]
-  let query=fold_query(a.search.text().trim())
+  let query=fold_query(searched(a))
   for x in records(a) {
-    if kind=="stations" && a.warnings && !warned(x) {continue}
-    if kind=="members" && a.role_filter!="" && a.role_filter!=str(x,"role") {continue}
-    if query!="" && !fold_query(title_of(a,kind,x)+" "+str(x,"name")+" "+str(x,"id")+" "+str(x,"prefix")).contains(query) {continue}
+    if kind=="members" && a.status_filter!="" && a.status_filter!=member_status(x) {continue}
+    if kind=="members" && a.team_filter!="" && !in_team(a,x,a.team_filter) {continue}
+    if kind=="workspaces" && a.team_filter!="" && !has(subtree(a,a.team_filter),str(x,"team_id")) {continue}
+    if !search_hit(a,kind,x,query) {continue}
     data.push(x)
   }
+  if a.page=="overview" && data.length()>6 {
+    let six : Array[codec::Json]=[]
+    for i in 0..<6 { six.push(data[i]) }
+    return six
+  }
+  data
+}
+
+fn table(n : view::View,a : App,layer : comma_ui::Layer,data : Array[codec::Json]) -> Unit {
+  let c=page_colors()
+  let kind=section(a)
   n.box(fn(list){
-    list.rigid().pad_xy(if a.narrow {16.0}else{24.0},0.0)
-    let tail=if kind=="pendingStations" {140.0}else{40.0}
+    list.rigid()
+    let tail=40.0
     if !a.narrow {
       compact(list,fn(h){h.height(32.0).gap(0.0);h.box(fn(cols){cells(cols,a,a.info,true)});h.box(fn(end){end.width(tail).rigid()})})
       comma_ui::divider_node(list)
     }
-    if data.length()==0 && !a.busy {list.box(fn(empty){empty.center().height(160.0).gap(8.0)
-      text(empty,tr(a,"empty"),c.text_tertiary)
-      if a.page=="audit" && kind=="events" && filtered(a) {command(empty,a,tr(a,"clearFilters"),fn(){apply_filters(a,true)})}})}
     for i in 0..<data.length() {
       let x=data[i]
       let name=title_of(a,kind,x)
@@ -174,42 +353,41 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         // chosen and pointed look whole: its trailing chevron or menu within it, the column words where the header's are)
         r.height(if a.narrow {60.0}else{40.0}).gap(0.0).margin((-8.0,2.0,-8.0,2.0)).pad_xy(8.0,0.0).radius(comma_tokens::radius_sm).points(true)
         let chosen=a.detail==kind && a.record.stringify()==x.stringify()
-        let press=comma_ui::plain_button_node(r,fn(){name},fn(){inspect(a,x)},fn(b){
+        let chevron=kind=="events" || (kind=="workspaces" || kind=="pools") && !writer(a)
+        let press=comma_ui::plain_button_node(r,fn(){name},fn(){press_row(a,kind,x)},fn(b){
           // (the focus ring's corners, its ground the row's)
           b.radius(comma_tokens::radius_sm)
           if a.narrow {
-            b.row(true).fill().lines_up(view::Along::Middle).height(60.0)
+            b.row(true).fill().lines_up(view::Along::Middle).height(60.0).gap(12.0)
+            if kind=="members" { comma_ui::avatar_node(b,fn(){ let n=str(x,"name"); if n=="" {str(x,"email")} else {n} },size=comma_ui::AvatarSize::AvatarSm) |> ignore }
             b.box(fn(stack){
-              stack.fill().gap(2.0)
+              stack.fill().gap(2.0).min_width(0.0)
               compact(stack,fn(first){
+                if kind=="agents" { dot(first,if online(x) {c.fg_success_primary} else {c.fg_quaternary}) }
                 single(first,name,c.text_primary,strong=true)
-                if kind=="stations" && str(x,"isolated")=="true" {single(first,tr(a,"isolatedTag"),c.text_tertiary,small=true)}
-                if kind=="members" && str(x,"name")!="" {single(first,str(x,"name"),c.text_tertiary,small=true)}
               })
               compact(stack,fn(meta){
                 meta.gap(12.0)
-                if kind=="stations" && warned(x) {comma_ui::icon_node(meta,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
-                let pair=match kind {"members"=>("role","status"),"stations"=>("ver","bindings"),"workspaces"=>("owner","hub"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("prefix","status"),_=>("id","workspaces")}
-                let right=(if pair.1=="hub" {tr(a,"hub")+" "}else{""})+value_of(a,x,pair.1)
+                let pair=match kind {"members"=>("teams","status"),"agents"=>("workspace","ver"),"workspaces"=>("team","agent"),"pools"=>("isolation","team"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("target","status"),"grants"=>("role","scope"),_=>("id","name")}
+                let right=value_of(a,x,pair.1)
                 let left=value_of(a,x,pair.0)
                 if left!="" {single(meta,left,c.text_tertiary,small=true)}
                 if right!="" {single(meta,right,c.text_tertiary,small=true)}
               })
             })
-            comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,22.0))
-          }else if kind=="events" {
+            comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,22.0)) |> ignore
+          }else if chevron {
             b.row(true).fill().lines_up(view::Along::Middle).height(40.0).gap(0.0)
             b.box(fn(cols){cells(cols,a,x,false)})
-            b.box(fn(end){end.width(tail).center().rigid();comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary})})
+            b.box(fn(end){end.width(tail).center().rigid();comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary}) |> ignore})
           }else{b.height(40.0);cells(b,a,x,false)}
         },disabled=fn(){a.writing},hover_ground=false)
         // (a finger's press lights the row as the pointer does; a press on its menu does not)
         r.ground(fn(){if chosen {c.bg_active}else if !a.writing && (hovering(r) || press.pressed()) {c.bg_secondary_hover}else{0L}})
-        if !a.narrow && kind!="events" {
+        if !a.narrow && !chevron {
           r.box(fn(end){
             end.width(tail).center().rigid()
-            if kind=="pendingStations" {action(end,a,"claim",x)}
-            else {row_menu(end,a,layer,x,name)}
+            if actions_for(a,kind,x).length()>0 || kind=="members" || kind=="keys" || kind=="agents" || kind=="grants" {row_menu(end,a,layer,x,name)}
           })
         }
       })
@@ -217,22 +395,15 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   })
 }
 
-// (the pointer over it or over what it holds: a mouse's alone, a finger shows its press where it lifts)
-fn hovering(v : view::View) -> Bool {
-  match ui::pointing() {
-    ui::Pointing::Mouse => v.pointed_in()
-    ui::Pointing::Finger => false
+fn action(n : view::View,a : App,key : String,item : codec::Json,primary~ : Bool=false) -> Unit {
+  if primary {
+    ink_button(n,a,fn(){tr(a,action_label(key))},fn(){if !a.busy {open_dialog(a,key,item)}},disabled=fn(){let _=a.redraw.get();a.busy},height=if a.narrow {44.0}else{32.0}) |> ignore
+    return
   }
-}
-
-fn prop(n : view::View,label : String,value : String) -> Unit {
-  let c=page_colors()
-  n.box(fn(row){
-    // (the label on the value's first line however many it takes: 12/16 words 2pt down beside 14/20)
-    row.row(true).lines_up(view::Along::Start).gap(comma_tokens::space_sm).rigid()
-    row.box(fn(b){b.width(104.0).margin((0.0,2.0,0.0,0.0));text(b,label,c.text_tertiary,role=comma_tokens::type_mini)})
-    row.box(fn(v){v.fill();text(v,if value=="" {"—"}else{value},c.text_primary)})
-  })
+  comma_ui::button_node(n,fn(){tr(a,action_label(key))},fn(){if !a.busy {open_dialog(a,key,item)}},
+    rest_ink?=if danger(key) && key!="remove" {Some(fn(){comma_ui::colors().text_error_primary})}else{None},
+    hierarchy=comma_ui::Hierarchy::SecondaryGray,
+    size=comma_ui::Size::Xs,height=if a.narrow {44.0}else{32.0},disabled=fn(){let _=a.redraw.get();a.busy}) |> ignore
 }
 
 fn raw_detail(x : codec::Json) -> String {
@@ -244,90 +415,102 @@ fn raw_detail(x : codec::Json) -> String {
   if value=="{}" || value=="null" {""}else{value}
 }
 
-fn event_detail(n : view::View,a : App,x : codec::Json) -> Unit {
-  let c=page_colors()
-  comma_ui::divider_node(n)
-  text(n,tr(a,"eventCode"),c.text_primary,weight=500)
-  mono(n,a,str(x,"action"))
-  let detail=raw_detail(x)
-  if detail!="" {
-    text(n,tr(a,"changes"),c.text_primary,weight=500)
-    mono(n,a,detail)
+// (an object's members in their order)
+fn pairs(v : codec::Json) -> Array[(String, codec::Json)] {
+  let out : Array[(String, codec::Json)] = []
+  match v {
+    codec::Json::Object(m) => {
+      for i in 0..<m.slot_len() { if m.slot_live(i) { out.push((m.slot_key(i), m.slot_val(i))) } }
+    }
+    _ => ()
+  }
+  out
+}
+
+// (a detail value as a person reads it: words as they are, flags on or off, lists and objects compact)
+fn said(a : App, v : codec::Json) -> String {
+  match v {
+    codec::Json::String(s) => s
+    codec::Json::True => tr(a,"on")
+    codec::Json::False => tr(a,"off")
+    codec::Json::Null => "—"
+    codec::Json::Number(n,_) => if n == n.to_int().to_double() { n.to_int().to_string() } else { n.to_string() }
+    codec::Json::Array(items) => {
+      let parts : Array[String] = []
+      let mut objects = false
+      for item in items {
+        match item {
+          codec::Json::Object(_) => {
+            objects = true
+            let bits : Array[String] = []
+            for p in pairs(item) {
+              match p.1 {
+                codec::Json::Array(_) => bits.push("(" + said(a,p.1) + ")")
+                _ => bits.push(said(a,p.1))
+              }
+            }
+            parts.push(bits.join(" "))
+          }
+          _ => parts.push(said(a,item))
+        }
+      }
+      // (a list of records one a line, a list of words on one)
+      parts.join(if objects { "\n" } else { ", " })
+    }
+    _ => v.stringify()
   }
 }
 
+// The drawer beside a list (or over it where the window is narrow): a member's or an event's, else a record's own.
 fn inspector(panel : view::View,a : App) -> Unit {
   let c=page_colors()
   let kind=a.detail
   let back=fn(){if !a.writing {a.detail="";draw(a)}}
-  panel.ground(if a.dark {c.main_panel_bg}else{c.bg_primary}).row(true)
+  panel.ground(surface_ground(a)).row(true)
   panel.takes_back(back).on_key(fn(k){if k.code==ui::key_escape && a.dialog=="" {back();true}else{false}})
   if !a.narrow {comma_ui::divider_node(panel,vertical=true)}
-  panel.box(fn(col){
-    col.fill()
-    compact(col,fn(h){
-      h.height(48.0).pad_xy(16.0,0.0)
-      if a.narrow {comma_ui::icon_button_node(h,comma_icons::outlined_arrow_left,fn(){tr(a,"back")},back,size=comma_ui::Size::Lg)}
-      heading(h,tr(a,"details"))
+  panel.box(fn(column){
+    column.fill().min_width(0.0)
+    compact(column,fn(h){
+      h.height(52.0).pad_xy(20.0,0.0)
+      if a.narrow {comma_ui::icon_button_node(h,comma_icons::outlined_arrow_left,fn(){tr(a,"back")},back,size=comma_ui::Size::Lg) |> ignore}
+      heading(h,tr(a,if kind=="members" {"memberDetail"} else if kind=="events" {"eventDetail"} else {"details"}))
       gap(h)
-      if !a.narrow {comma_ui::close_button_node(h,fn(){tr(a,"close")},back)}
+      if !a.narrow {comma_ui::close_button_node(h,fn(){tr(a,"close")},back) |> ignore}
     })
-    comma_ui::divider_node(col)
-    col.pick(fn(){let _=a.redraw.get();a.record.stringify()},fn(content,_){
+    comma_ui::divider_node(column)
+    column.pick(fn(){let _=a.redraw.get();(a.record.stringify(),a.members.length(),a.spaces.length())},fn(content,_){
       let x=a.record
-      content.fill()
-      comma_ui::scroll_area_node(content,fn(p){
-        p.pad(16.0).gap(12.0)
-        if kind=="members" && str(x,"name")!="" {
-          heading(p,str(x,"name"))
-          text(p,title_of(a,kind,x),c.text_secondary)
-        } else {heading(p,title_of(a,kind,x))}
-        let id=str(x,"id")
-        if id!="" {
-          compact(p,fn(r){
-            r.box(fn(v){v.fill();mono(v,a,id)})
-            comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
-          })
-        }
-        let fields=match kind {"workspaces"=>["members","stations","hub"],"stations"=>["ver","activity"],"keys"=>["prefix","status","expires"],"members"=>["role","status"],"events"=>["actor","target","time"],_=>[]}
-        for key in fields {prop(p,tr(a,key),value_of(a,x,key))}
-        if kind=="events" {event_detail(p,a,x)}
-        if kind=="stations" {
-          prop(p,tr(a,"isolation"),tr(a,if str(x,"isolated")=="true" {"isolatedTag"}else{"notMarked"}))
-          comma_ui::divider_node(p)
-          text(p,tr(a,"bindings"),c.text_primary,weight=500)
-          let bs=rows(x,"bindings")
-          if bs.length()==0 {text(p,tr(a,"noBindings"),c.text_tertiary)}
-          for b in bs {
-            prop(p,str(b,"workspace_name"),tr(a,str(b,"access")))
-            for cap in caps_of(b) {text(p,tr(a,cap),c.text_tertiary,role=comma_tokens::type_mini)}
-          }
-          if external_count(x)>0 {text(p,external_label(a,x),c.text_secondary)}
-          if warned(x) {caution(p,tr(a,"risk"))}
-        }
-        for owner in rows(x,"owners") {prop(p,tr(a,"owner"),str(owner,"email"))}
-        if kind=="members" {
-          for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
-          comma_ui::divider_node(p)
-          text(p,tr(a,"membership"),c.text_primary,weight=500)
-          if rows(x,"workspaces").length()==0 {text(p,tr(a,"empty"),c.text_tertiary)}
-        }
-        for w in rows(x,"workspaces") {
-          compact(p,fn(r){
-            r.lines_up(view::Along::Start)
-            r.box(fn(b){b.fill().pad_xy(0.0,if a.narrow {12.0}else{6.0});text(b,str(w,"name"),c.text_primary);if str(w,"role")!="" {text(b,tr(a,str(w,"role")),c.text_tertiary,role=comma_tokens::type_mini)}})
-            if kind=="members" && str(x,"sub")!="" {
-              action(r,a,"remove",json(obj([("id",q(str(w,"id"))),("name",q(str(w,"name"))),("email",q(str(x,"email"))),("sub",q(str(x,"sub")))])))
-            }
-          })
-        }
-        if kind!="members" {for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}}
-      })
-      for key in actions_for(a,kind,x) {
-        if danger(key) {comma_ui::divider_node(content);content.box(fn(foot){foot.rigid().pad(16.0);action(foot,a,key,x)})}
+      content.fill().min_height(0.0)
+      match kind {
+        "members" => member_drawer(content,a,x)
+        "events" => event_drawer(content,a,x)
+        _ => record_drawer(content,a,x)
       }
     })
   })
+}
+
+// A provisioning key's, an agent station's or a delegation's details.
+fn record_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
+  let kind=a.detail
+  comma_ui::scroll_area_node(content,fn(p){
+    p.pad(20.0).gap(12.0)
+    heading(p,title_of(a,kind,x))
+    let id=str(x,"id")
+    if id!="" {
+      compact(p,fn(r){
+        r.box(fn(v){v.fill();mono(v,a,id)})
+        comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs}) |> ignore
+      })
+    }
+    let fields=match kind {"keys"=>["prefix","target","status","expires"],"agents"=>["workspace","ver","activity"],"grants"=>["role","scope","time"],_=>[]}
+    for key in fields {prop(p,tr(a,"col."+key),value_of(a,x,key))}
+    for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
+  })
+  for key in actions_for(a,kind,x) {
+    if danger(key) {comma_ui::divider_node(content);content.box(fn(foot){foot.rigid().pad(16.0);action(foot,a,key,x)})}
+  }
 }
 
 fn fold_query(s : String) -> String {

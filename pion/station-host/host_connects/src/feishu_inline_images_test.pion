@@ -1,0 +1,148 @@
+import "base_codec"
+
+test "feishu_resolve_inline_images: inline replacement, %20/angle/path matching, duplicate-name disambiguation, code protection, downgrade, and pure-image boundary (FB-182)" {
+  let files : Array[FeishuUploadedAttachment] = [
+    FeishuUploadedAttachment::{ path: "/tmp/work/my shot.png", name: "my shot.png", msg_type: "image", key_field: "image_key", key: "img_space" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/a/dup.png", name: "dup.png", msg_type: "image", key_field: "image_key", key: "img_dup_a" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/b/dup.png", name: "dup.png", msg_type: "image", key_field: "image_key", key: "img_dup_b" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/extra.png", name: "extra.png", msg_type: "image", key_field: "image_key", key: "img_extra" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/huge.png", name: "huge.png", msg_type: "file", key_field: "file_key", key: "file_huge" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/spec.pdf", name: "spec.pdf", msg_type: "file", key_field: "file_key", key: "file_pdf" },
+  ]
+  let src = [
+    "Intro ![s1](my%20shot.png) and ![s2](<my shot.png>)",
+    "Exact dup: ![da](/tmp/work/a/../a/dup.png), ambiguous: ![amb](dup.png)",
+    "Oversized: ![big photo](huge.png) and ![](spec.pdf)",
+    "Keep external ![ext](https://example.com/x.png), resolved ![ok](img_existing), link [open](my%20shot.png), escaped \\![no](my%20shot.png)",
+    "Inline code `![code](my%20shot.png)` stays literal",
+    "```md",
+    "![fenced](my%20shot.png)",
+    "![fenced2](huge.png)",
+    "```",
+    "~~~",
+    "![tilde](extra.png)",
+    "~~~",
+  ].join("\n")
+  let (resolved, remaining) = feishu_resolve_inline_images(src, files, false)
+  let expected = [
+    "Intro ![s1](img_space) and ![s2](img_space)",
+    "Exact dup: ![da](img_dup_a), ambiguous: ![amb](dup.png)",
+    "Oversized: big photo (`huge.png`) and `spec.pdf`",
+    "Keep external ![ext](https://example.com/x.png), resolved ![ok](img_existing), link [open](my%20shot.png), escaped \\![no](my%20shot.png)",
+    "Inline code `![code](my%20shot.png)` stays literal",
+    "```md",
+    "![fenced](my%20shot.png)",
+    "![fenced2](huge.png)",
+    "```",
+    "~~~",
+    "![tilde](extra.png)",
+    "~~~",
+    "",
+    "![](img_dup_b)",
+    "![](img_extra)",
+  ].join("\n")
+  if resolved != expected {
+    panic("feishu_resolve_inline_images mismatch:\nGOT:\n" + resolved + "\nWANT:\n" + expected)
+  }
+  if remaining.length() != 2 || remaining[0].key != "file_huge" || remaining[1].key != "file_pdf" {
+    panic("expected only non-image/oversized files in remaining")
+  }
+
+  // Pure image with empty/whitespace text and no card stays standalone.
+  let (pure_text, pure_rem) = feishu_resolve_inline_images("   ", [files[0]], false)
+  if pure_text != "   " || pure_rem.length() != 1 || pure_rem[0].key != "img_space" {
+    panic("pure image without text or card must stay standalone")
+  }
+
+  // Empty text WITH a card merges the image into the card body.
+  let (card_text, card_rem) = feishu_resolve_inline_images("", [files[0]], true)
+  if card_text != "![](img_space)" || card_rem.length() != 0 {
+    panic("card with empty text must merge unreferenced image into body")
+  }
+}
+
+test "feishu_resolve_inline_images: options card and answered card preserve resolved image_key and avoid 230099 (FB-182)" {
+  let files : Array[FeishuUploadedAttachment] = [
+    FeishuUploadedAttachment::{ path: "/tmp/work/ui.png", name: "ui.png", msg_type: "image", key_field: "image_key", key: "img_ui_1" },
+    FeishuUploadedAttachment::{ path: "/tmp/work/huge.png", name: "huge.png", msg_type: "file", key_field: "file_key", key: "file_huge_1" },
+  ]
+  let (resolved, remaining) = feishu_resolve_inline_images("Compare ![ui](ui.png) and ![raw](huge.png)", files, true)
+  if resolved != "Compare ![ui](img_ui_1) and raw (`huge.png`)" {
+    panic("unexpected resolved card text: " + resolved)
+  }
+  if remaining.length() != 1 || remaining[0].key != "file_huge_1" {
+    panic("oversized image must stay in remaining trailing files")
+  }
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("Ship")), ("recommended", base_codec::json_bool(true))])])),
+  ])
+  let card_json = build_feishu_card_json(resolved, card, "om_t1")
+  if !card_json.contains("img_ui_1") || card_json.contains("ui.png") || card_json.contains("![raw](huge.png)") {
+    panic("card JSON must carry resolved image_key and downgraded oversized ref: " + card_json)
+  }
+  let answered = base_codec::json_stringify(feishu_answered_card_json(resolved, "Ada", "Ship"))
+  if !answered.contains("img_ui_1") || answered.contains("ui.png") || answered.contains("![raw](huge.png)") {
+    panic("answered card JSON must carry resolved image_key: " + answered)
+  }
+  // Long text > 6000 chars with appended image splits cleanly without truncating ![](img_ui_1).
+  let sb = StringBuilder()
+  for _ in 0..<5995 { sb.write_string("a") }
+  let (long_resolved, _) = feishu_resolve_inline_images(sb.to_string(), [files[0]], false)
+  let posts = feishu_text_posts(long_resolved)
+  if posts.length() != 2 || !posts[1].contains("![](img_ui_1)") {
+    panic("long text with appended image must split cleanly without truncating image syntax")
+  }
+
+  // Remembered card text flows into feishu_card_ended_text / feishu_card_ended_json and skips once closed.
+  let cid = "om_fb182_card_ended_test"
+  feishu_remember_asked_card(cid, resolved, "om_t1")
+  match feishu_card_ended_text(cid, "Compare ![ui](ui.png) and ![raw](huge.png)") {
+    Some(ended_txt) => {
+      if ended_txt != resolved {
+        panic("feishu_card_ended_text must return remembered resolved text, got: " + ended_txt)
+      }
+      let ended_json = feishu_card_ended_json("options", ended_txt, "withdrawn")
+      if !ended_json.contains("img_ui_1") || ended_json.contains("ui.png") || ended_json.contains("![raw](huge.png)") {
+        panic("ended card JSON must preserve image_key and not leak raw filename: " + ended_json)
+      }
+    }
+    None => panic("expected open remembered card text before closing")
+  }
+  feishu_mark_card_closed(cid)
+  if feishu_card_ended_text(cid, "fallback").is_some() {
+    panic("already-closed card must return None from feishu_card_ended_text")
+  }
+}
+
+test "feishu_resolve_inline_images: UTF-8 Chinese prose and filenames (angle brackets, percent-encoded, escaped, and normalized paths)" {
+  let files : Array[FeishuUploadedAttachment] = [
+    FeishuUploadedAttachment::{ path: "/tmp/目录/中文 截图.png", name: "中文 截图.png", msg_type: "image", key_field: "image_key", key: "img_zh_space" },
+    FeishuUploadedAttachment::{ path: "/tmp/目录/无空格.png", name: "无空格.png", msg_type: "image", key_field: "image_key", key: "img_zh_plain" },
+  ]
+  let src = [
+    "请看截图：![无空格](无空格.png)",
+    "尖括号带空格：![尖括号](<中文 截图.png>)",
+    "百分号编码：![编码](%E4%B8%AD%E6%96%87%20%E6%88%AA%E5%9B%BE.png)",
+    "反斜杠路径：![路径](/tmp/目录\\子目录\\..\\中文 截图.png)",
+  ].join("\n")
+  let (resolved, remaining) = feishu_resolve_inline_images(src, files, false)
+  let expected = [
+    "请看截图：![无空格](img_zh_plain)",
+    "尖括号带空格：![尖括号](img_zh_space)",
+    "百分号编码：![编码](img_zh_space)",
+    "反斜杠路径：![路径](/tmp/目录\\子目录\\..\\中文 截图.png)",
+  ].join("\n")
+  // Note: bare unbracketed spaces in Markdown destinations end at the first space; angle brackets and %20 match.
+  if resolved != expected {
+    panic("Chinese UTF-8 resolve mismatch:\nGOT:\n" + resolved + "\nWANT:\n" + expected)
+  }
+  if remaining.length() != 0 {
+    panic("both Chinese images should be embedded")
+  }
+  // Exact normalized path with Chinese directory + backslash separator inside angle brackets.
+  let (resolved2, rem2) = feishu_resolve_inline_images("路径：![中文图](</tmp/目录\\子目录\\..\\中文 截图.png>)", files, false)
+  if resolved2 != "路径：![中文图](img_zh_space)\n\n![](img_zh_plain)" || rem2.length() != 0 {
+    panic("Chinese normalized path mismatch: " + resolved2)
+  }
+}

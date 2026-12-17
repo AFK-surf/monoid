@@ -1,5 +1,4 @@
 import { requiresOneway } from "../station-caps";
-import { parseCaps } from "./orgs";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -654,12 +653,20 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    const owner = this.#db.one("SELECT o.id, o.name, o.status, o.allow_external_xshare FROM org_stations s JOIN orgs o ON o.id = s.org WHERE s.station = ?", station);
-    const org = owner && { id: owner.id, name: owner.name, managed: true, allow_external_xshare: owner.allow_external_xshare === 1,
+    // An org's station is told its org (`mode`: an agent station serving one workspace, or a compute node of a pool),
+    // and whether it may share outside it: an agent station as its org (or, where its org says so, its workspace)
+    // lets it, a compute node never.
+    const owner = this.#db.one(`SELECT o.id, o.name, o.status, o.xshare_policy, s.mode, w.allow_external_xshare_override AS ws_xshare
+      FROM org_stations s JOIN orgs o ON o.id = s.org LEFT JOIN workspaces w ON w.id = s.workspace_id WHERE s.station = ?`, station);
+    const xshare = owner?.mode === "agent" && (owner.xshare_policy === "allow" || (owner.xshare_policy === "by_workspace" && owner.ws_xshare === 1));
+    const org = owner && { id: owner.id, name: owner.name, managed: true, mode: owner.mode, allow_external_xshare: xshare,
       workspaces: this.#db.rows("SELECT id FROM workspaces WHERE org = ? ORDER BY id", owner.id).map((r) => r.id) };
     const capable = owner && this.#db.stationHasOrgOneway(station);
     const oneWay = owner?.status === "active" && capable;
-    const found = this.#db.rows(`SELECT m.access, m.caps, m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
+    // (a node's vault: only its sandboxed pool's binding letting it take the workspace's secrets, `vault_allow`)
+    const found = this.#db.rows(`SELECT m.access, (p.isolation_mode = 'sandboxed' AND pw.allow_vault_inject = 1) AS vault, m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      LEFT JOIN org_stations os ON os.station = m.station AND m.access = 'oneway' LEFT JOIN org_pools p ON p.org = os.org AND p.id = os.pool_id
+      LEFT JOIN org_pool_workspaces pw ON pw.org = os.org AND pw.pool_id = os.pool_id AND pw.workspace = m.workspace
       WHERE m.station = ? AND (m.access IS NOT 'oneway' OR w.org = ?)
       ORDER BY (m.rig IS NOT NULL OR m.access IS 'oneway'), m.enrolled_at, m.rowid`, station, oneWay ? owner.id : null);
     if (!found.length) {
@@ -679,13 +686,13 @@ export class DirectorySockets {
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
     const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
-    const [home, ...joined] = found.map(({ access, caps, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
+    const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
       ...(row as { workspace: string; workspace_name: string; name: string }),
       ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
       ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
       ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
       peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL AND m.access IS NOT 'oneway' ORDER BY m.enrolled_at, m.rowid", row.workspace),
-      ...(access === "oneway" ? { access, caps: parseCaps(caps), membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+      ...(access === "oneway" ? { access, vault_allow: vault === 1, membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
       revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
       lock: this.#host.lockHead(row.workspace as string),
       ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),

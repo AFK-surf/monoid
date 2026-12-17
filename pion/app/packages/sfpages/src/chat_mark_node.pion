@@ -405,14 +405,17 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }
       }
       g.min_width(.By(fn() { Some(aside_in + faces_w()) }), loc="src/sfpages/chat_mark_node.pion@stillfail").min_height(.Is(Some(l.face_d)), loc="src/sfpages/chat_mark_node.pion@stillfail") |> ignore
-      // (each shown face with its x past aside_in and starter flag, ordered non-starters first then starter last so
-      // who started the chat — face, ground ring, and ink outer ring — draws wholly over the others)
+      // (each shown face with its x past aside_in and starter flag, never one under both its neighbours: with no
+      // starter drawn right to left so each lies over the one after it (avatar_stack_node's `first_over`); with one,
+      // the faces before it drawn left to right and those after it right to left, so each side climbs toward it, and
+      // who started the chat last, its face, ground ring and ink outer ring wholly over the others)
       let ordered = fn() {
         let people = item().people
         let n = if people.length() > aside_most { aside_most } else { people.length() }
         let creator = item().creator
         let multi = people.length() > 1
-        let out = []
+        let before = []
+        let after = []
         let starters = []
         let mut x = aside_in
         for i in 0..<n {
@@ -420,10 +423,20 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           let is_starter = multi && p.id == creator
           if is_starter {
             starters.push((p, x, true))
+          } else if starters.is_empty() {
+            before.push((p, x, false))
           } else {
-            out.push((p, x, false))
+            after.push((p, x, false))
           }
           x = x + (l.face_d - face_over) + (if is_starter { face_gap_w } else { 0.0 })
+        }
+        if starters.is_empty() {
+          before.reverse()
+        }
+        after.reverse()
+        let out = before
+        for a in after {
+          out.push(a)
         }
         for s in starters {
           out.push(s)

@@ -221,7 +221,7 @@ test "real SQLite: an overview told whole as kept writes nothing, one moving its
   owf_must(sqc_count(sh, moved_at, owf_overview_write) == 1, "a moved overview written once")
   owf_must(owf_kept_text(core) == base_codec::json_stringify(base_codec::json_obj(moved)), "the moved overview's text byte for byte")
   // (a write outside: written again whole once)
-  owf_run(core, "UPDATE station SET json = json_set(json, '$.name', 'Outside') WHERE address = 'ws/a' AND kind = 'overview'")
+  outside_name(core)
   let outside_at = sh.ran.length()
   owf_whole(core, moved)
   owf_whole(core, moved)

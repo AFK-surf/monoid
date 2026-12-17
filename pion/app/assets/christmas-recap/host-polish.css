@@ -1,0 +1,132 @@
+/* Monoid host-embedded adaptation & visual polish (aligned with zanwei-ui) */
+html.embedded,
+html.embedded body {
+  background: #0a1022;
+}
+html.embedded main {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  outline: none;
+  background: #0a1022;
+}
+html.embedded nav {
+  top: max(16px, calc(env(safe-area-inset-top, 0px) + 14px));
+  right: max(16px, calc(env(safe-area-inset-right, 0px) + 16px));
+  gap: 8px;
+}
+html.embedded nav,
+html.embedded[data-mode='card'] nav,
+html.embedded[data-mode='playing'] nav,
+html.embedded[data-mode='paused'] nav,
+html.embedded[data-mode='finished'] nav,
+html.embedded[data-mode='year'] nav {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+#end .skip-label {
+  display: none;
+}
+html.embedded #end {
+  width: auto;
+  min-width: 0;
+  height: 34px;
+  aspect-ratio: auto;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+html.embedded #end svg {
+  display: none;
+}
+html.embedded #end .skip-label {
+  display: inline;
+}
+nav button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 16, 34, 0.42);
+  color: rgba(255, 251, 244, 0.88);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  transition:
+    background 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#start,
+.yr-btn.primary,
+#giftStar {
+  background: rgba(255, 250, 240, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.56);
+  color: #15141a;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.24),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.95);
+}
+.yearAction,
+#yearBack,
+.yr-btn:not(.primary),
+#credits button {
+  background: rgba(12, 18, 36, 0.46);
+  border: 1px solid rgba(255, 250, 240, 0.18);
+  color: rgba(255, 251, 244, 0.92);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+#yearPanel:before {
+  background: linear-gradient(
+    90deg,
+    rgba(10, 16, 34, 0.88) 0%,
+    rgba(12, 18, 36, 0.72) 32%,
+    rgba(14, 20, 38, 0.34) 46%,
+    transparent 58%
+  );
+}
+#yearPanel .copy {
+  width: min(44cqw, 520px);
+}
+.yr-stat,
+.yr-moment {
+  background: rgba(255, 252, 245, 0.05);
+  border: 1px solid rgba(255, 250, 240, 0.1);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
+}
+@container (aspect-ratio < 1.13) {
+  #yearPanel:before {
+    background: linear-gradient(
+      0deg,
+      rgba(10, 16, 34, 0.94) 0%,
+      rgba(12, 18, 36, 0.84) 38%,
+      rgba(14, 20, 38, 0.42) 54%,
+      transparent 66%
+    );
+  }
+  #yearPanel .copy {
+    width: 100%;
+    max-width: 520px;
+  }
+}
+@media (hover: hover) {
+  #start:hover,
+  .yr-btn.primary:hover,
+  #giftStar:hover {
+    background: #ffffff;
+    border-color: rgba(255, 255, 255, 0.92);
+  }
+  nav button:hover,
+  .yearAction:hover,
+  #yearBack:hover,
+  .yr-btn:not(.primary):hover,
+  #credits button:hover {
+    background: rgba(255, 252, 245, 0.14);
+    border-color: rgba(255, 250, 240, 0.34);
+    color: #ffffff;
+  }
+}

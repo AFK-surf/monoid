@@ -828,6 +828,25 @@ pub fn fix_cascade_said(mode : String) -> Unit {
 }
 
 ///|
+/// Whether the fixture's first workspace (`ws1`) says its operator made its chat lists the person's own alone
+/// (`ui_config.chats_mine_only`: STILLFAIL_FIX_MINE_ONLY=1 of a film's scene); off as every fixture was.
+let fix_mine_only : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+pub fn fix_mine_only_said(on : String) -> Unit {
+  fix_mine_only.v = on == "1"
+}
+
+///|
+/// A fixture's workspace `w` with what `fix_mine_only` says of its `ui_config`.
+fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  if fix_mine_only.v {
+    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("chats_mine_only", codec::Json::True)])))
+  }
+  w
+}
+
+///|
 /// The pace a fixture's program was given (STILLFAIL_FIX_PACE's "DELIVER,ANSWER,END[,FILE]" ms: fix_pace, fix_station_for; STILLFAIL_FIX_CORE's ms:
 /// fix_core_for), set once its fixture is made; what is not said, or not numbers, left as the fixture has it. Read by
 /// the fixture's programs alone (sffix, sfbench, a film's scene), never by the app; a run given one says so in what

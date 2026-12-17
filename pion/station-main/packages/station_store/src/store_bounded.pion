@@ -1,6 +1,7 @@
 // Bounded lookup helpers and v13 compatibility column checks for `station_store`.
 
 import "base_codec"
+import "job_runs"
 import "sql_db"
 
 pub let LAST_READ_N_SQL : String =
@@ -106,6 +107,24 @@ pub fn ensure_job_ran_at_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlErro
     }
   }
   Ok(())
+}
+
+/// Jobs' runs (`job_runs`, its indexes and `bound_at`; `jobs.kind`, `summary`, `run_count`) on existing v13 databases
+/// opened via the v13 fast path: looked at first, written only where one is missing (a store already made takes no
+/// write lock as it is handed over).
+pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "jobs")? {
+    return Ok(())
+  }
+  let made = db.has_schema("table", "job_runs")? &&
+  db.has_schema("index", "job_runs_by_job")? &&
+  db.has_schema("index", "job_runs_by_turn")? &&
+  db.first("SELECT COUNT(*) AS n FROM pragma_table_info('jobs') WHERE name IN ('kind', 'summary', 'run_count')", [])? is Some(r) && (match r.get("n") { Some(base_codec::Json::Num(n, _)) => n == 3.0; _ => false }) &&
+  db.first("SELECT 1 AS x FROM pragma_table_info('job_runs') WHERE name = 'bound_at' LIMIT 1", [])?.is_some()
+  if made {
+    return Ok(())
+  }
+  job_runs::install_job_runs(db)
 }
 
 /// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened

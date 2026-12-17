@@ -47,4 +47,5 @@ fn full_layers_node(root : view::View, src : sfbase::Source) -> Unit {
     (sf::dmax(0.0, w - left - sf::dmax(right, sf::native_clear())), h)
   }, sides=fn() { sides_room() })
   sfnoel::noel_overlay_node(root, sides=fn() { sides_room() })
+  sfnoel::recap_overlay_node(root, src, sides=fn() { sides_room() })
 }

@@ -16,10 +16,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads the shared chat list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads the shared chat list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-shared-chats-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [{ id: "team", kind: "slack", slack: { botName: "Helper", team: { id: "T1", name: "Team One" } } }, { id: "plain" }, { id: "blank", slack: { botName: "" } },
@@ -176,6 +177,8 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
     assert.deepEqual(first, await all(worker));
     const shared = { viewer: { email: "p@x", workspace: "w", home: true }, sessions: null, threads: null };
     const before = (await read(program, "sharedChats", shared, "en")).find((row: any) => row.thread === both);
+    assert.equal(before.createdAt, (db.prepare("SELECT created_at FROM threads WHERE id = ?").get(both) as { created_at: number }).created_at);
+    assert.equal((await read(program, "sharedChats", shared, "en")).find((row: any) => row.id === "lone").createdAt, 1);
     const insertLetter = db.prepare("INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (?, ?, ?, 'agent', 'a3', 'task', ?, ?)");
     const taskAt = Math.max(before.lastActiveAt, now) + 10;
     insertLetter.run(both, 1, "letter-in", taskAt, JSON.stringify({ way: "in", title: "Other chat", link: null }));
@@ -261,7 +264,7 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   }
 });
 
-test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("personal Comma tasks belong to the connect owner's mine list, while CFT tasks do not", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-mine-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({
     connects: [
@@ -356,7 +359,7 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
   }
 });
 
-test("only a live chat that owns exactly one session offers permanent deletion", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("only a live chat that owns exactly one session offers permanent deletion", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-deletion-"));
   writeFileSync(join(data, "config.json"), "{}");
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));

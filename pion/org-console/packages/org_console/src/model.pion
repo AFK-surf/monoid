@@ -1,3 +1,5 @@
+// The console's state and its one way to the cloud: every read and write is a numbered request through the page's
+// bridge (`org_bridge.mjs`), its reply matched by number, an older reply (another organization, a page left) ignored.
 import "codec"
 import "time"
 import "collections"
@@ -25,7 +27,7 @@ fn get(v : codec::Json, k : String) -> codec::Json {
 fn str(v : codec::Json, k : String) -> String {
   match get(v, k) {
     codec::Json::String(s) => s
-    codec::Json::Number(n, _) => n.to_int().to_string()
+    codec::Json::Number(n, _) => n.to_int64().to_string()
     codec::Json::True => "true"
     codec::Json::False => "false"
     _ => ""
@@ -39,6 +41,18 @@ fn rows(v : codec::Json, k : String) -> Array[codec::Json] {
   }
 }
 
+// (a list of words: the strings of an array, the rest left out)
+fn words_of(v : codec::Json, k : String) -> Array[String] {
+  let out : Array[String] = []
+  for x in rows(v, k) {
+    match x {
+      codec::Json::String(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
 fn q(s : String) -> String { codec::Json::String(s).stringify() }
 
 fn obj(pairs : Array[(String, String)]) -> String {
@@ -47,16 +61,19 @@ fn obj(pairs : Array[(String, String)]) -> String {
   "{" + parts.join(",") + "}"
 }
 
-let pages : Array[String] = ["overview", "workspaces", "members", "stations", "audit"]
-let policies : Array[String] = ["allow_member_create_ws", "allow_guests", "allow_external_xshare", "allow_byod_station", "hub_default"]
-let roles : Array[String] = ["owner", "admin", "auditor", "member"]
+fn list_of(items : Array[String]) -> String { "[" + items.join(",") + "]" }
+
+// The six pages of RFD v3.1 §6 and the settings at the sidebar's foot.
+let pages : Array[String] = ["overview", "teams", "workspaces", "infra", "policies", "audit", "settings"]
+// The organization's four guardrails (orgs' typed columns): two switches and two three-way modes.
+let guardrails : Array[String] = ["allow_member_create_ws", "allow_byod_station", "guests_policy", "xshare_policy"]
+let policy_modes : Array[String] = ["deny", "by_workspace", "allow"]
 
 struct App {
   mut tab : String
   mut detail : String
   mut record : codec::Json
   mut search : ui::Field
-  mut role_filter : String
   mut filters_open : Bool
   mut dialog_generation : Int
   send : (String) -> Unit
@@ -67,10 +84,8 @@ struct App {
   mut writing : Bool
   mut feedback : String
   mut copy_id : Int
-  mut unclaimed : Array[codec::Json]
   mut mode : String
   mut option : String
-  mut flag : Bool
   mut seq : Int
   mut lang : String
   mut dark : Bool
@@ -86,35 +101,59 @@ struct App {
   mut page : String
   mut org : String
   mut orgs : Array[codec::Json]
+  // `GET /v1/orgs/:org`: its name, quotas, guardrails and the caller's own control roles.
   mut info : codec::Json
-  mut spaces : Array[codec::Json]
+  // The organization's lists, each as its own `GET` last said.
+  mut teams : Array[codec::Json]
   mut members : Array[codec::Json]
+  mut grants : Array[codec::Json]
+  mut spaces : Array[codec::Json]
+  mut pools : Array[codec::Json]
   mut stations : Array[codec::Json]
   mut keys : Array[codec::Json]
+  // The open workspace's access rules (`/workspaces/:ws/access`) and who they let in now (`/access?workspace=`).
+  mut rules : Array[codec::Json]
+  mut review : codec::Json
   mut recent : Array[codec::Json]
   mut events : Array[codec::Json]
   mut cursor : String
   mut applied_filters : Array[(String, String)]
   mut audit_action : String
   mut filter : Array[ui::Field]
-  mut warnings : Bool
   mut dialog : String
   mut item : codec::Json
   mut checked : Bool
   mut role : String
   mut fields : Array[ui::Field]
-  mut bindings : Array[codec::Json]
   mut selected : Array[String]
+  // A dialog's other choices: how long a rule lasts, and the scope of a delegation.
+  mut span : String
+  mut reach : String
   mut pending : (codec::Json) -> Unit
+  // What a refusal of the request in flight leaves to tidy (a chain of writes refused part way).
+  mut on_refusal : () -> Unit
   // The ways this cloud signs in, as the bridge last read them (`auth`).
   mut auth_afk : Bool
   mut auth_afk_name : String
   mut auth_other : Bool
   mut auth_password : Bool
+  // Who is signed in (`GET /v1/me`'s `user`), and the workspaces they own outside any organization (to adopt).
+  mut me : codec::Json
+  mut mine : Array[codec::Json]
+  // A page's own detail view (`ws` or `pool`) and what it shows, and that view's own tab.
+  mut subview : String
+  mut sub_id : String
+  mut sub_tab : String
+  // The members' state filter, the team the roster and the workspaces are narrowed to, and the audit's time preset.
+  mut status_filter : String
+  mut team_filter : String
+  mut range : String
+  // A page's inline edit (an organization, workspace or pool name).
+  mut edit : ui::Field
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], grants: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", range: "", edit: ui::Field::new()}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -122,6 +161,160 @@ fn inputs() -> Array[ui::Field] {
 }
 
 fn tr(a : App, key : String) -> String { word(a.lang, key) }
+
+// ---- who the caller is in this organization (RFD v3.1 §3.1) ----
+
+fn has_role(a : App, role : String) -> Bool {
+  for r in words_of(a.info, "roles") { if r == role { return true } }
+  false
+}
+
+fn is_owner(a : App) -> Bool { has_role(a, "owner") }
+
+// (an owner or an admin, org-wide or of teams: the console's writes are theirs, the server saying where)
+fn writer(a : App) -> Bool { is_owner(a) || has_role(a, "admin") }
+
+// The grants that hold for the caller: their own, and those of a team they are of or under.
+fn my_grants(a : App) -> Array[codec::Json] {
+  let sub = str(a.me, "sub")
+  let out : Array[codec::Json] = []
+  if sub == "" { return out }
+  let mine : Array[String] = []
+  for m in a.members { if str(m, "sub") == sub { for t in words_of(m, "teams") { mine.push(team_path(a, t)) } } }
+  for g in a.grants {
+    if str(g, "principal_type") == "user" {
+      if str(g, "principal_id") == sub { out.push(g) }
+    } else {
+      let from = team_path(a, str(g, "principal_id"))
+      for p in mine { if from != "" && p.starts_with(from) { out.push(g); break } }
+    }
+  }
+  out
+}
+
+// (an org-wide admin or an owner: what belongs to no team is theirs)
+fn org_admin(a : App) -> Bool {
+  if is_owner(a) { return true }
+  for g in my_grants(a) { if str(g, "role") == "admin" && str(g, "scope_type") == "org" { return true } }
+  // (grants not yet read: the server decides, the console offers)
+  a.grants.length() == 0 && has_role(a, "admin")
+}
+
+// Reads the whole organization and its audit: an owner, an org-wide admin or an auditor.
+fn reader(a : App) -> Bool { org_admin(a) || has_role(a, "auditor") }
+
+// ---- what the caller manages (directory/orgs.ts `#manages`, `#managesStation`, `#mayGrant`) ----
+
+// Whether the caller manages what belongs to the team of `path` ("" for no team: org-wide admins alone).
+fn manages_path(a : App, path : String) -> Bool {
+  if org_admin(a) { return true }
+  if path == "" || !has_role(a, "admin") { return false }
+  for g in my_grants(a) {
+    if str(g, "role") == "admin" && str(g, "scope_type") == "team" {
+      let from = team_path(a, str(g, "scope_id"))
+      if from != "" && path.starts_with(from) { return true }
+    }
+  }
+  false
+}
+
+fn manages_team(a : App, id : String) -> Bool { if id == "" { org_admin(a) } else { manages_path(a, team_path(a, id)) } }
+
+fn manages_space(a : App, ws : codec::Json) -> Bool { manages_team(a, str(ws, "team_id")) }
+
+fn manages_pool(a : App, p : codec::Json) -> Bool { manages_team(a, str(p, "team_id")) }
+
+// (an agent station by the workspace it serves, none an org-wide admin's; a compute node by its pool)
+fn manages_station(a : App, s : codec::Json) -> Bool {
+  if str(s, "mode") == "compute" { return manages_pool(a, pool(a, str(s, "pool_id"))) }
+  let ws = str(s, "workspace_id")
+  if ws == "" { org_admin(a) } else { manages_space(a, space(a, ws)) }
+}
+
+// Whether the caller may give or take grant `g`: an owner any; others an admin's, org-wide by an org-wide admin, of a
+// team by who manages that team.
+fn may_grant(a : App, g : codec::Json) -> Bool {
+  if is_owner(a) { return true }
+  if str(g, "role") != "admin" { return false }
+  if str(g, "scope_type") == "team" { manages_team(a, str(g, "scope_id")) } else { org_admin(a) }
+}
+
+// Whether the caller can put something under a team (invite people, make a workspace or a pool): an org-wide admin,
+// or one who manages some team.
+fn can_place(a : App) -> Bool { writer(a) && (org_admin(a) || managed_teams(a).length() > 0) }
+
+// Whether the caller reads a workspace's access: who manages it, or who reads the whole organization.
+fn sees_access(a : App, ws : codec::Json) -> Bool { reader(a) || manages_space(a, ws) }
+
+// The teams the caller manages (all of them for an org-wide admin), in the tree's order.
+fn managed_teams(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for t in a.teams { if manages_team(a, str(t, "id")) { out.push(t) } }
+  out
+}
+
+// The teams an admin of teams alone manages (for the sidebar's line of who they are).
+fn scope_names(a : App) -> Array[String] {
+  let out : Array[String] = []
+  if org_admin(a) { return out }
+  for g in my_grants(a) {
+    if str(g, "role") == "admin" && str(g, "scope_type") == "team" { out.push(team_name(a, str(g, "scope_id"))) }
+  }
+  out
+}
+
+// The caller's role in words: the highest they hold, a team admin's teams beside it.
+fn role_words(a : App) -> String {
+  if is_owner(a) { return tr(a, "role.owner") }
+  if has_role(a, "admin") {
+    let teams = scope_names(a)
+    if teams.length() > 0 { return tr(a, "role.teamAdmin") + " " + teams.join(", ") }
+    return tr(a, "role.admin")
+  }
+  if has_role(a, "auditor") { tr(a, "role.auditor") } else { "" }
+}
+
+// ---- the team tree ----
+
+fn team(a : App, id : String) -> codec::Json {
+  match find(a.teams, "id", id) { Some(t) => t, None => json("{}") }
+}
+
+fn team_name(a : App, id : String) -> String {
+  let n = str(team(a, id), "name")
+  if n == "" { "—" } else { n }
+}
+
+fn team_path(a : App, id : String) -> String { str(team(a, id), "path") }
+
+fn depth_of(t : codec::Json) -> Int {
+  match get(t, "depth") { codec::Json::Number(n, _) => n.to_int(), _ => 0 }
+}
+
+// A team and every team under it (their paths beginning with its own).
+fn subtree(a : App, id : String) -> Array[String] {
+  let from = team_path(a, id)
+  let out : Array[String] = []
+  if from == "" { return out }
+  for t in a.teams { if str(t, "path").starts_with(from) { out.push(str(t, "id")) } }
+  out
+}
+
+fn children(a : App, id : String) -> Int {
+  let mut n = 0
+  for t in a.teams { if str(t, "parent_id") == id && id != "" { n += 1 } }
+  n
+}
+
+// The root-first chain of a team's names (`Staff › Engineering › Client`).
+fn lineage_of(a : App, id : String) -> String {
+  let path = team_path(a, id)
+  let names : Array[String] = []
+  for t in a.teams { if path.starts_with(str(t, "path")) && str(t, "path") != "" { names.push(str(t, "name")) } }
+  names.join(" › ")
+}
+
+// ---- the dialog's lifecycle and redrawing ----
 
 // A reply that leads to the sign-in page says how to sign in (the bridge's `auth`); one that does not keeps what is known.
 fn apply_auth(a : App, data : codec::Json) -> Unit {
@@ -160,17 +353,17 @@ fn draw(a : App) -> Unit {
 fn close(a : App) -> Unit {
   a.feedback = ""
   a.copy_id += 1
-  a.mode = "suspend"
+  a.mode = ""
   a.option = ""
-  a.flag = false
   a.dialog = ""
   a.item = json("{}")
   a.fields = inputs()
   a.checked = false
   a.selected = []
-  a.bindings = []
   a.error = ""
   a.role = "member"
+  a.span = ""
+  a.reach = ""
 }
 
 fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
@@ -179,13 +372,31 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
   a.dialog = kind
   a.dialog_generation += 1
   a.item = item
-  if kind == "rename" || kind == "stationDetails" {
-    a.fields[0].set(str(item, "name"))
-    a.flag = str(item, if kind == "rename" { "hub_enabled" } else { "isolated" }) == "true"
+  match kind {
+    "once" => a.option = "install"
+    "offboard" => a.mode = "remove"
+    // (a member added by name alone: departments are checked in the org tree beside it)
+    "accessAdd" => { a.mode = "user"; a.span = "" }
+    "intervene" => { a.role = "admin"; a.span = "3600" }
+    // (an admin of teams delegates within the teams it manages, none chosen for it)
+    "grantAdd" => { a.mode = "user"; a.role = "admin"; a.reach = if org_admin(a) { "org" } else { "" } }
+    "enroll" | "newKey" => {
+      a.mode = if str(item, "mode") == "compute" { "compute" } else { "agent" }
+      a.option = if a.mode == "compute" { str(item, "pool") } else { str(item, "workspace") }
+    }
+    "teamNew" => a.option = str(item, "parent")
+    "teamEdit" => a.fields[0].set(str(item, "name"))
+    "teamMove" => a.option = str(item, "parent_id")
+    "create" => a.option = a.team_filter
+    // (an invitation from a department's roster goes into it, where the caller manages it)
+    "add" => if a.team_filter != "" && manages_team(a, a.team_filter) { a.selected = [a.team_filter] }
+    "poolNew" => a.mode = "sandboxed"
+    "agentPick" => a.option = ""
+    "stationMove" => a.option = str(item, "pool_id")
+    "stationWorkspace" => a.option = str(item, "workspace_id")
+    "spaceTeam" => a.option = str(item, "team_id")
+    _ => ()
   }
-  if kind == "once" { a.option = "install" }
-  a.bindings = rows(item, "bindings").copy()
-  if kind == "role" && str(item, "role") != "" { a.role = str(item, "role") }
   draw(a)
 }
 
@@ -196,38 +407,53 @@ fn clear_org(a : App) -> Unit {
   a.seq += 1
   a.pending = fn(_) { () }
   a.info = json("{}")
-  a.spaces = []
+  a.teams = []
   a.members = []
+  a.grants = []
+  a.spaces = []
+  a.pools = []
   a.stations = []
-  a.unclaimed = []
+  a.keys = []
   a.writing = false
   a.scroll.put(0.0)
-  a.keys = []
   a.recent = []
   a.events = []
   a.audit_action = ""
   a.filter = inputs()
   a.applied_filters = []
   a.cursor = ""
-  a.warnings = false
   a.busy = false
+  leave_detail(a)
+  a.status_filter = ""
+  a.team_filter = ""
+  a.range = ""
   close(a)
+}
+
+// Back from a page's detail view to its list, its drafts let go.
+fn leave_detail(a : App) -> Unit {
+  a.subview = ""
+  a.sub_id = ""
+  a.sub_tab = ""
+  a.rules = []
+  a.review = json("{}")
+  a.edit = ui::Field::new()
 }
 
 fn receive(a : App, raw : String) -> Unit {
   let r = json(raw)
   if str(r, "op") == "orgEvent" {
     if a.org == "" || str(r, "org") != a.org { return }
-    let policy = a.page == "audit" && a.tab == "policies"
-    let events = a.page == "audit" && !policy
-    let wanted = q(if policy { "overview" } else { a.page })
+    let events = a.page == "audit"
+    let wanted = watched(a)
     let mut relevant = events
     for list in rows(r, "lists") {
-      if list.stringify() == wanted { relevant = true }
+      for w in wanted { if list.stringify() == q(w) { relevant = true } }
     }
     if !relevant { return }
+    // (the audit offers its newer rows; a dialog or a write is never reloaded under the hand using it)
     if events || a.writing || a.dialog != "" {
-      a.changed = if policy { "policies" } else { a.page }
+      a.changed = a.page
       draw(a)
     } else if a.busy {
       // Coalesce notifications until the last read in a page load completes.
@@ -272,21 +498,43 @@ fn receive(a : App, raw : String) -> Unit {
     let message = tr(a, key)
     a.error = if key != "err." && message != key { message } else { tr(a, "failed") }
   } else if status != "200" && status != "201" && status != "204" {
-    let code = str(data, "error")
-    let key = "err." + code
-    let message = tr(a, key)
-    a.error = if code != "" && message != key { message } else { tr(a, match status {
-      "403" => "forbidden"
-      "409" => "conflict"
-      "429" => "limited"
-      "0" | "502" | "503" | "504" => "offline"
-      _ => "failed"
-    }) }
+    a.error = refusal(a, status, str(data, "error"))
+    let tidy = a.on_refusal
+    a.on_refusal = fn() { () }
+    tidy()
   } else {
     done(data)
     if a.reload_pending && !a.busy && !a.writing && a.dialog == "" { reload_current(a) }
   }
   draw(a)
+}
+
+// A refusal in words that say what to do next: its code's own, else its status's.
+fn refusal(a : App, status : String, code : String) -> String {
+  let key = "err." + code
+  let message = tr(a, key)
+  if code != "" && message != key { return message }
+  tr(a, match status {
+    "403" => "forbidden"
+    "404" => "notFound"
+    "409" => "conflict"
+    "429" => "limited"
+    "0" | "502" | "503" | "504" => "offline"
+    _ => "failed"
+  })
+}
+
+// The lists a view reads (AccountEvent `org`'s `lists`), so a change elsewhere reloads only what shows it.
+fn watched(a : App) -> Array[String] {
+  match a.page {
+    "overview" => ["overview", "teams", "members", "workspaces", "stations", "pools"]
+    "teams" => ["teams", "members", "workspaces", "access"]
+    "workspaces" => if a.subview == "ws" { ["workspaces", "access", "stations", "pools", "members", "teams"] } else { ["workspaces", "teams"] }
+    "infra" => ["pools", "stations", "workspaces"]
+    "policies" => ["grants", "overview", "teams", "members"]
+    "settings" => ["overview", "stations", "pools", "workspaces"]
+    p => [p]
+  }
 }
 
 // Each operation owns its continuation. A new organization invalidates every older reply.
@@ -296,6 +544,7 @@ fn ask(a : App, op : String, args : Array[(String, String)], done : (codec::Json
   for pair in args { if pair.0 == "method" { a.writing = true } }
   a.seq += 1
   a.pending = done
+  a.on_refusal = fn() { () }
   a.busy = true
   a.error = ""
   let pairs = args.copy()
@@ -313,6 +562,26 @@ fn api(a : App, suffix : String, done : (codec::Json) -> Unit) -> Unit {
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix))], done)
 }
 
+// Several reads in order, each list kept as it comes, then `done`.
+fn reads(a : App, steps : Array[(String, (codec::Json) -> Unit)], done : () -> Unit) -> Unit {
+  if steps.length() == 0 { done(); return }
+  let step = steps[0]
+  api(a, step.0, fn(v) {
+    (step.1)(v)
+    let rest : Array[(String, (codec::Json) -> Unit)] = []
+    for i in 1..<steps.length() { rest.push(steps[i]) }
+    reads(a, rest, done)
+  })
+}
+
+fn read_teams(a : App) -> (String, (codec::Json) -> Unit) { ("/teams", fn(v) { a.teams = rows(v, "teams") }) }
+fn read_members(a : App) -> (String, (codec::Json) -> Unit) { ("/members", fn(v) { a.members = rows(v, "members"); refresh_record(a, "members") }) }
+fn read_spaces(a : App) -> (String, (codec::Json) -> Unit) { ("/workspaces", fn(v) { a.spaces = rows(v, "workspaces") }) }
+fn read_pools(a : App) -> (String, (codec::Json) -> Unit) { ("/pools", fn(v) { a.pools = rows(v, "pools") }) }
+fn read_stations(a : App) -> (String, (codec::Json) -> Unit) { ("/stations", fn(v) { a.stations = rows(v, "stations") }) }
+fn read_grants(a : App) -> (String, (codec::Json) -> Unit) { ("/grants", fn(v) { a.grants = rows(v, "grants") }) }
+fn read_info(a : App) -> (String, (codec::Json) -> Unit) { ("", fn(v) { a.info = v }) }
+
 fn filtered(a : App) -> Bool {
   for pair in a.applied_filters { if pair.1 != q("") { return true } }
   false
@@ -322,6 +591,7 @@ fn apply_filters(a : App, clear : Bool) -> Unit {
   if a.busy { return }
   if clear {
     a.audit_action = ""
+    a.range = ""
     for f in a.filter { f.set("") }
   }
   a.detail = ""
@@ -342,7 +612,10 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
     a.applied_filters.copy()
   } else {
     let filters = [("action", q(a.audit_action)), ("actor", q(a.filter[0].text().trim()))]
+    let span = match a.range { "24h" => 86400.0, "7d" => 604800.0, "30d" => 2592000.0, _ => 0.0 }
+    if span > 0.0 { filters.push(("from", q((ui::wall_ms() / 1000.0 - span).to_int64().to_string()))) }
     for i in 1..<3 {
+      if a.range != "custom" { break }
       let date = a.filter[i].text().trim()
       if date != "" {
         match time::Timestamp::parse_rfc3339(date + (if i == 1 { "T00:00:00Z" } else { "T23:59:59Z" })) {
@@ -351,7 +624,6 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
         }
       }
     }
-
     filters
   }
   if more { filters.push(("cursor", q(a.cursor))) }
@@ -368,29 +640,29 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
       if !more { a.applied_filters = filters.copy(); a.events = page }
       else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
+    } else {
+      // (an export of more than the cloud gives at once says so: `x-truncated`, the newest kept)
+      a.feedback = tr(a, if str(data, "truncated") == "true" { "truncated" } else { "exported" })
     }
   })
 }
 
-// Refresh the open inspector against the authoritative list, independently of row order.
+// Refresh the open drawer against the authoritative list, independently of row order.
 fn refresh_record(a : App, kind : String) -> Unit {
   if a.detail != kind { return }
   let key = if kind != "members" { "id" } else if str(a.record, "sub") == "" { "email" } else { "sub" }
   let id = str(a.record, key)
   for x in records(a) {
-    if id != "" && str(x,key) == id { a.record = x; return }
+    if id != "" && str(x,key) == id {
+      a.record = x
+      return
+    }
   }
   a.detail = ""
   a.record = json("{}")
 }
 
-fn reload_current(a : App) -> Unit {
-  if a.page == "audit" && a.tab == "policies" {
-    a.reload_pending = false
-    if a.changed == "policies" { a.changed = "" }
-    api(a, "", fn(v) { a.info = v })
-  } else { load_page(a) }
-}
+fn reload_current(a : App) -> Unit { load_page(a) }
 
 fn load_page(a : App) -> Unit {
   a.changed = ""
@@ -398,27 +670,52 @@ fn load_page(a : App) -> Unit {
   if a.demo_mode { draw(a); return }
   route(a)
   match a.page {
-    "overview" => api(a, "", fn(v) {
-      a.info = v
-      ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
-    })
-    "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces"); refresh_record(a, "workspaces") })
-    "members" => api(a, "/members", fn(v) {
-      a.members = rows(v, "members"); refresh_record(a, "members")
-      api(a, "/workspaces", fn(w) { a.spaces = rows(w, "workspaces") })
-    })
-    "stations" => api(a, "/stations", fn(v) {
-      a.stations = rows(v, "stations"); refresh_record(a, "stations")
-      a.unclaimed = rows(v, "unclaimed")
-      refresh_record(a, "pendingStations")
-      api(a, "/workspaces", fn(w) {
-        a.spaces = rows(w, "workspaces")
-        api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
+    "overview" => reads(a, [read_info(a), read_teams(a), read_spaces(a)], fn() { overview_reads(a, a.org) })
+    "teams" => reads(a, [read_teams(a), read_members(a), read_spaces(a)], fn() { () })
+    "workspaces" => {
+      let steps = [read_spaces(a), read_teams(a)]
+      if a.subview == "ws" {
+        let ws = a.sub_id
+        steps.push(read_members(a))
+        steps.push(read_stations(a))
+        steps.push(read_pools(a))
+        let _ = ws
+      }
+      reads(a, steps, fn() {
+        if a.subview != "ws" { return }
+        // (a workspace deleted elsewhere closes its page at once)
+        let w = match find(a.spaces, "id", a.sub_id) { Some(w) => w, None => { leave_detail(a); return } }
+        // (its rules and who they let in are read by who manages it or reads the whole organization, never asked
+        // where the cloud would refuse them)
+        if !sees_access(a, w) { a.rules = []; a.review = json("{}"); return }
+        reads(a, [("/workspaces/" + a.sub_id + "/access", fn(v) { a.rules = rows(v, "rules") })], fn() {
+          ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/access")), ("query", obj([("workspace", q(a.sub_id))]))], fn(v) { a.review = v })
+        })
       })
+    }
+    "infra" => reads(a, [read_pools(a), read_stations(a), read_spaces(a), read_teams(a)], fn() {
+      if a.subview == "pool" && find(a.pools, "id", a.sub_id) is None { leave_detail(a) }
     })
+    "policies" => reads(a, [read_info(a), read_grants(a), read_teams(a), read_members(a)], fn() { () })
     "audit" => audit(a, false, "")
+    "settings" => reads(a, [read_info(a), read_spaces(a), read_pools(a), ("/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })], fn() { () })
     _ => ()
   }
+}
+
+// The overview's activity (for those who read the audit) and the machines its quotas speak of.
+fn overview_reads(a : App, id : String) -> Unit {
+  let after = fn() { reads(a, [read_stations(a), read_pools(a)], fn() { () }) }
+  if !reader(a) { after(); return }
+  ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) {
+    a.recent = rows(data, "events")
+    after()
+  })
+}
+
+fn find(list : Array[codec::Json], key : String, id : String) -> Option[codec::Json] {
+  for x in list { if id != "" && str(x, key) == id { return Some(x) } }
+  None
 }
 
 fn choose(a : App, id : String, tab : String) -> Unit {
@@ -426,25 +723,30 @@ fn choose(a : App, id : String, tab : String) -> Unit {
   a.org = id
   a.page = "overview"
   for p in pages { if tab == p { a.page = tab } }
-  api(a, "", fn(v) {
-    a.info = v
-    if str(v, "role") == "auditor" { a.page = "audit" }
-    if a.page == "overview" {
-      route(a)
-      ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
-    } else { load_page(a) }
+  // (who the caller is here: their roles, the grants and teams that say where an admin of teams reaches)
+  reads(a, [read_info(a), read_grants(a), read_teams(a), read_members(a)], fn() {
+    if a.page == "audit" && !reader(a) { a.page = "overview" }
+    if a.page == "settings" { a.edit.set(str(a.info, "name")) }
+    load_page(a)
   })
 }
 
 fn signed(a : App) -> Unit {
   let tab = a.page
   a.page = "loading"
-  ask(a, "api", [("path", q("/v1/me"))], fn(_) {
+  ask(a, "api", [("path", q("/v1/me"))], fn(me) {
+    a.me = get(me, "user")
+    // (the workspaces this account owns in no organization: what it may bring into one)
+    a.mine = []
+    for w in rows(me, "workspaces") {
+      if str(w, "role") == "owner" && str(get(w, "org"), "id") == "" { a.mine.push(w) }
+    }
     ask(a, "api", [("path", q("/v1/orgs"))], fn(v) {
       a.orgs = []
       let mut id = ""
       for o in rows(v, "orgs") {
-        if str(o, "role") != "member" {
+        // (an organization the account only belongs to has no console for it)
+        if rows(o, "roles").length() > 0 {
           a.orgs.push(o)
           if id == "" || str(o, "id") == a.org { id = str(o, "id") }
         }

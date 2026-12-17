@@ -250,7 +250,7 @@ describe("jobs", { concurrency: true }, () => {
     await until("it ends", () => r.state(job.id) !== "running");
     const ended = r.store.getJob(job.id)!;
     assert.equal(ended.state, "exited");
-    const usage = "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...";
+    const usage = "usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>...";
     assert.equal(await tail(ended.log, 10), `${usage}\nset`);
     // The station's stillfail-cli (pion/cli) itself; on Windows its .exe and the Git Bash trampoline.
     assert.deepEqual(readdirSync(join(r.dir, "jobs", "bin")).sort(), WINDOWS ? ["stillfail-job", "stillfail-job.exe"] : ["stillfail-job"]);

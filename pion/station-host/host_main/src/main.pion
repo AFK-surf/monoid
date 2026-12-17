@@ -102,7 +102,7 @@ fn is_pion_reader_argv0(argv0 : String) -> Bool {
 
 fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
   if args.length() < 2 { return false }
-  if args[1].starts_with("--smoke-") { return true }
+  if args[1] == "--watch-power" || args[1].starts_with("--smoke-") { return true }
   let mut i = 1
   let mut has_reader_flag = false
   while i < args.length() {
@@ -723,6 +723,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let yield_on_became_rig = env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") != Some("1")
       spawn(owners, fn() -> Unit { tracker.enter("rig_cloud_sync"); run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token, yield_on_became_rig=yield_on_became_rig); tracker.leave(w, "rig_cloud_sync") })
       let sleep_host = host_mesh::hub_sleep_host(control.fd, control.sleep_capable, token, control.sleep_exit)
+      let power = start_power(w, plane)
       let presence_seed = host_runtime::shared_bytes(key.seed)
       let presence_id = key.id
       spawn(owners,fn() -> Unit { tracker.enter("presence"); host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),station_cloud::StationKey::{seed:host_runtime::local_bytes(presence_seed),id:presence_id},plane,sleep_host=sleep_host,app=app); tracker.leave(w, "presence") })
@@ -752,9 +753,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       spawn(owners, fn() -> Unit { tracker.enter("memory_governor"); run_self_memory_governor(w, data, token, exporter, upkeep.memory, sessions, launcher_control_fd, app, updates); tracker.leave(w, "memory_governor") })
       scope(w, fn(s : Scope) -> Unit {
-        // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive
-        // (2 s drain grace fits inside the 20 s total shutdown watchdog ahead of plane.stop(3 s) and sessions stop).
+        // Dedicated token for Door::Agents so shutdown drains in-flight MCP calls while sessions is still alive,
+        // bounded by shared absolute monotonic deadlines from `stop_at[0]` within `STOP_MOST_MS` (20 s).
         let agents_token = host_runtime::CancelToken::new()
+        let agents_drain_deadlines : Mutex[(Int64, Int64)] = Mutex::new((0L, 0L))
         let agents_done : Channel[Bool] = Channel::new(2)
         let agents_doors = if mcp_unix_box.is_some() { 2 } else { 1 }
         // (the local status's door, the last, only where its socket was had)
@@ -815,7 +817,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
             let door_tok = if i == 0 { agents_token } else { token }
-            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_ms=if i == 0 { 2000L } else { 0L })
+            let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
+            let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl)
             match result { Err(e) => { host_upkeep::station_log_error(w, "http", "http door failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
             if i == 0 { let _ = agents_done.send(true) }
@@ -827,7 +830,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             let report = fn() -> String { "" }
             let uroutes = host_http::Routes::new()
             host_sessions::register_mcp(uroutes, sessions)
-            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_ms=2000L)
+            let result = host_http::serve_routes(w, None, agents_token, mcp_unix, host_http::Door::Agents, ubox, report, mcp_unix_ready, uroutes, unix_socket=true, drain_deadlines=Some(agents_drain_deadlines))
             match result { Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             ubox.stop()
             let _ = agents_done.send(true)
@@ -839,16 +842,24 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         if ok {
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),stop_began=stop_at) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
             Ok(_) => ()
           }
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
           host_runtime::cancel(shutdown_started)
-          // Drain AgentsDoor (2 s grace) while sessions is still alive so in-flight MCP calls finish cleanly.
+          // Drain AgentsDoor within shared absolute monotonic deadlines anchored at `stop_at[0]` so total shutdown
+          // (copies/exporter + agents drain/503 flush + plane.stop(3 s) + sessions stop(10 s) + margin) <= STOP_MOST_MS (20 s).
           let served_until = clock_monotonic_us()
+          let (grace_deadline, hard_deadline) = agents_drain_deadline_us(stop_at[0], served_until)
+          let _ = agents_drain_deadlines.lock()
+          agents_drain_deadlines.set((grace_deadline, hard_deadline))
+          agents_drain_deadlines.unlock()
           host_runtime::cancel(agents_token)
-          for _ in 0..<agents_doors { let _ = agents_done.recv_timeout(2500L) }
+          for _ in 0..<agents_doors {
+            let rem = (hard_deadline - clock_monotonic_us()) / 1000L
+            if rem > 0L { let _ = agents_done.recv_timeout(rem) }
+          }
           let drained = host_upkeep::stop_step(w, "agents", served_until)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(3000L)
@@ -859,6 +870,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         host_sessions::wake()
         host_runtime::cancel(token)
       })
+      // Also closes on startup failure before the supervisor takes the fd.
+      close_power(power)
     } else { failed.store(1); host_runtime::cancel(token) }
     plane.input.close()
     member_authority.close()
@@ -895,6 +908,38 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
 }
 
 extern "C" fn host_open_fds() -> Int
+
+let AGENTS_DRAIN_STOP_MOST_MS : Int64 = 20000L
+let AGENTS_DRAIN_RESERVED_MS : Int64 = 15000L
+let AGENTS_DRAIN_MAX_MS : Int64 = 5000L
+
+/// Remaining AgentsDoor drain budget (ms) from `stop_at[0]` so total shutdown stays within the 20 s watchdog:
+/// reserves 15 s for `plane.stop(3 s) + sessions stop(10 s) + flush/margin(2 s)`, clamped to `[0, 5000]`.
+fn agents_drain_budget_ms(elapsed_ms : Int64) -> Int64 {
+  let e = if elapsed_ms > 0L { elapsed_ms } else { 0L }
+  let avail = AGENTS_DRAIN_STOP_MOST_MS - e - AGENTS_DRAIN_RESERVED_MS
+  if avail <= 0L { 0L } else if avail > AGENTS_DRAIN_MAX_MS { AGENTS_DRAIN_MAX_MS } else { avail }
+}
+
+/// Shared absolute monotonic `(grace_deadline_us, hard_deadline_us)` for draining all AgentsDoor instances
+/// (TCP + Unix) under one budget anchored at `stop_at0` (0 when unset):
+/// `grace_deadline_us = min(served_until + avail ms, stop_at0 + 5000 ms)`,
+/// `hard_deadline_us = min(served_until + (avail + 500) ms, stop_at0 + 5500 ms)`.
+fn agents_drain_deadline_us(stop_at0 : Int64, served_until : Int64) -> (Int64, Int64) {
+  let elapsed_ms = if stop_at0 > 0L && served_until > stop_at0 { (served_until - stop_at0) / 1000L } else { 0L }
+  let avail = agents_drain_budget_ms(elapsed_ms)
+  let grace_by_avail = served_until + avail * 1000L
+  let hard_by_avail = served_until + (avail + 500L) * 1000L
+  if stop_at0 > 0L {
+    let grace_by_stop = stop_at0 + 5_000_000L
+    let hard_by_stop = stop_at0 + 5_500_000L
+    let grace = if grace_by_avail < grace_by_stop { grace_by_avail } else { grace_by_stop }
+    let hard = if hard_by_avail < hard_by_stop { hard_by_avail } else { hard_by_stop }
+    (grace, hard)
+  } else {
+    (grace_by_avail, hard_by_avail)
+  }
+}
 
 fn standalone_mcp_ports(data : String, home_dir : String) -> Result[Array[Int], String] {
   let named_mcp = match host_native::config_snapshot(data) {

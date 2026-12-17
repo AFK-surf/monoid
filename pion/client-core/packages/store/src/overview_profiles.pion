@@ -1,0 +1,95 @@
+import "sql"
+
+/// Only the top-level marker is ours. A nested object or a quoted string may have the same text.
+pub fn overview_profiles_marker(raw : String) -> Option[(Int, Int)] {
+  let end = raw.length()
+  if end < 2 || raw.code_unit_at(0) != 123 { return None }
+  let key = "\"profiles\":"
+  let mut depth = 1
+  let mut i = 1
+  while i < end - 1 {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
+      let start = i
+      i += 1
+      while i < end && raw.code_unit_at(i) != 34 {
+        if raw.code_unit_at(i) == 92 { i += 1 }
+        i += 1
+      }
+      i += 1
+      if depth == 1 && i + 1 - start == key.length() && i < end && raw.slice(start, i + 1) == key {
+        i += 1
+        let first = i
+        while i < end && raw.code_unit_at(i) >= 48 && raw.code_unit_at(i) <= 57 { i += 1 }
+        if first < i && i < end && (raw.code_unit_at(i) == 44 || raw.code_unit_at(i) == 125) { return Some((first, i)) }
+        return None
+      }
+      continue
+    }
+    if c == 123 || c == 91 { depth += 1 }
+    if c == 125 || c == 93 { depth -= 1 }
+    i += 1
+  }
+  None
+}
+
+pub fn merge_overview_profiles_json(raw : String, profiles : Option[String]) -> String {
+  let ps = match profiles { None => return raw; Some(s) => s }
+  match overview_profiles_marker(raw) {
+    Some((first, last)) => raw.slice(0, first) + ps + raw.slice(last, raw.length())
+    None => raw
+  }
+}
+
+fn overview_row_of(r : sql::SqlRow) -> StationDocRow {
+  StationDocRow::{ address: r.col_text(0), kind: r.col_text(1), json: merge_overview_profiles_json(r.col_text(2), r.col_opt_text(4)), confirmed: r.col_opt_int64(3) }
+}
+
+fn overview_rows(predicate : String) -> String {
+  "SELECT s.address, s.kind, s.json, s.confirmed, op.json FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2) WHERE " + predicate
+}
+
+pub let OVERVIEW_ONE : String = overview_rows("s.address = ? AND s.kind = ?")
+
+pub fn get_station_overview_json(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
+  match get_station_doc(db, address) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(row)) => sql::SqlResult::Ok(Some(row.json))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+  }
+}
+
+/// Use the complete document only where a projection needs to be made again.
+fn overview_source(db : sql::Sql, binary : Bool = false) -> String {
+  if !db.verified_tables.contains("station_overview_profiles") { return if binary { "jsonb(s.json)" } else { "s.json" } }
+  let f = if binary { "jsonb" } else { "json" }
+  "CASE WHEN op.json IS NOT NULL AND json_valid(op.json) THEN " + f + "_set(s.json, '$.profiles', " + f + "(op.json)) ELSE " + (if binary { "jsonb(s.json)" } else { "s.json" }) + " END"
+}
+
+fn overview_from(db : sql::Sql) -> String {
+  if db.verified_tables.contains("station_overview_profiles") { " FROM station s LEFT JOIN station_overview_profiles op ON op.address=s.address AND s.made IN (2,-2)" } else { " FROM station s" }
+}
+
+/// Check the whole contract before trusting a companion on a read-only handle.
+fn overview_profiles_ready(defs : Map[String, String]) -> Bool {
+  if defs.get("station") != Some("made") { return false }
+  for pair in overview_profile_defs() {
+    if defs.get(pair.0) != Some(pair.1) { return false }
+  }
+  true
+}
+
+/// An unfamiliar table belongs to another layout. Leave it and its triggers alone.
+fn overview_profile_install(db : sql::Sql, names : Map[String, Bool], defs : Map[String, String]) -> String {
+  if !db.verified_tables.contains("station_part_made") || !names.contains("station") { return "" }
+  let changes : Array[String] = []
+  for pair in overview_profile_defs() {
+    if defs.get(pair.0) == Some(pair.1) { continue }
+    if names.contains(pair.0) {
+      if pair.0 == "station_overview_profiles" { return "" }
+      changes.push("DROP TRIGGER " + pair.0 + ";")
+    }
+    changes.push(pair.1 + ";")
+  }
+  changes.join(" ")
+}

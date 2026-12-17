@@ -1,3 +1,4 @@
+import "collections"
 import "sf"
 import "sfbase"
 import "signals"
@@ -79,28 +80,44 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
 fn arc_filter_rule(col : view::View) -> Unit {
   col.box(fn(section) {
     section.width_share(.Is(1.0)).padding(.Is((0.0, 7.0, 0.0, 7.0))) |> ignore
-    cvp_rule_node(section)
+    filter_panel_rule_node(section)
   }) |> ignore
+}
+
+///|
+/// A filter panel's choice of one of `options` (key, words) as a panel of its own (the phone's sheet a step further in,
+/// opened by a row of the filter panel that closed for it): titled `title`, `current()` checked, chosen: `select` given
+/// its key, and back to the step before (the filter panel) where there is one, closed otherwise. `let_go`: as it goes.
+pub fn filter_choice_sheet(from : sf::Anchor, along : view::Along, title : String, options : () -> Array[(String, String)], current : () -> String, select : (String) -> Unit, let_go? : () -> Unit) -> Unit {
+  sf::panel_nodes(title, fn(pv, close) {
+    match let_go {
+      Some(f) => pv.owns(f) |> ignore
+      None => ()
+    }
+    // (its options read once a change, shared by every row: a row comes, goes or is said anew only as its option does)
+    let opts_c = signals::computed(fn(_) { options() })
+    pv.box(fn(list) {
+      list.row(.Is(false)).width_share(.Is(1.0)) |> ignore
+      list.each(fn() { opts_c.get() }, fn(o) { o.0 }, at_once=true, fn(slot, opt) {
+        let key = signals::untracked(fn() { opt.get().0 })
+        sf::choice_row_node(slot, fn() { opt.get().1 }, fn() { current() == key }, press=fn() {
+          // (an option gone by the press: nothing chosen)
+          if !collections::arr_iter(signals::untracked(fn() { opts_c.get() })).any(fn(o) { o.0 == key }) { return }
+          select(key)
+          if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() }
+        }, loc="src/sfpages/arc_filter_list.pion@stillfail")
+      })
+    }) |> ignore
+  }, from=from, w=cvp_panel_w, along=along, hugs=true)
 }
 
 ///|
 fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, choices : Array[(String, String)], current : () -> String, select : (String) -> Unit) -> Unit {
   let parent = filter_menu_serial.v
   let serial = signals::ref_new(-1)
-  sf::panel_nodes(sf::t(title), fn(pv, close) {
-    pv.owns(fn() { if filter_menu_serial.v == serial.v { filter_menu_serial.v = parent } })
-    pv.box(fn(list) {
-      list.row(.Is(false)).width_share(.Is(1.0)) |> ignore
-      for item in choices {
-        let key = item.0
-        let words = item.1
-        sf::choice_row_node(list, fn() { sf::t(words) }, fn() { current() == key }, press=fn() {
-          select(key)
-          if sf::panel_depth() > 1 { sf::panel_back() |> ignore } else { close() }
-        }, loc="src/sfpages/arc_filter_list.pion@stillfail")
-      }
-    }) |> ignore
-  }, from=from, w=cvp_panel_w, along=along, hugs=true)
+  filter_choice_sheet(from, along, sf::t(title), fn() { collections::arr_map(choices, fn(c) { (c.0, sf::t(c.1)) }) }, current, select, let_go=fn() {
+    if filter_menu_serial.v == serial.v { filter_menu_serial.v = parent }
+  })
   serial.v = sf::last_presented()
   filter_menu_serial.v = serial.v
 }
@@ -109,7 +126,9 @@ fn arc_filter_choice(from : sf::Anchor, along : view::Along, title : String, cho
 /// The root only reads the current filters. Each search panel owns its list.
 fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_now : () -> String, go : (String) -> Unit, close : () -> Unit, from : sf::Anchor, along : view::Along, waiting : Bool) -> Unit {
   col.gap(.Is(0.0)) |> ignore
-  let scopes = [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  let every = [("all", "web-main.filter.chats.all"), ("mine", "web-main.filter.chats.mine"), ("watching", "web-main.filter.watching"), ("hidden", "web-main.filter.hidden")]
+  // (a workspace whose lists are the person's own alone offers no 全部会话)
+  let scopes = if signals::untracked(fn() { sfbase::workspace_chats_mine_only(ws) }) { collections::arr_filter(every, fn(pair) { pair.0 != "all" }) } else { every }
   let display = [("standard", "web-main.folders.display_standard"), ("compact", "web-main.folders.display_compact")]
   let mode = fn() { if sfbase::list_compact(src) { "compact" } else { "standard" } }
   let chosen = fn(items : Array[(String, String)], key : String) -> String {

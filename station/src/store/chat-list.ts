@@ -10,10 +10,14 @@ export type ChatListFilter = { model?: string; createdBy?: string; archived?: bo
 
 /// A chat with a home belongs there; otherwise it belongs to any of its sessions' workspaces, or the home workspace
 /// when it has none. Unknown sessions, and sessions with no workspace, belong to the home workspace too.
+const CHAT_SAID = `LEFT JOIN thread_state s ON s.thread = t.id
+  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'`;
 const CHAT_FROM = `FROM threads t
   LEFT JOIN sessions h ON h.key = t.home
-  LEFT JOIN thread_state s ON s.thread = t.id
-  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'`;
+  ${CHAT_SAID}`;
+/// Neither a workspace nor the archive reads the home session: no lookup of it a chat.
+const CHAT_FROM_NO_HOME = `FROM threads t
+  ${CHAT_SAID}`;
 const CHAT_SCOPE = `?1 IS NULL OR CASE
     WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1
     WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1
@@ -56,11 +60,13 @@ function searchWhere(scoped: boolean, project: ProjectMode, archived: ArchivedMo
   return { where: terms.length ? `\n  WHERE ${terms.join("\n    AND ")}` : "", next };
 }
 
+const chatFrom = (scoped: boolean, archived: ArchivedMode) => scoped || archived !== "none" ? CHAT_FROM : CHAT_FROM_NO_HOME;
+
 function searchChatPageSql(scoped: boolean, project: ProjectMode, archived: ArchivedMode): string {
   const { where, next } = searchWhere(scoped, project, archived);
   return `WITH scoped AS MATERIALIZED (
   SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at
-  ${CHAT_FROM}${where}
+  ${chatFrom(scoped, archived)}${where}
 ), page AS MATERIALIZED (
   SELECT p.* FROM scoped p ${PAGE_ORDER} LIMIT ?${next} OFFSET ?${next + 1}
 )
@@ -76,6 +82,80 @@ const SEARCH_CHAT_TEXTS_BATCH = `SELECT CAST(j.value AS INTEGER) AS id,
   FROM json_each(?) j
   LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)
   LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'`;
+// The same words read from the message rows alone, where the store's edits are few enough to lay over them after
+// (`EDITS_OVER`): `merged` would look up every chat's latest edit of each message, though nearly none has one.
+const SAID_DIRECT = "CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE(e.text, '') END AS said_text";
+const firstDirect = (thread: string) => `CASE WHEN s.person_n IS NULL THEN NULL
+      WHEN s.person_n = s.said_n AND e.n IS NOT NULL THEN substr(e.text, 1, 300)
+      ELSE (SELECT substr(m.text, 1, 300) FROM entries m WHERE m.thread = ${thread} AND m.n = s.person_n AND m.kind = 'message') END AS first_text`;
+const SEARCH_CHAT_TEXTS_BATCH_DIRECT = `SELECT CAST(j.value AS INTEGER) AS id,
+    ${SAID_DIRECT},
+    ${firstDirect("s.thread")}
+  FROM json_each(?) j
+  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)
+  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'`;
+/// `merged`'s edit lookup: a view without it (an old store's, or one of its own) is read through `merged` alone.
+export const NATIVE_EDIT_LATEST = "SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n";
+export const ANY_EDIT = "SELECT 1 FROM entries INDEXED BY entries_edits WHERE target IS NOT NULL LIMIT 1";
+/// Past as many edits as chats read (or this many), the edits are sought by the chats (`EDITS_OVER_OF`) rather than
+/// read whole (`EDITS_OVER`).
+export const EDITS_OVER_MOST = 2048;
+export const MANY_EDITS_AT = "SELECT 1 FROM entries INDEXED BY entries_edits WHERE target IS NOT NULL LIMIT 1 OFFSET ?1";
+/// Each chat's latest or first words an edit changed, as `merged` reads them: the latest edit of a message (its
+/// `kind`), laid over the words read from the message itself.
+export const EDITS_OVER = `SELECT ed.thread, ed.target = s.said_n AS said, ed.target = s.person_n AS first,
+    COALESCE(x.text, '') AS said_text, substr(x.text, 1, 300) AS first_text
+  FROM (SELECT thread, target, MAX(n) AS edit_n FROM entries INDEXED BY entries_edits
+    WHERE target IS NOT NULL GROUP BY thread, target) ed
+  CROSS JOIN thread_state s ON s.thread = ed.thread AND (ed.target = s.said_n OR ed.target = s.person_n)
+  JOIN entries orig ON orig.thread = ed.thread AND orig.n = ed.target AND orig.kind = 'message'
+  JOIN entries x ON x.thread = ed.thread AND x.n = ed.edit_n`;
+/// The same, sought by the chats named (`?1`, their ids): each one's latest and first words' latest edit, if any.
+export const EDITS_OVER_OF = `SELECT s.thread, 1 AS said, CASE WHEN s.person_n = s.said_n THEN 1 ELSE 0 END AS first,
+    COALESCE(x.text, '') AS said_text, substr(x.text, 1, 300) AS first_text
+  FROM json_each(?1) j
+  CROSS JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)
+  CROSS JOIN entries x ON x.thread = s.thread
+    AND x.n = (SELECT MAX(n) FROM entries INDEXED BY entries_edits WHERE thread = s.thread AND target = s.said_n AND target IS NOT NULL)
+  CROSS JOIN entries orig ON orig.thread = s.thread AND orig.n = s.said_n AND orig.kind = 'message'
+  WHERE s.said_n IS NOT NULL
+UNION ALL
+SELECT s.thread, 0 AS said, 1 AS first, '' AS said_text, substr(x.text, 1, 300) AS first_text
+  FROM json_each(?1) j
+  CROSS JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)
+  CROSS JOIN entries x ON x.thread = s.thread
+    AND x.n = (SELECT MAX(n) FROM entries INDEXED BY entries_edits WHERE thread = s.thread AND target = s.person_n AND target IS NOT NULL)
+  CROSS JOIN entries orig ON orig.thread = s.thread AND orig.n = s.person_n AND orig.kind = 'message'
+  WHERE s.person_n IS NOT NULL AND (s.said_n IS NULL OR s.person_n <> s.said_n)`;
+/// How a search reads the chats' words: "direct" with no edit, "over" with the edits laid over, "merged" for a store
+/// whose view is not the native one.
+type Words = "direct" | "over" | "merged";
+function wordsOf(db: DatabaseSync): Words {
+  const index = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='entries_edits'").get() !== undefined;
+  const view = (db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='merged'").get() as { sql: string } | undefined)?.sql ?? "";
+  if (!index || !view.includes(NATIVE_EDIT_LATEST) || view.includes("legacy_edit_meta")) return "merged";
+  return db.prepare(ANY_EDIT).get() === undefined ? "direct" : "over";
+}
+type EditOver = { thread: number; said: number; first: number; said_text: string; first_text: string | null };
+/// Lays the edits over the words read directly, by chat (`texts`: those the search read): every edit read once where
+/// there are no more of them than chats, else each chat's sought.
+function layEdits(db: DatabaseSync, texts: Map<unknown, SearchSummary>): void {
+  const over = (r: EditOver) => {
+    const t = texts.get(r.thread);
+    if (t === undefined) return;
+    if (r.said) t.saidText = r.said_text;
+    if (r.first) t.firstText = r.first_text;
+  };
+  const ids = [...texts.keys()].map(String);
+  if (db.prepare(MANY_EDITS_AT).get(Math.min(ids.length, EDITS_OVER_MOST)) === undefined) {
+    for (const r of db.prepare(EDITS_OVER).iterate() as Iterable<EditOver>) over(r);
+    return;
+  }
+  const of = db.prepare(EDITS_OVER_OF);
+  for (let start = 0; start < ids.length; start += SEARCH_TEXT_BATCH_SIZE) {
+    for (const r of of.iterate(JSON.stringify(ids.slice(start, start + SEARCH_TEXT_BATCH_SIZE))) as Iterable<EditOver>) over(r);
+  }
+}
 const SEARCH_CHAT_FIRST_TEXT = "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?";
 const SEARCH_TEXT_BATCH_SIZE = 500;
 // The search reads each scoped chat's narrow keys and its words once, with no order, no `t.*` and no members: the matched
@@ -86,15 +166,22 @@ const SEARCH_SCAN_WIDE = "t.*, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e
 const SEARCH_SCAN_TEXTS = `,
     CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,
     (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text`;
+const SEARCH_SCAN_TEXTS_DIRECT = `,
+    ${SAID_DIRECT},
+    ${firstDirect("t.id")}`;
 // Boolean callers bind the filter values after the scope. The reader knows the values at prepare time.
 const SEARCH_PROJECT_IS = "(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?";
 const SEARCH_ARCHIVED_IS = `(t.hidden_at IS NOT NULL OR
       (h.archived_at IS NOT NULL AND EXISTS (
         SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?`;
-export function searchScan(wide: boolean, texts: boolean, ...filters: [boolean, boolean] | [ProjectMode, ArchivedMode]): string {
-  const [project, archived] = filters;
-  let sql = `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${texts ? SEARCH_SCAN_TEXTS : ""}\n  ${CHAT_FROM}`;
-  if (typeof project === "string" && typeof archived === "string") return sql + searchWhere(true, project, archived).where;
+/// `texts`: the chats' words through `merged`, or read from the message rows alone ("direct"). With the filters as
+/// modes, `scoped` false reads every workspace's chats, binding no scope.
+export function searchScan(wide: boolean, texts: boolean | "direct", ...filters: [boolean, boolean] | [ProjectMode, ArchivedMode, boolean?]): string {
+  const [project, archived, scoped = true] = filters;
+  const words = texts === "direct" ? SEARCH_SCAN_TEXTS_DIRECT : texts ? SEARCH_SCAN_TEXTS : "";
+  if (typeof project === "string" && typeof archived === "string")
+    return `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${words}\n  ${chatFrom(scoped, archived)}` + searchWhere(scoped, project, archived).where;
+  let sql = `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${words}\n  ${CHAT_FROM}`;
   sql += `\n  WHERE (${CHAT_SCOPE})`;
   let n = 3;
   if (project) sql += `\n    AND ${SEARCH_PROJECT_IS}${n++}`;
@@ -102,6 +189,7 @@ export function searchScan(wide: boolean, texts: boolean, ...filters: [boolean, 
   return sql;
 }
 export const SEARCH_SCAN_LIST = searchScan(false, true, false, false);
+export const SEARCH_SCAN_LIST_DIRECT = searchScan(false, "direct", "none", "none", false);
 export const SEARCH_SCAN_LIST_KEYS = searchScan(false, false, false, false);
 export const SEARCH_SCAN_LIST_WIDE = searchScan(true, false, false, false);
 // Who is in the scanned chats, in no order, without a correlated subquery: by their ids for a few, whole for many.
@@ -273,11 +361,23 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
   const inSql = (project === undefined || (typeof project === "string" && project.isWellFormed())) && (archived === undefined || typeof archived === "boolean");
   let wide = !inSql;
   let rows: ScanRow[];
+  const words = needTextsInSql && inSql ? wordsOf(db) : "merged";
   if (inSql) {
-    const args = [ws, home];
+    const args: (string | null)[] = ws === null ? [] : [ws, home];
     if (project) args.push(project);
     try {
-      rows = db.prepare(searchScan(false, needTextsInSql, projectMode(project), archivedMode(archived))).all(...args) as ScanRow[];
+      rows = db.prepare(searchScan(false, needTextsInSql && words !== "merged" ? "direct" : needTextsInSql,
+        projectMode(project), archivedMode(archived), ws !== null)).all(...args) as ScanRow[];
+      if (words === "over" && rows.length > 0) {
+        const texts = new Map<unknown, SearchSummary>();
+        for (const r of rows) texts.set(r.id, { saidText: r.said_text as string | null, firstText: r.first_text as string | null });
+        layEdits(db, texts);
+        for (const r of rows) {
+          const t = texts.get(r.id)!;
+          r.said_text = t.saidText;
+          r.first_text = t.firstText;
+        }
+      }
     } catch (error) {
       // An old schema: the original read of `t.*`, filtered in memory.
       if (!(error instanceof Error && (error as { errcode?: number }).errcode === 1 && error.message.startsWith("no such column: t."))) throw error;
@@ -301,13 +401,15 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
   }
   const batchTexts = new Map<number, SearchSummary>();
   if (useBatchTexts && candidates.length > 0) {
-    const stmt = db.prepare(SEARCH_CHAT_TEXTS_BATCH);
+    const words = wordsOf(db);
+    const stmt = db.prepare(words === "merged" ? SEARCH_CHAT_TEXTS_BATCH : SEARCH_CHAT_TEXTS_BATCH_DIRECT);
     for (let start = 0; start < candidates.length; start += SEARCH_TEXT_BATCH_SIZE) {
       const ids = candidates.slice(start, start + SEARCH_TEXT_BATCH_SIZE).map((c) => String(c.row.id));
       for (const r of stmt.all(JSON.stringify(ids)) as { id: number; said_text: string | null; first_text: string | null }[]) {
         batchTexts.set(r.id, { saidText: r.said_text, firstText: r.first_text });
       }
     }
+    if (words === "over") layEdits(db, batchTexts as Map<unknown, SearchSummary>);
   }
   // 3. Match in memory, order only the matched, read only the page whole.
   const hits: ScanRow[] = [];

@@ -33,6 +33,8 @@ pub struct FoundMessage {
   pub station : String
   pub seq : Double
   pub chat : ChatItem
+  pub more_in_chat : Int
+  pub more_in_chat_at_least : Bool
   pub by : String
   pub text : String
   pub marks : Array[(Int, Int)]
@@ -92,6 +94,7 @@ pub struct FoundGroup {
 
 #derive(Eq)
 pub struct SearchView {
+  pub recent_queries : Array[String]
   pub chats : Array[FoundChat]
   pub chats_more : Bool
   pub words : Array[String]
@@ -115,6 +118,9 @@ pub fn search_view(v : codec::Json) -> SearchView {
   let s = Some(v)
   let wait = settings::field(s, "wait")
   SearchView::{
+    recent_queries: collections::arr_map(settings::items(s, "recentQueries"), fn(w) {
+      match w { codec::Json::String(t) => t; _ => "" }
+    }),
     chats: collections::arr_map(settings::items(s, "items"), fn(c) {
       FoundChat::{
         item: chat_item(c),
@@ -144,6 +150,8 @@ pub fn search_view(v : codec::Json) -> SearchView {
           Option::None => chat_item(codec::Json::Object(collections::ordered_map_new()))
         },
         by: settings::text(o, "by"),
+        more_in_chat: count(o, "moreInChat"),
+        more_in_chat_at_least: settings::flag(o, "moreInChatAtLeast"),
         text: settings::text(o, "text"),
         marks: marks_of(o, "marks"),
         ago: settings::text(settings::field(settings::field(o, "time"), "createdAt"), "ago"),

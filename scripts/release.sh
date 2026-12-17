@@ -376,11 +376,15 @@ for platform in $platforms; do
       # (monoid's: build.monoid.android, .beta, the same key)
       [ "$product" = stillfail ] || variant=$product${beta:+-beta}
       app_cache=${STILLFAIL_CACHE:-$HOME/stillfail-ci/mbui-beta}
-      # (one build in the cache at a time: still.fail's and monoid's Android apps are built on the same machine, often
-      # at once, and wrote each other's C over in its work/out (2026-11-04, "mbc: cannot write"); lockf's lock goes with
-      # the build that holds it, however it ends)
+      # Serialize builds sharing work/out. A host without either lock needs a private workspace.
       mkdir -p "$app_cache"
-      lockf -k "$app_cache/.build.lock" env STILLFAIL_CACHE="$app_cache" STILLFAIL_VARIANT="$variant" RELEASE_DIR="$out/app" \
+      android_build() {
+        if command -v lockf >/dev/null 2>&1; then lockf -k "$app_cache/.build.lock" "$@"
+        elif command -v flock >/dev/null 2>&1; then flock "$app_cache/.build.lock" "$@"
+        else "$@"
+        fi
+      }
+      android_build env STILLFAIL_CACHE="$app_cache" STILLFAIL_VARIANT="$variant" RELEASE_DIR="$out/app" \
         root="$root" sh -c '
           set -e
           bash "$root/pion/app/scripts/beta.sh" tools
@@ -390,13 +394,28 @@ for platform in $platforms; do
       apk="$out/app/android/app-$variant.apk"
       # its signature verified before anything is uploaded: one that does not verify is not released (it was, printed
       # and passed over, until 2026-10-20)
-      apksigner="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/36.0.0/apksigner"
+      tools="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools"
+      apksigner="$tools/36.0.0/apksigner"
+      # Hosted builds use the newest installed signer, matching beta.sh. Keep the local release pin when available.
+      if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || [ ! -x "$apksigner" ]; then
+        apksigner=$(for signer in "$tools"/*/apksigner; do
+          if [ -x "$signer" ]; then printf '%s\n' "$signer"; fi
+        done | sort -V | tail -1)
+        [ -n "$apksigner" ] || { echo "release.sh: no apksigner under $tools" >&2; exit 1; }
+      fi
       "$apksigner" verify "$apk" || { echo "release.sh: $apk does not verify (apksigner): not released" >&2; exit 1; }
       # and signed with our key, not merely a key: an installed app updates only to an APK of the same certificate.
       # The certificate expected for releases (ANDROID_DEBUG_KEYSTORE_B64), checked against an earlier release.
       want=a01a48b5e1a6d2abfbea3457b6c71d1257bc429793bd8b3ebef6be8ee155b56a
-      have=$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-      [ "$have" = "$want" ] || { echo "release.sh: $apk is signed with ${have:-no certificate}, not $want: not released" >&2; exit 1; }
+      # Newer build tools can report the same signer once per SDK range. Every signer must match.
+      report=$("$apksigner" verify --print-certs "$apk")
+      certs=$(printf '%s\n' "$report" | sed -n '/Source Stamp/d; /certificate SHA-256 digest/{s/.*: //;p;}' | tr -d '\r')
+      have=$(printf '%s\n' "$certs" | sort -u)
+      [ "$have" = "$want" ] || {
+        echo "release.sh: $apk is signed with ${have:-no certificate}, not $want (apksigner: $apksigner): not released" >&2
+        printf '%s\n' "$report" >&2
+        exit 1
+      }
       echo "$apk: signed with $have (SHA-256), release key"
       name="$product${beta:+-beta}-$build.apk"
       put "$apk" "android/$name" application/vnd.android.package-archive

@@ -592,7 +592,7 @@ fn ClientCore::personal_refresh_k(
               k(Err(signed_out_error(self.lang)))
               return
             }
-            self.personal_carry(self.personal_pinned())
+            self.personal_carry(self.personal_pinned_read())
             match storage_error[0] {
               Some(e) => { k(Err(e)); return }
               None => ()
@@ -1030,13 +1030,14 @@ fn ClientCore::personal_kept_chains(self : ClientCore, address : String, chains 
   if !self.personal_said(address, chains, n) {
     return
   }
-  let c = native_lock_crypto()
+  // (an entry told the pinned one's takes its hash, made once a pin)
+  let pin = self.personal_pin_kept()
   let has : Map[String, Bool] = Map::new()
   for i in 0..<chains.length() {
     for j2 in 0..<chains[i].length() {
-      match lock::entry_hash(chains[i][j2], c) {
-        Ok(h) => has.set(h, true)
-        Err(_) => ()
+      let h = personal_hash_at(chains[i], j2, pin)
+      if h.length() > 0 {
+        has.set(h, true)
       }
     }
   }
@@ -1104,14 +1105,18 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
   }
   let fence = self.personal_fence()
   let rd = self.lock_writes.personal.read
-  let c = native_lock_crypto()
-  let genesis = lock_entry_hash(chain[0], c)
-  let head = lock_entry_hash(chain[chain.length() - 1], c)
-  let hashes : Map[String, Bool] = Map::new()
-  for i in 0..<chain.length() {
-    hashes.set(lock_entry_hash(chain[i], c), true)
-  }
   let st = self.personal_stations()
+  // (none read last: nothing to carry, nothing hashed)
+  if !personal_any_shown(st, rd.shown_last) {
+    return
+  }
+  let hs = personal_hashes_by(chain, self.personal_pin_kept())
+  let genesis = hs[0]
+  let head = hs[hs.length() - 1]
+  let hashes : Map[String, Bool] = Map::new()
+  for i in 0..<hs.length() {
+    hashes.set(hs[i], true)
+  }
   let ks = hashes.keys()
   for i in 0..<st.length() {
     let (ws, id) = st[i]

@@ -11,10 +11,11 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader searches chat_list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader searches chat_list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-search-chats-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   for (const [key, ws, title] of [["alpha-1", "home", "Deploy Bot"], ["beta-2", null, null], ["gamma-3", "w", "Ünïcode İstanbul"]] as const)
@@ -83,7 +84,7 @@ test("the reader searches chat_list as the worker does", { skip: binary === null
 // ids, chats with several people joined at once (their order the rowid's), their sessions' models, creators and
 // archived marks, hidden chats, projects, and a schema without `project`, every page of each answered as the worker
 // answers it, byte for byte.
-test("the reader searches a large station's chat_list as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader searches a large station's chat_list as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-search-scan-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;

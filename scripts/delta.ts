@@ -22,7 +22,7 @@
 // bytes found as they were between them (sameBlocks: what a build left of a big binary, shifted), are matched where they
 // were found, and only the rest of the old blob is sorted for bsdiff to search (sparseSuffixArray), each search starting
 // in the bucket of its first 3 bytes. From PREFIXED_FROM old bytes the search, the records and their deflating are
-// scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler with zlib is at hand.
+// scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler is at hand.
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -533,8 +533,10 @@ const nativeBins = new Map<string, string | null>();
 
 /**
  * delta-fast.c compiled, once for its source (`cacheDir`/stillfail-delta-fast-<its sha256's first 16>; the system's temp
- * by default), or null: STILLFAIL_DELTA_JS=1, Windows, or no C compiler or zlib here, where this file's bsdiff makes
- * the chunks. STILLFAIL_DELTA_FAST_BIN names one compiled already (release-deltas.ts hands it its makers).
+ * by default), or null: STILLFAIL_DELTA_JS=1, or no C compiler here, where this file's bsdiff makes the chunks.
+ * STILLFAIL_DELTA_FAST_BIN names one compiled already (release-deltas.ts hands it its makers). One built without zlib
+ * (-DDELTA_NO_ZLIB: Windows, or no libz at all) is named `…-raw` (`.exe` on Windows) and writes the records alone
+ * (`--raw-out`), deflated here (`rawOut`).
  */
 export function ensureNativeDelta(cacheDir?: string): string | null {
   if (process.env.STILLFAIL_DELTA_JS === "1") return null;
@@ -542,32 +544,64 @@ export function ensureNativeDelta(cacheDir?: string): string | null {
   if (given) {
     try { accessSync(given, fsConstants.X_OK); return given; } catch { /* not there: compiled here */ }
   }
-  if (process.platform === "win32" || !existsSync(fastSource)) return null;
+  if (!existsSync(fastSource)) return null;
   const dir = cacheDir ?? tmpdir();
   if (nativeBins.has(dir)) return nativeBins.get(dir)!;
-  const bin = join(dir, `stillfail-delta-fast-${sha256(readFileSync(fastSource)).slice(0, 16)}`);
-  let found: string | null = bin;
-  if (!existsSync(bin)) {
+  const win = process.platform === "win32", exe = win ? ".exe" : "";
+  const base = join(dir, `stillfail-delta-fast-${sha256(readFileSync(fastSource)).slice(0, 16)}`);
+  const bin = `${base}${exe}`, raw = `${base}-raw${exe}`;
+  let found: string | null = existsSync(bin) ? bin : existsSync(raw) ? raw : null;
+  if (!found) {
     // (into a name of its own, then renamed: makers compiling at once each leave a whole binary)
-    const tmp = `${bin}.tmp.${process.pid}`;
-    const cc = (defines: string[], lib: string) =>
-      spawnSync("cc", ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, lib], { encoding: "utf8" });
-    let r = cc([], "-lz");
-    // (no zlib.h here, as on a runner without zlib1g-dev: the system's libz loaded at run time instead)
-    if (r.status !== 0) r = cc(["-DDELTA_DLOPEN_ZLIB"], "-ldl");
-    if (r.status === 0) renameSync(tmp, bin);
-    else {
+    const tmp = `${base}.tmp.${process.pid}${exe}`;
+    const cc = (compiler: string, defines: string[], libs: string[]) =>
+      spawnSync(compiler, ["-O3", "-std=c11", ...defines, "-o", tmp, fastSource, ...libs], { encoding: "utf8" });
+    // (Windows has no libz: built without it by the first compiler there is, never $CC, which windows-arm64's job
+    // names a cross compiler; elsewhere cc with zlib, its libz loaded at run time where zlib.h is not installed (no
+    // zlib1g-dev), without it only where neither builds)
+    const tries: [string, string[], string[], string][] = win
+      ? [process.env.VS_LLVM_DIR ? join(process.env.VS_LLVM_DIR, "clang.exe") : "", "clang", "gcc", "C:\\msys64\\ucrt64\\bin\\gcc.exe", "C:\\mingw64\\bin\\gcc.exe", "cc"]
+        .filter(Boolean).map((c) => [c, ["-DDELTA_NO_ZLIB"], [], raw])
+      : [["cc", [], ["-lz"], bin], ["cc", ["-DDELTA_DLOPEN_ZLIB"], ["-ldl"], bin], ["cc", ["-DDELTA_NO_ZLIB"], [], raw]];
+    let first: ReturnType<typeof spawnSync> | null = null;
+    for (const [compiler, defines, libs, out] of tries) {
+      const r = cc(compiler, defines, libs);
+      first ??= r;
+      if (r.status === 0) { renameSync(tmp, out); found = out; break; }
+    }
+    if (!found) {
       rmSync(tmp, { force: true });
       // (the first error, not the last line: gcc ends with "compilation terminated.")
-      const lines = (r.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-      const why = r.error?.message ?? lines.find((l) => /error/i.test(l)) ?? lines[0] ?? `cc exited ${r.status}`;
+      const lines = String(first?.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+      const why = first?.error?.message ?? lines.find((l) => /error/i.test(l)) ?? lines[0] ?? `cc exited ${first?.status}`;
       console.error(`delta: delta-fast.c not compiled (${why}): the deltas are made in JavaScript`);
-      found = null;
     }
   }
   nativeBins.set(dir, found);
   return found;
 }
+
+/** Whether `bin` is a delta-fast built without zlib (ensureNativeDelta's `…-raw`), which takes only `--raw-out`. */
+export const rawOut = (bin: string) => /-raw(\.exe)?$/.test(bin);
+
+/** The records `--raw-out` wrote, deflated in this file's chunks (chunker's: the same 1 MiB cuts, level 6). */
+function deflateChunks(records: Buffer): Buffer {
+  const parts: Buffer[] = [];
+  for (let at = 0; at < records.length; at += CHUNK) {
+    const raw = records.subarray(at, Math.min(at + CHUNK, records.length));
+    const packed = deflateRawSync(raw, { level: 6 }), head = Buffer.alloc(8);
+    head.writeUInt32LE(raw.length, 0);
+    head.writeUInt32LE(packed.length, 4);
+    parts.push(head, packed);
+  }
+  return Buffer.concat(parts);
+}
+
+/** delta-fast's arguments for `--files` (with `--raw-out` for a `…-raw` one), and its OUT read back as chunks. */
+function nativeArgs(bin: string, verify: boolean, paths: string[]): string[] {
+  return ["--files", ...(rawOut(bin) ? ["--raw-out"] : []), ...(verify ? ["--verify"] : []), ...paths];
+}
+const nativeOut = (bin: string, outPath: string) => (rawOut(bin) ? deflateChunks(readFileSync(outPath)) : readFileSync(outPath));
 
 /** The chunks delta-fast.c makes of `old` to `made`, computing wholeFiles/sameBlocks in C (`--files`), or null. */
 function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[], madeFile?: string, verify = false): Buffer | null {
@@ -586,9 +620,9 @@ function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[],
       if (!made) throw new Error("made buffer or madeFile is required");
       writeFileSync((madePath = join(dir, "made")), made);
     }
-    const args = verify ? ["--files", "--verify", oldPath, madePath, filesPath, outPath] : ["--files", oldPath, madePath, filesPath, outPath];
+    const args = nativeArgs(bin, verify, [oldPath, madePath, filesPath, outPath]);
     execFileSync(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
-    return readFileSync(outPath);
+    return nativeOut(bin, outPath);
   } catch (e) {
     const err = e as { stderr?: Buffer; message: string };
     if (!nativeFailed) console.error(`delta: delta-fast failed (${err.stderr?.toString().trim() || err.message}): the deltas are made in JavaScript`);
@@ -617,9 +651,9 @@ async function nativeChunksFilesAsync(old: Buffer, made: Buffer | null, oldFiles
       if (!made) throw new Error("made buffer or madeFile is required");
       writeFileSync((madePath = join(dir, "made")), made);
     }
-    const args = verify ? ["--files", "--verify", oldPath, madePath, filesPath, outPath] : ["--files", oldPath, madePath, filesPath, outPath];
+    const args = nativeArgs(bin, verify, [oldPath, madePath, filesPath, outPath]);
     await execFileAsync(bin, args, { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 });
-    return readFileSync(outPath);
+    return nativeOut(bin, outPath);
   } catch (e) {
     const err = e as { stderr?: Buffer | string; message: string };
     if (!nativeFailed) console.error(`delta: delta-fast failed (${err.stderr?.toString().trim() || err.message}): the deltas are made in JavaScript`);

@@ -563,10 +563,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   v.box(fn(b) {
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     let comma_bubble = sf::comma_look_now()
-    // (read only where comma_bubble: the tree is made again as the look changes. The primary button's blue in both
-    // themes, as Comma's own bubble is drawn: comma_ui::chat_bubble_ground's dark brand blue puts its white mention
-    // chip's words under 3:1)
-    let comma_bubble_ground = fn() { sf::theme().p.primary }
+    // (read only where comma_bubble: the tree is made again as the look changes. Comma's primary button blue in both
+    // themes: comma_ui::chat_bubble_ground(.Mine) is Comma's dark `bg_brand_solid`, as its spec has it, which puts a
+    // white mention chip's words on it under 3:1)
+    let comma_bubble_ground = fn() { comma_ui::colors().button_primary_bg }
     let comma_bubble_max_w = fn() { Some(sf::dmin(500.0, mine_most_of((here.width)()))) }
     // (Comma outgoing bubble flight: damped spring morph from the composer shell — width, curved J-path position,
     // height, staged shrink-then-expand scale around right-bottom, 0..150 ms material crossfade, 120 ms text color

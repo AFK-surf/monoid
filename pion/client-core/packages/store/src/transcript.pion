@@ -957,14 +957,16 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let n = if rows.length() - at < SESSION_UPSERT_BATCH { rows.length() - at } else { SESSION_UPSERT_BATCH }
     let params : Array[base_codec::Json] = []
     let values : Array[String] = []
+    let changed : Array[String] = []
     for j in at..<(at + n) {
+      changed.push(sql::col_text(rows[j], 1))
       for v in rows[j] { params.push(v) }
       values.push(SESSION_UPSERT_ROW)
     }
     let stmt = if n == 1 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ROW, values.join(", ")) }
     let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
-      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
+      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     at = at + n
@@ -978,13 +980,15 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let n = if gone.length() - from < SESSION_UNLIST_BATCH { gone.length() - from } else { SESSION_UNLIST_BATCH }
     let params = [st_j]
     let marks : Array[String] = []
+    let changed : Array[String] = []
     for j in from..<(from + n) {
+      changed.push(gone[j])
       params.push(base_codec::json_str(gone[j]))
       marks.push("?")
     }
     let before_sess = b.db.table_generation("session")
     match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key IN (" + marks.join(", ") + ")", params=params) {
-      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
+      sql::SqlResult::Ok(_) => session_summary_caches_preserved(b.db, before_sess, st, changed)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     from = from + n
@@ -1052,60 +1056,25 @@ pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, jo
     }
     None => None
   }
-  detail_jobs_patched(b, st, key, fn(jobs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let next : Array[base_codec::Json] = []
-    let mut found = false
-    for j in jobs {
-      if !found && id.is_some() && detail_job_id(j) == id {
-        found = true
-        next.push(job)
-      } else {
-        next.push(j)
-      }
-    }
-    if found {
-      return next
-    }
-    let all = [job]
-    for j in next {
-      all.push(j)
-    }
-    all
-  })
+  detail_jobs_patched(b, st, key, JobsEdit::In(job, id))
 }
 
 /// `patchDetail` of a job's `job-removed` event (`station/sync.ts`): the job of id `id` (a string, as `!==` takes it)
 /// off the held session's detail's `jobs`. Whether it changed.
 pub fn session_detail_job_out_in_burst(b : sql::Burst, st : String, key : String, id : String) -> sql::SqlResult[Bool] {
-  let want = Some(base_codec::json_stringify(base_codec::json_str(id)))
-  detail_jobs_patched(b, st, key, fn(jobs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-    let next : Array[base_codec::Json] = []
-    for j in jobs {
-      if detail_job_id(j) != want {
-        next.push(j)
-      }
-    }
-    next
-  })
+  detail_jobs_patched(b, st, key, JobsEdit::Out(id))
 }
 
-fn detail_job_id(j : base_codec::Json) -> Option[String] {
-  match base_codec::json_get(j, "id") {
-    Some(v) => Some(base_codec::json_stringify(v))
-    None => None
-  }
-}
-
-/// The held session's detail with its `jobs` (an array) as `change` makes them, written where that changed it; nothing
+/// The held session's detail with its `jobs` (an array) as `edit` makes them, written where that changed it; nothing
 /// where no detail with jobs is held. Whether it changed.
 fn detail_jobs_patched(
   b : sql::Burst,
   st : String,
   key : String,
-  change : (Array[base_codec::Json]) -> Array[base_codec::Json],
+  edit : JobsEdit,
 ) -> sql::SqlResult[Bool] {
   if session_detail_no_jobs_hit(b.db, st, key) { return sql::SqlResult::Ok(false) }
-  if has_session_detail_jobs(b.db) { return patch_split_jobs(b, st, key, change) }
+  if has_session_detail_jobs(b.db) { return patch_split_jobs(b, st, key, edit) }
   let sess_gen = b.db.table_generation("session")
   let detail_gen = b.db.table_generation("session_detail")
   let has_sd = has_session_detail(b.db)
@@ -1144,7 +1113,7 @@ fn detail_jobs_patched(
   for f in fields {
     match (f.0, f.1) {
       ("jobs", base_codec::Json::Arr(jobs)) => {
-        out.push(("jobs", base_codec::json_arr(change(jobs))))
+        out.push(("jobs", base_codec::json_arr(jobs_edit_apply(edit, jobs))))
         patched = true
       }
       _ => out.push(f)

@@ -484,11 +484,13 @@ pub fn feishu_begin_message(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let receive_id = if direct { feishu_resolve_open_id(base, cfg.feishu_app_id, tok, target)? } else { target }
+  if card.is_none() && text.trim() == "" && files.length() == 0 { return Err("nothing to post") }
   let auth = "Authorization: Bearer " + tok
-  let uploaded : Array[(String, String, String)] = []
+  let uploaded : Array[FeishuUploadedAttachment] = []
   for fpath in files {
     uploaded.push(feishu_upload_attachment(base, auth, fpath)?)
   }
+  let (resolved_text, remaining) = feishu_resolve_inline_images(text, uploaded, card.is_some())
   let hdrs = [
     ("Authorization", "Bearer " + tok),
     ("Content-Type", "application/json; charset=utf-8"),
@@ -496,9 +498,9 @@ pub fn feishu_begin_message(
   let id_type = if direct { "open_id" } else { "chat_id" }
   let post_url = base + "/open-apis/im/v1/messages?receive_id_type=" + id_type
   let sends : Array[(String, String)] = match card {
-    Some(c) => [("interactive", build_feishu_card_json(text, c, ""))]
+    Some(c) => [("interactive", build_feishu_card_json(resolved_text, c, ""))]
     None => {
-      let posts = feishu_text_posts(text)
+      let posts = feishu_text_posts(resolved_text)
       let out : Array[(String, String)] = []
       for p in posts { out.push(("post", p)) }
       out
@@ -511,10 +513,10 @@ pub fn feishu_begin_message(
   if sends.length() > 0 {
     first_type = sends[0].0
     first_content = sends[0].1
-  } else if uploaded.length() > 0 {
-    let (key, mtype, key_field) = uploaded[0]
-    first_type = mtype
-    first_content = base_codec::json_stringify(base_codec::json_obj([(key_field, base_codec::json_str(key))]))
+  } else if remaining.length() > 0 {
+    let item = remaining[0]
+    first_type = item.msg_type
+    first_content = base_codec::json_stringify(base_codec::json_obj([(item.key_field, base_codec::json_str(item.key))]))
     rest_sends_start = 0
     rest_upload_start = 1
   } else {
@@ -578,7 +580,8 @@ pub fn feishu_begin_message(
   }
   match card {
     Some(c) if !direct || cfg.feishu_direct_threads => {
-      let updated_card = build_feishu_card_json(text, c, thread_ts)
+      feishu_remember_asked_card(msg_id, resolved_text, thread_ts)
+      let updated_card = build_feishu_card_json(resolved_text, c, thread_ts)
       let patch_body = base_codec::json_stringify(base_codec::json_obj([("content", base_codec::json_str(updated_card))]))
       let (pst, presp, _) = match http_request("PATCH", base + "/open-apis/im/v1/messages/" + msg_id, hdrs, patch_body, 15000) {
         Ok(r) => r
@@ -608,11 +611,11 @@ pub fn feishu_begin_message(
     }
     let _ = feishu_check_json_response(fst, fresp, "Feishu post")?
   }
-  for i in rest_upload_start..<uploaded.length() {
-    let (key, mtype, key_field) = uploaded[i]
-    let fcontent = base_codec::json_stringify(base_codec::json_obj([(key_field, base_codec::json_str(key))]))
+  for i in rest_upload_start..<remaining.length() {
+    let item = remaining[i]
+    let fcontent = base_codec::json_stringify(base_codec::json_obj([(item.key_field, base_codec::json_str(item.key))]))
     let ffields : Array[(String, base_codec::Json)] = [
-      ("msg_type", base_codec::json_str(mtype)),
+      ("msg_type", base_codec::json_str(item.msg_type)),
       ("content", base_codec::json_str(fcontent)),
     ]
     if !(direct && cfg.feishu_direct_threads) {

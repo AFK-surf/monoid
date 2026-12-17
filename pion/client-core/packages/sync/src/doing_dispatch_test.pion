@@ -509,3 +509,10 @@ test "DoingTracker never keeps a Telegram bot token, and the allow list drops it
     }
   }
 }
+
+test "a person's ask to wake a serverless station keeps which on its doing row" {
+  let kept = base_codec::json_stringify(doing_public_params("client.wake", ddt_obj("{\"retry\":true,\"asleep\":\"ws1/st1\",\"away\":0}")))
+  ch_must(kept.contains("\"asleep\":\"ws1/st1\""), "client.wake keeps its asleep station: " + kept)
+  let other = base_codec::json_stringify(doing_public_params("prefs.set", ddt_obj("{\"asleep\":\"ws1/st1\"}")))
+  ch_must(!other.contains("asleep"), "no other call keeps it: " + other)
+}

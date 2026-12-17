@@ -467,7 +467,7 @@ fn fdrag_drop_top(v : view::View, src : sfbase::Source, ws : String, key : Strin
   let folder = fd().folder.untracked()
   if folder != "" {
     let group = "project:" + folder
-    let members = match folder_day_now(src, ws, folder) { Some(day) => day_keys([day]); None => ["h/" + group] }
+    let members = match folder_day_now(src, ws, folder) { Some(day) => day_keys([day], arc=true); None => ["h/" + group] }
     flip_arm_top(v, folder, members)
     let refuse = drop_requested(src, ws, "top", group, before, after)
     sfbase::project_reorder(src, ws, "project:" + folder, at?=at, before?=before, after?=after, top=true, on_done=fn(r) { if r is Err(_) { refuse() } })

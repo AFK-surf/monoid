@@ -1516,3 +1516,79 @@ test "mobile: only a chat's drawers take the page's ground and the compact head:
     Option::None => panic("the things' sheet drawn with its grabber")
   }
 }
+
+///|
+test "mobile: the notice drawer's head stands on a progressive blur at the sheet's top, its chat scrolling on under it, in either look" {
+  for look in [(false, false), (false, true), (true, false), (true, true)] {
+    let (comma, dark) = look
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, dark=dark, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/mobile_notice_stack_wbtest_test.pion@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    mns_tap_notice(t, "mns-blur", "模糊通知", "/o/ws1/st1/s-c1\n2")
+    if !(notice_drawer_open.v is Some(_)) {
+      panic("comma=\{comma} dark=\{dark}: expected the notice drawer open")
+    }
+    let top = match mns_sheet_grounds(t) {
+      Some((y, _)) => y
+      Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber")
+    }
+    // (a progressive blur from under the grabber down past the head (its ↗ 47pt under the sheet's top), as wide as
+    // the sheet)
+    let blur = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 >= top - 0.5 && g.1 <= top + 20.0 && g.2 >= 350.0 })
+    if blur.length() == 0 {
+      panic("comma=\{comma} dark=\{dark}: no progressive blur at the drawer's top (\{top})")
+    }
+    let (bx, by, bw, bh, _, _) = blur[0]
+    // (that glass is the progressive blur, not plain frost: its instance marks progressive (a[22] < -0.5) and fades out
+    // over a smooth band at its foot (a[55] its length, negative for a smoothstep ramp; a[54] where it ends))
+    let progressive = fn(x : Double, y : Double, w : Double) -> Array[Array[Double]] {
+      collections::arr_filter(t.drawn_instances(), fn(a) {
+        a[5] == 5.0 && (a[0] - x).abs() < 0.5 && (a[1] - y).abs() < 0.5 && (a[2] - w).abs() < 0.5
+      })
+    }
+    let insts = progressive(bx, by, bw)
+    if insts.length() == 0 || !(insts[0][22] < -0.5) || !(-insts[0][55] > 0.0) {
+      let seen = if insts.length() == 0 { "none" } else { "a[22] \{insts[0][22]} a[54] \{insts[0][54]} a[55] \{insts[0][55]}" }
+      panic("comma=\{comma} dark=\{dark}: the drawer's head blur is progressive with a fading foot (\{seen})")
+    }
+    let ends = t.all(.Button, label=sf::t("web-main.board.full"))
+    if ends.length() != 1 {
+      panic("comma=\{comma} dark=\{dark}: one ↗ in the head")
+    }
+    let (_, ey, _, eh) = ends[0].rect
+    if by + bh < ey + eh + 8.0 || by + bh > ey + eh + 30.0 {
+      panic("comma=\{comma} dark=\{dark}: the blur \{by}..\{by + bh} reaches a little past the head's ↗ ending \{ey + eh}")
+    }
+    if mns_large_live_glass(t, 390.0, 844.0) != 0 {
+      panic("comma=\{comma} dark=\{dark}: no live glass over 40% of the window")
+    }
+    if !(t.corner_faults() == []) {
+      panic("comma=\{comma} dark=\{dark}: corner faults: " + t.corner_faults().join("; "))
+    }
+    if !(t.audit() == []) {
+      panic("comma=\{comma} dark=\{dark}: audit faults: " + t.audit().join("; "))
+    }
+    // (the chat scrolls on under the head: the blur stays put and whole over it)
+    let below = fn() { collections::arr_filter(t.words(), fn(w) { w.2 > top + 80.0 && w.2 < 800.0 }) }
+    let before = below()
+    t.wheel(195.0, 500.0, -240.0)
+    t.run_for(ui::move_most_ms)
+    let after = below()
+    if before.length() == 0 || collections::arr_iter(before).all(fn(w) { collections::arr_iter(after).any(fn(v) { v.0 == w.0 && v.1 == w.1 && v.2 == w.2 }) }) {
+      panic("comma=\{comma} dark=\{dark}: the drawer's chat did not scroll under the wheel")
+    }
+    let kept = progressive(bx, by, bw)
+    if kept.length() == 0 || !(kept[0][22] < -0.5) || !(-kept[0][55] > 0.0) {
+      panic("comma=\{comma} dark=\{dark}: the progressive blur left the drawer's head as its chat scrolled")
+    }
+    if !(t.corner_faults() == []) {
+      panic("comma=\{comma} dark=\{dark}: corner faults after scrolling: " + t.corner_faults().join("; "))
+    }
+    if !(t.audit() == []) {
+      panic("comma=\{comma} dark=\{dark}: audit faults after scrolling: " + t.audit().join("; "))
+    }
+    sf::set_comma_look(false)
+  }
+}

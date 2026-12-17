@@ -131,8 +131,22 @@ pub fn move_usage_cache(t : sql_db::Db, from : String, to : String) -> Result[Un
 /// `usage-cache.ts` `cacheOfSession`: a session's quarters from `from_ms` on (a quarter's first ms), made of its main
 /// calls alone, the same whoever makes them and whatever order its calls were written in.
 pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64) -> Result[Array[UsageCacheRow], sql_db::SqlError] {
+  let scope_ws = match uc_scope_read(db, session)? { Some(ws) => ws; None => "" }
+  uc_cache_of_session_in(db, session, from_ms, scope_ws)
+}
+
+/// A session's workspace as its quarters are kept under (`USAGE_CACHE_SCOPE_READ`; none: no row read).
+fn uc_scope_read(db : sql_db::Db, session : String) -> Result[Option[String], sql_db::SqlError] {
+  match db.first(USAGE_CACHE_SCOPE_READ, [base_codec::json_str(session)])? {
+    Some(r) => Ok(Some(uc_str(r, "scope")))
+    None => Ok(None)
+  }
+}
+
+/// `usage_cache_of_session` with the session's workspace read already (`uc_scope_read`), as a step's snapshot reads it
+/// once for its quarters and what its write is made of.
+fn uc_cache_of_session_in(db : sql_db::Db, session : String, from_ms : Int64, scope_ws : String) -> Result[Array[UsageCacheRow], sql_db::SqlError] {
   let s = base_codec::json_str(session)
-  let scope_ws = match db.first(USAGE_CACHE_SCOPE_READ, [s])? { Some(r) => uc_str(r, "scope"); None => "" }
   let prev_at = match db.first(USAGE_CACHE_PREV_AT_READ, [s, base_codec::json_int64(from_ms)])? {
     Some(r) => uc_i64_opt(r, "prev_at")
     None => None
@@ -370,9 +384,11 @@ pub let UC_EXISTING_SIG_FROM : String = "SELECT COUNT(*) AS n, COALESCE(SUM(reco
 /// A session's note: from when its calls were only added (NULL: made again whole), and how often it was noted.
 pub let UC_DIRTY_META_READ : String = "SELECT since_at, rev FROM usage_cache_dirty WHERE session = ?1"
 
-/// How many main calls a session has from `?2` (ms) on and the last written of them, by its time index: whether one was
-/// added between a snapshot and a write (a call added after the note's `since_at` leaves the note as it is).
-pub let UC_SESSION_CALLS_SIG_FROM : String = "SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS last FROM usage INDEXED BY usage_session WHERE session = ?1 AND at >= ?2 AND subagent = 0"
+/// How many calls a session has from `?2` (ms) on and the last written of them, by its time index alone (`(session,
+/// at)` and the rowid: no row looked up): whether one was added between a snapshot and a write (a main call added after
+/// the note's `since_at` leaves the note as it is). A subagent's call counts too, as the index cannot tell it: one
+/// added between costs a retry, never a main call missed.
+pub let UC_SESSION_CALLS_SIG_FROM : String = "SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS last FROM usage INDEXED BY usage_session WHERE session = ?1 AND at >= ?2"
 
 /// The quarters kept of `session` now, by `uc_row_key`.
 pub fn uc_existing_session_rows(db : sql_db::Db, session : String) -> Result[Map[String, UsageCacheRow], sql_db::SqlError] {
@@ -606,10 +622,18 @@ struct UcPlan {
 /// The quarter a noted session is made again from. Only added to since it was noted (`since_at`), every quarter
 /// before since_at's is as kept: each depends on its own calls and the one before them alone. So from since_at's
 /// quarter on alone, where the fill is done, since_at is past the first quarter kept, and the session is kept from no
-/// earlier (nothing slid out to let go of); else whole from the first quarter kept.
-fn uc_plan_session(db : sql_db::Db, session : String, kept_from_q : Int64, may_part : Bool) -> Result[UcPlan, sql_db::SqlError] {
+/// earlier (nothing slid out to let go of); else whole from the first quarter kept. `meta`: whether the note says
+/// `since_at` (`uc_has_dirty_meta`), `since` the note's as the caller's snapshot read it; `may_part` false: whole.
+fn uc_plan_session(
+  db : sql_db::Db,
+  session : String,
+  kept_from_q : Int64,
+  may_part : Bool,
+  meta : Bool,
+  since : Option[Int64],
+) -> Result[UcPlan, sql_db::SqlError] {
   let whole = UcPlan::{ from_q: kept_from_q, incremental: false }
-  if !may_part || !uc_has_dirty_meta(db)? {
+  if !may_part || !meta {
     return Ok(whole)
   }
   let filled = match db.first("SELECT done FROM usage_cache_fill WHERE id = 1", [])? {
@@ -618,10 +642,6 @@ fn uc_plan_session(db : sql_db::Db, session : String, kept_from_q : Int64, may_p
   }
   if !filled {
     return Ok(whole)
-  }
-  let since = match db.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
-    Some(r) => uc_i64_opt(r, "since_at")
-    None => None
   }
   let start_q = match since {
     Some(sa) => uc_quarter_of(sa)
@@ -643,56 +663,122 @@ fn uc_plan_session(db : sql_db::Db, session : String, kept_from_q : Int64, may_p
   }
 }
 
-/// What a write of `session`'s quarters from `from_q` on was made of, as one text (none: it is noted no more): its
-/// note (`since_at`, `rev`), its workspace, its main calls from `from_q` on and what its kept quarters from it on add up
-/// to.
+/// What a write of a session's quarters from `from_q` on was made of, each part as one text: its note (`since_at`,
+/// `rev`), its workspace, its calls from `from_q` on (`UC_SESSION_CALLS_SIG_FROM`) and what its kept quarters from it
+/// on add up to (`UC_EXISTING_SIG_FROM`'s, or `uc_existing_sig_mem` of those the snapshot read).
 /// The same in a step's snapshot and its write: what moved `PRAGMA main.data_version` between them was another
 /// table's or another session's, and what the snapshot made is still the session's.
-fn uc_write_sig(db : sql_db::Db, session : String, from_q : Int64) -> Result[Option[String], sql_db::SqlError] {
-  let s = base_codec::json_str(session)
-  let out = StringBuilder::new()
-  match db.first(UC_DIRTY_META_READ, [s])? {
-    Some(r) => {
-      match uc_i64_opt(r, "since_at") {
-        Some(sa) => out.write_string(sa.to_string())
-        None => out.write_string("-")
-      }
-      out.write_string("|" + uc_i64(r, "rev").to_string() + "|")
+struct UcWriteSig {
+  dirty : String
+  ws : String
+  calls : String
+  existing : String
+}
+
+fn uc_dirty_sig(r : Map[String, base_codec::Json]) -> String {
+  let since = match uc_i64_opt(r, "since_at") { Some(sa) => sa.to_string(); None => "-" }
+  since + "|" + uc_i64(r, "rev").to_string()
+}
+
+fn uc_scope_sig(ws_read : Option[String]) -> String {
+  match ws_read {
+    Some(ws) => ws.length().to_string() + ":" + ws
+    None => ""
+  }
+}
+
+fn uc_calls_sig(db : sql_db::Db, session : String, from_q : Int64) -> Result[String, sql_db::SqlError] {
+  let mut out = "-"
+  db.each_row(UC_SESSION_CALLS_SIG_FROM, [base_codec::json_str(session), base_codec::json_int64(from_q * USAGE_CACHE_QUARTER_MS)], fn(c : sql_db::RowCursor) -> Unit {
+    out = c.raw_i64(0).to_string() + "," + c.raw_i64(1).to_string()
+  })?
+  Ok(out)
+}
+
+fn uc_existing_sig_text(n : Int64, recs : Int64, calls : Int64, tin : Int64, ltok : Int64) -> String {
+  n.to_string() + "," + recs.to_string() + "," + calls.to_string() + "," + tin.to_string() + "," + ltok.to_string() + ","
+}
+
+/// What a session's kept quarters from `from_q` on add up to, read by `UC_EXISTING_SIG_FROM` (each sum as the Int64 it
+/// is, past 2^53 too).
+pub fn uc_existing_sig_sql(db : sql_db::Db, session : String, from_q : Int64) -> Result[String, sql_db::SqlError] {
+  let mut out = ""
+  db.each_row(UC_EXISTING_SIG_FROM, [base_codec::json_str(session), base_codec::json_int64(from_q)], fn(c : sql_db::RowCursor) -> Unit {
+    out = uc_existing_sig_text(c.raw_i64(0), c.raw_i64(1), c.raw_i64(2), c.raw_i64(3), c.raw_i64(4))
+  })?
+  Ok(out)
+}
+
+/// `uc_existing_sig_sql` of the quarters a snapshot read already (`uc_existing_rows_by`, every row of the session's
+/// primary key once), by their metrics (`m`: records 0, calls 1, total_in 2, lost_tok 10): the same text, no read.
+pub fn uc_existing_sig_mem(existing : Map[String, UsageCacheRow], from_q : Int64) -> String {
+  let mut n = 0L
+  let mut recs = 0L
+  let mut calls = 0L
+  let mut tin = 0L
+  let mut ltok = 0L
+  for k in existing.keys() {
+    let r = existing[k]
+    if r.quarter >= from_q {
+      n = n + 1L
+      recs = recs + r.m[0]
+      calls = calls + r.m[1]
+      tin = tin + r.m[2]
+      ltok = ltok + r.m[10]
     }
-    None => return Ok(None)
   }
-  match db.first(USAGE_CACHE_SCOPE_READ, [s])? {
-    Some(r) => out.write_string(uc_str(r, "scope").length().to_string() + ":" + uc_str(r, "scope") + "|")
-    None => out.write_string("|")
+  uc_existing_sig_text(n, recs, calls, tin, ltok)
+}
+
+/// What `uc_write_sig_check` found of a session in a write.
+enum UcSigCheck {
+  /// Noted no more: another made it.
+  Gone
+  /// As the snapshot read it.
+  Same
+  /// Its own write between, its note or workspace among it, or what its kept quarters add up to.
+  Moved
+  /// Calls of its own added between alone (a main call after the note's `since_at`, or a subagent's): the note, and so
+  /// the quarter it is made from, as they were.
+  CallsMoved
+}
+
+/// Whether a session is in a write as `want` (its snapshot's) says, the cheapest part first and stopping at the first
+/// apart: its note and workspace by their keys, its calls by their index alone, and only where all three are as they
+/// were (another table's or session's write moved `data_version`) what its kept quarters add up to.
+fn uc_write_sig_check(t : sql_db::Db, session : String, from_q : Int64, want : UcWriteSig) -> Result[UcSigCheck, sql_db::SqlError] {
+  match t.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+    Some(r) => if uc_dirty_sig(r) != want.dirty { return Ok(UcSigCheck::Moved) }
+    None => return Ok(UcSigCheck::Gone)
   }
-  match db.first(UC_SESSION_CALLS_SIG_FROM, [s, base_codec::json_int64(from_q * USAGE_CACHE_QUARTER_MS)])? {
-    Some(r) => out.write_string(uc_i64(r, "n").to_string() + "," + uc_i64(r, "last").to_string() + "|")
-    None => out.write_string("-|")
+  if uc_scope_sig(uc_scope_read(t, session)?) != want.ws {
+    return Ok(UcSigCheck::Moved)
   }
-  match db.first(UC_EXISTING_SIG_FROM, [s, base_codec::json_int64(from_q)])? {
-    Some(r) => {
-      for name in ["n", "recs", "calls", "tin", "ltok"] {
-        out.write_string(uc_i64(r, name).to_string() + ",")
-      }
-    }
-    None => ()
+  if uc_calls_sig(t, session, from_q)? != want.calls {
+    return Ok(UcSigCheck::CallsMoved)
   }
-  Ok(Some(out.to_string()))
+  if uc_existing_sig_sql(t, session, from_q)? != want.existing {
+    return Ok(UcSigCheck::Moved)
+  }
+  Ok(UcSigCheck::Same)
 }
 
 /// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
 /// 1. Compute `rows`, and what they change of the session's kept quarters (`uc_diff_session_rows`), inside a deferred
 ///    read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version` and what the write is made of
-///    (`uc_write_sig`). On the first attempt a session only added to since it was noted is made from the quarter of
-///    the earliest call added on alone (`uc_plan_session`): a long session's new call reads its last calls, not its
-///    days of them.
+///    (`UcWriteSig`: its note and workspace each read once for the plan and the quarters too, its calls by their index
+///    alone, its kept quarters added up in memory of those read). On the first attempt a session only added to since it
+///    was noted is made from the quarter of the earliest call added on alone (`uc_plan_session`): a long session's new
+///    call reads its last calls, not its days of them.
 /// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, write only that change
 ///    (`uc_write_diff_in`): the kept quarters are still those the snapshot read.
 /// 3. `PRAGMA main.data_version` ticks on any table write (`jobs`, `processes`, `sessions`, another session's `usage`,
-///    etc.): where `uc_write_sig` is still the snapshot's, the write was another's and the change is written as made.
-///    Else, on the first mismatch, release the zero-write transaction immediately and retry the lockless snapshot once,
-///    whole, while the session's B-tree pages are warm in cache; only if the warm retry also collides, recompute this
-///    single session inside `BEGIN IMMEDIATE` so progress is guaranteed without livelock.
+///    etc.): where `uc_write_sig_check` finds the session as the snapshot read it, the write was another's and the
+///    change is written as made. Else, on the first mismatch, release the zero-write transaction immediately and retry
+///    the lockless snapshot once while the session's B-tree pages are warm in cache: whole, but where only calls were
+///    added (`UcSigCheck::CallsMoved`: a main call after the note's `since_at`, or a subagent's) from the quarter the
+///    note says again; only if the warm retry also collides, recompute this single session whole inside `BEGIN
+///    IMMEDIATE` so progress is guaranteed without livelock.
 /// Returns `(attempts, fell_back)` for deterministic concurrency testing (`on_after_snapshot` runs inside each lockless
 /// snapshot right after reading `data_version`, before `BEGIN IMMEDIATE`).
 pub fn uc_step_session_observed(
@@ -703,23 +789,42 @@ pub fn uc_step_session_observed(
 ) -> Result[(Int, Bool), sql_db::SqlError] {
   let kept_from_q = usage_cache_kept_from(now_ms)
   let mut attempt = 0
+  let mut may_part = true
   while attempt < 2 {
-    let may_part = attempt == 0
     let snap = db.read_snapshot_err(
       fn(e : sql_db::SqlError) { e },
-      fn() -> Result[Option[(Int64, Array[UsageCacheRow], UsageCacheSessionDiff, Bool, Int64, Option[String])], sql_db::SqlError] {
-        if !uc_is_dirty(db, session)? {
+      fn() -> Result[Option[(Int64, Array[UsageCacheRow], UsageCacheSessionDiff, Bool, Int64, Option[UcWriteSig])], sql_db::SqlError] {
+        let meta = uc_has_dirty_meta(db)?
+        // (the note read once: whether it is still there, where it is made from, what the write is made of)
+        let (dirty, since) = if meta {
+          match db.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+            Some(r) => (uc_dirty_sig(r), uc_i64_opt(r, "since_at"))
+            None => return Ok(None)
+          }
+        } else if uc_is_dirty(db, session)? {
+          ("", None)
+        } else {
           return Ok(None)
         }
-        let plan = uc_plan_session(db, session, kept_from_q, may_part)?
-        let rows = usage_cache_of_session(db, session, plan.from_q * USAGE_CACHE_QUARTER_MS)?
+        let plan = uc_plan_session(db, session, kept_from_q, may_part, meta, since)?
+        let ws_read = uc_scope_read(db, session)?
+        let rows = uc_cache_of_session_in(db, session, plan.from_q * USAGE_CACHE_QUARTER_MS, match ws_read { Some(ws) => ws; None => "" })?
         let existing = if plan.incremental {
           uc_existing_session_rows_from(db, session, plan.from_q)?
         } else {
           uc_existing_session_rows(db, session)?
         }
+        let sig = if meta {
+          Some(UcWriteSig::{
+            dirty,
+            ws: uc_scope_sig(ws_read),
+            calls: uc_calls_sig(db, session, plan.from_q)?,
+            existing: uc_existing_sig_mem(existing, plan.from_q),
+          })
+        } else {
+          None
+        }
         let diff = uc_diff_session_rows(existing, rows)
-        let sig = if uc_has_dirty_meta(db)? { uc_write_sig(db, session, plan.from_q)? } else { None }
         let ver = uc_data_version(db)?
         on_after_snapshot(attempt)
         Ok(Some((ver, rows, diff, plan.incremental, plan.from_q, sig)))
@@ -737,18 +842,17 @@ pub fn uc_step_session_observed(
           uc_write_diff_in(t, session, rows, diff, incremental)?
           return Ok(1)
         }
-        if !uc_is_dirty(t, session)? {
-          return Ok(1)
-        }
         match read_sig {
-          Some(want) => match uc_write_sig(t, session, from_q)? {
-            Some(have) => if have == want {
+          Some(want) => match uc_write_sig_check(t, session, from_q, want)? {
+            UcSigCheck::Gone => return Ok(1)
+            UcSigCheck::Same => {
               uc_write_diff_in(t, session, rows, diff, incremental)?
               return Ok(1)
             }
-            None => ()
+            UcSigCheck::Moved => ()
+            UcSigCheck::CallsMoved => if !last_attempt { return Ok(3) }
           }
-          None => ()
+          None => if !uc_is_dirty(t, session)? { return Ok(1) }
         }
         if !last_attempt {
           return Ok(0)
@@ -764,6 +868,7 @@ pub fn uc_step_session_observed(
     if outcome == 2 {
       return Ok((attempt + 1, true))
     }
+    may_part = outcome == 3
     attempt = attempt + 1
   }
   Ok((2, false))

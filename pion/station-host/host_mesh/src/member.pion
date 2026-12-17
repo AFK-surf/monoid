@@ -300,6 +300,10 @@ struct MemberAsked {
   key : String
   // Whether the client asked for zstd compression (`accept-encoding: zstd`) and the path permits it.
   zstd : Bool
+  // Whether this request targets `/preview/` (used to strip reserved wire-encoding headers from upstream responses).
+  is_preview : Bool
+  // Whether the client asked for transport-only zstd on `/preview/` (`x-stillfail-wire-encoding: zstd`).
+  wire_zstd : Bool
   cancel : host_runtime::CancelToken
   gone : AtomicInt
 }
@@ -378,6 +382,12 @@ fn short_device_id(device : String) -> String {
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String) -> Unit {
+  if self.inbox.is_dark_wake() {
+    self.said.push("INFO mesh: member connection refused during macOS dark wake device=" + short_device_id(device))
+    self.release_accepted_conn(handle)
+    let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "station_sleeping"))
+    return
+  }
   if self.client.store.removed() || device == "" {
     self.release_accepted_conn(handle); let _ = self.issue(mesh_door::direct_conn_close(handle,2,"station_removed"))
     return
@@ -956,7 +966,9 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
   let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
   let head_headers = base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))
-  let want_zstd = accepts_zstd_json(head_headers) && !api.starts_with("/preview/")
+  let is_preview = api.starts_with("/preview/")
+  let want_zstd = accepts_zstd_json(head_headers) && !is_preview
+  let want_wire_zstd = is_preview && station_common::ascii_lower(method) != "head" && accepts_zstd_wire(head_headers)
   let headers = base_codec::json_stringify(head_headers)
   // (a keyed write answered once, whatever answers it: member_once.pion)
   let slot = self.member_once(door,sid,viewer,method,headers,api,now)
@@ -1014,5 +1026,5 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     self.leaf_route(door,sid,viewer,method,frame.body(),secs)
     return
   }
-  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,now)
+  self.member_dispatch_ask(door,sid,viewer,method,api,headers,frame.body().to_string(),want_zstd,is_preview,want_wire_zstd,now)
 }

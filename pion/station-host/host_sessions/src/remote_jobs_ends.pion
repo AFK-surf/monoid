@@ -206,7 +206,7 @@ fn RemoteJobsEndsJob::run(self : RemoteJobsEndsJob) -> Unit {
   self.run_with(fn(ids : Array[String]) -> Result[base_codec::Json, String] {
     if ids.length() == 0 { return Ok(base_codec::json_obj([])) }
     let ro = match sql_db::Db::attach(db_path, wait_ms=250) { Ok(d) => d; Err(e) => return Err(e.message) }
-    let res = match ro.exec("PRAGMA query_only = ON;") {
+    let res = match ro.set_query_only(true) {
       Ok(_) => query_remote_jobs_ends_db(ro, ids, with_notices=with_notices)
       Err(e) => Err(e.message)
     }

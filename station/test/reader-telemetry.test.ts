@@ -23,6 +23,7 @@ import {
 import { ProgramRunner } from "../src/replica/runner.ts";
 import { measureRoom, measured } from "../src/sessions/footprint.ts";
 import { MinuteReader } from "../src/usage/minute-reader.ts";
+import { readerSkip } from "./prereq.ts";
 
 const KiB = 1024;
 const MiB = 1024 * 1024;
@@ -805,7 +806,7 @@ test("cpuMsOf takes only a finite, non-negative number", () => {
 const readerForCpu = pionBinary();
 test(
   "the real footprint builder says a finite cpuMs on the wire, summed into cpuMsTotal and never in the Room",
-  { skip: readerForCpu === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false },
+  { skip: readerSkip(readerForCpu, "stillfail-pion is not built here (pion/station/scripts/build.sh)") },
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "cpu-ms-"));
     try {

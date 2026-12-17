@@ -18,7 +18,7 @@ struct KeptDecl {
 
 fn kept_declarations() -> Array[KeptDecl] {
   [
-    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "6"},
+    KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "7"},
     KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1"},
     // (the rows' text last, after what a read of them asks first: the content digest of the rows (`profiled`), the
     // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
@@ -151,11 +151,11 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
   } else {
     ("", [sql::SqlParam::Text(OVERVIEW_FIT_KEY)])
   }
-  let stmt = "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN s.json ELSE " +
+  let stmt = "SELECT s.address,s.confirmed,CASE WHEN f.readable IS NULL THEN " + overview_source(db) + " ELSE " +
   "json_set((SELECT json_group_object(o.key, " + value + ") FROM json_each(s.json) o " +
   "WHERE o.key IN ('id','name','online','reconnecting','stateBusy','stateText','summary','problems','joined','mine','emoji','icon','face','line','blocked','protect','lastSeen','version','way','home','host') " +
   "OR (f.readable=1 AND o.key IN ('acceptAutoChats','counts','viewer','autoChats','features','disk','drive','overview'))), '$._overviewUnreadable', json(CASE f.readable WHEN 0 THEN 'true' ELSE 'false' END)) END " +
-  "FROM station s LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
+  overview_from(db) + " LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE " + where_ws + "s.kind='overview' ORDER BY s.address"
   let projected = match rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> StationDocRow {
     StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
   }) {

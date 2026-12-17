@@ -136,28 +136,50 @@ pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[ba
     Some(t) => t
     None => return None
   }
+  parse_session_jobs_raw(raw)
+}
+
+fn parse_session_jobs_raw(raw : String) -> Option[Array[base_codec::Json]] {
+  if raw == "[]" { return Some([]) }
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
     _ => None
   }
 }
 
+fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option[String]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || jobs_generation(db) != jg { return }
+  projection_put(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
+}
+
+fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[Option[String]] {
+  match projection_hit(db, CACHE_SESSION_JOBS, sg, jg, entry) {
+    Some(t) => return Some(if t.starts_with("1") { Some(t.slice(1, t.length())) } else { None })
+    None => ()
+  }
+  match projection_hit(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+    Some(card) => match card_session_jobs_text(card) {
+      Some(raw) => {
+        keep_jobs(db, sg, jg, entry, raw)
+        Some(raw)
+      }
+      None => None
+    }
+    None => None
+  }
+}
+
 fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String] {
   let entry = open_reads_key(st, key)
   let trusted = !db.is_closed() && row_cache_trusted(db)
-  if trusted {
-    match db.row_caches.get(CACHE_SESSION_JOBS) {
-      Some((gen, map)) if gen == db.table_generation("session") =>
-      match map.get(entry) {
-        Some((Some(detail_gen), kept)) if detail_gen == jobs_generation(db) =>
-        return if kept.starts_with("1") { Some(kept.slice(1, kept.length())) } else { None }
-        _ => ()
-      }
-      _ => ()
-    }
-  }
   let session_gen = db.table_generation("session")
   let detail_gen = jobs_generation(db)
+  if trusted {
+    match cached_jobs(db, session_gen, detail_gen, entry) {
+      Some(raw) => return raw
+      None => ()
+    }
+  }
   let q = if has_session_detail_jobs(db) {
     "SELECT COALESCE((" + JOBS_LOOKUP + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
   } else if has_session_detail(db) {
@@ -170,16 +192,86 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     sql::SqlResult::Ok(_) => None
     sql::SqlResult::Err(_) => return None
   }
-  if trusted && !db.is_closed() && db.table_generation("session") == session_gen &&
-  jobs_generation(db) == detail_gen {
-    let map = match db.row_caches.get(CACHE_SESSION_JOBS) {
-      Some((gen, m)) if gen == session_gen => m
-      _ => Map::new()
-    }
-    row_cache_bounded_set(map, entry, (Some(detail_gen), match text { Some(t) => "1" + t; None => "0" }))
-    db.row_caches.set(CACHE_SESSION_JOBS, (session_gen, map))
-  }
+  if trusted { keep_jobs(db, session_gen, detail_gen, entry, text) }
   text
+}
+
+/// Read the small jobs rows first. Only older snapshots and sessions
+/// without jobs need the card query, which also warms the next chat open.
+pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, Option[Array[base_codec::Json]]] {
+  let out : Map[String, Option[Array[base_codec::Json]]] = Map::new()
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let sg = db.table_generation("session")
+  let jg = jobs_generation(db)
+  let missed : Array[String] = []
+  for key in keys {
+    if key == "" || out.contains(key) { continue }
+    out.set(key, None)
+    if trusted {
+      match cached_jobs(db, sg, jg, open_reads_key(st, key)) {
+        Some(Some(raw)) => { out.set(key, parse_session_jobs_raw(raw)); continue }
+        Some(None) => continue
+        None => ()
+      }
+    }
+    missed.push(key)
+  }
+  if missed.is_empty() { return out }
+  if !trusted || !has_session_detail(db) {
+    for key in missed { out.set(key, session_jobs(db, st, key)) }
+    return out
+  }
+  let split = has_session_detail_jobs(db)
+  let mut at = 0
+  while at < missed.length() {
+    let batch : Array[String] = []
+    while at < missed.length() && batch.length() < 200 {
+      batch.push(missed[at])
+      at += 1
+    }
+    let one = batch.length() == 1
+    let rows : Map[String, String] = Map::new()
+    if split {
+      let q = if one { JOBS_LOOKUP } else { JOBS_MANY_LOOKUP }
+      match db.query_each(q, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+        if one { rows.set(batch[0], r.col_text(0)) } else { rows.set(r.col_text(0), r.col_text(1)) }
+        true
+      }) {
+        sql::SqlResult::Err(_) => {
+          for key in batch { out.set(key, session_jobs(db, st, key)) }
+          continue
+        }
+        _ => ()
+      }
+    }
+    let legacy : Array[String] = []
+    for key in batch {
+      match rows.get(key) {
+        Some(raw) => {
+          out.set(key, parse_session_jobs_raw(raw))
+          keep_jobs(db, sg, jg, open_reads_key(st, key), Some(raw))
+        }
+        None => legacy.push(key)
+      }
+    }
+    if legacy.is_empty() { continue }
+    let cards = session_agent_cards_many(db, st, legacy)
+    for key in legacy {
+      let jobs = match cards.get(key) { Some(card) => card.session_jobs; None => None }
+      out.set(key, jobs)
+      // agent_reads publishes entries only after the entire query succeeds.
+      let entry = open_reads_key(st, key)
+      match projection_hit(db, CACHE_SESSION_AGENT_CARD, sg, jg, entry) {
+        Some(card) if card == "" => keep_jobs(db, sg, jg, entry, None)
+        Some(card) => match card_session_jobs_text(card) {
+          Some(raw) => keep_jobs(db, sg, jg, entry, raw)
+          None => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
 }
 
 // A job event cannot patch a missing detail or one without a jobs array. All entries share
@@ -213,9 +305,26 @@ pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS] {
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_JOBS_EDIT] {
     match db.row_caches.get(cache) {
       Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
+      _ => ()
+    }
+  }
+}
+
+/// Summary and listing writes change the card and surface of just these keys.
+pub fn session_summary_caches_preserved(db : sql::Sql, before_session_gen : Int64, st : String, keys : Array[String]) -> Unit {
+  session_detail_caches_preserved(db, before_session_gen)
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  for cache in [CACHE_SESSION_AGENT_CARD, CACHE_ELSEWHERE_BASE] {
+    match db.row_caches.get(cache) {
+      Some((gen, map)) if gen == before_session_gen => {
+        for key in keys { map.remove(open_reads_key(st, key)) }
+        db.row_caches.set(cache, (after, map))
+      }
       _ => ()
     }
   }

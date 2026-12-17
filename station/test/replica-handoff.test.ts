@@ -22,10 +22,11 @@ import { Store } from "../src/store/store.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, dataDir, station } from "./replica-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 type Json = any;
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];

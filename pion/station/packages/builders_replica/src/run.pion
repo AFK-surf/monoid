@@ -451,7 +451,13 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
     let cpu_ns = sql_db::thread_cpu_ns() - cpu0
     match answer {
       Ok(v) => {
-        let diag = if kind == "pass" { Some(js_json::stringify(exporter.last_diag().json())) } else { None }
+        let diag = if kind == "pass" {
+          Some(js_json::stringify(exporter.last_diag().json()))
+        } else if kind == "sources" {
+          Some("{\"steps\":" + exporter.last_sources_steps().to_string() + "}")
+        } else {
+          None
+        }
         let _ = client.say_line(answer_envelope(js_json::stringify(jval_num(id)), js_json::stringify(v), sql_db::cpu_ms_text_of_ns(cpu_ns), diag))
       }
       Err(m) => {

@@ -326,15 +326,8 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 }
 
 ///|
-/// A workspace's first station added on its page (FirstStation's, its managers'), in node `v`, by what is at hand:
-/// - where this machine can be added here (the desktop app: 添加这台 Mac), that alone first, its button the primary;
-///   another machine's name, its field and 生成命令 folded under 添加别的电脑 until opened (or its command made);
-/// - on a phone (no terminal at hand), the desktop app on a computer first (its link sent there by the system's share
-///   sheet, or copied; the page's words say why), the command folded under 用终端命令添加;
-/// - in a browser on a Mac or a PC, the desktop app over the command, which stays for Linux and servers;
-/// - else the name's field and 生成命令, then the command and the wait as 添加 station's steps have them.
-/// Under it all a station of another workspace offered, while there is one, in 添加 station's panel. Each time the page
-/// is made with no station, a new start (but while that panel is up).
+/// Offer the local installer on desktop and an existing station on mobile when available.
+/// Keep the command visible until the station joins, even if the other options change.
 pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Unit {
   if !signals::untracked(sf::presenting) && (adding.workspace.untracked() != here.workspace || adding.known.untracked().length() > 0) {
     adding_reset([], false, workspace=here.workspace)
@@ -344,32 +337,56 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
   let now = adding_now(core, here)
   v.box(fn(col) {
     sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    // (where one way is offered first, the others are links in the middle under it)
-    let centered = here_addable || relay == 1
-    if here_addable {
-      col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }, primary=true) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.addOther") })
-    } else if relay == 1 {
-      // (gone as the command is made, as 添加这台 Mac is: what is left to do is the command's)
-      col.show(fn() { adding.made.get() is Option::None }, fn(h) {
+    let choosing = fn() { adding.made.get() is Option::None }
+    let reuse = fn(p : view::View, primary : Bool) {
+      sf::button_node(p, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
+        open_add_station(core, here, [], existing=true)
+      }, tone=if primary { .Primary } else { .Plain }, icon=if primary { "plus" } else { "" }, wrap=true, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+    }
+    if here_addable || relay == 1 {
+      let command = fn(p : view::View, primary : Bool) {
+        sf::button_node(p, fn() { tr(if here_addable { "android-settings.station.addOther" } else { "android-settings.station.byCommand" }) }, fn() {
+          adding.others.set(!adding.others.untracked())
+        }, tone=if primary { .Primary } else { .Plain }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        |> ignore
+      }
+      col.show(choosing, fn(h) {
         sf::style_node(h, fn() { first_relay_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        relay_phone_node(h, core, here)
+        if here_addable {
+          add_this_machine_node(h, core, here, fn() { }, primary=true)
+          h.box(fn(row) {
+            sf::style_node(row, fn() { first_desktop_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            row.wraps(.Is(Some(8.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+            command(row, false)
+            row.show(now.offered, fn(r) { reuse(r, false) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          |> ignore
+        } else {
+          h.pick(now.offered, fn(actions, offered) {
+            sf::style_node(actions, fn() { first_phone_actions() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+            if offered { reuse(actions, true) }
+            command(actions, !offered)
+          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.byCommand") })
+      col.show(fn() { adding.others.get() || adding.made.get() is Some(_) }, fn(s) {
+        sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        first_command_steps_node(s, core, here)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      if !here_addable {
+        col.show(choosing, fn(card) { phone_desktop_tip_node(card, core) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }
     } else {
       if relay == 2 {
         relay_card_node(col, here)
       }
       first_command_steps_node(col, core, here)
+      col.show(fn() { choosing() && now.offered() }, fn(r) {
+        sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        reuse(r, false)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
-    col.show(now.offered, fn(l) {
-      if centered {
-        sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      }
-      sf::tap_text_node(l, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
-        open_add_station(core, here, [], existing=true)
-      }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
-    }, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
@@ -386,53 +403,18 @@ fn first_command_steps_node(v : view::View, core : Core, here : Here) -> Unit {
 }
 
 ///|
-/// The first station's command steps folded under `label` (a link, as the other workspace's is) in node `v`, below what is offered
-/// first: opened (and closed) as it is pressed, and open whatever else once a command is made (its wait shown till it
-/// joins).
-fn first_folded_steps_node(v : view::View, core : Core, here : Here, label : () -> String) -> Unit {
-  let open = fn() { adding.others.get() || adding.made.get() is Some(_) }
-  v.show(fn() { adding.made.get() is Option::None }, fn(l) {
-    sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::tap_text_node(l, label, fn() { adding.others.set(!adding.others.untracked()) }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  v.show(open, fn(s) {
-    sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    first_command_steps_node(s, core, here)
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-}
-
-///|
-/// On a phone (station_relay 1), the first station's one way in node `v`, as the desktop app's 添加这台 Mac stands
-/// there (the page's words over it say why and what to do): its download link sent to the computer by the system's
-/// share sheet (copied where there is none), a capsule in the middle; the link copied, a link under it.
-fn relay_phone_node(v : view::View, core : Core, here : Here) -> Unit {
-  // (the link as it is pressed, in the words of the moment)
-  let copy = fn() {
-    ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
-  }
-  v.box(fn(r) {
-    sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::button_node(r, fn() { tr("android-settings.station.relayShare") }, fn() {
-      let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", app_download_url())])
-      relay_send(words, fn(w) { ui::share(w, "", "", Bytes::new(0)) }, copy)
-    }, tone=.Primary, icon="share", loc="src/sfapp/settings/station_add.pion@stillfail")
+fn phone_desktop_tip_node(card : view::View, core : Core) -> Unit {
+  sf::style_node(card, fn() { relay_card() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::words_node(card, fn() { tr("android-settings.station.phoneDesktopTip") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  card.box(fn(row) {
+    sf::style_node(row, fn() { first_site_row() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::words_node(row, fn() { op_host_of(app_download_url()) }, fn() { download_site_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    sf::button_node(row, fn() { tr("android-settings.station.copySite") }, fn() {
+      ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
+    }, tone=.Plain, pad_x=10.0, min_width=0.0, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
-  v.box(fn(l) {
-    sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::tap_text_node(l, fn() { tr("android-settings.station.relayCopy") }, copy, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
-  }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// What the phone's capsule does with `words` (the download link and who to sign in as): handed to the system's share
-/// sheet (`share`), copied (`copy`) where there is none.
-fn relay_send(words : String, share : (String) -> Bool, copy : () -> Unit) -> Unit {
-  if !share(words) {
-    copy()
-  }
 }
 
 ///|
@@ -975,7 +957,9 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here, close : () ->
   }
   v.box(fn(b) {
     sf::style_node(b, fn() { here_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::words_node(b, fn() { add_here_note(pc) }, fn() { if primary { here_words_even } else { here_words } }, loc="src/sfapp/settings/station_add.pion@stillfail").words_centered(.Is(primary), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    if !primary {
+      sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }
     b.show(fn() { state().2 != "" }, fn(w) {
       sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -1048,4 +1032,19 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
     }
     Option::None => Option::None
   }
+}
+
+///|
+/// Wait for the station list, workspace and any enabled Hub before showing setup. A task-only rig or an enabled Hub has work of its own.
+pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) -> Bool {
+  guard station_ids(core, here) is Some(ids) else { return false }
+  guard workspace_view(core, here).value is Some(_) else { return false }
+  if !ids.is_empty() || !rigs_listed(core, here).is_empty() {
+    return false
+  }
+  if hub_enabled.unwrap_or(false) {
+    guard hub_of(core, here.workspace).value is Some(hub) else { return false }
+    if hub is codec::Json::Object(_) { return false }
+  }
+  true
 }

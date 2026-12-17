@@ -226,15 +226,23 @@ test "mcp parity: station_move wait enforces workspace isolation and persists th
 }
 
 test "mcp parity: station_version back validates to before launcher refusal" {
-  match validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back"))])) {
-    Err(e) => debug_assert(e == "to: a version list names in earlier", e)
-    Ok(_) => panic("missing to must fail")
+  // (version.ts: `to` a non-empty string, passed on exactly as given)
+  for bad in [base_codec::json_obj([("action", base_codec::json_str("back"))]), base_codec::json_obj([("to", base_codec::json_str(""))]), base_codec::json_obj([("to", base_codec::json_int(5))]), base_codec::json_obj([("to", base_codec::json_null())])] {
+    match validate_station_version_back(bad) {
+      Err(e) => debug_assert(e == "to: a version list names in earlier", e)
+      Ok(_) => panic("a missing, empty or non-string to must fail")
+    }
   }
-  match validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back")), ("to", base_codec::json_str("   "))])) {
-    Err(e) => debug_assert(e == "to: a version list names in earlier", e)
-    Ok(_) => panic("blank to must fail")
+  debug_assert(validate_station_version_back(base_codec::json_obj([("to", base_codec::json_str(" 0.1.5 "))])) == Ok(" 0.1.5 "), "to passed on as given")
+  debug_assert(validate_station_version_back(base_codec::json_obj([("to", base_codec::json_str("0.1.5"))])) == Ok("0.1.5"), "valid to")
+  // (version.ts: `action` left out, null or "" lists; another type or spaces around it is refused)
+  debug_assert(station_version_action(base_codec::json_obj([])) == Ok("list"), "left out lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_null())])) == Ok("list"), "null lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_str(""))])) == Ok("list"), "empty lists")
+  debug_assert(station_version_action(base_codec::json_obj([("action", base_codec::json_str("wait"))])) == Ok("wait"), "wait")
+  for bad in [base_codec::json_bool(false), base_codec::json_str(" update "), base_codec::json_str("Update"), base_codec::json_int(1)] {
+    debug_assert(station_version_action(base_codec::json_obj([("action", bad)])) == Err("action: list, update, back or wait"), "refused action")
   }
-  debug_assert(validate_station_version_back(base_codec::json_obj([("action", base_codec::json_str("back")), ("to", base_codec::json_str(" 0.1.5 "))])) == Ok("0.1.5"), "valid to trimmed")
 }
 
 test "mcp parity: relays node validation, computer input params, and chat_configure tags_add/tags_remove" {

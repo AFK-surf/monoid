@@ -940,12 +940,29 @@ pub fn account_member_ranks(stations : Array[ProfilesStation], list : Array[(Pro
 
 /// One account's item (`workspaceProfiles`' `items.push`).
 fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_codec::Json)]) -> base_codec::Json {
-  let lang = self.lang
-  let sep = i18n::tr(lang, "core-views.list_separator")
   let members : Array[base_codec::Json] = []
   for x in list {
     members.push(self.member(x.0, x.1))
   }
+  self.item_of(key, list, members)
+}
+
+/// One account's item and each member's representative rank (`account_member_ranks`), each member made once.
+fn WpCtx::item_ranks(self : WpCtx, key : String, list : Array[(ProfilesStation, base_codec::Json)]) -> (base_codec::Json, Array[Int]) {
+  let members : Array[base_codec::Json] = []
+  let ranks : Array[Int] = []
+  for x in list {
+    let m = self.member(x.0, x.1)
+    members.push(m)
+    ranks.push(wp_member_rank(m, x.1))
+  }
+  (self.item_of(key, list, members), ranks)
+}
+
+/// One account's item of its members as `WpCtx::member` made them (`list`'s, in its order).
+fn WpCtx::item_of(self : WpCtx, key : String, list : Array[(ProfilesStation, base_codec::Json)], members : Array[base_codec::Json]) -> base_codec::Json {
+  let lang = self.lang
+  let sep = i18n::tr(lang, "core-views.list_separator")
   // (a station with two of its profiles of the account: each named by its profile too)
   if !self.overview_only && members.length() > 1 {
     let counts : Map[String, Int] = Map::new()

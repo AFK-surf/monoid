@@ -424,6 +424,10 @@ pub fn feishu_card_ended(
   let ctype = j_str(card, "type")
   if ctype != "" && ctype != "options" && ctype != "text" { return Ok(()) }
   if end_why == "message" && end_by_ts.starts_with("card-") { return Ok(()) }
+  let effective_said = match feishu_card_ended_text(ts, said) {
+    Some(t) => t
+    None => return Ok(())
+  }
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
@@ -431,7 +435,7 @@ pub fn feishu_card_ended(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
-  let card_json = feishu_card_ended_json(ctype, said, end_why)
+  let card_json = feishu_card_ended_json(ctype, effective_said, end_why)
   let body = base_codec::json_stringify(base_codec::json_obj([("content", base_codec::json_str(card_json))]))
   let (st, resp, _) = match http_request("PATCH", base + "/open-apis/im/v1/messages/" + url_encode_form_part(ts), hdrs, body, 15000) {
     Ok(r) => r

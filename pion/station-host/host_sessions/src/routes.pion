@@ -44,6 +44,7 @@ pub enum Command {
   SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
+  JobReport(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -82,6 +83,8 @@ pub enum Request {
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
   CrossStationHandoffDone(CrossStationHandoffOutcome)
+  NativeChatHandoffPrepared(NativeChatHandoffOutcome)
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[host_http::Pending])
   CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, Bool, Bool)
@@ -380,6 +383,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
+  }))
+  routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")

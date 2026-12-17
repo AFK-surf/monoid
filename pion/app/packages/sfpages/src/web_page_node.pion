@@ -253,7 +253,7 @@ fn web_close_key(row : view::View, way : WebPageIn, close : Option[() -> Unit], 
 
 ///|
 fn page_covered() -> Bool {
-  sfbase::preview_open() || publish_open() || sfbase::viz_full_open() || sfnoel::noel_open()
+  sfbase::preview_open() || publish_open() || sfbase::viz_full_open() || sfnoel::noel_open() || sfnoel::recap_open()
 }
 
 ///|

@@ -381,7 +381,7 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
   let (dock_w, dock_h) = dock_size(bar, f, col, top, foot, height)
   // (what the block holds laid out from its own edge: its line drawn over it, as an old view's box's border is)
   let inside = x + f.x + f.ml
-  let rail = if sf::native_on() { 0.0 } else { rail_box_w(bar, if moving { Some(f) } else { Option::None }) }
+  let rail = if sf::native_on() || f.rail_w <= 0.0 { 0.0 } else { rail_box_w(bar, if moving { Some(f) } else { Option::None }) }
   let shown = (!bar || peek || f.showing > 0.0) && s > 0.0
   // (its corners: linked where they follow the window's or the tape's, as the block's look says them (a node's worked
   // out from the window's tree's roots: dock_round_node); else one radius all round)
@@ -519,8 +519,8 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
         .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfdesk/frame.pion@stillfail")
         |> ignore
-        // (beside the system's tabs none; else all of its height)
-        r.show(fn() { !sf::native_on() }, fn(m) {
+        // No rail beside native tabs or on the full-window first station page.
+        r.show(fn() { !sf::native_on() && at().rail_w > 0.0 }, fn(m) {
           m.grow(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/frame.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/frame.pion@stillfail") |> ignore
           rail(m)
         }, loc="src/sfdesk/frame.pion@stillfail")

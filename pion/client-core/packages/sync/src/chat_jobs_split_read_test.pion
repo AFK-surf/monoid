@@ -1,0 +1,172 @@
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn split_chat(db : sql::Sql, st : String, keys : Array[String]) -> Unit {
+  let agents : Array[base_codec::Json] = []
+  for key in keys { agents.push(co_agent(key)) }
+  let doc = base_codec::json_obj([("id", base_codec::json_str("id")), ("session", base_codec::json_str("sess")), ("thread", base_codec::json_int(7)), ("agents", base_codec::json_arr(agents))])
+  mt_run(db, "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'id',1,'sess',7,?)",
+    params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(doc))])
+}
+
+fn split_collect(db : sql::Sql, st : String) -> String {
+  match views::collect_chat_jobs(db, st, 7, [], summary=true) {
+    sql::SqlResult::Ok(jobs) => base_codec::json_stringify(base_codec::json_arr(jobs))
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "split reads skip large snapshots and resolve a thread once" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-thread")
+  let db = core.db
+  let st = core.station
+  let param = [base_codec::json_str(st)]
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?1,'z',1,'{}'),(?1,'a',1,'{}')", params=param)
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) SELECT station,key,json_object('pad',hex(zeroblob(65536))) FROM session")
+  mt_run(db, "INSERT INTO session_detail_jobs SELECT station,key,CASE key WHEN 'z' THEN '[{\"id\":\"j\",\"state\":\"running\"}]' ELSE '[]' END FROM session")
+  let answer = fn() -> String {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+    match core.evaluate_chat_jobs_topic(1L, t) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("jobs topic unavailable")
+    }
+  }
+  for keys in [["z"], ["z", "a"]] {
+    split_chat(db, st, keys)
+    db.invalidate_caches()
+    let from = sh.ran.length()
+    let actual = answer()
+    ts_must(co_ran(sh, from, store::sql_jobs_thread()) == 1 && co_ran(sh, from, store::sql_chat_active_id_session_by_thread()) == 0, "one thread lookup")
+    ts_must(co_ran(sh, from, "session_detail_jobs") == 1 && co_ran(sh, from, "JOIN session_detail ") == 0 && co_ran(sh, from, "sd.detail") == 0, "split only")
+    db.set_read_only(true)
+    ts_must(answer() == actual, "document parity")
+    db.set_read_only(false)
+  }
+  mt_run(db, "UPDATE session_detail_jobs SET jobs='[{\"id\":\"j\",\"service\":true}]' WHERE key='a'")
+  let winner = split_collect(db, st)
+  ts_must(winner == "[{\"id\":\"j\",\"state\":\"running\"}]", "first agent wins")
+  db.set_read_only(true)
+  ts_must(split_collect(db, st) == winner, "collision parity")
+  db.set_read_only(false)
+  mt_run(db, "INSERT OR REPLACE INTO meta(key,value) VALUES (?,'1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
+  mt_run(db, "DELETE FROM chat_agent")
+  for archived in [false, true] {
+    if archived { mt_run(db, "UPDATE chat SET archived=1") }
+    let start = sh.ran.length()
+    let actual = answer()
+    ts_must(co_ran(sh, start, store::sql_chat_active_id_session_by_thread()) == 0, "no extra lookup on fallback")
+    db.set_read_only(true)
+    ts_must(answer() == actual, "rebuilding or archived")
+    db.set_read_only(false)
+  }
+  sh.dispose()
+}
+
+test "split reads reuse cards and keep stray jobs separate from non-object cards" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "jobs-cards").db
+  let st = CF_WS + "/maple"
+  let keys = ["absent", "array", "empty", "none", "text"]
+  split_chat(db, st, keys)
+  for key in keys {
+    mt_run(db, "INSERT INTO session(station,key,listed,summary,detail) VALUES (?, ?, 1, '{}', CASE ?2 WHEN 'empty' THEN '{\"jobs\":[]}' WHEN 'absent' THEN '{}' WHEN 'text' THEN json_object('jobs','[{\"id\":\"text\"}]') WHEN 'array' THEN '{\"jobs\":[{\"id\":\"array\"}]}' END)", params=[base_codec::json_str(st), base_codec::json_str(key)])
+  }
+  let _ = store::session_agent_cards_many(db, st, keys)
+  let at = sh.ran.length()
+  let jobs = store::session_jobs_many(db, st, ["empty", "absent", "none", "text", "array", "array", ""])
+  ts_must(jobs.length() == 5 && jobs.get("empty").unwrap_or(None).is_some(), "empty array and unique keys")
+  for key in ["absent", "none"] { ts_must(jobs.get(key) is Some(None), "known absent " + key) }
+  for key in ["text", "array"] { ts_must(store::session_jobs(db, st, key).unwrap_or([]).length() == 1, "decoded " + key) }
+  ts_must(sh.ran.length() == at, "no SQL after cards")
+  let warm = split_collect(db, st)
+  db.set_read_only(true)
+  ts_must(warm == split_collect(db, st), "string parity")
+  db.set_read_only(false)
+  for key in ["non-object", "orphan"] {
+    split_chat(db, st, [key])
+    if key == "non-object" {
+      mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?,'non-object',1,'{}')", params=[base_codec::json_str(st)])
+      mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,'non-object','[]')", params=[base_codec::json_str(st)])
+    }
+    let expected = "[{\"id\":\"stray\"}]"
+    mt_run(db, "INSERT INTO session_detail_jobs VALUES (?,?,?)", params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(expected)])
+    ts_must(split_collect(db, st) == expected, "cold stray")
+    for single in [false, true] {
+      db.invalidate_caches()
+      match store::session_agent_cards_many(db, st, [key]).get(key) {
+        Some(c) => ts_must(key == "non-object" && !c.detail_is_obj && c.session_jobs.is_none(), "card ignores stray")
+        None => ts_must(key == "orphan", "only orphan has no card")
+      }
+      if single { ts_must(base_codec::json_stringify(base_codec::json_arr(store::session_jobs(db, st, key).unwrap_or([]))) == expected, "single stray") }
+      ts_must(split_collect(db, st) == expected, "warm stray")
+    }
+    db.set_read_only(true)
+    ts_must(split_collect(db, st) == expected, "read-only stray")
+    db.set_read_only(false)
+  }
+  sh.dispose()
+}
+
+test "split reads preserve unrelated cards across SSE, listing and rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-summary")
+  let db = core.db
+  let st = core.station
+  let a = ad_json("{\"key\":\"a\",\"connect\":\"local\"}")
+  let b = ad_json("{\"key\":\"b\",\"connect\":\"remote\"}")
+  let c = ad_json("{\"key\":\"c\",\"connect\":\"remote\"}")
+  store::sessions_put(db, st, [c, a, b])
+  ts_must(store::session_detail_put(db, st, "a", ad_json("{\"jobs\":[]}")), "seed")
+  let heard = fn(key : String) -> Bool {
+    match store::elsewhere_probes_many(db, st, [key], true, fn(s : String) -> Bool { s == "local" }).get(key) {
+      Some(p) => p.heard
+      None => panic("missing probe")
+    }
+  }
+  let connect = fn(key : String) -> String {
+    match store::session_agent_cards_many(db, st, [key]).get(key) {
+      Some(card) => j_str(card.summary.unwrap_or(base_codec::Json::Null), "connect")
+      None => ""
+    }
+  }
+  let warm = fn() -> Unit {
+    let at = sh.ran.length()
+    ts_must(heard("c") && connect("c") == "remote" && store::session_jobs(db, st, "c").is_none(), "unrelated")
+    ts_must(store::session_jobs(db, st, "a").is_some() && sh.ran.length() == at, "summary preserves jobs and unrelated caches")
+  }
+  let _ = store::session_jobs_many(db, st, ["a", "b", "c"])
+  ts_must(!heard("a") && heard("b") && heard("c"), "initial probes")
+  b6b_event(core, "session", "{\"key\":\"a\",\"connect\":\"remote\"}")
+  warm()
+  ts_must(connect("a") == "remote" && heard("a"), "new SSE summary")
+  store::sessions_put(db, st, [c, a])
+  warm()
+  ts_must(connect("a") == "local" && !heard("a") && !heard("b"), "new summary and unlisted b")
+  let rolled = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::sessions_put_in_burst(tx, st, [c, b])
+    ts_must(heard("b"), "listed during transaction")
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback" })
+  })
+  ts_must(rolled is sql::SqlResult::Err(_) && !heard("b"), "rollback")
+  mt_run(db, "UPDATE session SET summary='{}' WHERE key='c'")
+  ts_must(connect("c") == "" && !heard("c"), "raw update")
+  let _ = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(tx, st, "a", ad_json("{\"id\":\"new\"}"))
+  })
+  ts_must(store::session_jobs(db, st, "a").unwrap_or([]).length() == 1, "patch")
+  let _ = store::session_detail_put(db, st, "a", ad_json("{\"jobs\":[],\"rev\":2}"))
+  ts_must(store::session_jobs(db, st, "a").unwrap_or([]).is_empty(), "replace detail")
+  mt_run(db, "DELETE FROM session WHERE key='a'")
+  ts_must(store::session_jobs(db, st, "a").is_none() && connect("a") == "", "delete")
+  sh.dispose()
+}

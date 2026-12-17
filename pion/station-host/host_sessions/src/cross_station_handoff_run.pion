@@ -13,17 +13,19 @@ fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plug
   match job {
     Start(j) => run_cross_station_handoff_job(w, j, sched_cache)
     Activate(j) => run_handoff_activate_job(j)
+    StartChat(j) => run_native_chat_handoff_job(w, j, sched_cache)
+    ActivateChat(j) => run_native_chat_activate_job(j)
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
+    VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
   }
 }
 
 fn refuse_handoff_pool_job(job : HandoffPoolJob) -> Unit {
   match job {
-    Start(j) => match j.pending_reply {
-      Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }
-      None => ()
-    }
+    Start(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
+    StartChat(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
+    ActivateChat(j) => match j.pending_reply { Some(done) => { let _ = done.send(host_http::Reply::{ status: 503, body: "{\"error\":\"station stopping\"}" }) }; None => () }
     _ => ()
   }
 }
@@ -440,12 +442,18 @@ fn handle_cross_station_handoff_recovered(
   completed : ImmArray[String],
   aborted : ImmArray[String],
   remaining : Int,
+  remoting~ : Option[Remoting] = None,
 ) -> Unit {
   owner.failover.handoff_recover_running = false
   let now_ms = owner.wall_ms(w)
+  let home_ws = failover_home_ws(Some(w), owner.data).unwrap_or("")
   for sk in completed {
     if owner.failover.handoff_active_jobs.contains(sk) { continue }
-    let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
+    if handoff_session_is_native_chat(db, sk) {
+      handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms)
+    } else {
+      let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
+    }
     let _ = owner.failover.handoff_in_flight.remove(sk)
   }
   let wake_keys : Array[String] = []
@@ -537,6 +545,12 @@ fn try_submit_cross_station_handoff(
   if here == "" { return Err("station identity unavailable") }
   let here_name = { let n = field(cloud, "name"); if n != "" { n } else { here } }
   let home_ws = field(cloud, "workspace")
+  if handoff_session_is_native_chat(db, key) {
+    return try_submit_native_chat_handoff(
+      db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
+      now_ms, turn, error_msg, fail_kind, pending_reply,
+    )
+  }
   let elig = handoff_check_eligibility(db, owner.data, key, home_ws)?
   let cid = elig.threads[0].connect
   let (connect_host, hub_cid, known_id, known_origin, desc_j) = match remote_connect_of(owner.data, cid) {

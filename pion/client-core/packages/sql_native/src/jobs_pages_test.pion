@@ -1,0 +1,28 @@
+import "store"
+
+test "cold jobs reads skip the overflow pages of each snapshot" {
+  let r = rig()
+  let db = sn_open(r)
+  let _ = ok(db.run("INSERT INTO session(station,key,listed,summary) VALUES ('s','a',1,'{}'),('s','b',1,'{}')"))
+  let _ = ok(db.run("INSERT INTO session_detail(station,key,detail) SELECT station,key,json_object('pad',hex(zeroblob(65536))) FROM session"))
+  let _ = ok(db.run("INSERT INTO session_detail_jobs SELECT station,key,'[]' FROM session"))
+  for keys in [["a"], ["a", "b"]] {
+    db.invalidate_caches()
+    let _ = ok(db.exec("PRAGMA shrink_memory"))
+    let before = cache_misses()
+    let jobs = store::session_jobs_many(db, "s", keys)
+    let pages = cache_misses() - before
+    must(pages >= 0L && pages < 12L, "jobs pages " + pages.to_string())
+    for key in keys {
+      match jobs.get(key) {
+        Some(Some(xs)) => must(xs.is_empty(), "empty jobs")
+        _ => panic("missing jobs")
+      }
+    }
+  }
+  let before = cache_misses()
+  let _ = ok(db.all("SELECT detail FROM session_detail"))
+  must(cache_misses() - before >= 32L, "the snapshots still need overflow pages")
+  db.close()
+  r.done()
+}

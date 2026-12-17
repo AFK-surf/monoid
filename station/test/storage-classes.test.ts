@@ -16,6 +16,7 @@ import { readersOf } from "./reference.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { tempDir } from "./temp-dir.ts";
+import { readerSkip } from "./prereq.ts";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
@@ -145,7 +146,7 @@ describe("the upkeep", () => {
     assert.equal(asked, 1);
   });
 
-  for (const mb of [true, false]) test(`the database's log past its bound is cut to nothing by the readers' checkpoint (${mb ? "the reader's" : "the reader thread's"})`, { skip: mb && pionBinary() === null && "the reader is not built here" }, async () => {
+  for (const mb of [true, false]) test(`the database's log past its bound is cut to nothing by the readers' checkpoint (${mb ? "the reader's" : "the reader thread's"})`, { skip: mb && readerSkip(pionBinary(), "the reader is not built here") }, async () => {
     const data = tempDir(join(tmpdir(), "wal-"));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const readers = readersOf(data, mb ? pionBinary() : null);

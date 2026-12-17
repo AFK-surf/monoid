@@ -56,6 +56,7 @@ export type PlaneParts = {
   changes: Stream.Stream<void>;
   key: StationKey;
   up: SubscriptionRef.SubscriptionRef<boolean>;
+  paused?: SubscriptionRef.SubscriptionRef<boolean>;
   /// The provider: fixed, or as cloud.json says (the live station's).
   provider?: Provider;
   /// What describes the station's spans besides its id (`service.version`, `os.type`, …).
@@ -96,7 +97,7 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, secs * 1_000));
 }
 
-export function makeControlPlane({ state, changes, key, up, provider, traceResource = [] }: PlaneParts): ControlPlaneShape {
+export function makeControlPlane({ state, changes, key, up, paused, provider, traceResource = [] }: PlaneParts): ControlPlaneShape {
   const spec = () => specOf(provider ?? state.provider());
   const presenceRetired = Effect.runSync(SubscriptionRef.make(false));
   let handedOver = false;
@@ -139,7 +140,7 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
     state,
     changes,
     spec,
-    presence: presence({ cloud: { state, changes }, key, up, retired: presenceRetired, spec, said, handedOver: () => handedOver }),
+    presence: presence({ cloud: { state, changes }, key, up, paused, retired: presenceRetired, spec, said, handedOver: () => handedOver }),
     told: (type, f) => void listeners.push([type, f]),
     retirePresence: (handover) => {
       if (handover) handedOver = true;

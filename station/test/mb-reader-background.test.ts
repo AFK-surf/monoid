@@ -12,10 +12,11 @@ import { Readers } from "../src/read/pool.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
 
-test("the reader reads what the station asks in the background as the worker does", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("the reader reads what the station asks in the background as the worker does", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-background-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const db = store.db;
@@ -78,7 +79,7 @@ test("the reader reads what the station asks in the background as the worker doe
 // platform, joined by one connect or several, said in or not, at one time or another, at 0 and before it.
 type Taken = { entries: { text: string; calls: number }[] };
 
-test("the reader reads a connect's recent people as the reference does, off the chat order and without it", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+test("the reader reads a connect's recent people as the reference does, off the chat order and without it", { skip: readerSkip(binary, "the reader is not built here") }, async (t) => {
   const data = mkdtempSync(join(tmpdir(), "recent-connect-people-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const worker = new Readers(data, 1, REFERENCE);

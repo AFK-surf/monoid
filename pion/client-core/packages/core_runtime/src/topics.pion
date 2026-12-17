@@ -22,6 +22,23 @@ fn emit_refresh_for(
     let (name, only) = told
     emit_topic_refresh(sess, name, only=only)
   }
+  emit_archive_ui_config_changes(sess)
+}
+
+/// The archive of each workspace whose `ui_config.chats_mine_only` turned read again (it shows the viewer's own alone
+/// there): only then, never as every cloud commit, the archive reading all it holds of a workspace.
+fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
+  let flipped = sess.core.take_ui_config_changed_ws()
+  if flipped.length() == 0 {
+    return
+  }
+  let shown = sess.core.workspace
+  emit_topic_refresh(sess, "archive", only=fn(topic : protocol::Topic) -> Bool {
+    match protocol::topic_scope_of(topic) {
+      protocol::TopicScope::Workspace(ws) => flipped.contains(ws)
+      _ => flipped.contains(shown)
+    }
+  })
 }
 
 /// The account's default `(station, workspace)` moved while it stays mounted (the device's workspace in view taken up
@@ -39,6 +56,7 @@ fn rebind_default_told(sess : RuntimeSession, st : String, ws : String) -> Unit 
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
 fn emit_me_changes(sess : RuntimeSession) -> Unit {
   let changes = sess.core.take_cloud_me_changes()
+  emit_archive_ui_config_changes(sess)
   if changes.account {
     emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
   }

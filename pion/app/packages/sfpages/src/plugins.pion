@@ -278,7 +278,7 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
   let bw_client_id_field : ui::Field = ui::Field::new()
   let bw_client_secret_field : ui::Field = ui::Field::new()
   let bw_2fa_field : ui::Field = ui::Field::new()
-  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
+  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad_now()
   let pill_wrap = fn(parent : view::View, make : (view::View) -> Unit) {
     parent.box(fn(w) {
       w.margin(.Is((pill_out, 0.0, pill_out, 0.0)), loc="src/sfpages/plugins.pion@stillfail") |> ignore
@@ -459,7 +459,7 @@ fn bw_status_card_node(b : view::View, core : settings::Core, ws : () -> String,
 fn bw_unlock_card_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> Unit {
   let bw_unlock_pin_field : ui::Field = ui::Field::new()
   let bw_unlock_master_field : ui::Field = ui::Field::new()
-  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad
+  let pill_out = sf::card_foot_in(sf::button_height()) - sf::card_pad_now()
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.plugins.bitwarden.unlock") }, note=fn() { sf::t("web-pages.plugins.bitwarden.ask.lockedHint") }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { settings::text(view(), "unlockMethod") == "pin" && !settings::flag(view(), "pinLockedOut") }, fn(s) {

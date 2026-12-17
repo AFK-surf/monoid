@@ -762,3 +762,64 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
     }
   })
 }
+
+///|
+/// The workspace switcher shared by the home and first-station bars.
+pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], ready? : (view::View) -> Unit) -> Unit {
+  let open = fn(s : view::View) { open_workspaces(src, sf::Anchor::Node(s), along=.End) }
+  sf::bar_pill_group_node(ws_slot, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(ws_pill) {
+    sf::action_box_node(ws_pill, fn() { collections::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }, open, fn(s) {
+      s
+      .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+      .height(.Is(Some(34.0)), loc="src/sfpages/workspace.pion@stillfail")
+      .radius(.Is(17.0), loc="src/sfpages/workspace.pion@stillfail")
+      .padding(.Is((6.0, 0.0, 16.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail")
+      .gap(.Is(4.0), loc="src/sfpages/workspace.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+      sf::bar_pill_key_press_node(s)
+      workspace_pull_node(s, src)
+      if ready is Some(f) { f(s) }
+      sf::icon_node(s, "chevron-down", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/workspace.pion@stillfail") |> sf::popover_morph_chrome_node
+      s.show(fn() { collections::opt_map(workspace(), fn(w) { sf::has_station_mark(w.emoji, w.icon) }).unwrap_or(false) }, fn(m) {
+        sf::popover_morph_chrome_node(m)
+        sf::station_mark_node(m, fn() { collections::opt_map(workspace(), fn(w) { w.emoji }).unwrap_or("") }, fn() { collections::opt_map(workspace(), fn(w) { w.icon }).unwrap_or("") }, 20.0, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfpages/workspace.pion@stillfail")
+      }, loc="src/sfpages/workspace.pion@stillfail")
+      // (a row, its name cut short along it: what the bar keeps of it, four of its size, above)
+      let name = fn() { collections::opt_map(workspace(), fn(w) { w.name }).unwrap_or("") }
+      sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, loc="src/sfpages/workspace.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+      |> sf::popover_morph_anchor_node
+    }, loc="src/sfpages/workspace.pion@stillfail")
+    |> ignore
+    // (what the others have waiting, overlaid vertically centered inside the right semicircle of the outer r=20
+    // glass pill (inner action box r=17) so it never touches the curved rim or shifts the workspace title)
+    let marks = fn() {
+      match workspace() {
+        Some(w) => settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), w.id)
+        Option::None => Option::None
+      }
+    }
+    ws_pill.show(fn() { settings::field(marks(), "others") is Some(codec::Json::String(_)) }, fn(m) {
+      m
+      .over(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+      .row(.Is(true), loc="src/sfpages/workspace.pion@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/workspace.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace.pion@stillfail")
+      .says(.By(fn() { Some(view::said(.Image, label=settings::text(marks(), "othersLabel"))) }), loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+      m.box(fn(at) {
+        at.offset(.Is((-6.0, 0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+        sf::popover_morph_chrome_node(m)
+        chat_mark_node(at, fn() { settings::text(marks(), "others") })
+      }, loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/workspace.pion@stillfail")
+  }, loc="src/sfpages/workspace.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
+  .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
+  |> ignore
+}

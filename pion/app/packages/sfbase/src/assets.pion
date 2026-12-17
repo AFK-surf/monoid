@@ -2,6 +2,7 @@
 // Keeps large font blobs (`inter_face.mbt`, `share_face.mbt`) out of the core
 // `wasm32` module and eliminates dead Hermes bytecode (`mermaid_hbc.mbt`).
 
+import "codec"
 import "hostapi"
 import "signals"
 import "zip"
@@ -16,6 +17,11 @@ struct AppAssetState {
   mut share_files_failed : Bool
   share_files_ver : signals::Signal[Int]
   mut mermaid_script_provider : () -> Option[Bytes]
+  mut recap_gz_provider : () -> Bytes
+  mut recap_request : () -> Unit
+  mut recap_unzipped : Option[String]
+  mut recap_failed : Bool
+  recap_ver : signals::Signal[Int]
 }
 
 fn empty_app_bytes() -> Bytes {
@@ -30,6 +36,9 @@ fn no_mermaid_script() -> Option[Bytes] {
   None
 }
 
+fn no_recap_request() -> Unit {
+}
+
 let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
   AppAssetState::{
     inter_gz_provider: empty_app_bytes,
@@ -41,6 +50,11 @@ let app_asset_state : signals::Ref[AppAssetState] = signals::ref_new(
     share_files_failed: false,
     share_files_ver: signals::signal(0),
     mermaid_script_provider: no_mermaid_script,
+    recap_gz_provider: empty_app_bytes,
+    recap_request: no_recap_request,
+    recap_unzipped: None,
+    recap_failed: false,
+    recap_ver: signals::signal(0),
   },
 )
 
@@ -175,4 +189,81 @@ pub fn share_face_carried_ready() -> Bool {
     i += 1
   }
   true
+}
+
+/// Register the gzipped 2026 Christmas Recap HTML provider (native embedded or web on-demand).
+pub fn register_christmas_recap_html(provider : () -> Bytes) -> Unit {
+  app_asset_state.v.recap_gz_provider = provider
+  app_asset_state.v.recap_unzipped = None
+  app_asset_state.v.recap_failed = false
+  app_asset_state.v.recap_ver.update(fn(n) { n + 1 })
+}
+
+/// Register an on-demand fetch trigger for hosts (such as Web) that do not embed the recap HTML in Wasm.
+pub fn register_christmas_recap_request(request : () -> Unit) -> Unit {
+  app_asset_state.v.recap_request = request
+}
+
+/// Trigger on-demand loading of the recap HTML if it is not yet available.
+pub fn request_christmas_recap_html() -> Unit {
+  if app_asset_state.v.recap_unzipped is Some(_) {
+    return
+  }
+  let gz = (app_asset_state.v.recap_gz_provider)()
+  if gz.length() > 0 {
+    return
+  }
+  app_asset_state.v.recap_failed = false
+  (app_asset_state.v.recap_request)()
+}
+
+/// Mark that on-demand fetching of the recap HTML failed so the overlay can show its fallback summary.
+pub fn mark_christmas_recap_failed() -> Unit {
+  app_asset_state.v.recap_failed = true
+  app_asset_state.v.recap_ver.update(fn(n) { n + 1 })
+}
+
+/// Whether fetching or decoding the recap HTML failed. Subscribes to asset state changes.
+pub fn christmas_recap_failed() -> Bool {
+  let _ = app_asset_state.v.recap_ver.get()
+  app_asset_state.v.recap_failed
+}
+
+/// Lazily gunzips and caches the 2026 Christmas Recap HTML document. Subscribes to asset state changes.
+pub fn christmas_recap_html() -> Option[String] {
+  let _ = app_asset_state.v.recap_ver.get()
+  match app_asset_state.v.recap_unzipped {
+    Some(s) => Some(s)
+    None => {
+      if app_asset_state.v.recap_failed {
+        return None
+      }
+      let gz = (app_asset_state.v.recap_gz_provider)()
+      if gz.length() == 0 {
+        return None
+      }
+      match zip::gunzip(gz) {
+        Some(raw) => {
+          let html = codec::utf8_text(raw, raw.length())
+          if html == "" {
+            app_asset_state.v.recap_failed = true
+            None
+          } else {
+            app_asset_state.v.recap_unzipped = Some(html)
+            Some(html)
+          }
+        }
+        None => {
+          app_asset_state.v.recap_failed = true
+          hostapi::log("sfbase::assets: failed to gunzip christmas_recap_2026.html.gz")
+          None
+        }
+      }
+    }
+  }
+}
+
+/// Whether the 2026 Christmas Recap HTML asset is currently registered and decodable.
+pub fn has_christmas_recap_html() -> Bool {
+  christmas_recap_html() is Some(_)
 }

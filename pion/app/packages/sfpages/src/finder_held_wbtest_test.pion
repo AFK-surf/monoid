@@ -123,6 +123,11 @@ test "finder effective filters keep long duplicate names and transient tabs with
     })
     finder_cleared()
     finder_src.v = Some(src)
+    finder.only_here.set(true)
+    let options : Array[FindLine] = []
+    finder_broaden_lines(options)
+    if options.length() != 1 { panic("Single workspace has no other workspaces") }
+    finder.only_here.set(false)
     finder.station.set("b")
     finder.project.set(Some(name))
     let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=width, h=720.0, platform=2, pointing=.Finger, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
@@ -215,4 +220,15 @@ test "finder effective station-only scopes never present an empty filter panel" 
     if sf::panel_depth() != 0 || !focused.v || finder.station.get() != "" || t.query(.Button, label=label).is_some() { panic("Stale option left an empty panel") }
   }
   finder_cleared()
+}
+
+test "search window reorder ignores headers and removals" {
+  let rows = match codec::parse_json("{\"items\":[{\"id\":\"a\",\"station\":\"s\",\"title\":\"A\"},{\"id\":\"b\",\"station\":\"s\",\"title\":\"B\"}]}") {
+    Ok(v) => sfbase::search_view(v).chats
+    Err(_) => panic("chat fixture")
+  }
+  let a = FindLine::Chat(rows[0])
+  let b = FindLine::Chat(rows[1])
+  if finder_late_delta([a, b], [.Head("Chats"), b]) != 0 { panic("Removed row") }
+  if finder_late_delta([a, b], [b, a]) != -1 { panic("Reordered rows") }
 }

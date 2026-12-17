@@ -205,7 +205,7 @@ test "model overview cut: a field named twice is read whole, its last value as a
     let s0 = dbs.ran.length()
     let cold = core.choose_model_overview_or_null(st)
     let cut = pcs_asked(dbs, s0, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_SQL)
-    let whole_reads = pcs_asked(dbs, s0, dbs.ran.length(), "SELECT address, kind, json, confirmed FROM station WHERE address = ? AND kind = ?")
+    let whole_reads = overview_reads(dbs, s0)
     ch_must(cut == 1 && whole_reads == 1 && core.overview_cache.model_slim_reads == 0 && core.overview_cache.overviews_read == 1, c.0 + ": cut, then read whole: " + cut.to_string() + "/" + whole_reads.to_string())
     ch_must(present::cj_eq(cold, mc_whole(core, st)), c.0 + ": as parsed whole: " + base_codec::json_stringify(cold))
     ch_must(present::cj_false(cold, "claudeTui"), c.0 + ": its last value: " + base_codec::json_stringify(cold))

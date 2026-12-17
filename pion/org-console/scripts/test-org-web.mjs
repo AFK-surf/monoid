@@ -141,7 +141,7 @@ const store=new Map();
 const storage={getItem:key=>store.get(key),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
 storage.setItem("org.account",JSON.stringify({access_token:"fixture-access",refresh_token:"fixture-refresh"}));
 const paths=[];
-const org={name:"Acme Robotics",id:"org_demo",role:"owner"};
+const org={name:"Acme Robotics",id:"org_demo",status:"active",roles:["owner"]};
 const sockets=[];
 class Socket {
   constructor(url,protocols) { this.url=url; this.protocols=protocols; sockets.push(this); }
@@ -165,6 +165,9 @@ const page={
       "/v1/orgs/org_demo/workspaces":{workspaces:[]},
       "/v1/orgs/org_demo/members":{members:[]},
       "/v1/orgs/org_demo/stations":{stations:[]},
+      "/v1/orgs/org_demo/teams":{teams:[]},
+      "/v1/orgs/org_demo/grants":{grants:[]},
+      "/v1/orgs/org_demo/pools":{pools:[]},
       "/v1/orgs/org_demo/provision-keys":{keys:[]},
     };
     return Response.json(results[url] || {},{status:results[url]?200:404});
@@ -187,22 +190,24 @@ assert.ok(host.presents>0);
 assert.ok(paths.includes("/v1/orgs/org_demo/audit?limit=8"),JSON.stringify(paths));
 assert.ok(host.faces.some(f=>f.face===3));
 assert.ok(host.faces.some(f=>f.face===1));
-host.pointer(0,78,198,0);
-host.pointer(2,78,198,0);
+// (the sidebar's 工作区 / Workspaces, under its group's heading)
+host.pointer(0,78,184,0);
+host.pointer(2,78,184,0);
 await frames(5);
 assert.equal(sockets.length,1);
 const [socket]=sockets;
 assert.equal(socket.url,"wss://org.example.com/v1/events");
 assert.deepEqual(socket.protocols,["stillfail-events","stillfail-token.fixture-access"]);
 const reads=()=>paths.filter(p=>p==="/v1/orgs/org_demo/workspaces").length;
-assert.equal(reads(),1);
+const before=reads();
+assert.ok(paths.includes("/v1/orgs/org_demo/teams"),JSON.stringify(paths));
 socket.message({type:"org",id:"other",lists:["workspaces"]});
 socket.message({type:"org",id:org.id,lists:["members"]});
 await frames(1);
-assert.equal(reads(),1);
+assert.equal(reads(),before);
 socket.message({type:"org",id:org.id,lists:["workspaces"]});
 await frames(4);
-assert.equal(reads(),2);
+assert.equal(reads(),before+1);
 assert.ok(paths.includes("/v1/orgs/org_demo/workspaces"),JSON.stringify(paths));
 assert.equal(host.stops,0);
 console.log("org wasm boot, fonts, API, frame and pointer passed",host.presents,paths);
@@ -241,6 +246,7 @@ const browser={
     if(auth==="Bearer fixture-access")return Response.json({},{status:401});
     assert.equal(auth,"Bearer fresh");
     if(url.startsWith("/v1/orgs/error/"))return Response.json({error:"fixture"},{status:Number(url.split("/").pop())});
+    if(url.includes("format=csv"))return new Response("a,b\n",{headers:{"x-truncated":"true"}});
     return Response.json({});
   }
 };
@@ -253,8 +259,10 @@ for(const status of [403,409,429]){
   assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/error/"+status}),{status,data:{error:"fixture"}});
 }
 for(const format of ["csv","jsonl"]){
-  await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format});
+  const done=await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format,query:{format}});
   assert.equal(download,"audit."+format);
+  // (an export cut to its newest events says so)
+  assert.equal(done.data.truncated,format==="csv"?"true":undefined);
 }
 const ways={afk:true,afk_name:"Example AFK",other:true,password:false};
 assert.deepEqual(await dispatch({op:"logout"}),{status:200,data:{auth:ways}});
@@ -368,7 +376,7 @@ for (const end of ["logout","401","deselect"]) {
     clearTimeout(){timer=undefined},
     fetch:async()=>Response.json({},{status:denied?401:200})
   });
-  await dispatch({op:"route",body:{org:"here",tab:"members"}});
+  await dispatch({op:"route",body:{org:"here",tab:"teams"}});
   const first=sockets.at(-1);
   first.close();
   assert.equal(timer.ms,1000);

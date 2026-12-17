@@ -172,6 +172,9 @@ fn live_raw_meta(hash : String, size : Int64) -> station_replica::FileMeta {
 // Transcript chunks are asked for this many at a time (4 MiB each), well under the exporter's 64 MiB chunk cache,
 // so a first upload of every chunk never makes them all again on disk at once.
 let CHUNK_SOURCE_BATCH : Int = 8
+// Local attachments are asked for this many at a time: thousands in one `sources` ask hold the exporter's pipe for
+// seconds, and every pass waits behind it (places.ts `LOCAL_SOURCE_BATCH`).
+let LOCAL_SOURCE_BATCH : Int = 32
 
 // A transcript chunk's file is a cache entry the exporter can evict before the bundle reads it:
 // `resolve` asks the exporter to make the chunk again from its transcript.
@@ -495,13 +498,14 @@ fn live_publish(
         let local : Array[String] = []
         let shared : Array[String] = []
         for hash in need { if tf.contains(hash) { shared.push(hash) } else { local.push(hash) } }
-        let paths : Map[String,String] = if local.length() == 0 { Map::new() } else { sources(local)? }
+        let paths : Map[String,String] = Map::new()
         let ask = fn(batch : Array[String]) -> Result[Unit,String] {
           if batch.length() == 0 { return Ok(()) }
           let found = sources(batch)?
           for h in batch { match found.get(h) { Some(p) => paths.set(h,p); None => () } }
           Ok(())
         }
+        let mut local_at = 0
         let mut shared_at = 0
         if !partial { for hash in pending { need.push(hash) } }
         let hot = base.is_some()
@@ -530,6 +534,15 @@ fn live_publish(
               ask(batch)?
             }
             shared_at += 1
+          }
+          if attachment && !chunk {
+            if local_at % LOCAL_SOURCE_BATCH == 0 {
+              let end = if local_at + LOCAL_SOURCE_BATCH < local.length() { local_at + LOCAL_SOURCE_BATCH } else { local.length() }
+              let batch : Array[String] = []
+              for j in local_at..<end { batch.push(local[j]) }
+              ask(batch)?
+            }
+            local_at += 1
           }
           if !attachment && (i - attachments) % CHUNK_SOURCE_BATCH == 0 {
             let batch : Array[String] = []

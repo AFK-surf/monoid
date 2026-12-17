@@ -376,3 +376,41 @@ test("oversized hub reply falls back to direct iroh when fallback is enabled and
   b.client.stop();
   c.client.stop();
 });
+
+test("dark wake closes the hub, suppresses dials and resumes immediately", async () => {
+  const hub = new MockHub();
+  const { client } = station(hub, A);
+  client.setPaused(true);
+  client.start();
+  assert.equal(hub.open(), 0);
+  client.setPaused(false);
+  await settle(hub);
+  assert.equal(hub.open(), 1);
+  client.setPaused(true);
+  client.reconnect();
+  await settle(hub);
+  assert.equal(hub.open(), 0);
+  client.setPaused(false);
+  await settle(hub);
+  assert.equal(hub.open(), 1);
+  client.stop();
+});
+
+test("full wake cannot reconnect a station the hub replaced or revoked", () => {
+  for (const reason of ["replaced", "revoked"]) {
+    let receive!: (text: string) => void;
+    const client = new HubClient({
+      url: "ws://127.0.0.1", station: A, workspaces: () => [WS], cursorPath: null,
+      dial: (_url, on) => {
+        receive = on.message;
+        return { send() {}, close() {} };
+      },
+    });
+    client.start();
+    receive(JSON.stringify({ type: "kicked", reason, epoch: 2 }));
+    client.setPaused(true);
+    client.setPaused(false);
+    assert.equal(client.counts.dials, 1, reason);
+    client.stop();
+  }
+});

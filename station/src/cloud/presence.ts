@@ -78,6 +78,7 @@ export type PresenceParts = {
   /// Per-presence retirement signal (plane.ts `retirePresence`): once true, closes the socket at once and never
   /// reconnects, without changing the station's global `up` state.
   retired?: SubscriptionRef.SubscriptionRef<boolean>;
+  paused?: SubscriptionRef.SubscriptionRef<boolean>;
   spec: () => ProviderSpec;
   /// What the cloud tells the station of besides its state (plane.ts `told`).
   said?: (event: CloudSaid) => void;
@@ -169,19 +170,26 @@ export const presence = (parts: PresenceParts) => Effect.suspend(() => {
 
 type Track = (work: Promise<unknown>) => void;
 
-const presenceLoop = ({ cloud, key, up, retired, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts, writePresence: ReturnType<typeof presenceWriter>, track: Track, disconnected: () => void) => Effect.gen(function* () {
+const presenceLoop = ({ cloud, key, up, retired, paused, spec, said, every = wall.every, after = wall.after, fatal = endProcess }: PresenceParts, writePresence: ReturnType<typeof presenceWriter>, track: Track, disconnected: () => void) => Effect.gen(function* () {
   const isRetired = () => (retired ? SubscriptionRef.get(retired) : Effect.succeed(false));
   const until = (wanted: boolean) => SubscriptionRef.changes(up).pipe(Stream.filter((now) => now === wanted), Stream.runHead);
   const untilRetired = () => (retired ? SubscriptionRef.changes(retired).pipe(Stream.filter((now) => now), Stream.runHead) : Effect.never);
+  const power = (wanted: boolean) => paused ? SubscriptionRef.changes(paused).pipe(Stream.filter((v) => v === wanted), Stream.runHead) : Effect.never;
   const untilDown = () => (retired ? Effect.raceFirst(until(false), untilRetired()) : until(false));
   let backoff = 1000;
   const replaced = new Replaced((conflict) => writePresence(!conflict, conflict ? CONFLICT_ERROR : null, conflict));
   for (;;) {
     if (yield* isRetired()) return yield* Effect.never;
-    if (!(yield* SubscriptionRef.get(up))) {
-      yield* until(true);
-      if (yield* isRetired()) return yield* Effect.never;
+    if (paused && SubscriptionRef.getUnsafe(paused)) {
+      writePresence(false, "station paused during macOS dark wake");
+      yield* Effect.raceFirst(power(false), untilRetired());
       backoff = 1000;
+      continue;
+    }
+    if (!(yield* SubscriptionRef.get(up))) {
+      yield* Effect.raceFirst(until(true), Effect.raceFirst(power(true), untilRetired()));
+      backoff = 1000;
+      continue;
     }
     const s = cloud.state;
     s.reload();
@@ -198,9 +206,12 @@ const presenceLoop = ({ cloud, key, up, retired, spec, said, every = wall.every,
     const plane = spec();
     // The socket, until it ends or the station stops answering / presence is retired (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
-    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal, track), Effect.as(untilDown(), notAnswering)));
+    const sleeping = { ...notAnswering, why: "station paused during macOS dark wake", reconnectNow: true };
+    const stop = Effect.raceFirst(Effect.as(untilDown(), notAnswering), Effect.as(power(true), sleeping));
+    const ended = yield* Effect.result(Effect.raceFirst(connect(s, key, plane, said, every, after, replaced, writePresence, fatal, track), stop));
     disconnected();
     if (ended._tag === "Success") replaced.ended(ended.success.code, ended.success.held);
+    if (ended._tag === "Success" && ended.success === sleeping) { backoff = 1000; continue; }
     const why = ended._tag === "Success" ? ended.success.why : failureText(ended.failure);
     writePresence(false, replaced.conflict ? `${CONFLICT_ERROR} (${why})` : why, replaced.conflict);
     if (ended._tag === "Success") {
@@ -231,10 +242,10 @@ const presenceLoop = ({ cloud, key, up, retired, spec, said, every = wall.every,
     });
     const waited = yield* Effect.raceFirst(
       Effect.as(Effect.sleep(backoff), "slept" as const), // timer: a retry after a failure, with a backoff
-      Effect.raceFirst(Effect.as(originChanged, "origin" as const), Effect.as(untilRetired(), "retired" as const)),
+      Effect.raceFirst(Effect.as(Effect.raceFirst(originChanged, power(true)), "changed" as const), Effect.as(untilRetired(), "retired" as const)),
     );
     if (waited === "retired") return yield* Effect.never;
-    if (waited === "origin") {
+    if (waited === "changed") {
       backoff = 1000;
       continue;
     }
@@ -325,7 +336,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         tell();
         tellWays();
       });
-      if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays);
+      if (plane.provider === "stillfail") unlistenWays = waysOf(s).listen(tellWays); // local-listen: the ways' change listener (waysTeller's function), no socket
       let failed: Error | null = null;
       // What the plane said that this station could not take (a write a full disk refused: ENOSPC, or anything else it
       // threw; the error's code says which): not taken, said as an error, and never thrown out of the socket's

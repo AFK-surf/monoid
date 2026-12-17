@@ -65,6 +65,9 @@ struct Count {
 
 test "a rolling cache's kind" {
   let k = fn(key : String, want : String) { cache_prune_must(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
+  let apk_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  k("android-apk-linux-x64-v1-" + apk_hash, "Some(android-apk-linux-x64-v1)")
+  k("android-apk-linux-x64-v2-" + apk_hash, "Some(android-apk-linux-x64-v2)")
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
@@ -698,6 +701,10 @@ test "pion-ui-cas composite keys fold to v<N>-<pion_sha> and prune across lockfi
   // Existing 1-hash and 2-part run_id forms still fold to the same kind.
   k("pion-ui-cas-client-core-linux-x64-v2-" + sha1 + "-49065559304-1", "Some(pion-ui-cas-client-core-linux-x64-v2-" + sha1 + ")")
   k("pion-ui-cas-linux-x64-v10-" + sha1 + "-" + lock1, "Some(pion-ui-cas-linux-x64-v10-" + sha1 + ")")
+  let contract = "pion-ui-cas-client-core-contract-linux-x64-v2-" + sha1
+  k(contract + "-" + lock1, "Some(" + contract + ")")
+  k(contract + "-" + lock2, "Some(" + contract + ")")
+  f(contract + "-" + lock1, "Some(pion-ui-cas-client-core-contract-linux-x64, true)")
   // The web's wasm32 slot (its ssa/ kept) supersedes v1 as a variant of one family.
   k("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64-v2-" + sha1 + ")")
   f("pion-ui-cas-web-linux-x64-v2-" + sha1 + "-" + lock1, "Some(pion-ui-cas-web-linux-x64, true)")
@@ -894,6 +901,7 @@ test "pion-ui.yml's Linux CAS slots roll by src_hash and supersede their lockfil
   for slot in [
     "linux-x64-v10", "sfpages-linux-x64-v1", "web-linux-x64-v2", "pages-test-linux-x64-v1", "sfapp-linux-x64-v1",
     "realsize-linux-x64-v2", "fullstack-linux-x64-v1", "replay-linux-x64-v1", "host-linux-x64-v2",
+    "ui-motion-linux-x64-v1", "pages-motion-linux-x64-v1",
   ] {
     let base = "pion-ui-cas-" + slot + "-" + sha + "-" + lock
     let old = base
@@ -926,5 +934,34 @@ test "pion-ui.yml's Linux CAS slots roll by src_hash and supersede their lockfil
       never_missing,
     )
     cache_prune_must(ids_opt(next) == "Some([new1])", slot + ": " + ids_opt(next))
+  }
+}
+
+test "the motion gates' slots are kinds of their own beside the slots they restore from" {
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let t = iso_s("2026-12-17T12:00:00Z")
+  let sha = "db735fefd1d29712b6df8f047fa7c6a152cc1042"
+  let lock = "0edf13257d8a3389ed05320fd427cfa1b11ed01ca9e5345a2a54c9cdcd17797f"
+  let src = "3fc7e98fa4fe1e9b"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 300L * 1000000L, created: t, accessed: t }
+  for pair in [("ui-motion", "sfapp"), ("pages-motion", "pages-test")] {
+    let (motion, base) = pair
+    let mk = "pion-ui-cas-" + motion + "-linux-x64-v1-" + sha + "-" + lock + "-" + src
+    let bk = "pion-ui-cas-" + base + "-linux-x64-v1-" + sha + "-" + lock + "-" + src
+    cache_prune_must(kind_str(kind_of(mk)) == "Some(pion-ui-cas-" + motion + "-linux-x64-v1-" + sha + ")", mk)
+    cache_prune_must(fam_str(family_of(mk)) == "Some(pion-ui-cas-" + motion + "-linux-x64, true)", fam_str(family_of(mk)))
+    // a motion slot saved after the one it restored from supersedes nothing: both stay
+    let gone = select_prune_targets(
+      [
+        Cache::{ ..c, id: "base", key: bk, created: t - 3600.0, accessed: t - 3600.0 },
+        Cache::{ ..c, id: "motion", key: mk, created: t - 30.0, accessed: t - 30.0 },
+      ],
+      main,
+      heads,
+      t,
+      never_missing,
+    )
+    cache_prune_must(ids_opt(gone) == "Some([])", motion + ": " + ids_opt(gone))
   }
 }

@@ -553,7 +553,21 @@ type Target = {
   platform?: string;
 };
 
-export type Options = { releases: string; bases: number; jobs: number; deadline: number | null; into: string; platform?: string | null };
+/** Compile the Android applier and its batch entry point in the caller's scratch directory. */
+export function compileDeltaJava(work: string): string {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
+  const out = join(work, "classes");
+  const batchSrc = join(work, "java-src/dev/mbui/DeltaBatch.java");
+  mkdirSync(dirname(batchSrc), { recursive: true });
+  writeFileSync(batchSrc, DELTA_BATCH_JAVA);
+  const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
+  const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
+  return out;
+}
+
+export type Options = { releases: string; bases: number; jobs: number; deadline: number | null; into: string; platform?: string | null; javaClasses?: string };
 
 class Run {
   readonly warnings: string[] = [];
@@ -756,17 +770,8 @@ class Run {
   /** Delta.java, DeltaBatch.java and JZlib compiled once (null: no javac here, and no Android delta). */
   private javaClasses(): string | null {
     if (this.classes !== undefined) return this.classes;
-    const root = fileURLToPath(new URL("..", import.meta.url));
-    const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
-    const out = join(this.work, "classes");
-    const batchSrc = join(this.work, "java-src/dev/mbui/DeltaBatch.java");
     try {
-      mkdirSync(dirname(batchSrc), { recursive: true });
-      writeFileSync(batchSrc, DELTA_BATCH_JAVA);
-      const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
-      const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs], { encoding: "utf8" });
-      if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
-      return (this.classes = out);
+      return (this.classes = this.o.javaClasses ?? compileDeltaJava(this.work));
     } catch (e) {
       this.warn(`the Java applier was not compiled (${why(e)}): no Android delta, which only it can check`);
       return (this.classes = null);

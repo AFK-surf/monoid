@@ -1686,3 +1686,5 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
 }
 
 #include "station_dedup.h"
+
+#include "station_power.h"

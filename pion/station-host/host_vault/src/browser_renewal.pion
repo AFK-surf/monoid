@@ -3,7 +3,9 @@ import "sql_db"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 
-pub fn VaultActor::take_browser_changes(self : VaultActor) -> Array[VaultTold] {
+// `db`: the connection the requests changed are read on (the sessions actor's own); none: one of its own, waiting
+// on nothing.
+pub fn VaultActor::take_browser_changes(self : VaultActor, db : Option[sql_db::Db] = None) -> Array[VaultTold] {
   let items : Array[VaultTold] = []
   self.browser_changes.with_lock(fn(changes) {
     for key in changes.keys() {
@@ -14,6 +16,7 @@ pub fn VaultActor::take_browser_changes(self : VaultActor) -> Array[VaultTold] {
     }
     changes.clear()
   })
+  self.take_request_changes(items, db)
   items
 }
 

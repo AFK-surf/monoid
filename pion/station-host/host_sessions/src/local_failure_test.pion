@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "net"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+extern "C" fn hu_memory_watch(path : Ptr) -> Int
+extern "C" fn hu_memory_unwatch(fd : Int) -> Unit
+extern "C" fn host_dir_watch_instance() -> Int
+extern "C" fn host_fd_is_inotify(fd : Int) -> Int
+
+test "Linux: memory and Antigravity CLI state watches share the process's one inotify instance, each told its own changes" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "linux" { return }
+  let data = fo_temp("one-inotify")
+  let memory : Array[Int] = []
+  for name in ["alpha", "beta", "gamma"] {
+    let dir = data + "/agent/skills/" + name
+    debug_assert(station_sys::mkdir_p(dir), "mkdir " + name)
+    let fd = hu_memory_watch(dir.as_cstr())
+    debug_assert(fd >= 0, "memory watch of " + name)
+    memory.push(fd)
+  }
+  let root = data + "/run/agy-state/" + station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "s1")
+  let first = match agy_state_in(Some(root + "/11111111-1111-4111-8111-111111111111"), data, "s1") { Ok(s) => s; Err(e) => panic(e) }
+  let second = match agy_state_in(Some(root + "/22222222-2222-4222-8222-222222222222"), data, "s1") { Ok(s) => s; Err(e) => panic(e) }
+  let instance = host_dir_watch_instance()
+  debug_assert(instance >= 0 && host_fd_is_inotify(instance) == 1, "the watches' one instance")
+  for fd in [memory[0], memory[1], memory[2], first.fd, second.fd] {
+    debug_assert(fd != instance && host_fd_is_inotify(fd) == 0, "a watch holds no inotify instance of its own")
+  }
+
+  // (a change in the second turn's directory told it, not the first)
+  let token = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(reactor.add(w, second.fd, 2, net::EV_READ), "poll the second")
+  debug_assert(station_sys::write_file_atomic(root + "/22222222-2222-4222-8222-222222222222/state.json", "{}".to_bytes()), "write state")
+  let ready = match reactor.wait(w, 30000) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(ready.length() == 1 && (match ready[0] { Source(2, _) => true; _ => false }), "the second told")
+  reactor.close(w)
+  debug_assert(host_agy_changed(second.fd) > 0 && host_agy_changed(first.fd) == 0, "only the second changed")
+
+  first.unwatch(w)
+  second.unwatch(w)
+  for fd in memory { hu_memory_unwatch(fd) }
+  // (watches made again are on it too)
+  let again = hu_memory_watch((data + "/agent/skills/alpha").as_cstr())
+  debug_assert(again >= 0 && host_fd_is_inotify(again) == 0 && host_dir_watch_instance() == instance, "the same instance again")
+  hu_memory_unwatch(again)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a turn this machine failed (no Agy state watch left) ends there: no account switched, none marked" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("local-failure")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}," +
+  "{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let ok_chk = "{\"state\":\"ok\",\"checkedAt\":100}"
+  let q0 = "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}"
+  fo_set_status(db, "a", ok_chk, q0)
+  fo_set_status(db, "b", ok_chk, q0)
+  let now = 1700000000000L
+  let started : Array[String] = []
+  let open_cb = fn(row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+    started.push(text_column(row, "profile"))
+    Ok(())
+  }
+
+  fo_seed_session(db, "s-local", "claude", "a", 0, "NULL", "opus")
+  for said in [AGY_STATE_WATCH_FAILED, AGY_STATE_DIR_FAILED, "other: " + AGY_STATE_WATCH_FAILED] {
+    debug_assert(local_failure(said), "this machine's: " + said)
+    debug_assert(!upstream_failed(TurnFailKind::Other, said), "no account's circuit: " + said)
+    debug_assert(
+      !handle_turn_ended_failover_with(None, None, eng, db, owner, "s-local", r2_make_run("a", "t-local", ["a"]), said, now, 1000L, on_start=Some(open_cb)),
+      "ended there: " + said,
+    )
+  }
+  debug_assert(started.length() == 0 && fo_session_profile(db, "s-local") == "a", "no account switched")
+  debug_assert(owner.failover.breaker.circuits.length() == 0, "no circuit opened")
+
+  // (what the station cannot read otherwise is still taken as the model's, as Node's failureOf: moved on)
+  fo_seed_session(db, "s-model", "claude", "a", 0, "NULL", "opus")
+  debug_assert(!local_failure("the agent said something unknown"), "a runtime's words are not this machine's")
+  debug_assert(
+    handle_turn_ended_failover_with(None, None, eng, db, owner, "s-model", r2_make_run("a", "t-model", ["a"]), "the agent said something unknown", now, 2000L, on_start=Some(open_cb)),
+    "a model failure moves on",
+  )
+  debug_assert(started == ["b"] && fo_session_profile(db, "s-model") == "b", "to b")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

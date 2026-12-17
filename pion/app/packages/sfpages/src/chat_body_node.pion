@@ -1872,14 +1872,18 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // Wait after an error or a reply that promises more without moving the first entry. Only near_top can retry,
   // once the core is ready and the reader has moved from a jump target (or the whole chat fits).
   let older_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let asked_from : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let wants_older = fn() {
     let now = (here.view)()
-    now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get()) && match older_wait.get() {
-      Option::None => true
-      Some(w) => w != chat_body_node_shown_first(here, now, src, to)
+    guard now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get()) else { return false }
+    let asked = asked_from.get()
+    let waited = older_wait.get()
+    if asked is Option::None && waited is Option::None {
+      return true
     }
+    let first = chat_body_node_shown_first(here, now, src, to)
+    asked != Some(first) && waited != Some(first)
   }
-  let asked_from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let older_fails = signals::ref_new(0)
   let older_fails_for : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let older_gen = signals::ref_new(0)
@@ -2553,7 +2557,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     let frame = fn(body : (view::View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
       KTop => p.box(fn(b) { b.height(.By(fn() { Some(list_top()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
-      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }) |> ignore })
+      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }, active=fn() { (here.view)().older == "reading" }) |> ignore })
       KOlderFailed =>
       frame(fn(b) {
         older_failed_node(b, fn() {
@@ -2936,12 +2940,12 @@ fn chat_body_node_shown_first(here : MessageNodeHere, now : sfbase::ChatView, sr
   }
 }
 
-fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
+fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
   let now = signals::untracked(here.view)
   guard now.thread is Some(thread) else { return }
   let first = chat_body_node_shown_first(here, now, src, to)
-  guard asked_from.v != Some(first) else { return }
-  asked_from.v = Some(first)
+  guard asked_from.untracked() != Some(first) else { return }
+  asked_from.set(Some(first))
   // A reply can arrive before the view changes, and the timer can expire while the reader is away.
   if older_fails_for.v != Some(first) {
     older_fails.v = 0
@@ -2958,7 +2962,7 @@ fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : Me
     older_wait.set(Some(first))
     v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
       if older_gen.v == gen {
-        asked_from.v = Option::None
+        asked_from.set(Option::None)
         older_wait.set(Option::None)
       }
     }, loc="src/sfpages/chat_body_node.pion@stillfail")
@@ -2974,7 +2978,7 @@ fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : Me
       Err(_) => wait_out()
       Ok(v) =>
       if !after_now.more || chat_body_node_shown_first(here, after_now, src, to) != first {
-        asked_from.v = Option::None
+        asked_from.set(Option::None)
         older_fails.v = 0
         older_fails_for.v = Option::None
       } else if settings::flag(Some(v), "more") {

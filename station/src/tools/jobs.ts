@@ -1,14 +1,19 @@
-// The agents' tools for background jobs: job_start, job_list, job_log, job_stop,
+// The agents' tools for background jobs: job_start, job_list, job_log, job_stop, job_manage (what came of a run: store
+// job-runs.ts),
 // run as the session whose token the MCP request carries. Names and parameters as the Rust's; the descriptions are
 // held short (test/tools-weight.test.ts), the details in src/skills/stillfail-jobs.md.
 import { type Jobs, LOG_LINES, named, tail } from "../jobs/jobs.ts";
 import { joinPath } from "../ops/paths.ts";
 import type { Places } from "../ops/places.ts";
+import { JOB_RUN_OUTCOMES } from "../store/job-runs.ts";
 import type { JobRow } from "../store/store.ts";
 import type { Tool } from "./mcp.ts";
 
 export const JOB_START_DESCRIPTION =
-  "Start a background job: a shell command the station runs apart from your turns, with its output kept in a log, for work that outlives a turn. You are told when it ends; inside it, `stillfail-job notify <words>` sends you a message on the way (milestones, problems). With port it is a web service: kept up (started again if it ends), given PORT in its environment, and opened by the workspace's members through the link returned (post it where people should see it). With watch it keeps watch over something for a long while (a CI run, a deploy, a metric, a review queue): its chat shows as watching and is not archived for being idle. Skill stillfail-jobs says the rest: waiting on a job, how a watch checks and notifies, services.";
+  "Start a background job: a shell command the station runs apart from your turns, its output kept in a log, for work that outlives a turn. You are told when it ends; inside it, `stillfail-job notify <words>` messages you on the way. With port it is a web service: kept up, given PORT, opened by members through the link returned (post it where people should see it). With watch it watches something for a long while (CI, a deploy, a metric): its chat shows as watching and is not archived as idle. Skill stillfail-jobs says the rest.";
+
+export const JOB_MANAGE_DESCRIPTION =
+  "Say what came of a job's run (report: its newest run, or one of its own; a turn a notice woke is otherwise said changed when you posted or ended all_done, noop when you went back to waiting), or what it is for (update).";
 
 const text = (args: Record<string, unknown>, key: string): string => (typeof args[key] === "string" ? (args[key] as string) : "");
 const pretty = (v: unknown) => JSON.stringify(v, null, 2);
@@ -37,6 +42,7 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
         properties: {
           command: { type: "string", description: "The shell command (run by sh -c)." },
           name: { type: "string", description: "A short name for it." },
+          summary: { type: "string", description: "One line for people: what it is for." },
           cwd: { type: "string", description: "Where it runs; default this session's workspace." },
           port: { type: "integer", minimum: 1024, maximum: 65535, description: "For a web service: the port it listens on (127.0.0.1 is enough)." },
           watch: { type: "boolean", description: "It keeps watch for a long while. Not with a port." },
@@ -60,6 +66,8 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
         // launcher does (macOS may keep it out of a protected folder, as any of the agent's commands).
         if (places && given !== "") await places.directory(cwd, { lang: "en", agent: true });
         const job = await jobs.start(key, text(args, "name"), text(args, "command"), cwd, port, watch, places !== undefined && given !== "");
+        const summary = text(args, "summary").trim();
+        if (summary !== "") jobs.store.setJobSummary(job.id, summary);
         return pretty(jobs.view(job));
       },
     },
@@ -106,6 +114,36 @@ export function jobTools(jobs: Jobs, workspace: (session: string) => string | nu
       run: async (key, args) => {
         const job = await jobs.stop(owned(jobs, key, args).id);
         return `${named(job)} is ${job.state}.`;
+      },
+    },
+    {
+      name: "job_manage",
+      description: JOB_MANAGE_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          action: { type: "string", enum: ["report", "update"] },
+          outcome: { type: "string", enum: ["changed", "ok", "noop", "failed"], description: "For report." },
+          summary: { type: "string", description: "One line for people." },
+        },
+        required: ["id", "action"],
+        additionalProperties: false,
+      },
+      run: async (key, args) => {
+        const job = owned(jobs, key, args);
+        const summary = text(args, "summary").trim();
+        if (text(args, "action") === "report") {
+          const outcome = text(args, "outcome") || "changed";
+          if (!JOB_RUN_OUTCOMES.includes(outcome)) throw new Error("outcome is changed, ok, noop or failed");
+          jobs.store.reportJobRun(job.id, outcome, summary);
+          return `Reported ${outcome}.`;
+        }
+        if (text(args, "action") === "update") {
+          jobs.store.setJobSummary(job.id, summary);
+          return "Updated.";
+        }
+        throw new Error("action is report or update");
       },
     },
   ];

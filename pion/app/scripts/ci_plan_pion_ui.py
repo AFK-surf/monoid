@@ -32,12 +32,12 @@ On `pull_request` (`--event pull_request`), fast feedback (`ui_check`, `ui_smoke
 runs the full diff plan.
 
 On a push to main, first check recent completed same-repo `merge_group` runs (attempt 1) whose
-commit `tree.sha` matches `HEAD^{tree}`: groups proven passing on that exact tree are skipped.
+commit `tree.sha` matches `HEAD^{tree}`: skip passing groups unless main must refresh their caches.
 For any remaining groups, fall back to the main push baseline and up to 16 consecutive clean
 planned skips (checking each segment diff separately, fail-open on any failure or unmapped input).
 
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
-groups only (excluding non-caching motion and contract jobs): skip a group when a recent completed
+groups only (excluding motion and contract jobs): skip a group when a recent completed
 attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache-writing jobs within
 5 days with no changed inputs since; otherwise warm that group.
 
@@ -48,6 +48,7 @@ Log each decision. With vars.PION_UI_MAIN_PLAN set to `off`, run all. With `shad
 from __future__ import annotations
 
 import argparse
+from functools import cache
 from datetime import datetime, timezone
 import json
 import os
@@ -902,6 +903,8 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/deployed-marker.py",
+    "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
     "scripts/e2e-local-sparse.test.mjs",
@@ -1005,6 +1008,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
     ".github/actions/natives/",
     ".github/actions/pion-cas/",
     ".github/actions/pion-ui/",
+    ".github/actions/setup-android-release/",
     ".github/actions/setup-mac/",
     ".github/actions/setup-native-linux/",
     ".github/actions/setup/",
@@ -1157,37 +1161,34 @@ PRIOR_WARMED_CACHE_MAX_AGE_S = 24 * 3600
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
 # these groups to seed `main` caches instead of skipping them via `merge_group` tree reuse.
+_UI_CACHE_PINS = frozenset({
+    "pion/ui/pion.lock",
+    "pion/app/pion.lock",
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+})
+_CLIENT_CORE_CACHE_PINS = frozenset({
+    "pion/app/TOOLCHAIN",
+    "pion/app/TOOLCHAIN_SEED",
+    "pion/client-core/pion.lock",
+    "pion/base/pion.lock",
+    "pion/rules/pion.lock",
+    "pion/plugin_sdk/pion.lock",
+    "pion/plugin_registry/pion.lock",
+    "pion/station/pion.lock",
+})
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "ui_check": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    "host_win": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    # (pion-app-web-build's CAS slot, keyed by the toolchain and these three lockfiles)
-    "web_build": frozenset({
-        "pion/ui/pion.lock",
-        "pion/app/pion.lock",
-        "pion/client-core/pion.lock",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-    }),
-    "client_core_test": frozenset({
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
-        "pion/client-core/pion.lock",
-        "pion/base/pion.lock",
-        "pion/rules/pion.lock",
-        "pion/plugin_sdk/pion.lock",
-        "pion/plugin_registry/pion.lock",
-        "pion/station/pion.lock",
-    }),
+    "ui_check": _UI_CACHE_PINS,
+    "ui_smoke": _UI_CACHE_PINS,
+    "ui_suites": _UI_CACHE_PINS,
+    "host": _UI_CACHE_PINS,
+    "host_win": _UI_CACHE_PINS,
+    "web_build": _UI_CACHE_PINS | {"pion/client-core/pion.lock"},
+    "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
+    # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
+    "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
+    "client_core_test": _CLIENT_CORE_CACHE_PINS,
+    "client_core_contract": _CLIENT_CORE_CACHE_PINS,
 }
 
 # High-fanout foundational non-test source directories whose edits invalidate most client-core
@@ -1210,19 +1211,41 @@ MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     }),
 }
 
-# Soft incremental CAS drift inputs (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc"):
-# because `pion-client-core-test` restores via prefix fallback, source-only churn on `main` is throttled
-# to at most one refresh per `SOFT_CACHE_SEED_MAX_AGE_S` when a recent `push: main` already warmed it
-# (failing open to an immediate refresh if no fresh pass can be proven).
+# Linux CAS slots restore by prefix. Refresh their source keys at most once per
+# SOFT_CACHE_SEED_MAX_AGE_S when a recent main run passed the cache writers.
+_UI_CACHE_TREES = frozenset({
+    "pion/ui/",
+    "pion/app/",
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+})
+_CLIENT_CORE_CACHE_TREES = frozenset({
+    "pion/client-core/",
+    "pion/base/",
+    "pion/rules/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/station/packages/sqlite_ffi/",
+})
 MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
-    "client_core_test": frozenset({
-        "pion/client-core/",
-        "pion/base/",
-        "pion/rules/",
-        "pion/plugin_sdk/packages/plugin_proto/",
-        "pion/plugin_registry/packages/plugin_registry/",
-        "pion/station/packages/sqlite_ffi/",
-    }),
+    "ui_check": _UI_CACHE_TREES | {"pion/org-console/"},
+    "ui_smoke": _UI_CACHE_TREES,
+    "ui_suites": _UI_CACHE_TREES,
+    "host": _UI_CACHE_TREES,
+    "web_build": _UI_CACHE_TREES | {"pion/org-console/"},
+    "fullstack": _UI_CACHE_TREES | {
+        "pion/fullstack/",
+        "pion/station/packages/",
+        "pion/station-main/packages/station_store/",
+        "pion/station-main/packages/station_ops/",
+        "pion/station-main/packages/station_common/",
+        "pion/station-main/packages/station_sys/",
+    },
+    "client_core_test": _CLIENT_CORE_CACHE_TREES,
+    "client_core_contract": _CLIENT_CORE_CACHE_TREES,
 }
 
 # (as `git diff -- <path>` takes them: a directory names every file under it)
@@ -1255,8 +1278,9 @@ SCHEDULE_WARM_GROUPS = (
     "web_build",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
-# in ui_suites and non-caching client_core_contract).
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the main-only cache writer
+# client_core_contract and ui_suites' two motion jobs: no warm run runs them, and they save their slots, ui-motion's
+# from its 2/2 shard, on the pushes to main that run the group, restoring by prefix in between).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
     "ui_smoke": GROUP_RUNS["ui_smoke"],
@@ -1542,7 +1566,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
             r_jobs = base_jobs if r["id"] == base_id else jobs_of(r["id"])
         except Exception:
             return None
-        if _schedule_group_warmed(group, r_jobs):
+        if _cache_group_warmed(group, r_jobs):
             return r["id"], age
     return None
 
@@ -1551,7 +1575,6 @@ def _prior_main_cache_state(
     group: str,
     prior_cands: list[dict],
     jobs_of,
-    jobs_cache: dict[int, list[dict]],
     paths_cache: dict[str, list[str] | None],
     now_epoch: float,
     deadline: float,
@@ -1576,12 +1599,11 @@ def _prior_main_cache_state(
         if r.get("run_attempt") != 1:
             continue
         rid = r["id"]
-        if rid not in jobs_cache:
-            try:
-                jobs_cache[rid] = jobs_of(rid)
-            except Exception:
-                return None
-        if not _schedule_group_warmed(group, jobs_cache[rid]):
+        try:
+            jobs = jobs_of(rid)
+        except Exception:
+            return None
+        if not _cache_group_warmed(group, jobs):
             continue
         r_sha = str(r.get("head_sha") or "")
         if not re.fullmatch(r"[0-9a-f]{40}", r_sha):
@@ -1644,6 +1666,8 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
+    # Groups with shared source trees look back through the same completed runs.
+    @cache
     def jobs_of(rid: int) -> list[dict]:
         got = _gh(api, f"/repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", token, deadline)
         jobs = got.get("jobs")
@@ -1704,10 +1728,11 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 and _plan_passed(api_jobs)
             )
             prior_cands: list[dict] | None = None
-            prior_jobs_cache: dict[int, list[dict]] = {}
             prior_paths_cache: dict[str, list[str] | None] = {}
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g in cache_seed_dirty or evidence.get(g) is None or (plan_clean and _planned_skip(g, api_jobs)):
+                if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
+                    continue
+                if base.get("run_attempt") == 1 and _cache_group_warmed(g, api_jobs):
                     continue
                 if base.get("run_attempt") == 1 and _planned_skip(g, api_jobs):
                     if prior_cands is None:
@@ -1719,7 +1744,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         except Exception:
                             prior_cands = []
                     prior_state = _prior_main_cache_state(
-                        g, prior_cands, jobs_of, prior_jobs_cache, prior_paths_cache, now, deadline,
+                        g, prior_cands, jobs_of, prior_paths_cache, now, deadline,
                     )
                     if prior_state is not None:
                         kind, prior_rid, prior_age, dirty_path = prior_state
@@ -1856,13 +1881,18 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
     return out
 
 
-def _schedule_group_warmed(group: str, api_jobs: list[dict]) -> bool:
+def _cache_group_warmed(group: str, api_jobs: list[dict], *, schedule: bool = False) -> bool:
     """True iff every cache-writing job (and gated step) for `group` actually executed and passed (never skipped)."""
     by_name: dict[str, list[dict]] = {}
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
-    for run, gated in SCHEDULE_CACHE_RUNS[group].items():
+    for run, gated in SCHEDULE_CACHE_RUNS.get(group, GROUP_RUNS[group]).items():
         if _job_problem(by_name.get(run, []), run, gated) is not None:
+            return False
+        # A push can pass without enough time to save new objects. Only the scheduled warmer
+        # needs to distinguish that case from a cache hit or a run that compiled nothing.
+        if schedule and any(st.get("name") == "CAS save skipped (budget)" and st["conclusion"] != "skipped"
+                            for st in by_name[run][0]["steps"]):
             return False
     return True
 
@@ -1882,7 +1912,7 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
 
 def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Per-group cache freshness check on `schedule`:
-    - `client_core_contract` never writes caches and is always `False` on `schedule`.
+    - `client_core_contract` writes only on main and is always `False` on `schedule`.
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
       If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`."""
@@ -1953,7 +1983,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
-            if not _schedule_group_warmed(g, r_jobs):
+            if not _cache_group_warmed(g, r_jobs, schedule=True):
                 continue
             changed = get_changed(r["head_sha"])
             if changed is None:
@@ -1967,7 +1997,7 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             break
         out[g] = warm_needed
         log(f"schedule {g}: {'warm' if warm_needed else 'skip'} ({reason})")
-    log("schedule client_core_contract: skip (non-caching verification job)")
+    log("schedule client_core_contract: skip (main-only cache writer)")
     return out
 
 
@@ -1983,7 +2013,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="Enable all jobs (fail-open / main / dispatch / call)")
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin (git diff --no-renames --name-only -z)")
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
-    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes non-caching motion/contract jobs)")
+    ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")

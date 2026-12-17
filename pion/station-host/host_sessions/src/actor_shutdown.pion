@@ -50,6 +50,8 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     HandoffOpen(_,back) => { let _ = back.send(base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str("station is stopping")),("status",base_codec::json_int(503))]))) }
     HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
     CrossStationHandoffDone(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
+    HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done)) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     StateWriteDone(_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
@@ -59,6 +61,8 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     PostFiled(pf) => { let_copies_go(pf.staged_json, data=data); answer(pf.rid, Err("station stopping"), pf.done) }
     LetterFiled(lf) => { let_copies_go(lf.made, data=data); answer(lf.rid, Err("station stopping"), lf.done) }
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
+    ConnectInbound(ev) => close_inbound_ack(ev.ack)
+    FeishuQuotedDone(key, ev, _, _, _) => reject_feishu_quoted(key, ev.ack)
     CommaRpc(rpc) => { let _ = rpc.reply.send(Err("station stopping")) }
     GroupRpc(rpc) => { let _ = rpc.reply.send(Err("station stopping")) }
     PoolBrowserAccess(_, _, _, ch) => { let _ = ch.send(Err(reply(503, "station stopping"))) }
@@ -80,6 +84,39 @@ fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
     _ => refuse_stopping(req, data=owner.data)
+  }
+}
+
+// A closed channel leaves delivery unsettled. A false reply would count a Telegram pairing code as wrong.
+fn close_inbound_ack(ack : Option[Channel[Bool]]) -> Unit {
+  if let Some(ch) = ack { ch.close() }
+}
+
+fn forward_connect_inbound(
+  box : host_runtime::Mailbox[Request],
+  ev : host_connects::ConnectInboundEvent,
+  on_wake : () -> Unit,
+) -> Bool {
+  let ack = ev.ack
+  if box.send(Request::ConnectInbound(move ev)) {
+    on_wake()
+    true
+  } else {
+    close_inbound_ack(ack)
+    false
+  }
+}
+
+fn forward_connect_inbound_loop(
+  inbound : Channel[host_connects::ConnectInboundEvent],
+  box : host_runtime::Mailbox[Request],
+  on_wake : () -> Unit,
+) -> Unit {
+  while true {
+    match inbound.recv() {
+      None => break
+      Some(ev) => { let _ = forward_connect_inbound(box, move ev, on_wake) }
+    }
   }
 }
 

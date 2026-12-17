@@ -1004,7 +1004,7 @@ pub fn agent_proposal_node(b : view::View, src : sfbase::Source, here : MessageN
       sf::ask_glass_card_node(room, fn(card) {
         card.box(fn(what) {
           sf::style_node(what, fn() { sf::ask_what }, loc="src/sfpages/chat_project_node.pion@stillfail")
-          what.padding(.Is((sf::card_pad, 18.0, sf::card_pad, 12.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
+          what.padding(.Is((sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
           // Head row: icon aligned to first line of title
           what.box(fn(head) {
             head.row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/chat_project_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore

@@ -1,0 +1,53 @@
+// Organization settings: its name and ID, its four quotas, and the provisioning keys that enroll machines in bulk
+// (each pointed at an agent station's workspace or at a compute pool).
+import "comma_ui"
+import "comma_icons"
+import "view"
+
+let quota_keys : Array[String] = ["seats", "workspaces", "stations", "rigs"]
+
+fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  let owner=is_owner(a)
+  let (w,px,py)=page_width(a)
+  frame(p,a,w,(px,py),fn(col){
+    col.gap(32.0)
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      text(sec,tr(a,"general"),c.text_primary,weight=500)
+      panel(sec,a,fn(box){
+        setting_row(box,a,tr(a,"orgName"),if owner {""} else {tr(a,"ownerOnly")},fn(k){
+          if owner {live_save(k,a,fn(){str(a.info,"name")},fn(v){write(a,"PATCH","",obj([("name",q(v))]))})}
+          else {text(k,str(a.info,"name"),c.text_secondary)}
+        })
+        comma_ui::divider_node(box)
+        setting_row(box,a,tr(a,"orgId"),"",fn(k){
+          mono_cell(k,a.org)
+          comma_ui::icon_button_node(k,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copyOrg")},fn(){copy_value(a,a.org)},size=if a.narrow {comma_ui::Size::Lg} else {comma_ui::Size::Xs}) |> ignore
+        })
+      }) |> ignore
+    })
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      section_head(sec,a,tr(a,"quota"),tr(a,"quotaHint"),fn(_){()})
+      panel(sec,a,fn(box){
+        for i in 0..<quota_keys.length() {
+          let k=quota_keys[i]
+          if i>0 {comma_ui::divider_node(box)}
+          setting_row(box,a,tr(a,"quota."+k),tr(a,"quota."+k+".hint"),fn(v){
+            text(v,str(get(a.info,"used"),k)+" / "+str(get(a.info,"max"),k),c.text_secondary)
+          })
+        }
+      }) |> ignore
+    })
+    col.box(fn(sec){
+      sec.rigid().gap(12.0)
+      section_head(sec,a,tr(a,"keys"),tr(a,"keysHint"),fn(_){()})
+      let data=shown(a)
+      if data.length()==0 {
+        if a.busy {loading_line(sec,a)}
+        else {empty_state(sec,a,comma_icons::outlined_key_2,tr(a,"noKeys"),tr(a,"noKeysHint"),fn(r){if writer(a) {command(r,a,tr(a,"newKey"),fn(){ if !a.busy {open_dialog(a,"newKey",json(obj([("mode",q("agent"))])))} },primary=true)}})}
+      } else {table(sec,a,layer,data)}
+    })
+  })
+}

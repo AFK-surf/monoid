@@ -440,6 +440,41 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     let rs = signals::untracked(fn() { rows.read() })
     sync_reading_with(s, cv, rs)
   }
+  let settle_stand = fn(s : view::Sight[String], rs : ChatBodyNow) {
+    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
+    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
+    // anew move none of it: the list holds what is read))
+    match jump.stand {
+      Some((k, slice, _, _)) if !place.asking() =>
+      if jump.landing {
+        // Wait only while a programmatic glide (`Scroll::goes_by_code`) is still underway.
+        if !signals::untracked(fn() { scroll.goes_by_code() }) {
+          if signals::untracked(fn() { scroll.goes_on() || scroll.in_hand() }) {
+            // User wheel/fling/drag took over mid-glide: leave the stand immediately.
+            chat_stand_left(jump, chat)
+          } else {
+            jump.landing = false
+            jump.stood = (chat_top_in_sight(s, rs, k, slice=slice), s.first, s.into)
+            if jump.put.untracked() == 1 {
+              jump.put.set(2)
+            }
+          }
+        }
+      } else {
+        // Once landed, leave the stand as soon as Sight moves off `jump.stood` — including while a notched mouse wheel
+        // or fling eases (`scroll.goes_by_code()` is false even when `scroll.glides_till()` is `Some`).
+        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
+          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
+          ((Some(_), _, _), None) => true
+          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
+        }
+        if moved {
+          chat_stand_left(jump, chat)
+        }
+      }
+      _ => ()
+    }
+  }
   place.on_sight(fn(s) {
     let cv = signals::untracked(view)
     let rs = signals::untracked(fn() { rows.read() })
@@ -456,7 +491,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // further from it (the wheel's), no longer)
     let mut stop_gliding = false
     if jump.gliding.untracked() {
-      if at_foot || (!place.asking() && scroll.glides_till() is Option::None) || s.from_foot > jump.glide_left + 0.5 {
+      if at_foot || (!place.asking() && !signals::untracked(fn() { scroll.goes_by_code() })) || s.from_foot > jump.glide_left + 0.5 {
         stop_gliding = true
       } else {
         jump.glide_left = s.from_foot
@@ -487,31 +522,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.sight.set(sight_now)
       }
     }
-    // (where the page put it: there once what it asked is done, its block's top as it then stood; moved off it since,
-    // the reader's (a message arriving or growing at the foot, a page before come in over it, a row over it measured
-    // anew move none of it: the list holds what is read))
-    match jump.stand {
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      // (not while a glide it asked goes on: where it stood is taken once it ends)
-      Some((k, slice, _, _)) if !place.asking() && scroll.glides_till() is Option::None =>
-      if jump.landing {
-        jump.landing = false
-        jump.stood = (chat_top_in_sight(s, rs, k, slice=slice), s.first, s.into)
-        if jump.put.untracked() == 1 {
-          jump.put.set(2)
-        }
-      } else {
-        let moved = match (jump.stood, chat_top_in_sight(s, rs, k, slice=slice)) {
-          ((Some(was), _, _), Some(now)) => (now - was).abs() > 0.5
-          ((Some(_), _, _), None) => true
-          ((None, first, into), _) => first != s.first || (into - s.into).abs() > 0.5
-        }
-        if moved {
-          chat_stand_left(jump, chat)
-        }
-      }
-      _ => ()
-    }
+    settle_stand(s, rs)
     sync_reading_with(s, cv, rs)
   })
   // (the hand on it: the reader's from then)
@@ -522,6 +533,27 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (the hand's from then: no longer on the glide the way to the newest asked)
     if held && jump.gliding.untracked() {
       jump.gliding.set(false)
+    }
+  }, at_start=false)
+  // `PlaceAt::sight_tell` computes a `Notch` glide's target `Sight` immediately and deduplicates the identical `Sight`
+  // when the glide finishes; settle `jump.gliding` and a gliding `jump.stand` here when `scroll.goes_by_code()` ends
+  // (either on natural settle or immediately upon user notched-wheel / fling takeover).
+  v.reacts(fn() { scroll.goes_by_code() }, fn(going) {
+    guard !going else { return }
+    if jump.gliding.untracked() && !place.asking() {
+      if v.cause_at() > jump.sight_from && signals::untracked(shows) {
+        view::transition(fn() { jump.gliding.set(false) })
+      } else {
+        jump.gliding.set(false)
+      }
+    }
+    if jump.stand is Some(_) && !place.asking() {
+      if place.sight_now() is Some(s) {
+        let cv = signals::untracked(view)
+        let rs = signals::untracked(fn() { rows.read() })
+        settle_stand(s, rs)
+        sync_reading_with(s, cv, rs)
+      }
     }
   }, at_start=false)
   v.reacts(shows, fn(on) {

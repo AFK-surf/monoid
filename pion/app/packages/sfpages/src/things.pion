@@ -433,23 +433,22 @@ enum ThingsRow {
 ///|
 /// Whether row `b` says what `a` did (a value of the core's the same one, else what it says).
 fn things_row_same(a : ThingsRow, b : ThingsRow) -> Bool {
-  let json_same = fn(x : codec::Json, y : codec::Json) { physical_equal(x, y) || x == y }
   match (a, b) {
     (RowHead, RowHead) | (RowNoneFound, RowNoneFound) | (RowMore, RowMore) | (RowFoot, RowFoot) => true
     (ThingsRow::RowDay(x), ThingsRow::RowDay(y)) => x == y
-    (ThingsRow::RowSaid(x), ThingsRow::RowSaid(y)) => json_same(x, y)
+    (ThingsRow::RowSaid(x), ThingsRow::RowSaid(y)) => settings::json_same(x, y)
     (RowTiles(x, hx), RowTiles(y, hy)) => {
       if hx != hy || x.length() != y.length() {
         return false
       }
       for let mut i = 0; i < x.length(); i = i + 1 {
-        if !json_same(x[i], y[i]) {
+        if !settings::json_same(x[i], y[i]) {
           return false
         }
       }
       true
     }
-    (RowThing(kx, x), RowThing(ky, y)) => kx == ky && json_same(x, y)
+    (RowThing(kx, x), RowThing(ky, y)) => kx == ky && settings::json_same(x, y)
     _ => false
   }
 }

@@ -219,7 +219,7 @@ pub fn filter_member_preview_resp_headers(headers : Array[http1::Header], port :
   let idx : Map[String, Int] = Map::new()
   for h in headers {
     let kl = jscase::ascii_lower(h.name)
-    if is_preview_hop_header(kl) || is_preview_framing_header(kl) || kl == "content-length" { continue }
+    if is_preview_hop_header(kl) || is_preview_framing_header(kl) || kl == "x-stillfail-wire-encoding" || kl == "content-length" { continue }
     let hv = if kl == "location" { rewrite_member_preview_location(h.value, port) } else { h.value }
     match idx.get(kl) {
       Some(i) => out[i] = (kl, out[i].1 + ", " + hv)

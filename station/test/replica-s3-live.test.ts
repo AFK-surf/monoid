@@ -27,6 +27,7 @@ import type { WorkPassed } from "../src/replica/runner.ts";
 import { S3HttpError, S3Place } from "../src/replica/s3.ts";
 import type { FencePin } from "../src/replica/s3-fence.ts";
 import { Store } from "../src/store/store.ts";
+import { readerSkip } from "./prereq.ts";
 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const origin = "a".repeat(64);
@@ -754,7 +755,7 @@ test("Live packs only new small transcript chunks and repairs both members of a 
   await restored.check();
 });
 
-test("Archive reuses a Live bundle when full transcript chunks compress below the limit", { skip: !pionBinary() }, async t => {
+test("Archive reuses a Live bundle when full transcript chunks compress below the limit", { skip: readerSkip(pionBinary(), "the reader (stillfail-pion)")}, async t => {
   const dir = await mkdtemp(join(tmpdir(), "live-stored-"));
   const store = Store.open(":memory:");
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });

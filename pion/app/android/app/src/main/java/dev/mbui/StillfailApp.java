@@ -28,6 +28,8 @@ public final class StillfailApp extends Application {
         AdbShare.install(this);
         // Watched chat live notification (watch.state, watch.set, watch.texts: LiveWatch.java)
         LiveWatch.install(this);
+        // The push channel's name in the app's language (push.texts: Push.java)
+        Push.install(this);
         // a video's player reading its parts of the core itself, past the app's (GL) thread (NativeViews.Direct)
         NativeViews.setDirect(AdbCore::read);
         // FCM's token for the app to register as the core says (Push.java; none where this package has no Firebase app),

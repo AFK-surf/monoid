@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { judge, requiresPionSync } from "../../scripts/station-pion-sync.ts";
+import { type Contents, judge, requiresPionSync } from "../../scripts/station-pion-sync.ts";
+
+// The Pion station paths named are code that changed.
+const changedCode: Contents = () => ({ before: "", after: "pub let v = 1\n" });
 
 test("station-pion-sync: control-plane host modules remain strictly enforced", () => {
   const mustSync = [
@@ -45,14 +48,13 @@ test("station-pion-sync: control-plane host modules remain strictly enforced", (
   for (const p of mustSync) {
     assert.equal(requiresPionSync(p), true, `expected ${p} to require pion/station-main sync`);
   }
-  const fail = judge(["station/src/mesh/front.ts"], ["feat(station): tweak front"]);
+  const fail = judge(["station/src/mesh/front.ts"], ["feat(station): tweak front"], changedCode);
   assert.equal(fail.ok, false);
   assert.deepEqual(fail.requiring, ["station/src/mesh/front.ts"]);
 
   const okWithPion = judge(
     ["station/src/mesh/front.ts", "pion/station-main/packages/station_mesh/src/serve.pion"],
-    ["feat(station): tweak front"],
-  );
+    ["feat(station): tweak front"], changedCode);
   assert.equal(okWithPion.ok, true);
 });
 
@@ -73,7 +75,7 @@ test("station-pion-sync: pure --builder / worker wrapper modules are precisely e
   for (const p of offloaded) {
     assert.equal(requiresPionSync(p), false, `expected offloaded worker module ${p} to be exempt`);
   }
-  const okExempt = judge(["station/src/jobs/admit.ts", "station/src/sessions/packed-mb.ts"], ["refactor(station): clean worker glue"]);
+  const okExempt = judge(["station/src/jobs/admit.ts", "station/src/sessions/packed-mb.ts"], ["refactor(station): clean worker glue"], changedCode);
   assert.equal(okExempt.ok, true);
   assert.deepEqual(okExempt.requiring, []);
 });

@@ -41,6 +41,8 @@ export interface JobChat {
 	archived?: boolean;
 	/** The station the chat is on, when not the job's: a task another station's chat runs there. */
 	station?: string;
+	/** Among the open ones (`longJobs`): its chat's agent at work now (true alone). */
+	working?: boolean;
 }
 
 /** How one of the open ones that is not a job is stopped (`Job.stop`). */
@@ -52,6 +54,29 @@ export interface JobStop {
 	view?: string;
 	/** What its button says: 关闭, 断开, 结束. */
 	word: string;
+}
+
+/** A run of a job: a time it woke its agent and what came of it (`Job.runs`). */
+export interface JobRun {
+	id: string;
+	/** notify (`stillfail-job notify` woke its agent) or report (said outright). */
+	triggerKind: string;
+	at: number;
+	endedAt?: number;
+	/** running | changed | ok | noop | failed */
+	outcome: string;
+	/** What came of it in a line: its agent's post's first sentence, its all_done, a report, why it failed. */
+	summary: string;
+	turnId?: string;
+	historyEntry?: number;
+	/** Where its agent posted of it in the chat. */
+	messageSeq?: number;
+	exitCode?: number;
+	/** When it began, as a notice's: 12:05, 12/16 22:05. */
+	clock?: string;
+	ago?: string;
+	/** How long it took (`42 s`), once over. */
+	durationText?: string;
 }
 
 /**
@@ -88,6 +113,12 @@ export interface Job {
 	detail?: string;
 	/** When its output last grew, in words: 最后输出 · 3 分钟前. */
 	outputSaid?: string;
+	/** When its output last grew, how long ago alone (3 min ago). */
+	outputAgo?: string;
+	/** How long since its output last grew (3 hr). */
+	outputSpan?: string;
+	/** Running, its output still for half an hour or more: true alone. */
+	outputStale?: boolean;
 	/** How long it has been up: 3 小时. */
 	age?: string;
 	/**
@@ -100,6 +131,16 @@ export interface Job {
 	whereText?: string;
 	/** Among the open ones (`longJobs`), a simulator or a view of a screen in a job's shape: how it is stopped, in place of `job.stop`. */
 	stop?: JobStop;
+	/** What it is: service (it has a port), watch (it keeps watch), task (once); the station's, else so worked out. */
+	kind?: string;
+	/** What it is for, in a line for people (`job_start` summary, `job_manage` update). */
+	summary?: string;
+	/** Its last 20 runs' outcomes, oldest first, a letter each: c changed, o ok, n noop, f failed, r running. */
+	pulse?: string;
+	/** Its runs, newest first (at most 20): what came of each time it woke its agent. */
+	runs?: JobRun[];
+	/** How many runs it had in all (those in `runs` its newest alone). */
+	runCount?: number;
 }
 
 /** How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project. */
@@ -509,6 +550,16 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Comma on this device: default, light, signal-light, dark, signal-dark or custom. Absent follows appearance with the original palette. */
+	commaTheme?: string;
+	/** Theme Studio hue in degrees, a decimal from 0 to 360. */
+	commaCustomHue?: string;
+	/** Theme Studio peak chroma gain, a decimal from 0 to 0.16. */
+	commaCustomChroma?: string;
+	/** Theme Studio sample lightness, a decimal from 0.36 to 0.64. */
+	commaCustomLightness?: string;
+	/** Theme Studio appearance on this device: system, light or dark. */
+	commaCustomScheme?: string;
 	/** Group the profile table by provider on this device unless set to off. */
 	profileProviderGroups?: string;
 	/**
@@ -803,6 +854,8 @@ export interface PrefsView {
 	monoidHintDismissed?: boolean;
 	/** Dismissed the warning against mixing still.fail and monoid clients on this still.fail device (security still says it). */
 	monoidMixedDismissed?: boolean;
+	/** Whether the 2026 Christmas recap onboarding overlay has been seen on this device. */
+	christmasRecapSeen?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**

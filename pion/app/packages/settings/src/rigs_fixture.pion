@@ -8,7 +8,8 @@ import "utf16"
 // member, not the viewer's to make one; -doing: Willow and build-box each with its mode changing, under way;
 // place-stations-tasks: the stations' place on a
 // wide frame, build-box picked); settings-station-tasks: build-box's page;
-// -other: gpu-01's; -locked: the workspace in security mode, build-box's code not compared yet.
+// -other: gpu-01's; -locked: the workspace in security mode, build-box's code not compared yet; -org: render-01's, a
+// compute node of the organization's pool 渲染池 this workspace is bound to (one way, no grants of its own).
 
 ///|
 /// What was changed here: build-box's 免批准, its grant taken back, its request answered, its code compared, and
@@ -95,6 +96,9 @@ fn rigs_fixture_listed(mode : String) -> codec::Json {
     out.push(obj([("id", str("aa11")), ("name", str(rigs_fixture_name("aa11", "build-box"))), ("owner", str("u1"))]))
   }
   out.push(obj([("id", str("bb22")), ("name", str(rigs_fixture_name("bb22", "gpu-01"))), ("owner", str("u4"))]))
+  if mode == "settings-station-tasks-org" {
+    out.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("managed", str("org"))]))
+  }
   codec::Json::Array(out)
 }
 
@@ -117,6 +121,9 @@ fn rigs_fixture_topic(mode : String) -> codec::Json {
       })]))
     }
     rigs.push(obj([("id", str("bb22")), ("name", str(rigs_fixture_name("bb22", "gpu-01"))), ("owner", str("u4")), ("ownerEmail", str("chen@example.com")), ("ownerName", str("陈")), ("mine", codec::Json::False), ("code", str("P4D-9TR")), ("vouched", codec::Json::True), ("reached", codec::Json::False), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
+  }
+  if mode == "settings-station-tasks-org" {
+    rigs.push(obj([("id", str("cc33")), ("name", str("render-01")), ("owner", str("org:o1")), ("ownerEmail", str("")), ("ownerName", str("星火实验室")), ("managed", str("org")), ("poolId", str("p1")), ("poolName", str("渲染池")), ("isolationMode", str("sandboxed")), ("vaultAllow", codec::Json::False), ("mine", codec::Json::False), ("code", str("")), ("vouched", codec::Json::True), ("reached", codec::Json::True), ("known", codec::Json::True), ("open", codec::Json::True), ("grants", codec::Json::Array([])), ("requests", codec::Json::Array([]))]))
   }
   let result : Array[(String, codec::Json)] = [("locked", (if locked { codec::Json::True } else { codec::Json::False })), ("app", codec::Json::True), ("personal", str(if mode == "settings-stations-tasks-outside" { "outside" } else { "member" })), ("rigs", codec::Json::Array(rigs))]
   if mode != "settings-stations-tasks-outside" {

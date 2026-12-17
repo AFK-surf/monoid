@@ -5,11 +5,11 @@ import { sfb1Seal, sfb1Open } from "./crypto.ts";
 import { BATCH, type FileMeta, type Head, genMade } from "./format.ts";
 import { importLegacyFile, liveExists, liveInventory, MissingLocalFile, sendLiveFile, verifyLegacyReuse } from "./live-files.ts";
 import { LiveView, collectLiveRefs, liveKey, liveObjectsOf, type LiveHead } from "./live-roots.ts";
-import { CHUNK_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
+import { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH, behind, type Known, type Levelled, type Own } from "./places.ts";
 import { S3HttpError, type S3Client } from "./s3.ts";
 import { withCatalogWriteLock } from "./catalog-access.ts";
 
-export { CHUNK_SOURCE_BATCH };
+export { CHUNK_SOURCE_BATCH, LOCAL_SOURCE_BATCH };
 
 // The remaining heads keep their logs. Only this generation can repair a missing batch.
 async function publishLogs(view: LiveView, own: Own, current: LiveHead | undefined,
@@ -193,15 +193,20 @@ export async function levelLive(client: S3Client, own: Own, open: () => Promise<
     // An attachment that is also a transcript chunk can come from the chunk cache: asked for like the chunks.
     const shared = need.filter((hash) => Object.hasOwn(tf, hash));
     const local = need.filter((hash) => !Object.hasOwn(tf, hash));
-    const paths = local.length ? await own.sources(local) : new Map<string, string>();
+    const paths = new Map<string, string>();
     const remake = (hash: string) => async () => (await own.sources([hash])).get(hash);
     if (base && need.length) cat.trackUnpublished();
     let missing = 0;
+    let localAt = 0;
     let sharedAt = 0;
     for (const hash of need) {
       const chunk = Object.hasOwn(tf, hash);
-      if (chunk && sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
-        for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+      if (chunk) {
+        if (sharedAt++ % CHUNK_SOURCE_BATCH === 0) {
+          for (const [h, p] of await own.sources(shared.slice(sharedAt - 1, sharedAt - 1 + CHUNK_SOURCE_BATCH))) paths.set(h, p);
+        }
+      } else if (localAt++ % LOCAL_SOURCE_BATCH === 0) {
+        for (const [h, p] of await own.sources(local.slice(localAt - 1, localAt - 1 + LOCAL_SOURCE_BATCH))) paths.set(h, p);
       }
       const path = paths.get(hash);
       const size = head.files[hash]!;

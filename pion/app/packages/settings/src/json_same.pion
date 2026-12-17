@@ -1,0 +1,43 @@
+import "codec"
+import "collections"
+
+///|
+/// Equality of finite JSON values, skipping subtrees shared by successive topic deltas.
+/// Compare numbers before testing identity so even a shared NaN leaf differs from itself.
+pub fn json_same(a : codec::Json, b : codec::Json) -> Bool {
+  match (a, b) {
+    (.Number(x, _), .Number(y, _)) => x == y
+    (.Null, .Null) | (.True, .True) | (.False, .False) => true
+    (.String(x), .String(y)) => physical_equal(x, y) || x == y
+    (.Array(x), .Array(y)) => {
+      if physical_equal(x, y) { return true }
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() {
+        if !json_same(x[i], y[i]) { return false }
+      }
+      true
+    }
+    (.Object(x), .Object(y)) => {
+      if physical_equal(x, y) { return true }
+      if collections::ordered_map_size(x) != collections::ordered_map_size(y) { return false }
+      // As in codec::json_eq, compare matching slots directly and look up displaced keys.
+      let custom = collections::ordered_map_is_custom_by(y)
+      let n = y.slot_len()
+      for i in 0..<x.slot_len() {
+        if !x.slot_live(i) { continue }
+        let key = x.slot_key(i)
+        if !custom && i < n && y.slot_live(i) && y.slot_key(i) == key {
+          if !json_same(x.slot_val(i), y.slot_val(i)) { return false }
+        } else {
+          let found = if custom { y.get(key) } else { collections::ordered_map_get_mapkey(y, key) }
+          match found {
+            Some(v) => if !json_same(x.slot_val(i), v) { return false }
+            None => return false
+          }
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}

@@ -574,7 +574,7 @@ fn ClientCore::load_person_lock_json_inner(
     match init_opt {
       None => return (false, false)
       Some(validated) => {
-        self.person_lock_entries = validated
+        self.person_lock_entries = clone_codec_json_array(validated)
         self.person_lock_aside = []
         self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
@@ -738,7 +738,7 @@ pub fn ClientCore::load_person_lock_json(
 
 /// Return the validated personal lock chain entries kept for `hello.lock.person`.
 pub fn ClientCore::person_lock_kept_entries(self : ClientCore) -> Array[base_codec::Json] {
-  self.person_lock_entries
+  clone_codec_json_array(self.person_lock_entries)
 }
 
 /// Verify and apply a workspace lock chain natively via `pion/rules` (0 JSON boundary),

@@ -631,9 +631,7 @@ fn here_column() -> ui::Style {
 // origin: local_station.mbt:161:1:34:34
 let here_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full)
 
-// station_add.pion add_this_machine_node: the first station's one way's words in the middle over its capsule, their
-// lines even (no word or two left alone on the last)
-let here_words_even : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w=.Full, balance=true)
+let download_site_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
 
 // origin: local_station.mbt:166:1:29:29
 fn here_room() -> ui::Style {
@@ -1042,8 +1040,19 @@ fn first_steps_column() -> ui::Style {
   css_kept("w=Full pt=S2 gap=S3")
 }
 
-// station_add.pion first_station_steps_node: a phone's way in (relay_phone_node), its capsule and link as far apart as
-// the steps' lines
+fn first_desktop_actions() -> ui::Style {
+  css_kept("row w=Full gap=S2 justify=JCenter align=ACenter")
+}
+
+fn first_phone_actions() -> ui::Style {
+  css_kept("w=Full align=ACenter gap=S3")
+}
+
+fn first_site_row() -> ui::Style {
+  css_kept("row w=Full justify=JBetween align=ACenter gap=S2")
+}
+
+// Separate the primary action from the other ways to add a station.
 fn first_relay_column() -> ui::Style {
   css_kept("w=Full gap=S3")
 }
@@ -2224,6 +2233,7 @@ let words_keys : String =
 "android-settings.station.addNote\u{1e}" +
 "android-settings.station.addOther\u{1e}" +
 "android-settings.station.byCommand\u{1e}" +
+"android-settings.station.copySite\u{1e}" +
 "android-settings.station.download\u{1e}" +
 "android-settings.station.emoji\u{1e}" +
 "android-settings.station.emojiClear\u{1e}" +
@@ -2234,7 +2244,6 @@ let words_keys : String =
 "android-settings.station.first\u{1e}" +
 "android-settings.station.firstName\u{1e}" +
 "android-settings.station.firstNote\u{1e}" +
-"android-settings.station.firstNoteRelay\u{1e}" +
 "android-settings.station.firstPlaceholder\u{1e}" +
 "android-settings.station.glyphNone\u{1e}" +
 "android-settings.station.glyphSearch\u{1e}" +
@@ -2250,12 +2259,9 @@ let words_keys : String =
 "android-settings.station.name\u{1e}" +
 "android-settings.station.nameDefault\u{1e}" +
 "android-settings.station.namePlaceholder\u{1e}" +
+"android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
-"android-settings.station.relayCopy\u{1e}" +
-"android-settings.station.relayShare\u{1e}" +
-"android-settings.station.relayShareText\u{1e}" +
-"android-settings.station.relayShareTextSame\u{1e}" +
 "android-settings.station.remove\u{1e}" +
 "android-settings.station.removeRow\u{1e}" +
 "android-settings.station.removeText\u{1e}" +
@@ -2835,6 +2841,25 @@ let words_keys : String =
 "web-pages.appearance.archive.off\u{1e}" +
 "web-pages.appearance.archive.offHint\u{1e}" +
 "web-pages.appearance.archive.title\u{1e}" +
+"web-pages.appearance.commaTheme.back\u{1e}" +
+"web-pages.appearance.commaTheme.canvas\u{1e}" +
+"web-pages.appearance.commaTheme.chroma\u{1e}" +
+"web-pages.appearance.commaTheme.custom\u{1e}" +
+"web-pages.appearance.commaTheme.dark\u{1e}" +
+"web-pages.appearance.commaTheme.default\u{1e}" +
+"web-pages.appearance.commaTheme.description\u{1e}" +
+"web-pages.appearance.commaTheme.hue\u{1e}" +
+"web-pages.appearance.commaTheme.light\u{1e}" +
+"web-pages.appearance.commaTheme.lightness\u{1e}" +
+"web-pages.appearance.commaTheme.reset\u{1e}" +
+"web-pages.appearance.commaTheme.select\u{1e}" +
+"web-pages.appearance.commaTheme.signalDark\u{1e}" +
+"web-pages.appearance.commaTheme.signalLight\u{1e}" +
+"web-pages.appearance.commaTheme.softLight\u{1e}" +
+"web-pages.appearance.commaTheme.studio_description\u{1e}" +
+"web-pages.appearance.commaTheme.swatch\u{1e}" +
+"web-pages.appearance.commaTheme.swatches\u{1e}" +
+"web-pages.appearance.commaTheme.system\u{1e}" +
 "web-pages.appearance.drop.description\u{1e}" +
 "web-pages.appearance.drop.file\u{1e}" +
 "web-pages.appearance.drop.path\u{1e}" +
@@ -3093,6 +3118,9 @@ let words_keys : String =
 "web-pages.experimental.arcSidebar.title\u{1e}" +
 "web-pages.experimental.board.description\u{1e}" +
 "web-pages.experimental.board.title\u{1e}" +
+"web-pages.experimental.christmasRecap.description\u{1e}" +
+"web-pages.experimental.christmasRecap.replay\u{1e}" +
+"web-pages.experimental.christmasRecap.title\u{1e}" +
 "web-pages.experimental.cmdQuote.description\u{1e}" +
 "web-pages.experimental.cmdQuote.title\u{1e}" +
 "web-pages.experimental.commaLook.description\u{1e}" +
@@ -3421,9 +3449,6 @@ let words_keys : String =
 "web-pages.rigs.ask.time.fixed\u{1e}" +
 "web-pages.rigs.ask.time.idle\u{1e}" +
 "web-pages.rigs.ask.title\u{1e}" +
-"web-pages.rigs.capDevices\u{1e}" +
-"web-pages.rigs.capForward\u{1e}" +
-"web-pages.rigs.capTasks\u{1e}" +
 "web-pages.rigs.deny\u{1e}" +
 "web-pages.rigs.grant.line\u{1e}" +
 "web-pages.rigs.grant.untitled\u{1e}" +
@@ -4749,6 +4774,7 @@ let en_packed : String =
 "A station is a machine running {app}. Name it, then run the generated command in its terminal.\u{1e}" +
 "Add another computer or server\u{1e}" +
 "Add with a command\u{1e}" +
+"Copy URL\u{1e}" +
 "Download {app}\u{1e}" +
 "Icon\u{1e}" +
 "No icon\u{1e}" +
@@ -4758,8 +4784,7 @@ let en_packed : String =
 "set the icon\u{1e}" +
 "Add your first station\u{1e}" +
 "Name this machine\u{1e}" +
-"Agents work on your machines. Start by adding a Mac, Windows or Linux machine.\u{1e}" +
-"Agents run on a computer or server. Install the desktop app on your computer and sign in to add it in one click.\u{1e}" +
+"Agents run on your computer or server. Connect a machine to get started.\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
 "No icons found\u{1e}" +
 "Search icons\u{1e}" +
@@ -4775,12 +4800,9 @@ let en_packed : String =
 "Name\u{1e}" +
 "Leave empty to call it {name}\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
+"Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
-"Copy download link\u{1e}" +
-"Send link to computer\u{1e}" +
-"Download {app} on your computer, sign in as {email}, and click Add this Mac or Add this PC: {url}\u{1e}" +
-"Download {app} on your computer, sign in with the same account, and click Add this Mac or Add this PC: {url}\u{1e}" +
 "Remove station\u{1e}" +
 "Remove from workspace\u{1e}" +
 "It disconnects from {app} cloud and members can't reach it from here. {app} and data on the machine stay; you can add it again later.\u{1e}" +
@@ -5360,6 +5382,25 @@ let en_packed : String =
 "Off\u{1e}" +
 "Finished chats look as usual; archive them yourself when you like.\u{1e}" +
 "Archive suggestions\u{1e}" +
+"Back to themes\u{1e}" +
+"Hue, chroma, and lightness pad\u{1e}" +
+"Chroma\u{1e}" +
+"Custom\u{1e}" +
+"Dark\u{1e}" +
+"Default\u{1e}" +
+"Light, dark, or a tinted look. Custom follows the system.\u{1e}" +
+"Hue\u{1e}" +
+"Light\u{1e}" +
+"Lightness\u{1e}" +
+"Reset\u{1e}" +
+"Select theme\u{1e}" +
+"Signal Dark\u{1e}" +
+"Signal Light\u{1e}" +
+"Soft Light\u{1e}" +
+"Drag any indicator to move the color. The other two follow on their own planes.\u{1e}" +
+"Hue {hue}°\u{1e}" +
+"Color presets\u{1e}" +
+"Auto\u{1e}" +
 "Path tells the agent where the file is; File puts it on the chat's station\u{1e}" +
 "File\u{1e}" +
 "Path\u{1e}" +
@@ -5618,6 +5659,9 @@ let en_packed : String =
 "Arc-style sidebar\u{1e}" +
 "View chats in columns by status, station, person, or project and manage pending tasks; turning it off returns to the chat list\u{1e}" +
 "Board view for chats\u{1e}" +
+"Watch the 2026 Christmas full-window opening animation and Year-in-Review card (Currently in Chinese), replayable anytime.\u{1e}" +
+"Replay\u{1e}" +
+"2026 Christmas Recap\u{1e}" +
 "Hold ⌘ (Ctrl on Windows/Linux) and hover over message text to highlight and underline a sentence, then click to quote it into the composer\u{1e}" +
 "Hold ⌘/Ctrl to highlight & quote text\u{1e}" +
 "Draw the whole app in Comma's colors, type sizes, corners and solid surfaces. Turn it off to return to still.fail's own look\u{1e}" +
@@ -5946,9 +5990,6 @@ let en_packed : String =
 "Fixed {time}\u{1e}" +
 "Idle {time}\u{1e}" +
 "Let this chat's agent use the station “{name}”?\u{1e}" +
-"Tunnel to local org devices\u{1e}" +
-"TCP port forwarding\u{1e}" +
-"Remote tasks and files\u{1e}" +
 "Deny\u{1e}" +
 "Started by {by} · {station} · {time}\u{1e}" +
 "Untitled chat\u{1e}" +
@@ -7262,6 +7303,7 @@ let ja_packed : String =
 "station は {app} を実行するマシンです。名前を付けて、生成されたコマンドをそのターミナルで実行してください。\u{1e}" +
 "別のコンピューターやサーバーを追加\u{1e}" +
 "コマンドで追加\u{1e}" +
+"URL をコピー\u{1e}" +
 "{app} をダウンロード\u{1e}" +
 "アイコン\u{1e}" +
 "アイコンなし\u{1e}" +
@@ -7271,8 +7313,7 @@ let ja_packed : String =
 "アイコンの設定\u{1e}" +
 "最初の station を追加\u{1e}" +
 "このマシンに名前を付ける\u{1e}" +
-"agent はあなたのマシン上で動作します。まずは Mac、Windows または Linux マシンを 1 台追加しましょう。\u{1e}" +
-"agent はパソコンまたはサーバーで動作します。パソコンにデスクトップ版を入れてサインインすると、ワンクリックで追加できます。\u{1e}" +
+"agent はパソコンまたはサーバーで動作します。まず 1 台接続して始めましょう。\u{1e}" +
 "例：willow、cedar\u{1e}" +
 "アイコンが見つかりません\u{1e}" +
 "アイコンを検索\u{1e}" +
@@ -7288,12 +7329,9 @@ let ja_packed : String =
 "名前\u{1e}" +
 "空欄なら {name} という名前になります\u{1e}" +
 "例：willow、cedar\u{1e}" +
+"Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
-"ダウンロードリンクをコピー\u{1e}" +
-"PC にリンクを送る\u{1e}" +
-"コンピューターに {app} をダウンロードし、{email} でサインインして「この Mac を追加」または「この PC を追加」をクリック：{url}\u{1e}" +
-"コンピューターに {app} をダウンロードし、同じアカウントでサインインして「この Mac を追加」または「この PC を追加」をクリック：{url}\u{1e}" +
 "station を削除\u{1e}" +
 "ワークスペースから削除\u{1e}" +
 "{app} cloud から切断され、メンバーはここからアクセスできなくなります。マシン上の {app} とデータはそのまま残り、あとから再追加できます。\u{1e}" +
@@ -7873,6 +7911,25 @@ let ja_packed : String =
 "オフ\u{1e}" +
 "完了したチャットも通常どおり表示されます。必要なときに手動でアーカイブしてください。\u{1e}" +
 "アーカイブ提案\u{1e}" +
+"テーマ一覧に戻る\u{1e}" +
+"色相、彩度、明度のパッド\u{1e}" +
+"彩度\u{1e}" +
+"カスタム\u{1e}" +
+"ダーク\u{1e}" +
+"デフォルト\u{1e}" +
+"ライト、ダーク、または色付きのプリセットを選べます。カスタムはシステムに従います。\u{1e}" +
+"色相\u{1e}" +
+"ライト\u{1e}" +
+"明度\u{1e}" +
+"リセット\u{1e}" +
+"テーマを選択\u{1e}" +
+"シグナルダーク\u{1e}" +
+"シグナルライト\u{1e}" +
+"ソフトライト\u{1e}" +
+"いずれかの点をドラッグして色を変えます。他の2つの点もそれぞれの平面上で連動します。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"色のプリセット\u{1e}" +
+"自動\u{1e}" +
 "「パス」はファイルの場所だけを agent に伝え、「ファイル」はチャットの station にファイルを配置します\u{1e}" +
 "ファイル\u{1e}" +
 "パス\u{1e}" +
@@ -8131,6 +8188,9 @@ let ja_packed : String =
 "Arc 風サイドバー\u{1e}" +
 "ホーム画面でステータス、station、メンバー、プロジェクトごとに列分けしてチャットを表示し、未割り当てのタスクを管理します。オフにすると通常のチャット一覧に戻ります\u{1e}" +
 "チャットのボード表示\u{1e}" +
+"アプリウィンドウ全画面のオープニングアニメーションと「この一年」カードで 2026 年を振り返ります（現在は中国語版のみ・いつでも再生可能）。\u{1e}" +
+"もう一度再生\u{1e}" +
+"2026 クリスマス振り返り\u{1e}" +
 "⌘（Windows/Linux では Ctrl）を押しながらメッセージのテキストにカーソルを合わせるとハイライトと下線が表示され、クリックすると入力欄に直接引用します\u{1e}" +
 "⌘/Ctrl を押しながらクリックしてテキストを引用\u{1e}" +
 "アプリ全体を Comma の配色、文字サイズ、角丸、不透明なパネルで表示します。オフにすると still.fail 本来の外観に戻ります\u{1e}" +
@@ -8459,9 +8519,6 @@ let ja_packed : String =
 "固定 {time}\u{1e}" +
 "アイドル {time}\u{1e}" +
 "このチャットの agent に station「{name}」の使用を許可しますか？\u{1e}" +
-"ローカルの組織デバイスへのトンネル\u{1e}" +
-"TCP ポート転送\u{1e}" +
-"リモートタスクとファイル\u{1e}" +
 "拒否\u{1e}" +
 "{by} が開始 ・ {station} ・ {time}\u{1e}" +
 "無題のチャット\u{1e}" +
@@ -9775,6 +9832,7 @@ let ko_packed : String =
 "station은 {app}을 실행하는 기기입니다. 이름을 정한 뒤 해당 기기의 터미널에서 생성된 명령어를 실행하세요.\u{1e}" +
 "다른 컴퓨터나 서버 추가\u{1e}" +
 "명령어로 추가\u{1e}" +
+"주소 복사\u{1e}" +
 "{app} 다운로드\u{1e}" +
 "아이콘\u{1e}" +
 "아이콘 없음\u{1e}" +
@@ -9784,8 +9842,7 @@ let ko_packed : String =
 "아이콘 설정\u{1e}" +
 "첫 station 추가\u{1e}" +
 "이 기기 이름 지정\u{1e}" +
-"agent는 사용자의 기기에서 실행됩니다. 먼저 Mac, Windows 또는 Linux 기기를 추가하세요.\u{1e}" +
-"agent는 컴퓨터나 서버에서 실행됩니다. 컴퓨터에 데스크톱 앱을 설치하고 로그인하면 한 번에 추가할 수 있습니다.\u{1e}" +
+"agent는 컴퓨터나 서버에서 실행됩니다. 먼저 기기 한 대를 연결해 시작하세요.\u{1e}" +
 "예: willow, cedar\u{1e}" +
 "일치하는 아이콘 없음\u{1e}" +
 "아이콘 검색\u{1e}" +
@@ -9801,12 +9858,9 @@ let ko_packed : String =
 "이름\u{1e}" +
 "비워 두면 {name}(으)로 이름이 지정됩니다\u{1e}" +
 "예: willow, cedar\u{1e}" +
+"Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
-"다운로드 링크 복사\u{1e}" +
-"컴퓨터로 링크 보내기\u{1e}" +
-"컴퓨터에 {app}을(를) 다운로드하고 {email}(으)로 로그인한 뒤 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하세요: {url}\u{1e}" +
-"컴퓨터에 {app}을(를) 다운로드하고 같은 계정으로 로그인한 뒤 '이 Mac 추가' 또는 '이 PC 추가'를 클릭하세요: {url}\u{1e}" +
 "station 제거\u{1e}" +
 "워크스페이스에서 제거\u{1e}" +
 "{app} 클라우드와의 연결이 해제되어 멤버들이 더 이상 여기서 접근할 수 없습니다. 해당 기기의 {app} 및 데이터는 그대로 유지되며 나중에 다시 추가할 수 있습니다.\u{1e}" +
@@ -10386,6 +10440,25 @@ let ko_packed : String =
 "끄기\u{1e}" +
 "완료된 대화도 평소처럼 표시되며, 필요할 때 직접 보관합니다.\u{1e}" +
 "보관 제안 표시\u{1e}" +
+"테마 목록으로 돌아가기\u{1e}" +
+"색상, 채도, 명도 패드\u{1e}" +
+"채도\u{1e}" +
+"사용자 지정\u{1e}" +
+"다크\u{1e}" +
+"기본값\u{1e}" +
+"라이트, 다크 또는 색조가 있는 테마를 선택하세요. 사용자 지정은 시스템 설정을 따릅니다.\u{1e}" +
+"색상\u{1e}" +
+"라이트\u{1e}" +
+"명도\u{1e}" +
+"초기화\u{1e}" +
+"테마 선택\u{1e}" +
+"시그널 다크\u{1e}" +
+"시그널 라이트\u{1e}" +
+"소프트 라이트\u{1e}" +
+"점을 드래그하여 색을 바꾸세요. 다른 두 점도 각자의 평면에서 함께 움직입니다.\u{1e}" +
+"색상 {hue}°\u{1e}" +
+"색상 프리셋\u{1e}" +
+"자동\u{1e}" +
 "경로 전송은 agent에게 파일 위치만 알려주고, 파일 전송은 대화가 속한 station에 파일을 업로드합니다\u{1e}" +
 "파일 전송\u{1e}" +
 "경로 전송\u{1e}" +
@@ -10644,6 +10717,9 @@ let ko_packed : String =
 "Arc 스타일 사이드바\u{1e}" +
 "홈에서 상태, station, 멤버 또는 프로젝트별 열로 대화를 보고 대기 중인 작업을 관리합니다. 끄면 일반 대화 목록으로 돌아갑니다\u{1e}" +
 "대화 보드 보기\u{1e}" +
+"앱 창 전체 화면 오프닝 애니메이션과 「올 한 해」 카드로 2026년을 돌아봅니다(현재 중국어 버전 제공, 언제든 다시 재생 가능).\u{1e}" +
+"다시 재생\u{1e}" +
+"2026 크리스마스 돌아보기\u{1e}" +
 "⌘ 키(Windows/Linux는 Ctrl 키)를 누른 채 메시지 텍스트에 마우스를 올리면 문장이 강조 및 밑줄 표시되며, 클릭하면 입력창에 바로 인용됩니다\u{1e}" +
 "⌘/Ctrl 키를 누른 채 클릭하여 인용\u{1e}" +
 "앱 전체를 Comma의 색상, 글자 크기, 모서리, 불투명 패널로 표시합니다. 끄면 still.fail 고유의 모양으로 돌아갑니다\u{1e}" +
@@ -10972,9 +11048,6 @@ let ko_packed : String =
 "고정 {time}\u{1e}" +
 "유휴 {time}\u{1e}" +
 "이 대화의 agent가 station “{name}”을(를) 사용하도록 허용할까요?\u{1e}" +
-"로컬 조직 기기 터널\u{1e}" +
-"TCP 포트 전달\u{1e}" +
-"원격 작업 및 파일\u{1e}" +
 "거부\u{1e}" +
 "{by} 시작 · {station} · {time}\u{1e}" +
 "제목 없는 대화\u{1e}" +
@@ -12286,8 +12359,9 @@ let zh_packed : String =
 "直接添加这台电脑：把本机已有的 station 加入这个 workspace，不用到终端里执行命令。\u{1e}" +
 "直接添加这台电脑：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。运行远程任务需安装 Git for Windows（git-scm.com）。\u{1e}" +
 "station 是一台运行 {app} 的机器。为它命名，再到它的终端里执行生成的命令。\u{1e}" +
-"添加别的电脑或服务器\u{1e}" +
+"添加其他电脑或服务器\u{1e}" +
 "用终端命令添加\u{1e}" +
+"复制地址\u{1e}" +
 "下载 {app}\u{1e}" +
 "图标\u{1e}" +
 "不使用图标\u{1e}" +
@@ -12297,8 +12371,7 @@ let zh_packed : String =
 "设置图标\u{1e}" +
 "添加第一台 station\u{1e}" +
 "为此机器命名\u{1e}" +
-"agent 在你的机器上运行。首先添加一台 Mac、Windows 或 Linux 机器。\u{1e}" +
-"agent 运行在电脑或服务器上。在电脑安装桌面版并登录当前账号，即可一键添加。\u{1e}" +
+"agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "未找到图标\u{1e}" +
 "搜索图标\u{1e}" +
@@ -12314,12 +12387,9 @@ let zh_packed : String =
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
-"复制下载链接\u{1e}" +
-"发下载链接到电脑\u{1e}" +
-"在电脑上下载 {app}，用 {email} 登录后点「添加这台 Mac」或「添加这台电脑」：{url}\u{1e}" +
-"在电脑上下载 {app}，用同一个账号登录后点「添加这台 Mac」或「添加这台电脑」：{url}\u{1e}" +
 "移除 station\u{1e}" +
 "从 workspace 移除\u{1e}" +
 "它将断开与 {app} cloud 的连接，成员无法再从这里访问它。该机器上的 {app} 和数据不受影响，以后可以重新添加。\u{1e}" +
@@ -12899,6 +12969,25 @@ let zh_packed : String =
 "不提示\u{1e}" +
 "做完的 chat 照常显示，需要时自己归档。\u{1e}" +
 "提示归档\u{1e}" +
+"返回主题列表\u{1e}" +
+"色相、色度和明度画板\u{1e}" +
+"色度\u{1e}" +
+"自定义\u{1e}" +
+"深色\u{1e}" +
+"默认\u{1e}" +
+"浅色、深色或带色调的预设。自定义会跟随系统。\u{1e}" +
+"色相\u{1e}" +
+"浅色\u{1e}" +
+"明度\u{1e}" +
+"恢复默认\u{1e}" +
+"选择主题\u{1e}" +
+"信号深\u{1e}" +
+"信号浅\u{1e}" +
+"柔浅\u{1e}" +
+"拖动任意指示点改变颜色。另外两个在各自的平面上跟随。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"颜色预设\u{1e}" +
+"自动\u{1e}" +
 "发路径只告诉 agent 文件在哪；发文件会把文件放进 chat 所在的 station\u{1e}" +
 "发文件\u{1e}" +
 "发路径\u{1e}" +
@@ -13157,6 +13246,9 @@ let zh_packed : String =
 "Arc 风格侧栏\u{1e}" +
 "在主页按状态、机器、成员或项目分列查看对话并管理待派发事项；关闭后自动退回普通对话列表\u{1e}" +
 "对话列表看板视图\u{1e}" +
+"以应用窗口全屏开场动画和「这一年」卡片回顾 2026，可随时重播\u{1e}" +
+"重新播放\u{1e}" +
+"2026 圣诞回顾\u{1e}" +
 "按住 ⌘（Windows/Linux 为 Ctrl）悬停消息文本时高亮并显示下划线，点击直接加入输入框引用\u{1e}" +
 "按住 ⌘/Ctrl 点击引用文本\u{1e}" +
 "用 Comma 的配色、字号、圆角和实色面板显示整个应用；关闭后回到 still.fail 自己的外观\u{1e}" +
@@ -13485,9 +13577,6 @@ let zh_packed : String =
 "固定 {time}\u{1e}" +
 "闲置 {time}\u{1e}" +
 "允许这个对话的 agent 使用 station「{name}」？\u{1e}" +
-"本机组织设备隧道\u{1e}" +
-"TCP 端口转发\u{1e}" +
-"远程任务与文件\u{1e}" +
 "拒绝\u{1e}" +
 "{by} 发起 · {station} · {time}\u{1e}" +
 "未命名对话\u{1e}" +
@@ -14801,6 +14890,7 @@ let zh_tw_packed : String =
 "station 是一台執行 {app} 的機器。為它命名，再到它的終端機裡執行產生的命令。\u{1e}" +
 "新增其他電腦或伺服器\u{1e}" +
 "用終端機命令新增\u{1e}" +
+"複製網址\u{1e}" +
 "下載 {app}\u{1e}" +
 "圖示\u{1e}" +
 "不使用圖示\u{1e}" +
@@ -14810,8 +14900,7 @@ let zh_tw_packed : String =
 "設定圖示\u{1e}" +
 "新增第一台 station\u{1e}" +
 "為此機器命名\u{1e}" +
-"agent 在你的機器上執行。首先新增一台 Mac、Windows 或 Linux 機器。\u{1e}" +
-"agent 運行在電腦或伺服器上。在電腦安裝桌面版並登入目前帳號，即可一鍵新增。\u{1e}" +
+"agent 運行在你的電腦或伺服器上，先接入一台機器即可開始使用。\u{1e}" +
 "例如 willow、cedar\u{1e}" +
 "找不到圖示\u{1e}" +
 "搜尋圖示\u{1e}" +
@@ -14827,12 +14916,9 @@ let zh_tw_packed : String =
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
+"也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
-"複製下載連結\u{1e}" +
-"傳送下載連結到電腦\u{1e}" +
-"在電腦上下載 {app}，用 {email} 登入後點「新增這台 Mac」或「新增這台電腦」：{url}\u{1e}" +
-"在電腦上下載 {app}，用同一個帳號登入後點「新增這台 Mac」或「新增這台電腦」：{url}\u{1e}" +
 "移除 station\u{1e}" +
 "從 workspace 移除\u{1e}" +
 "它將中斷與 {app} cloud 的連線，成員無法再從這裡存取它。該機器上的 {app} 和資料不受影響，以後可以重新新增。\u{1e}" +
@@ -15412,6 +15498,25 @@ let zh_tw_packed : String =
 "不提示\u{1e}" +
 "做完的 chat 照常顯示，需要時自己封存。\u{1e}" +
 "提示封存\u{1e}" +
+"返回主題列表\u{1e}" +
+"色相、彩度和明度畫板\u{1e}" +
+"彩度\u{1e}" +
+"自訂\u{1e}" +
+"深色\u{1e}" +
+"預設\u{1e}" +
+"淺色、深色或帶色調的預設。自訂會跟隨系統。\u{1e}" +
+"色相\u{1e}" +
+"淺色\u{1e}" +
+"明度\u{1e}" +
+"恢復預設\u{1e}" +
+"選擇主題\u{1e}" +
+"訊號深\u{1e}" +
+"訊號淺\u{1e}" +
+"柔淺\u{1e}" +
+"拖曳任一指示點改變顏色。另外兩個會在各自的平面上跟隨。\u{1e}" +
+"色相 {hue}°\u{1e}" +
+"顏色預設\u{1e}" +
+"自動\u{1e}" +
 "傳路徑只告訴 agent 檔案在哪；傳檔案會把檔案放進 chat 所在的 station\u{1e}" +
 "傳檔案\u{1e}" +
 "傳路徑\u{1e}" +
@@ -15670,6 +15775,9 @@ let zh_tw_packed : String =
 "Arc 風格側欄\u{1e}" +
 "在首頁依狀態、機器、成員或專案分欄檢視對話並管理待派發事項；關閉後自動退回一般對話列表\u{1e}" +
 "對話列表看板檢視\u{1e}" +
+"以應用程式視窗全螢幕開場動畫與「這一年」卡片回顧 2026，可隨時重播\u{1e}" +
+"重新播放\u{1e}" +
+"2026 聖誕回顧\u{1e}" +
 "按住 ⌘（Windows/Linux 為 Ctrl）懸停訊息文字時醒目顯示並加上底線，點擊直接加入輸入框引用\u{1e}" +
 "按住 ⌘/Ctrl 點擊引用文字\u{1e}" +
 "以 Comma 的配色、字級、圓角和實色面板顯示整個應用程式；關閉後回到 still.fail 自己的外觀\u{1e}" +
@@ -15998,9 +16106,6 @@ let zh_tw_packed : String =
 "固定 {time}\u{1e}" +
 "閒置 {time}\u{1e}" +
 "允許這個對話的 agent 使用 station「{name}」？\u{1e}" +
-"本機組織裝置通道\u{1e}" +
-"TCP 連接埠轉送\u{1e}" +
-"遠端任務與檔案\u{1e}" +
 "拒絕\u{1e}" +
 "{by} 發起 · {station} · {time}\u{1e}" +
 "未命名對話\u{1e}" +

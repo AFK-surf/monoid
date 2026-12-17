@@ -2,7 +2,7 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import worker, { Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { seedScale, type ScaleSpec } from "./admin-scale-seed.ts";
 import { codesByMade, pendingByMade, usersByMade, usersBySeen, workspacesByActive, workspacesByMade, workspacesUnseenByMade, RUN_BY_MACHINE, RUN_VERSIONS, type Query } from "../src/directory/admin-pages";
@@ -17,7 +17,18 @@ import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
-export { OrgAudit } from "../src/index";
+
+export class OrgAudit extends ProductionOrgAudit {
+  /** A statement of a test's own run on this object's tables. */
+  sqlRun(query: string, ...bindings: SqlStorageValue[]): null {
+    this.ctx.storage.sql.exec(query, ...bindings);
+    return null;
+  }
+  /** A query of a test's own on this object's tables, its rows. */
+  sqlRows(query: string, ...bindings: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec<Record<string, SqlStorageValue>>(query, ...bindings).toArray();
+  }
+}
 
 /** Calls to an object that fail as Cloudflare's do when it moved the object, or says it is overloaded. */
 class Losing {
@@ -299,6 +310,16 @@ export class Directory extends ProductionDirectory {
     }
     return rowsRead.n - before;
   }
+  /** The reads `call` (one of this object's own, by name) made of SQLite. */
+  queriesOf(call: string, ...args: unknown[]): number | string {
+    const before = rowsRead.queries;
+    try {
+      (this as unknown as Record<string, (...a: unknown[]) => unknown>)[call]!(...args);
+    } catch (error) {
+      return String(error);
+    }
+    return rowsRead.queries - before;
+  }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {
     const [sql, args] = stationViewsQuery(workspaces);
@@ -364,6 +385,40 @@ export class Directory extends ProductionDirectory {
     });
     return db.rows("SELECT name FROM sqlite_master WHERE name = 'lock_aside'");
   }
+  /**
+   * The org model before RFD v3.1 put back (its tables, a workspace of an old org, a one-way binding), then the
+   * startup migration run again: what it leaves (directory/schema.ts `migrateOrgs`).
+   */
+  migrateOldOrgs(workspace: string, station: string) {
+    const db = new DirectoryDb(this.ctx, this.env);
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM migrations WHERE name = 'org-iam-v31'");
+    for (const table of ["org_enrollments", "org_provision_keys", "org_stations", "org_pool_workspaces", "org_pools", "org_workspace_access", "org_control_grants", "org_team_members", "org_teams", "org_invited", "org_members", "orgs"]) sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    sql.exec("CREATE TABLE orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, allow_guests INTEGER NOT NULL DEFAULT 0)");
+    sql.exec("CREATE TABLE org_added (org TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL)");
+    sql.exec("CREATE TABLE org_stations (station TEXT PRIMARY KEY, org TEXT NOT NULL, isolated INTEGER NOT NULL DEFAULT 0)");
+    sql.exec("INSERT INTO orgs (id, name) VALUES ('org_old', 'Old')");
+    sql.exec("UPDATE workspaces SET org = 'org_old' WHERE id = ?", workspace);
+    sql.exec("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access) VALUES (?, ?, 'old', 0, 'org:org_old', 1, 'oneway')", workspace, station);
+    initSchema(db, {
+      freePlan: () => this.migrateFreePlan(),
+      stationMembers: () => this.migrateStationMembers(),
+      stationCapFloor: () => this.migrateStationCapFloor(),
+    });
+    // (a second start changes nothing)
+    initSchema(db, {
+      freePlan: () => this.migrateFreePlan(),
+      stationMembers: () => this.migrateStationMembers(),
+      stationCapFloor: () => this.migrateStationCapFloor(),
+    });
+    return {
+      tables: db.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('org_added', 'orgs', 'org_teams') ORDER BY name").map((r) => r.name),
+      org: db.one("SELECT org FROM workspaces WHERE id = ?", workspace)?.org ?? null,
+      oneway: db.rows("SELECT station FROM station_members WHERE access = 'oneway'").length,
+      runs: db.rows("SELECT name FROM migrations WHERE name = 'org-iam-v31'").length,
+      columns: db.rows("PRAGMA table_info(orgs)").map((r) => r.name),
+    };
+  }
   /** A member left while the Directory still kept their unused rig enrollment tokens. */
   leaveWithRigTokenFromBefore(workspace: string, sub: string) {
     this.ctx.storage.sql.exec("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
@@ -371,6 +426,10 @@ export class Directory extends ProductionDirectory {
   /** The presence alarm's check, as if it ran at `ms` (the sockets held here, while rolled back). */
   sweepAt(ms: number) {
     return this.sweep(ms);
+  }
+  /** When the Directory's alarm is set to go off (ms), or null. */
+  alarmAt() {
+    return this.ctx.storage.getAlarm();
   }
   #saying = new Saying();
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

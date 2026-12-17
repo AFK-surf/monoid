@@ -357,6 +357,7 @@ fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : In
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")
   self.page_thread_changed(station, th, whole=true)
+  match self.chat_pages.get(chat_page_key(station, th)) { Some(p) => self.cancel_older_prefetch(p); None => () }
   self.chat_pages.remove(chat_page_key(station, th))
   self.close_chat_open_slot(station, th)
   self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
@@ -453,6 +454,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
       None => ()
     }
   }
+  self.cancel_all_older_prefetches()
   self.chat_pages.clear()
   for p in pages {
     self.page_thread_changed(p.0, p.1, whole=true)

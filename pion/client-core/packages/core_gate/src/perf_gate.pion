@@ -81,12 +81,12 @@ fn partial_sort_detail(version : String) -> Result[String, String] {
 fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
   [
     ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #948c60", "USE TEMP B-TREE FOR ORDER BY"),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #18244e", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #675305", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #9ab169", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e867f4", partial_sort + "; " + partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #d5f795", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #6e9bf4", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #adaa63", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #a055e5", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #29574d", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #0de0d8", partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #6bfdd0", partial_sort + "; " + partial_sort),
+    ("chat_filter.pion:SELECT g.key, (SELECT json_group_array(CASE WHEN pinned_at IS NOT NULL T #263ddb", partial_sort + "; " + partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637", "USE TEMP B-TREE FOR ORDER BY"),
@@ -890,7 +890,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = w.gs
   let station = w.stations[0].address
   let core = op_account_core(gs, WS, station, "alice@example.com", "s-tg")?
-  // Seed initial row so `made = 7` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // Seed initial row so `made = 8` and all derived columns + chat_counts are initialized (its agent's key there: one
   // newly named moves `agents_json`, which the row put whole writes).
   op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v0")])?
   let seen = [0, 0]
@@ -912,7 +912,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   ensure_eq_int(seen[1], 4, "4 targeted UPDATE chat statements")?
   ensure_eq_str(
     all_json(gs, "SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [js(station)])?,
-    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,7]]",
+    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,8]]",
     "the chat's columns",
   )?
   let counts = gs.all("SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0", [js(station)])?

@@ -14,6 +14,7 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import type { Lang } from "../src/ops/i18n.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 type Json = any;
 const dirs: string[] = [];
@@ -180,7 +181,7 @@ test("a cached answer never reaches a peer removed or a workspace changed", asyn
 
 const binary = pionBinary();
 test("a station's usage, read once, answers every end past its latest call and is read again only as its usage moves",
-  { skip: binary === null ? "the reader is not built here" : false }, async () => {
+  { skip: readerSkip(binary, "the reader is not built here") }, async () => {
     const { data, store, thread, cache } = station();
     const reader = readersOf(data, binary);
     after(() => reader.close());

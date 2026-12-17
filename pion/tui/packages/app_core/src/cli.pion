@@ -18,7 +18,7 @@ pub enum Invocation { Run(Options); Help(String); Version; Invalid(String) }
 
 pub fn parse_args(argv : Array[String]) -> Invocation {
   let command = cli::Command::new("monoid-tui")
-  .about("Open the Monoid terminal workbench.")
+  .about("Open the Monoid terminal workbench. For scripts, see monoid-tui exec --help.")
   .arg(cli::Arg::new("version").long("version").short('V').action(cli::ArgAction::SetTrue).help("Print the version."))
   .arg(cli::Arg::new("demo").long("demo").action(cli::ArgAction::SetTrue).help("Explore offline with sample data."))
   .arg(cli::Arg::new("inline").long("inline").action(cli::ArgAction::SetTrue).help("Keep the terminal scrollback."))

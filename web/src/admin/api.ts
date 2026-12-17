@@ -174,7 +174,7 @@ function pick<T extends Record<string, unknown>>(from: T): Partial<T> {
 /** The admin's console's calls (on its own host); every one a 404 for other accounts. */
 export const admin = {
   saveOrg: (sub: string, id: string | undefined, input: Record<string, string | number>) =>
-    post(sub, id ? `/v1/admin/orgs/${at(id)}` : "/v1/admin/orgs", input, (a) => text(a.id)),
+    id ? write(sub, "PATCH", `/v1/admin/orgs/${at(id)}`, input, (a) => text(a.id)) : post(sub, "/v1/admin/orgs", input, (a) => text(a.id)),
   me: (sub: string) => call<{ email: string }>(sub, "GET", "/v1/admin/me"),
   /** With `beta`, whoever redeems it is let into the test channel too; each with its sign-up link on the web app. */
   createCode: (sub: string, note: string, days: number, beta = false) =>
@@ -245,4 +245,7 @@ export const admin = {
   /** Enables or disables Monoid Hub for a workspace on the allowlist. */
   workspaceSetHub: (sub: string, workspace: string, enabled: boolean) =>
     post<{ id: string; hub_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/hub`, { enabled }),
+  /** Turns a workspace's app switches on or off for its members, merged into what it has (`false` turns one off). */
+  workspaceSetUiConfig: (sub: string, workspace: string, patch: { chats_mine_only?: boolean }) =>
+    post<{ id: string; ui_config: { chats_mine_only?: true } | null }>(sub, `/v1/admin/workspaces/${at(workspace)}/ui-config`, patch),
 };

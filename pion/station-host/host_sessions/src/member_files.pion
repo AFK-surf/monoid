@@ -514,5 +514,17 @@ fn session_file_read(
     })
     return None
   }
+  // Cross-station zero-file handoff fallback: fetch attachment on demand from source station chain on WaitPool.
+  match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+    (Some((h_ws, cands)), Some(plane)) => {
+      let want_thumb = params.get("thumb") == Some("2") || (kind is Whole && params.get("thumb") == Some("1"))
+      let job = Job::HandoffFileProxy(HandoffFileProxyJob::{
+        stop: owner.stop, plane, ws: h_ws, cands: ImmArray::from_array(cands), key, base,
+        kind: HandoffFileProxyKind::ProxyFile(kind, want_thumb, ask),
+      })
+      return if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+    }
+    _ => ()
+  }
   Some(coded(404, "station.files.notFound", "station.files.notFound"))
 }

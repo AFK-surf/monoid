@@ -63,13 +63,25 @@ fn mc_at(x : Double) -> Int64 {
   if x == 0.0 { 0L } else { x.to_int64() }
 }
 
+/// `model_key` of `m`, once a `model_caches` call (`names` lives only as long as it).
+fn mc_model_key(names : Map[String, String], m : String) -> String {
+  match names.get(m) {
+    Some(key) => key
+    None => {
+      let key = model_key(m)
+      names.set(m, key)
+      key
+    }
+  }
+}
+
 /// `bucketsOf` of one station's list merged into `into` (`merge`); `compact`, its rows as a `compact=1` pace keeps
 /// them (`[at, model, runtime, …MC_FIELDS, penaltyUsd?]`, `pace-codec.ts`), read as they are.
-fn mc_merge(into : McBuckets, list : base_codec::Json, compact : Bool = false) -> Unit {
+fn mc_merge(into : McBuckets, list : base_codec::Json, names : Map[String, String], compact : Bool = false) -> Unit {
   let xs = match list { base_codec::Json::Arr(xs) => xs; _ => return }
   for r in xs {
     if compact {
-      mc_merge_tuple(into, r)
+      mc_merge_tuple(into, r, names)
       continue
     }
     let m = match cj_at(r, "model") { base_codec::Json::Str(s) => s; _ => "" }
@@ -78,7 +90,7 @@ fn mc_merge(into : McBuckets, list : base_codec::Json, compact : Bool = false) -
     if m == "" || runtime == "" {
       continue
     }
-    let by = mc_of(into, runtime + "/" + model_key(m))
+    let by = mc_of(into, runtime + "/" + mc_model_key(names, m))
     let s = match by.get(mc_at(at)) {
       Some(s) => s
       None => {
@@ -101,7 +113,7 @@ fn mc_merge(into : McBuckets, list : base_codec::Json, compact : Bool = false) -
 }
 
 /// `mc_merge` of one row as a `compact=1` pace keeps it: what `mc_merge` reads of it decoded.
-fn mc_merge_tuple(into : McBuckets, r : base_codec::Json) -> Unit {
+fn mc_merge_tuple(into : McBuckets, r : base_codec::Json, names : Map[String, String]) -> Unit {
   let t = match r { base_codec::Json::Arr(t) if t.length() >= 3 + MC_FIELDS.length() => t; _ => return }
   let m = match t[1] { base_codec::Json::Str(s) => s; _ => "" }
   let runtime = match t[2] { base_codec::Json::Str(s) => s; _ => "" }
@@ -109,7 +121,7 @@ fn mc_merge_tuple(into : McBuckets, r : base_codec::Json) -> Unit {
   if m == "" || runtime == "" {
     return
   }
-  let by = mc_of(into, runtime + "/" + model_key(m))
+  let by = mc_of(into, runtime + "/" + mc_model_key(names, m))
   let s = match by.get(mc_at(at)) {
     Some(s) => s
     None => {
@@ -249,26 +261,39 @@ fn mc_nums(n : Array[Double]) -> Array[base_codec::Json] {
 /// `modelCaches`: the models' caching of `stations` over `span` (`h6`, `h24`, `d7`) at `now_ms`, as `{rows, hidden}`:
 /// those that took in most over the span first, then over the week.
 pub fn model_caches(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]] = None) -> base_codec::Json {
+  model_caches_of(stations, pace, now_ms, span, lang, raw, Map::new(), Map::new())
+}
+
+/// `model_caches`, with `whole` the stations read whole: those with no text and those whose text failed, each asked
+/// of `pace` once a call (what it said kept with it); the others' text stays. `names` is the call's `model_key` memo.
+fn model_caches_of(stations : Array[String], pace : (String) -> base_codec::Json, now_ms : Int64, span : String, lang : String, raw : Option[Map[String, String]], whole : Map[String, Option[base_codec::Json]], names : Map[String, String]) -> base_codec::Json {
   let hours = mc_buckets()
   let quarters = mc_buckets()
-  let names : Map[String, String] = Map::new()
   for st in stations {
     match raw {
-      Some(rows) => match rows.get(st) {
+      Some(rows) if !whole.contains(st) => match rows.get(st) {
         Some(text) => {
           if mc_read_text(text, hours, quarters, span, names) { continue }
-          // A late bad tuple must not leave any earlier contributions doubled.
-          return model_caches(stations, pace, now_ms, span, lang)
+          // A late bad tuple must not leave any earlier contributions doubled: start again, reading it whole.
+          whole.set(st, None)
+          return model_caches_of(stations, pace, now_ms, span, lang, raw, whole, names)
         }
         None => ()
       }
-      None => ()
+      _ => ()
     }
-    let said = pace(st)
+    let said = match whole.get(st) {
+      Some(Some(said)) => said
+      _ => {
+        let said = pace(st)
+        whole.set(st, Some(said))
+        said
+      }
+    }
     let compact = ov_pace_compact(said)
-    mc_merge(hours, cj_at(said, "cacheHours"), compact~)
+    mc_merge(hours, cj_at(said, "cacheHours"), names, compact~)
     if span == "h6" {
-      mc_merge(quarters, cj_at(said, "cacheQuarters"), compact~)
+      mc_merge(quarters, cj_at(said, "cacheQuarters"), names, compact~)
     }
   }
   let now = now_ms.to_double()
@@ -349,32 +374,39 @@ fn PaceCursor::cache_rows(self : PaceCursor, into : McBuckets, names : Map[Strin
     let m = self.word()
     self.expect(44)
     let runtime = self.word()
-    if !self.ok || m == "" || runtime == "" { return false }
-    let name = match names.get(m) {
-      Some(key) => key
-      None => {
-        let key = model_key(m)
-        names.set(m, key)
-        key
+    if !self.ok { return false }
+    if m == "" || runtime == "" {
+      // (`mc_merge_tuple` adds nothing of it, but the tuple must still be one)
+      for _ in 0..<9 {
+        if !self.take(44) { return false }
+        let _ = self.optional_number()
       }
-    }
-    let by = mc_of(into, runtime + "/" + name)
-    let key = mc_at(at)
-    let dst = match by.get(key) {
-      Some(v) => v
-      None => {
-        let v = mc_zero()
-        by.set(key, v)
-        v
+      if self.take(44) { let _ = self.optional_number() }
+    } else {
+      let by = mc_of(into, runtime + "/" + mc_model_key(names, m))
+      let key = mc_at(at)
+      let dst = match by.get(key) {
+        Some(v) => v
+        None => {
+          let v = mc_zero()
+          by.set(key, v)
+          v
+        }
       }
+      for j in 0..<9 {
+        if !self.take(44) { return false }
+        match self.optional_number() {
+          Some(v) => dst.n[j] = dst.n[j] + v
+          None => ()
+        }
+      }
+      if self.take(44) {
+        match self.optional_number() {
+          Some(v) => dst.penalty = dst.penalty + v
+          None => dst.priced = false
+        }
+      } else { dst.priced = false }
     }
-    for j in 0..<9 {
-      if !self.take(44) { return false }
-      dst.n[j] = dst.n[j] + self.number()
-    }
-    if self.take(44) {
-      dst.penalty = dst.penalty + self.number()
-    } else { dst.priced = false }
     if !self.ok || !self.take(93) { return false }
     if self.take(93) { return true }
     self.expect(44)

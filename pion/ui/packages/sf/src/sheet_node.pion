@@ -930,8 +930,22 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         go(n, if i + 1 == ids.length() { 0.0 } else { -1.0 })
       }
       // (as long as the slide at least, longer where it has further to go: no way of a height cut short; planned by
-      // the page that shows from now laid out, back in place before its height is asked)
-      placed_plan.v = own_now()
+      // the page that shows from now laid out, back in place before its height is asked: that page is made and laid
+      // out only once this reaction is flushed (and `reach` is already as far as it stood), so till then as tall as it
+      // is, never the page before's height less that reach, which took a rise carried on as one turned back and
+      // stopped it dead)
+      placed_plan.v = dmath::nan()
+      signals::after_flush(fn() {
+        match placed.untracked() {
+          Some((_, a, _, _)) if a == at => {
+            let own = own_now()
+            if own > 0.0 {
+              placed_plan.v = own
+            }
+          }
+          _ => ()
+        }
+      })
       step_placed.v = true
       placed.set(Some((stood, at, dur, stood_at_v)))
       // (stack.each creates a newly pushed page after this reaction finishes, so measure after the flush)
@@ -1667,9 +1681,22 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }, loc="src/controls/sheet_node.pion:head_box@ui")
                   |> ignore
                 }
+                // (a root page with a compact head on a sheet a share of the window tall (a chat's): its head drawn over
+                // what it holds, on a progressive blur as a page's bar is, what scrolls going on under it; laid where it
+                // would stand in line, so nothing of it moves. `head_cover`: how tall it stands over what it holds, said
+                // as it is made (no frame of what it holds laid out short of it))
+                let blur_head = capped && compact_head && !stepped && !heads && (x.live is Some(_) || x.title != "")
+                let head_cover = fn() -> Double {
+                  if has_end {
+                    dmax(sheet_compact_head_end_h, node_sp(page, ui::tree_theme().leading.l6)) + ui::Space::S1.px() - 10.0
+                  } else {
+                    node_sp(page, ui::tree_theme().leading.l7) + ui::Space::S2_5.px() - 8.0
+                  }
+                }
+                let head_line = fn(r : view::View) { if has_end { title_row(r) } else { bar_row(r, false) } }
                 if stepped && !heads {
                   head_chrome(page, fn(r) { bar_row(r, true) })
-                } else if heads {
+                } else if heads || blur_head {
                   ()
                 } else if x.live is Some(_) {
                   page.show(fn() { now().0 != "" }, fn(r) {
@@ -1717,10 +1744,36 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
                       // seen, where it shows, panel_reshaped_node)
                       col.lends(panel_reshape_lent, page_reshaped) |> ignore
+                      if blur_head {
+                        col.lends(sheet_head_cover_lent, head_cover) |> ignore
+                      }
                       (x.nodes.body)(col, close)
                     }, loc="src/controls/sheet_node.pion@ui")
                     |> ignore
                   })
+                  if blur_head {
+                    // (its blur from the page's top down past its head, the sheet's ground under it, taking the presses
+                    // what it covers would; its head over that, where it stands in line)
+                    let band = fn(_v : view::View) { sheet_stack_over + head_cover() + sheet_head_blur_past }
+                    page.box(fn(ov) {
+                      ov.over(.Is(true), from_top=true, loc="src/controls/sheet_node.pion@ui") |> ignore
+                      // (on the sheet's own solid ground as it is drawn (sheet_solid_ground_of: Comma's panel ground in its
+                      // dark scheme, not the page's), else what the panel says)
+                      let drawn_ground = sheet_solid_ground_of(ov)
+                      let said_ground = x.nodes.solid_ground.unwrap_or(fn() { theme().p.bg })
+                      top_scroll_edge_node(ov, band, band, bg=fn() { drawn_ground().unwrap_or(said_ground()) }, shield=true, loc="src/controls/sheet_node.pion@ui") |> ignore
+                      ov.box(fn(hd) {
+                        hd.padding(.Is((0.0, sheet_stack_over, 0.0, 0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                        if x.live is Some(_) {
+                          hd.show(fn() { now().0 != "" }, fn(r) { head_chrome(r, head_line) }, loc="src/controls/sheet_node.pion@ui")
+                        } else {
+                          head_chrome(hd, head_line)
+                        }
+                      }, loc="src/controls/sheet_node.pion@ui")
+                      |> ignore
+                    }, loc="src/controls/sheet_node.pion@ui")
+                    |> ignore
+                  }
                 } else {
                   body_box(page, false, true, shows, page_across, body_lays, body_offset, fn(b) {
                     let scroll = view::Scroll::new()
@@ -2360,4 +2413,11 @@ fn sheet_float_inset_in(screen_r : Double, lifted : Bool) -> Double {
     return sheet_float_inset
   }
   dclamp(screen_r - corner_fit.most, sheet_float_inset, corner_fit.far)
+}
+
+///|
+/// How tall a sheet's compact head drawn over what it holds (a chat's on a phone's sheet) stands over it, as the sheet
+/// says it to what it holds (its list's room under the head); None where its head stands in line.
+pub fn sheet_head_cover_of(v : view::View) -> Option[() -> Double] {
+  v.lent(sheet_head_cover_lent)
 }

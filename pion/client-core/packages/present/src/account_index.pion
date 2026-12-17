@@ -168,6 +168,12 @@ pub fn account_item(stations : Array[ProfilesStation], key : String, list : Arra
   WpCtx::new(stations, lang, origin).item(key, list)
 }
 
+/// `account_item` and `account_member_ranks` of the same account at once, each member made once: what counting an
+/// account again writes of it.
+pub fn account_item_ranks(stations : Array[ProfilesStation], key : String, list : Array[(ProfilesStation, base_codec::Json)], lang : String, origin : String) -> (base_codec::Json, Array[Int]) {
+  WpCtx::new(stations, lang, origin).item_ranks(key, list)
+}
+
 /// Where an account's item stands in the list's order (`wp_order`), as numbers and words SQLite orders as the list
 /// does: its kind's place; an API key's explicit priority (none after any), else whether it needs a look (first); its
 /// title, each UTF-16 unit in four hex digits (JavaScript's `<`).
