@@ -2,7 +2,7 @@
 // whatever else its line says, and this machine's own (127.0.0.1, a Unix socket, the launcher's fd) passes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listenClasses, scanFile, scanTunnels } from "../scripts/check-listeners.ts";
+import { listenClasses, scanFile, scanTunnels, scannedFiles } from "../scripts/check-listeners.ts";
 
 const ts = (body: string) => scanFile("station/src/x.ts", body);
 const rs = (body: string) => scanFile("station/native/x/src/lib.rs", body);
@@ -29,6 +29,24 @@ const REFUSED: [string, string][] = [
   ["a UDP bind with a callback", `${DGRAM}sock.bind(0, () => send());`],
   ["a UDP bind to 0.0.0.0", `${DGRAM}sock.bind({ port: 0, address: "0.0.0.0" });`],
   ["a listen split over lines", "server.listen(\n  port,\n  () => ready(),\n);"],
+  ["a spread's arguments", "server.listen(...args);"],
+  ["a port by a const of the file", "const p = 8080;\nsrv.listen(p);"],
+  ["a host by a const of the file that is every interface", 'const h = "0.0.0.0";\nsrv.listen(8080, h);'],
+  ["a bracketed call", 'srv["listen"](8080);'],
+  ["a space before the arguments", "srv.listen (8080);"],
+  ["an optional call", "srv?.listen(8080);"],
+  ["a port and a host the file does not hold", "server.listen(port, host);"],
+  ["a parameter not typed as a function", "function on(cloud: Cloud, sweep: Sweep) {\n  return cloud.listen(sweep);\n}"],
+  ["a callback's name the file does not declare", "const off = cloud.listen(look);"],
+  ["a Unix socket's path the file does not hold", "server.listen(socketPath);"],
+  ["options spread", 'server.listen({ ...opts, host: "127.0.0.1" });'],
+  ["Deno.serve on a port", "Deno.serve({ port }, handler);"],
+  ["Deno.serve with a handler alone", "Deno.serve(handler);"],
+  ["Bun.serve on every interface", 'Bun.serve({ port, hostname: "0.0.0.0", fetch });'],
+  ["Bun.listen without a hostname", "Bun.listen({ port, socket });"],
+  ["a WebSocketServer's options by a name the file does not hold", "new WebSocketServer(opts);"],
+  ["a UDP bind's port by a const and no address", `${DGRAM}const p = 5353;\nsock.bind(p);`],
+  ["a local-listen mark in a string, not a comment", 'server.listen(port, "// local-listen: no");'],
 ];
 
 const PASSED: [string, string][] = [
@@ -39,12 +57,17 @@ const PASSED: [string, string][] = [
   ["127.0.0.1 in options over lines", 'server.listen({\n  host: "127.0.0.1",\n  port,\n  exclusive: true,\n}, cb);'],
   ["the launcher's fd", "server.listen({ fd: control.loopbackFd });"],
   ["a Unix socket in options", "server.once(\"error\", reject).listen({ path: streamsPath, backlog: 8 }, () => resolve());"],
-  ["a Unix socket by a path's name", "server.listen(path, () => {});"],
-  ["a Unix socket by a name ending in Path", "server.listen(socketPath);"],
-  ["a Unix socket a line says is a path", "s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory"],
   ["a Unix socket as a string", 'server.listen("/run/x.sock");'],
   ["an event's listen with an arrow", "const off = cloud.listen(() => f());"],
-  ["an event's listen with a callback name", "const off = cloud.listen(look);"],
+  ["an event's listen with a parameter typed as a function", "export function on(cloud: Cloud, sweep: () => void) {\n  return cloud.listen(sweep);\n}"],
+  ["an event's listen with either of two functions", "const tell = on ? () => a() : () => {};\ncloud.listen(tell);"],
+  ["an event's listen with a const arrow", "const look = () => {};\nconst off = cloud.listen(look);"],
+  ["a port and host by consts of the file", 'const PORT = 0;\nconst HOST = "127.0.0.1";\nserver.listen(PORT, HOST);'],
+  ["options by a const of the file", 'const opts = { host: "::1", port: 0 };\nserver.listen(opts);'],
+  ["a Unix socket's path the line says is local", "server.listen(socketPath); // local-listen: a Unix socket in the data directory"],
+  ["Deno.serve on loopback", 'Deno.serve({ port, hostname: "127.0.0.1" }, handler);'],
+  ["Deno.serve on a Unix socket", "Deno.serve({ path: sock }, handler);"],
+  ["Bun.serve on a Unix socket", "Bun.serve({ unix: sock, fetch });"],
   ["an event's listen with a declared function", "function look() {}\nconst off = config.listen(look, true);"],
   ["a WebSocketServer without a server of its own", "new WebSocketServer({ noServer: true, maxPayload: 1 });"],
   ["a WebSocketServer sharing a server", "new WebSocketServer({ server });"],
@@ -116,7 +139,7 @@ test("tunnels: named with any whitespace, as words, ordinary words left alone", 
 });
 
 test("a class's own listen(): its objects' calls are its, read inside it; another object's are not", () => {
-  const proxy = 'class Proxy {\n  async listen(): Promise<void> {\n    this.#server.listen(this.socketPath);\n  }\n}\nclass Other { close() {} }';
+  const proxy = 'class Proxy {\n  async listen(): Promise<void> {\n    this.#server.listen(this.socketPath); // local-listen: a Unix socket\n  }\n}\nclass Other { close() {} }';
   assert.deepEqual(listenClasses(proxy), ["Proxy"]);
   assert.deepEqual(scanFile("station/src/p.ts", proxy, new Set(["Proxy"])), []);
   const own = new Set(listenClasses(proxy));
@@ -124,4 +147,15 @@ test("a class's own listen(): its objects' calls are its, read inside it; anothe
   assert.notDeepEqual(scanFile("station/src/x.ts", "this.#proxy = new Other();\nawait this.#proxy.listen();", own), []);
   assert.notDeepEqual(scanFile("station/src/x.ts", "const server = createServer();\nserver.listen();", own), []);
   assert.notDeepEqual(scanFile("station/src/p.ts", "class Bad {\n  listen() {\n    this.#server.listen(8080);\n  }\n}", own), []);
+});
+
+test("tunnels: every text file of the roots is read, the tests' aside", () => {
+  assert.deepEqual(
+    scannedFiles(["station/src/a.ts", "station/src/AGENTS.md", "cloud/src/x.json", "station/native/b/run.sh", "station/native/c/Cargo.toml", "station/src/d.yml", "station/src/a.test.ts", "station/native/x/tests/t.rs", "web/src/y.ts"]),
+    ["station/src/a.ts", "station/src/AGENTS.md", "cloud/src/x.json", "station/native/b/run.sh", "station/native/c/Cargo.toml", "station/src/d.yml"],
+  );
+  assert.equal(scanTunnels("station/src/README.md", "Expose it with `ngrok http 8080`.").length, 1);
+  assert.equal(scanTunnels("station/native/x/run.sh", "bore local 8080 --to bore.pub").length, 2);
+  // A bare `bore` is an English word, and stays one.
+  assert.equal(scanTunnels("station/src/x.md", "a bore of a wait").length, 0);
 });

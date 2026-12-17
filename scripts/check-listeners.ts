@@ -1,27 +1,34 @@
 // No way into a station from outside (the root AGENTS.md): every socket the station, its native parts and the cloud
 // listen on is this machine's own, and no tunnel is named there. Each call that opens a listening socket is read with
-// its arguments, never matched by a word somewhere on its line:
-// - Node's `.listen(…)`: an object's `host` is the literal "127.0.0.1", "::1" or "localhost", or it has `fd`, `path`
-//   or `handle` (the launcher's descriptor, a Unix socket); a port's host is the next argument, that literal. No host
-//   at all is every interface's, as is "0.0.0.0" or "::", and a host computed (`env.H ?? "127.0.0.1"`) is not known
-//   to be this machine's. A first argument that names a Unix socket is a string, a name ending in `path`/`Path`, or
-//   says so on its line with `path:`. `.listen(f)` given a function (an arrow, `function`, a name the file declares
-//   as one) is an event's, not a socket's. `x.listen(…)` on an object the file makes of a class of these roots that
-//   declares its own `listen(` method (`this.#proxy = new PoolEgressProxy(…)`) is that method's, read where it is.
+// its arguments, never matched by a word somewhere on its line. TypeScript and JavaScript are read by TypeScript's
+// parser: an argument is what it is written as, or what a const or function of the same file is (a parameter typed as a
+// function is one); anything else (a parameter, an import, a member, a spread) is not known to be this machine's, and fails.
+// - `.listen(…)` (`["listen"](…)` too): an object's `host` is the literal "127.0.0.1", "::1" or "localhost", or it has
+//   `fd`, `path` or `handle` (the launcher's descriptor, a Unix socket); a port's host is the next argument, that
+//   literal (whatever the port is). No host at all is every interface's, as is "0.0.0.0" or "::". A string first argument is a Unix socket's
+//   path; a function, an event's `listen(f)`. A local socket whose path or options cannot be read here says why with
+//   `local-listen: <reason>` in a comment on the call's first line. `this.listen(…)` in a class with its own `listen`
+//   method, and `x.listen(…)` on an object the file makes of a class of these roots that has one, are that method's,
+//   read where it is.
 // - `new WebSocketServer({…})`: `noServer: true` or a `server` it shares, else the same host as `.listen`.
-// - A UDP socket's `.bind(…)` in a file that imports node:dgram: the same host rule. A LAN discovery that must take
-//   replies from the LAN (an mDNS query's unicast answers) says so on that line alone with `local-discovery:`.
-// - Rust's `TcpListener::bind`/`UdpSocket::bind` (std, tokio): the address holds a loopback literal ("127.0.0.1…",
-//   "[::1]…", "localhost…", `Ipv4Addr::LOCALHOST`, `Ipv6Addr::LOCALHOST`); `#[cfg(test)]` (or `all(test, …)`) mod blocks are tests'..
+// - `Deno.serve`/`Bun.serve`/`Bun.listen`: a `hostname` of those literals, or a Unix socket (`path`, `unix`) or `fd`.
+// - A UDP socket's `.bind(…)` in a file that imports node:dgram: the same host rule (`address`). A LAN discovery that
+//   must take replies from the LAN (an mDNS query's unicast answers) says so on that line alone with `local-discovery:`.
+// - Rust's `TcpListener/UdpSocket::bind` (std, tokio): the address holds a loopback literal ("127.0.0.1…", "[::1]…",
+//   "localhost…", `Ipv4Addr::LOCALHOST`, `Ipv6Addr::LOCALHOST`); `#[cfg(test)]` (or `all(test, …)`) mod blocks are
+//   tests'.
 // - Swift and C `bind(` takes a `sockaddr_un` on its line.
-// Tunnel names are matched with whitespace made one space, as words, outside the tests.
+// Tunnel names are matched in every text file of these roots (docs and configs too, not the tests), whitespace made one
+// space, as words. A bare `bore` is an English word: only its forms that name the tunnel (`bore.pub`, `bore local`,
+// `bore server`, `ekzhang/bore`) count.
 //   node scripts/check-listeners.ts          (prints each call that is not this machine's, and fails then)
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import type { CallExpression, Expression, NewExpression, Node, ObjectLiteralExpression } from "typescript";
 
 export const ROOTS = ["station/src", "station/native", "cloud/src"];
-const LOCAL_HOST = /^(["'`])(127\.0\.0\.1|::1|localhost)\1$/;
 
 export type Hit = { file: string; line: number; why: string };
 
@@ -78,121 +85,211 @@ export function callArgs(text: string, open: number): { args: string[]; end: num
 
 const short = (args: string[]) => { const s = args.join(", ").replace(/\s+/g, " "); return s.length > 80 ? `${s.slice(0, 77)}...` : s; };
 const lineAt = (text: string, at: number) => text.slice(0, at).split("\n").length;
-const rawLine = (raw: string, line: number) => raw.split("\n")[line - 1] ?? "";
 
-/// The value of `key` among an object literal's top-level properties, "" for a shorthand one, undefined without it.
-export function prop(obj: string, key: string): string | undefined {
-  const inner = callArgs(`(${obj.trim().slice(1, -1)})`, 0)?.args ?? [];
-  for (const p of inner) {
-    if (p === key) return "";
-    const m = new RegExp(`^["']?${key}["']?\\s*:\\s*([\\s\\S]*)$`).exec(p);
-    if (m) return m[1]!.trim();
-  }
-  return undefined;
-}
+type Ts = typeof import("typescript");
+let tsLoaded: Ts | undefined;
+/** TypeScript's parser (the repository's devDependency, as scripts/i18n-words.ts loads it). */
+const typescript = (): Ts => (tsLoaded ??= createRequire(import.meta.url)("typescript") as Ts);
 
-const isFunction = (arg: string, declared: Set<string>) =>
-  /^(async\b|function\b)/.test(arg) || /^(\([^()]*\)|[\w$]+)\s*(:\s*[^=]+)?=>/.test(arg) || declared.has(arg);
+const LOCAL_NAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 
-/// Names the file declares as functions (`function f`, `const f = (…) =>`, `const f = async x =>`).
-function functionsOf(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const m of text.matchAll(/\bfunction\s+([\w$]+)/g)) out.add(m[1]!);
-  for (const m of text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*(?::[^=]+)?=>/g)) out.add(m[1]!);
-  return out;
-}
-
-/// Why an object of listen options is not this machine's own, or null when it is.
-function objectHost(obj: string): string | null {
-  if (prop(obj, "fd") !== undefined || prop(obj, "path") !== undefined || prop(obj, "handle") !== undefined) return null;
-  const host = prop(obj, "host");
-  if (host === undefined) return "no host: every interface";
-  if (!LOCAL_HOST.test(host)) return `host ${host} is not the literal 127.0.0.1, ::1 or localhost`;
-  return null;
-}
-
-/// Why a host argument (after a port) is not this machine's own, or null.
-function hostArg(host: string | undefined, declared: Set<string>): string | null {
-  if (host === undefined || isFunction(host, declared)) return "no host: every interface";
-  if (!LOCAL_HOST.test(host)) return `host ${host} is not the literal 127.0.0.1, ::1 or localhost`;
-  return null;
-}
-
-/// A Unix socket's path as the first argument: a string not all digits, a name ending in path, or said on its line.
-const pathArg = (arg: string, line: string) =>
-  (/^(["'`])[^"'`]*\1$/.test(arg) && !/^(["'`])\d+\1$/.test(arg)) || /(^|[.\s])([\w$]*[pP]ath)$/.test(arg) || /\/\/\s*path:/.test(line);
-
-const LISTEN_METHOD = /^\s*(?:(?:public|private|protected|async|static)\s+)*listen\s*\(/m;
+/// What an argument is, as far as this file says: a function, a number, a string, an object literal, or not known.
+type Value =
+  | { kind: "fn" }
+  | { kind: "number" }
+  | { kind: "string"; text: string }
+  | { kind: "object"; node: ObjectLiteralExpression }
+  | { kind: "new"; name: string }
+  | { kind: "unknown" };
 
 /// The classes a source declares with a `listen(` method of their own (whose calls inside are read where they are).
 export function listenClasses(raw: string): string[] {
-  const code = stripComments(raw, true);
+  const ts = typescript();
+  const sf = ts.createSourceFile("x.ts", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: string[] = [];
-  for (const m of code.matchAll(/\bclass\s+([\w$]+)[^{]*\{/g)) {
-    let depth = 0;
-    let end = m.index! + m[0].length - 1;
-    for (; end < code.length; end++) {
-      if (code[end] === "{") depth++;
-      else if (code[end] === "}" && --depth === 0) break;
-    }
-    if (LISTEN_METHOD.test(code.slice(m.index! + m[0].length, end))) out.push(m[1]!);
-  }
+  const visit = (node: Node): void => {
+    if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name && node.members.some((m) => ts.isMethodDeclaration(m) && m.name.getText(sf) === "listen")) out.push(node.name.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return out;
 }
 
 export function scanTs(file: string, raw: string, ownClasses: ReadonlySet<string> = new Set()): Hit[] {
-  const text = stripComments(raw);
-  const code = stripComments(raw, true); // where calls are: not inside a string
+  const ts = typescript();
+  const kind = /\.tsx$/.test(file) ? ts.ScriptKind.TSX : /\.(js|mjs|cjs)$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(file, raw, ts.ScriptTarget.Latest, true, kind);
+  const lineOf = (n: Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
   const hits: Hit[] = [];
-  const declared = functionsOf(code);
-  const ownListen = LISTEN_METHOD.test(code);
-  const ofOwn = new Set<string>(); // names the file gives an object of such a class
-  for (const m of code.matchAll(/(?:\.#?|\b)([\w$]+)\s*=\s*new\s+([\w$]+)\s*[(<]/g)) if (ownClasses.has(m[2]!)) ofOwn.add(m[1]!);
-  for (const m of code.matchAll(/(\b[\w$]+|\))\s*\.\s*listen\s*\(/g)) {
-    const open = m.index! + m[0].length - 1;
-    const call = callArgs(text, open);
-    if (!call) continue;
-    const line = lineAt(text, m.index! + m[0].indexOf("listen"));
-    const at = (why: string) => hits.push({ file, line, why: `.listen(${short(call.args)}): ${why}` });
-    const [first, second] = call.args;
-    if ((m[1] === "this" && ownListen) || ofOwn.has(m[1]!)) continue;
-    if (first === undefined) { at("no host: every interface"); continue; }
-    if (isFunction(first, declared)) continue;
-    if (first.startsWith("{")) { const why = objectHost(first); if (why) at(why); continue; }
-    if (call.args.length === 1 && /^[\w$.]+$/.test(first) && !/^\d+$/.test(first) && !/port|opts|options|addr|host|config|listen/i.test(first) && !/[pP]ath$/.test(first)) {
-      // `cloud.listen(look)`: a callback the file got from elsewhere (an event's); a port or options are named so.
-      continue;
+
+  // What the file declares: its consts (by name, the last one read), its functions, and what each name or member
+  // `= new X(…)` makes; the comments on each line (a mark counts only in a comment, never in a string).
+  const consts = new Map<string, Expression>();
+  const fns = new Set<string>();
+  const made = new Map<string, string>();
+  const comments = new Map<number, string>();
+  let dgram = false;
+  const noteComments = (at: number) => {
+    for (const r of [...(ts.getLeadingCommentRanges(raw, at) ?? []), ...(ts.getTrailingCommentRanges(raw, at) ?? [])]) {
+      const line = sf.getLineAndCharacterOfPosition(r.pos).line + 1;
+      const text = raw.slice(r.pos, r.end);
+      if (!(comments.get(line) ?? "").includes(text)) comments.set(line, `${comments.get(line) ?? ""} ${text}`);
     }
-    if (pathArg(first, rawLine(raw, line))) continue;
-    const why = hostArg(second, declared);
-    if (why) at(why);
-  }
-  for (const m of code.matchAll(/new\s+(?:[\w$]+\.)?(?:WebSocketServer|Server)\s*\(/g)) {
-    if (!/WebSocketServer|WebSocket\.Server|ws\.Server/.test(m[0]) && !/\bWebSocket\s*\.\s*Server\s*\($/.test(text.slice(Math.max(0, m.index! - 2), m.index! + m[0].length))) continue;
-    const call = callArgs(text, m.index! + m[0].length - 1);
-    if (!call) continue;
-    const line = lineAt(text, m.index!);
-    const [opts] = call.args;
-    if (!opts?.startsWith("{")) { hits.push({ file, line, why: `${m[0].trim()}${opts ?? ""}): options not read: say noServer, server or a local host` }); continue; }
-    if (prop(opts, "noServer") === "true" || prop(opts, "server") !== undefined) continue;
-    if (prop(opts, "port") === undefined && prop(opts, "host") === undefined) continue;
-    const why = objectHost(opts);
-    if (why) hits.push({ file, line, why: `WebSocketServer(${opts}): ${why}` });
-  }
-  if (/from\s+["'](node:)?dgram["']|require\(\s*["'](node:)?dgram["']\s*\)/.test(text)) {
-    for (const m of code.matchAll(/(\b[\w$]+|\))\s*\.\s*bind\s*\(/g)) {
-      const call = callArgs(text, m.index! + m[0].length - 1);
-      if (!call) continue;
-      const line = lineAt(text, m.index! + m[0].indexOf("bind"));
-      if (/\/\/\s*local-discovery:\s*\S/.test(rawLine(raw, line))) continue;
-      const [first, second] = call.args;
-      let why: string | null;
-      if (first === undefined) why = "no address: every interface";
-      else if (first.startsWith("{")) why = prop(first, "fd") !== undefined ? null : (prop(first, "address") === undefined ? "no address: every interface" : LOCAL_HOST.test(prop(first, "address")!) ? null : `address ${prop(first, "address")} is not a loopback literal`);
-      else why = hostArg(second, declared);
-      if (why) hits.push({ file, line, why: `UDP .bind(${short(call.args)}): ${why} (an outward LAN discovery says local-discovery: on its line)` });
+  };
+  const nameOf = (n: Node): string | undefined =>
+    ts.isIdentifier(n) || ts.isPrivateIdentifier(n) ? n.text : ts.isPropertyAccessExpression(n) ? n.name.text : undefined;
+  const declare = (node: Node): void => {
+    noteComments(node.pos);
+    noteComments(node.end);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const) !== 0) consts.set(node.name.text, node.initializer);
+    if (ts.isFunctionDeclaration(node) && node.name) fns.add(node.name.text);
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && /^(node:)?dgram$/.test(node.moduleSpecifier.text)) dgram = true;
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require" && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && /^(node:)?dgram$/.test(node.arguments[0].text)) dgram = true;
+    const newOf = (e: Expression | undefined) => (e && ts.isNewExpression(e) && ts.isIdentifier(e.expression) ? e.expression.text : undefined);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const name = nameOf(node.left);
+      const cls = newOf(node.right);
+      if (name && cls) made.set(name, cls);
     }
-  }
+    if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.initializer) {
+      const name = nameOf(node.name);
+      const cls = newOf(node.initializer);
+      if (name && cls) made.set(name, cls);
+    }
+    ts.forEachChild(node, declare);
+  };
+  declare(sf);
+  const marked = (n: Node, mark: string) => new RegExp(`(//|/\\*)\\s*${mark}:\\s*\\S`).test(comments.get(lineOf(n)) ?? "");
+
+  const resolve = (e: Expression | undefined, seen = new Set<string>()): Value => {
+    while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e))) e = e.expression;
+    if (!e) return { kind: "unknown" };
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { kind: "fn" };
+    if (ts.isNumericLiteral(e)) return { kind: "number" };
+    if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return /^\d+$/.test(e.text) ? { kind: "number" } : { kind: "string", text: e.text };
+    if (ts.isObjectLiteralExpression(e)) return { kind: "object", node: e };
+    if (ts.isNewExpression(e) && ts.isIdentifier(e.expression)) return { kind: "new", name: e.expression.text };
+    if (ts.isConditionalExpression(e)) {
+      const [a, b] = [resolve(e.whenTrue, seen), resolve(e.whenFalse, seen)];
+      return a.kind === "fn" && b.kind === "fn" ? a : { kind: "unknown" };
+    }
+    if (ts.isIdentifier(e)) {
+      // A parameter of an enclosing function, by its written type: a function's type is a function.
+      for (let p: Node | undefined = e.parent; p; p = p.parent) {
+        if (!ts.isFunctionLike(p)) continue;
+        const param = p.parameters.find((q) => ts.isIdentifier(q.name) && q.name.text === e.text);
+        if (param) return param.type && ts.isFunctionTypeNode(param.type) ? { kind: "fn" } : { kind: "unknown" };
+      }
+      if (fns.has(e.text)) return { kind: "fn" };
+      const init = consts.get(e.text);
+      if (init && !seen.has(e.text)) return resolve(init, new Set([...seen, e.text]));
+    }
+    return { kind: "unknown" };
+  };
+  const text = (n: Node) => { const s = n.getText(sf).replace(/\s+/g, " "); return s.length > 60 ? `${s.slice(0, 57)}...` : s; };
+  const unread = (n: Node) => `${text(n)} is not read here (not a literal, nor a const or function of this file)`;
+  /// The value of an object literal's property, "" for a shorthand one, undefined without it; null where a spread
+  /// (`...opts`) may hold it.
+  const propOf = (obj: ObjectLiteralExpression, key: string): Expression | null | undefined => {
+    for (const p of obj.properties) {
+      if (ts.isSpreadAssignment(p)) return null;
+      const name = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) ? p.name.text : undefined);
+      if (name !== key) continue;
+      if (ts.isPropertyAssignment(p)) return p.initializer;
+      if (ts.isShorthandPropertyAssignment(p)) return p.name;
+      return null;
+    }
+    return undefined;
+  };
+  /// Why a host is not this machine's own, or null when it is the literal 127.0.0.1, ::1 or localhost.
+  const hostWhy = (host: Expression | null | undefined): string | null => {
+    if (host === undefined) return "no host: every interface";
+    if (host === null) return "options spread: their host is not read here";
+    const v = resolve(host);
+    if (v.kind === "string" && LOCAL_NAMES.has(v.text)) return null;
+    if (v.kind === "fn") return "no host: every interface";
+    return `host ${text(host)} is not the literal 127.0.0.1, ::1 or localhost`;
+  };
+  /// Why options are not this machine's own: a socket path or descriptor (`keys`), else a loopback `host` key.
+  const optionsWhy = (obj: ObjectLiteralExpression, local: string[], hostKey: string): string | null => {
+    for (const k of local) { const p = propOf(obj, k); if (p === null) return "options spread: not read here"; if (p !== undefined) return null; }
+    return hostWhy(propOf(obj, hostKey));
+  };
+  const at = (n: Node, why: string) => hits.push({ file, line: lineOf(n), why });
+
+  const visit = (node: Node): void => {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) judge(node);
+    ts.forEachChild(node, visit);
+  };
+  const judge = (call: CallExpression | NewExpression) => {
+    const callee = call.expression;
+    const args = [...(call.arguments ?? [])];
+    let name: string | undefined;
+    let receiver: Expression | undefined;
+    if (ts.isPropertyAccessExpression(callee)) { name = callee.name.text; receiver = callee.expression; }
+    else if (ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)) { name = callee.argumentExpression.text; receiver = callee.expression; }
+    else if (ts.isIdentifier(callee)) name = callee.text;
+    const spread = args.some((a) => ts.isSpreadElement(a));
+    const label = `${text(callee)}(${args.map(text).join(", ")})`.slice(0, 90);
+
+    if (ts.isNewExpression(call)) {
+      const ws = name === "WebSocketServer" || (name === "Server" && receiver && /^(WebSocket|ws|WS)$/.test(receiver.getText(sf)));
+      if (!ws) return;
+      if (spread) return at(call, `${label}: a spread's options are not read here`);
+      const opts = resolve(args[0]);
+      if (opts.kind !== "object") return at(call, `${label}: options not read: say noServer, server or a local host`);
+      const noServer = propOf(opts.node, "noServer");
+      if ((noServer && noServer.kind === ts.SyntaxKind.TrueKeyword) || propOf(opts.node, "server") !== undefined) return;
+      if (propOf(opts.node, "port") === undefined && propOf(opts.node, "host") === undefined) return;
+      const why = hostWhy(propOf(opts.node, "host"));
+      if (why) at(call, `${label}: ${why}`);
+      return;
+    }
+
+    if (receiver && ts.isIdentifier(receiver) && (receiver.text === "Deno" || receiver.text === "Bun") && (name === "serve" || name === "listen")) {
+      if (marked(call, "local-listen")) return;
+      if (spread) return at(call, `${label}: a spread's options are not read here`);
+      const opts = resolve(args[0]);
+      if (opts.kind !== "object") return at(call, `${label}: no options: every interface`);
+      const why = optionsWhy(opts.node, receiver.text === "Deno" ? ["path", "fd"] : ["unix", "fd"], "hostname");
+      if (why) at(call, `${label}: ${why}`);
+      return;
+    }
+
+    if (name === "listen" && receiver) {
+      if (receiver.kind === ts.SyntaxKind.ThisKeyword) {
+        for (let p: Node | undefined = call.parent; p; p = p.parent) {
+          if ((ts.isClassDeclaration(p) || ts.isClassExpression(p)) && p.members.some((m) => ts.isMethodDeclaration(m) && m.name.getText(sf) === "listen")) return;
+        }
+      }
+      const owner = nameOf(receiver);
+      const made_ = owner === undefined ? undefined : made.get(owner);
+      if (made_ && ownClasses.has(made_)) return;
+      if (marked(call, "local-listen")) return;
+      if (spread) return at(call, `${label}: a spread's arguments are not read here`);
+      if (args.length === 0) return at(call, `${label}: no host: every interface`);
+      if (args.length > 1 && hostWhy(args[1]) === null) return; // a port, whatever it is, on a loopback host
+      const first = resolve(args[0]);
+      if (first.kind === "fn") return; // an event's listen(f), not a socket's
+      if (first.kind === "object") { const why = optionsWhy(first.node, ["fd", "path", "handle"], "host"); if (why) at(call, `${label}: ${why}`); return; }
+      if (first.kind === "string") return; // a Unix socket's path
+      if (first.kind === "number") { const why = hostWhy(args[1]); if (why) at(call, `${label}: ${why}`); return; }
+      return at(call, `${label}: ${unread(args[0]!)} (a local socket it is says local-listen: on its line)`);
+    }
+
+    if (name === "bind" && receiver && dgram) {
+      if (marked(call, "local-discovery")) return;
+      const tail = " (an outward LAN discovery says local-discovery: on its line)";
+      if (spread) return at(call, `UDP ${label}: a spread's arguments are not read here${tail}`);
+      if (args.length === 0) return at(call, `UDP ${label}: no address: every interface${tail}`);
+      const first = resolve(args[0]);
+      if (first.kind === "fn") return at(call, `UDP ${label}: no address: every interface${tail}`);
+      if (first.kind === "object") { const why = optionsWhy(first.node, ["fd"], "address"); if (why) at(call, `UDP ${label}: ${why.replace("host", "address")}${tail}`); return; }
+      if (first.kind === "number") { const why = hostWhy(args[1]); if (why) at(call, `UDP ${label}: ${why}${tail}`); return; }
+      return at(call, `UDP ${label}: ${unread(args[0]!)}${tail}`);
+    }
+  };
+  visit(sf);
   return hits;
 }
 
@@ -236,7 +333,7 @@ export function scanOther(file: string, raw: string): Hit[] {
 }
 
 export function scanFile(file: string, raw: string, ownClasses: ReadonlySet<string> = new Set()): Hit[] {
-  if (/\.(ts|tsx|js|mjs|cjs)$/.test(file)) return scanTs(file, raw, ownClasses);
+  if (/\.(ts|tsx|js|mjs|cjs)$/.test(file)) return /listen|bind|serve|Server/.test(raw) ? scanTs(file, raw, ownClasses) : [];
   if (file.endsWith(".rs")) return scanRust(file, raw);
   if (/\.(swift|c|h|m|mm|cc|cpp)$/.test(file)) return scanOther(file, raw);
   return [];
@@ -262,15 +359,21 @@ export function scanTunnels(file: string, raw: string): Hit[] {
   return hits;
 }
 
-const isTest = (f: string) => /(^|\/)tests\//.test(f) || /\.test\./.test(f);
+const isTest = (f: string) => /(^|\/)tests?\//.test(f) || /\.test\./.test(f);
+
+/// The files read: every one these roots track but the tests' (each read for tunnels; code also for its listeners).
+export const scannedFiles = (tracked: readonly string[]) =>
+  tracked.filter((f) => f !== "" && ROOTS.some((r) => f.startsWith(`${r}/`)) && !isTest(f));
 
 if (import.meta.main) {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-  const files = execFileSync("git", ["ls-files", "-z", "--", ...ROOTS], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f !== "" && !isTest(f));
+  const tracked = execFileSync("git", ["ls-files", "-z", "--", ...ROOTS], { cwd: root, encoding: "utf8" }).split("\0");
+  const files = scannedFiles(tracked);
   const hits: Hit[] = [];
-  const sources = files.filter((f) => /\.(ts|tsx|js|mjs|cjs|rs|swift|c|h|m|mm|cc|cpp)$/.test(f)).map((f) => [f, readFileSync(join(root, f), "utf8")] as const);
-  const ownClasses = new Set(sources.filter(([f]) => /\.(ts|tsx|js|mjs|cjs)$/.test(f)).flatMap(([, raw]) => listenClasses(raw)));
-  for (const [f, raw] of sources) hits.push(...scanFile(f, raw, ownClasses), ...scanTunnels(f, raw));
+  const texts = files.map((f) => [f, readFileSync(join(root, f))] as const).filter(([, b]) => !b.includes(0)).map(([f, b]) => [f, b.toString("utf8")] as const);
+  // (TypeScript's parser only for the files that could hold such a call)
+  const ownClasses = new Set(texts.filter(([f, raw]) => /\.(ts|tsx|js|mjs|cjs)$/.test(f) && raw.includes("listen")).flatMap(([, raw]) => listenClasses(raw)));
+  for (const [f, raw] of texts) hits.push(...scanFile(f, raw, ownClasses), ...scanTunnels(f, raw));
   for (const h of hits) console.log(`${h.file}:${h.line}: ${h.why}`);
   if (hits.length > 0) {
     console.log("A station listens on this machine only (the root AGENTS.md, No way into a station from outside): bind 127.0.0.1, a Unix socket or the launcher's fd, and name no tunnel.");
