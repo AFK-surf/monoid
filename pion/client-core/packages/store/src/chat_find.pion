@@ -13,7 +13,7 @@ import "sql"
 import "shell"
 
 /// The table (owner `station`, `id`; `key` the core and language it was made under, '' while marked; compact integer
-/// `rowid` used as `cid` in `chat_find_gram`; `gram_made` whether this row's grams are currently indexed).
+/// `rowid` used as `cid` in `chat_find_gram`; `gram_made` where its grams stand: `CHAT_FIND_GRAMS_*`).
 pub fn sql_chat_find_table() -> String {
   "CREATE TABLE chat_find (station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, last_active INTEGER NOT NULL, gram_made INTEGER NOT NULL DEFAULT 0, thread INTEGER, flags INTEGER NOT NULL DEFAULT 0, session TEXT, agents TEXT, shared TEXT, title TEXT, rest TEXT, PRIMARY KEY (station, id))"
 }
@@ -148,11 +148,22 @@ pub fn chat_find_fill_part(db : sql::Sql, at : Int64, most : Int) -> sql::SqlRes
   }
 }
 
+/// Where a row's grams stand (`chat_find.gram_made`): none written, written whole as `title` and `rest` say, or written
+/// in parts across steps (`chat_find_apply_plan_chunk`) and not whole yet. A row in parts is never found (`key` '') and
+/// its grams are always among those `title` and `rest` say, so a row dropped or made again from there leaves no gram of
+/// it behind and misses none.
+pub let CHAT_FIND_GRAMS_NONE : Int = 0
+
+pub let CHAT_FIND_GRAMS_MADE : Int = 1
+
+pub let CHAT_FIND_GRAMS_PARTS : Int = 2
+
 /// Prior indexed gram metadata of a `chat_find` row, read in the same batched `chat_find_unmade` statement so
 /// `chat_find_put` / `chat_find_put_part` performs zero per-row `SELECT`s.
 pub struct ChatFindPrev {
   pub cid : Int64
-  pub gram_made : Bool
+  /// `CHAT_FIND_GRAMS_NONE`, `_MADE` or `_PARTS`.
+  pub gram_state : Int
   pub title : String
   pub rest : String
 }
@@ -181,7 +192,7 @@ pub fn chat_find_unmade(db : sql::Sql, key : String, most : Int) -> sql::SqlResu
         json: r.col_opt_text(4),
         prev: ChatFindPrev::{
           cid: r.col_int64(5),
-          gram_made: r.col_int(6) != 0,
+          gram_state: r.col_int(6),
           title: r.col_opt_text(7).unwrap_or(""),
           rest: r.col_opt_text(8).unwrap_or(""),
         },
@@ -302,6 +313,194 @@ fn chat_find_grams_diff(a : Map[String, Bool], b : Map[String, Bool]) -> Array[S
   out
 }
 
+/// What writing one row takes, worked out before its step's transaction begins (parsing its record, folding it and
+/// its grams' sets and their differences: no read and no statement), so the step's budget pays for its writes alone.
+/// `made` None drops the row (its record not listed any more). Each list of grams is in key order: what is deleted
+/// and inserted of the WITHOUT ROWID tree goes a leaf after another.
+pub struct ChatFindRowPlan {
+  pub station : String
+  pub id : String
+  pub cid : Int64
+  pub made : Option[ChatFindMade]
+  /// Its grams are those written already (`CHAT_FIND_GRAMS_MADE` of the same `title` and `rest`): no gram statement.
+  pub same_grams : Bool
+  pub del_k0 : Array[String]
+  pub del_k1 : Array[String]
+  pub ins_k0 : Array[String]
+  pub ins_k1 : Array[String]
+}
+
+/// How many grams the plan deletes and inserts.
+pub fn ChatFindRowPlan::grams(self : ChatFindRowPlan) -> Int {
+  self.del_k0.length() + self.del_k1.length() + self.ins_k0.length() + self.ins_k1.length()
+}
+
+fn chat_find_sorted(xs : Array[String]) -> Array[String] {
+  xs.sort()
+  xs
+}
+
+/// Row `m` over its prior state `p`. Grams written whole (`_MADE`) change by the exact difference, none where `title`
+/// and `rest` stand; grams written in parts (`_PARTS`) are all inserted again (`INSERT OR IGNORE`: those a step cut
+/// off are put in, those there stay), what `title` and `rest` say of them and `m` does not deleted, so none is missed
+/// and none left behind.
+pub fn chat_find_plan_put(m : ChatFindMade, p : ChatFindPrev) -> ChatFindRowPlan {
+  let none : Array[String] = []
+  if p.gram_state == CHAT_FIND_GRAMS_MADE && p.title == m.title && p.rest == m.rest {
+    return ChatFindRowPlan::{
+      station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: true, del_k0: none, del_k1: [], ins_k0: [], ins_k1: [],
+    }
+  }
+  let new_k0 : Map[String, Bool] = Map::new()
+  chat_find_grams_into(m.title, new_k0)
+  let new_k1 = chat_find_rest_grams(m.rest, new_k0)
+  if p.gram_state == CHAT_FIND_GRAMS_NONE {
+    return ChatFindRowPlan::{
+      station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: false, del_k0: none, del_k1: [],
+      ins_k0: chat_find_sorted(new_k0.keys()), ins_k1: chat_find_sorted(new_k1.keys()),
+    }
+  }
+  let old_k0 = if p.title == m.title {
+    new_k0
+  } else {
+    let o : Map[String, Bool] = Map::new()
+    chat_find_grams_into(p.title, o)
+    o
+  }
+  let old_k1 = if p.title == m.title && p.rest == m.rest { new_k1 } else { chat_find_rest_grams(p.rest, old_k0) }
+  let whole = p.gram_state == CHAT_FIND_GRAMS_MADE
+  ChatFindRowPlan::{
+    station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: false,
+    del_k0: chat_find_sorted(chat_find_grams_diff(old_k0, new_k0)),
+    del_k1: chat_find_sorted(chat_find_grams_diff(old_k1, new_k1)),
+    ins_k0: chat_find_sorted(if whole { chat_find_grams_diff(new_k0, old_k0) } else { new_k0.keys() }),
+    ins_k1: chat_find_sorted(if whole { chat_find_grams_diff(new_k1, old_k1) } else { new_k1.keys() }),
+  }
+}
+
+/// Row `station`, `id` dropped from its prior state `p`: every gram its `title` and `rest` say deleted (whole or in
+/// parts, there are none other of it), then the row.
+pub fn chat_find_plan_drop(station : String, id : String, p : ChatFindPrev) -> ChatFindRowPlan {
+  if p.gram_state == CHAT_FIND_GRAMS_NONE {
+    return ChatFindRowPlan::{ station, id, cid: p.cid, made: None, same_grams: true, del_k0: [], del_k1: [], ins_k0: [], ins_k1: [] }
+  }
+  let old_k0 : Map[String, Bool] = Map::new()
+  chat_find_grams_into(p.title, old_k0)
+  ChatFindRowPlan::{
+    station, id, cid: p.cid, made: None, same_grams: false,
+    del_k0: chat_find_sorted(old_k0.keys()), del_k1: chat_find_sorted(chat_find_rest_grams(p.rest, old_k0).keys()), ins_k0: [], ins_k1: [],
+  }
+}
+
+fn chat_find_made_params(key : String, gram_state : Int, m : ChatFindMade, cid : Int64) -> Array[sql::SqlParam] {
+  [
+    sql::SqlParam::Text(key), sql::SqlParam::Int64(m.last_active), sql::SqlParam::Int(gram_state),
+    match m.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
+    sql::SqlParam::Int(m.flags), sql::SqlParam::Text(m.session), sql::SqlParam::Text(m.agents),
+    sql::SqlParam::Text(m.shared), sql::SqlParam::Text(m.title), sql::SqlParam::Text(m.rest),
+    sql::SqlParam::Int64(cid),
+  ]
+}
+
+let CHAT_FIND_SET_MADE : String = "UPDATE chat_find SET key = ?, last_active = ?, gram_made = ?, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE rowid = ?"
+
+fn chat_find_unit(r : sql::SqlResult[Int]) -> sql::SqlResult[Unit] {
+  match r {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// The plan's statements whole: its row written (`key`, `_MADE`) and its grams changed, or its grams and row dropped.
+fn chat_find_apply_one_by(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int], key : String, plan : ChatFindRowPlan) -> sql::SqlResult[Unit] {
+  match plan.made {
+    Some(m) =>
+    match run(CHAT_FIND_SET_MADE, chat_find_made_params(key, CHAT_FIND_GRAMS_MADE, m, plan.cid)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    None => ()
+  }
+  if !plan.same_grams {
+    match chat_find_gram_delete(run, 0, plan.cid, plan.del_k0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match chat_find_gram_delete(run, 1, plan.cid, plan.del_k1) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match chat_find_gram_insert(run, 0, plan.cid, plan.ins_k0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match chat_find_gram_insert(run, 1, plan.cid, plan.ins_k1) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  }
+  match plan.made {
+    Some(_) => sql::SqlResult::Ok(())
+    None => chat_find_unit(run("DELETE FROM chat_find WHERE rowid = ?", [sql::SqlParam::Int64(plan.cid)]))
+  }
+}
+
+/// `xs[lo..hi)` of the grams `from` on (`xs` the `from`th of the plan's in order), clipped to `xs`.
+fn chat_find_part_of(xs : Array[String], from : Int, lo : Int, hi : Int) -> Array[String] {
+  let out : Array[String] = []
+  let a = if lo > from { lo - from } else { 0 }
+  let b = if hi - from < xs.length() { hi - from } else { xs.length() }
+  let mut i = a
+  while i < b {
+    out.push(xs[i])
+    i += 1
+  }
+  out
+}
+
+/// The plan's grams from `at` on, at most `chunk` of them (deleted ones first, then those inserted: `del_k0`, `del_k1`,
+/// `ins_k0`, `ins_k1` in turn), in the caller's transaction; where it stands after. The last part writes the row
+/// (`key`, `_MADE`) or deletes it; a part before marks it in parts (`key` '', `_PARTS`), keeping its old `title` and
+/// `rest` while old grams are deleted and taking the new ones as the first new gram goes in, so what it holds is always
+/// among what its `title` and `rest` say.
+fn chat_find_apply_chunk_by(
+  run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int],
+  key : String, plan : ChatFindRowPlan, at : Int, chunk : Int,
+) -> sql::SqlResult[Int] {
+  let total = plan.grams()
+  let dels = plan.del_k0.length() + plan.del_k1.length()
+  let step = if chunk < 1 { 1 } else { chunk }
+  let end = if at + step < total { at + step } else { total }
+  let row = if end >= total {
+    match plan.made {
+      Some(m) => Some((CHAT_FIND_SET_MADE, chat_find_made_params(key, CHAT_FIND_GRAMS_MADE, m, plan.cid)))
+      None => None
+    }
+  } else if end > dels && at <= dels {
+    match plan.made {
+      Some(m) => Some((CHAT_FIND_SET_MADE, chat_find_made_params("", CHAT_FIND_GRAMS_PARTS, m, plan.cid)))
+      None => None
+    }
+  } else if at == 0 {
+    Some(("UPDATE chat_find SET key = '', gram_made = ? WHERE rowid = ?", [sql::SqlParam::Int(CHAT_FIND_GRAMS_PARTS), sql::SqlParam::Int64(plan.cid)]))
+  } else {
+    None
+  }
+  match row {
+    Some((q, ps)) => match run(q, ps) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    None => ()
+  }
+  let k0 = plan.del_k0.length()
+  match chat_find_gram_delete(run, 0, plan.cid, chat_find_part_of(plan.del_k0, 0, at, end)) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match chat_find_gram_delete(run, 1, plan.cid, chat_find_part_of(plan.del_k1, k0, at, end)) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match chat_find_gram_insert(run, 0, plan.cid, chat_find_part_of(plan.ins_k0, dels, at, end)) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match chat_find_gram_insert(run, 1, plan.cid, chat_find_part_of(plan.ins_k1, dels + plan.ins_k0.length(), at, end)) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  if end >= total && plan.made.is_none() {
+    match run("DELETE FROM chat_find WHERE rowid = ?", [sql::SqlParam::Int64(plan.cid)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  }
+  sql::SqlResult::Ok(end)
+}
+
+/// One row's plan applied whole, in the caller's transaction (a step of the register's, a row at a time so its budget
+/// stops it between rows).
+pub fn chat_find_apply_plan_one(db : sql::Sql, key : String, plan : ChatFindRowPlan) -> sql::SqlResult[Unit] {
+  chat_find_apply_one_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, key, plan)
+}
+
+/// One part of a row's plan, at most `chunk` grams from `at` (`chat_find_apply_chunk_by`), in the caller's transaction;
+/// where it stands after (`plan.grams()`: done, the row written or dropped).
+pub fn chat_find_apply_plan_chunk(db : sql::Sql, key : String, plan : ChatFindRowPlan, at : Int, chunk : Int) -> sql::SqlResult[Int] {
+  chat_find_apply_chunk_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, key, plan, at, chunk)
+}
+
 /// `grams` as the JSON array of strings `json_each` reads, written straight to text.
 fn chat_find_grams_arr(grams : Array[String]) -> sql::SqlParam {
   let sb = StringBuilder::with_capacity(grams.length() * 8 + 2)
@@ -337,8 +536,7 @@ fn chat_find_gram_insert(
   if grams.length() == 0 {
     return sql::SqlResult::Ok(())
   }
-  // (in key order, so the WITHOUT ROWID tree takes them a leaf after another, never at random)
-  grams.sort()
+  // (`grams` come in key order (`ChatFindRowPlan`), so the WITHOUT ROWID tree takes them a leaf after another)
   match run(
     "INSERT OR IGNORE INTO chat_find_gram (kind, gram, cid) SELECT ?1, g.value, ?2 FROM json_each(?3) AS g",
     [sql::SqlParam::Int(kind), sql::SqlParam::Int64(cid), chat_find_grams_arr(grams)],
@@ -351,7 +549,7 @@ fn chat_find_gram_insert(
 fn chat_find_prev_of(r : sql::SqlRow) -> ChatFindPrev {
   ChatFindPrev::{
     cid: r.col_int64(0),
-    gram_made: r.col_int(1) != 0,
+    gram_state: r.col_int(1),
     title: r.col_opt_text(2).unwrap_or(""),
     rest: r.col_opt_text(3).unwrap_or(""),
   }
@@ -409,82 +607,17 @@ fn chat_find_put_by(
   sql::SqlResult::Ok(())
 }
 
-/// One row `m` written under `key` over its prior state `p`: its grams changed by the exact difference, none where
-/// `(gram_made, title, rest)` is unchanged.
+/// One row `m` written under `key` over its prior state `p`, whole (`chat_find_plan_put`).
 fn chat_find_put_one_by(
   run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int],
   key : String, m : ChatFindMade, p : ChatFindPrev,
 ) -> sql::SqlResult[Unit] {
-  let cid = p.cid
-  let old_gram_made = p.gram_made
-  let old_title = p.title
-  let old_rest = p.rest
-  let same_grams = old_gram_made && old_title == m.title && old_rest == m.rest
-  match run(
-    "UPDATE chat_find SET key = ?, last_active = ?, gram_made = 1, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE rowid = ?",
-    [
-      sql::SqlParam::Text(key), sql::SqlParam::Int64(m.last_active),
-      match m.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
-      sql::SqlParam::Int(m.flags), sql::SqlParam::Text(m.session), sql::SqlParam::Text(m.agents),
-      sql::SqlParam::Text(m.shared), sql::SqlParam::Text(m.title), sql::SqlParam::Text(m.rest),
-      sql::SqlParam::Int64(cid),
-    ],
-  ) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  if same_grams {
-    return sql::SqlResult::Ok(())
-  }
-  let new_k0 : Map[String, Bool] = Map::new()
-  chat_find_grams_into(m.title, new_k0)
-  let new_k1 = chat_find_rest_grams(m.rest, new_k0)
-  if old_gram_made {
-    let old_k0 : Map[String, Bool] = Map::new()
-    if old_title != m.title {
-      chat_find_grams_into(old_title, old_k0)
-      match chat_find_gram_delete(run, 0, cid, chat_find_grams_diff(old_k0, new_k0)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match chat_find_gram_insert(run, 0, cid, chat_find_grams_diff(new_k0, old_k0)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    }
-    let old_k1 = if old_title != m.title { chat_find_rest_grams(old_rest, old_k0) } else if old_rest != m.rest { chat_find_rest_grams(old_rest, new_k0) } else { new_k1 }
-    match chat_find_gram_delete(run, 1, cid, chat_find_grams_diff(old_k1, new_k1)) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    chat_find_gram_insert(run, 1, cid, chat_find_grams_diff(new_k1, old_k1))
-  } else {
-    match chat_find_gram_insert(run, 0, cid, new_k0.keys()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    chat_find_gram_insert(run, 1, cid, new_k1.keys())
-  }
+  chat_find_apply_one_by(run, key, chat_find_plan_put(m, p))
 }
 
 /// One row dropped by its prior state `p`, its grams with it.
 fn chat_find_drop_one_by(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int], p : ChatFindPrev) -> sql::SqlResult[Unit] {
-  if p.gram_made {
-    let old_k0 : Map[String, Bool] = Map::new()
-    chat_find_grams_into(p.title, old_k0)
-    match chat_find_gram_delete(run, 0, p.cid, old_k0.keys()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match chat_find_gram_delete(run, 1, p.cid, chat_find_rest_grams(p.rest, old_k0).keys()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-  }
-  match run("DELETE FROM chat_find WHERE rowid = ?", [sql::SqlParam::Int64(p.cid)]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    _ => sql::SqlResult::Ok(())
-  }
+  chat_find_apply_one_by(run, "", chat_find_plan_drop("", "", p))
 }
 
 /// `made` written under `key` and `gone` dropped, in one transaction of its own.
@@ -518,17 +651,6 @@ pub fn chat_find_put_part(
     fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) },
     key, made, gone, prev,
   )
-}
-
-/// One row `m` written under `key` over its prior state `prev`, in the caller's transaction (a step of the register's,
-/// a row at a time so its budget stops it between rows).
-pub fn chat_find_put_one_part(db : sql::Sql, key : String, m : ChatFindMade, prev : ChatFindPrev) -> sql::SqlResult[Unit] {
-  chat_find_put_one_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, key, m, prev)
-}
-
-/// One row dropped by its prior state `prev` (its record gone), in the caller's transaction.
-pub fn chat_find_drop_one_part(db : sql::Sql, prev : ChatFindPrev) -> sql::SqlResult[Unit] {
-  chat_find_drop_one_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, prev)
 }
 
 /// Flags of a row: excluded where any a search asks to leave out is set.

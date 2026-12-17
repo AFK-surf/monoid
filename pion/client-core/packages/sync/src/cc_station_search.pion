@@ -82,6 +82,12 @@ struct StationSearches {
   mut find_partial : Bool
   mut find_defer : Bool
   mut find_parts_walked : Int
+  /// How many grams a step of `chat.find` writes of one row too big for its budget whole (`CHAT_FIND_GRAM_CHUNK`, halved
+  /// as such a step runs out), the row being written so (`ChatFindChunkRun`), and whether the last step out of its
+  /// budget cut its part smaller (so it is not stuck at its least: `chat_find_at_least`).
+  mut find_gram_chunk : Int
+  mut find_chunk_run : Option[ChatFindChunkRun]
+  mut find_out_shrank : Bool
   /// How many turns walked what was said (`search_said_turn`): whose turn it is.
   mut said_turns : Int
 }
@@ -108,6 +114,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
+    find_gram_chunk: CHAT_FIND_GRAM_CHUNK, find_chunk_run: None, find_out_shrank: false,
   }
 }
 
@@ -163,6 +170,9 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.find_kept_order.clear()
   self.find_owed = false
   self.find_walks.clear()
+  self.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
+  self.find_chunk_run = None
+  self.find_out_shrank = false
 }
 
 fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {

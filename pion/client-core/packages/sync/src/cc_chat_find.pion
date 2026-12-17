@@ -37,6 +37,28 @@ let CHAT_FIND_PART_ROWS : Int = 512
 
 let CHAT_FIND_WALK_PARTS : Int = 2
 
+/// At most this many grams a step of `chat.find` writes of a row whose writes do not fit its budget whole, halved as such
+/// a step runs out (`StationSearches.find_gram_chunk`), back to it for the next row.
+let CHAT_FIND_GRAM_CHUNK : Int = 512
+
+/// How long a budgeted step of `chat.find` works out its rows' plans (parsing records, folding, grams) before it writes
+/// those it has, on the web and natively: what is not planned is left to the next step, so a step never parses many
+/// rows its budget cannot write.
+let CHAT_FIND_PLAN_MS_WEB : Int64 = 6L
+
+let CHAT_FIND_PLAN_MS : Int64 = 15L
+
+/// A row written a part a step (`store::chat_find_apply_plan_chunk`), its plan made once: under `chat`'s generation
+/// `gen` and key `key` (either moved, the plan is let go of and the row read again), `at` grams of it written, and
+/// whether rows were left after it as its step read them.
+struct ChatFindChunkRun {
+  gen : Int64
+  key : String
+  plan : store::ChatFindRowPlan
+  mut at : Int
+  more_after : Bool
+}
+
 /// At most this many searches are kept at once (one a question asked: a few a menu or ⌘K shown).
 let CHAT_FIND_KEPT_MOST : Int = 32
 
@@ -154,8 +176,8 @@ fn ClientCore::chat_find_noted(self : ClientCore, station : String, id : String,
 }
 
 /// At most `most` rows made of their records (or dropped, the record gone) by `put`, noted once `put` holds; whether
-/// more are left. A search's puts them in a transaction of their own (`chat_find_step`); a step of the register's makes
-/// and writes them a row at a time (`chat_find_make_part`).
+/// more are left. A search's puts them in a transaction of their own (`chat_find_step`); a step of the register's plans
+/// them before its transaction and writes them a row at a time (`chat_find_maint_step`).
 fn ClientCore::chat_find_make(
   self : ClientCore,
   most : Int,
@@ -188,39 +210,43 @@ fn ClientCore::chat_find_make(
   sql::SqlResult::Ok(records.length() >= most)
 }
 
-/// At most `most` rows made of their records (or dropped, the record gone) in `d`'s step, each written as it is made
-/// so the step's budget stops it at the row that runs out of it, never after making them all; each pushed to
-/// `made_all` / `gone_all` once written; whether more are left.
-fn ClientCore::chat_find_make_part(
-  self : ClientCore,
-  d : sql::Sql,
-  most : Int,
-  made_all : Array[store::ChatFindMade],
-  gone_all : Array[(String, String)],
-) -> sql::SqlResult[Bool] {
-  let key = self.chat_find_key()
-  let records = match store::chat_find_unmade(d, key, most) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
+/// Plans for the rows of `records` (`store::chat_find_plan_put` / `_drop`), worked out before a step's transaction:
+/// all of them, or with `cap` those worked out till `cap` ms passed (at least one); whether any were left out.
+fn ClientCore::chat_find_plans(self : ClientCore, records : Array[store::ChatFindRecord], cap : Option[Int64]) -> (Array[store::ChatFindRowPlan], Bool) {
+  let plans : Array[store::ChatFindRowPlan] = []
+  let t0 = self.rt.now()
   for r in records {
+    match cap {
+      Some(ms) if plans.length() > 0 && self.rt.now() - t0 >= ms => return (plans, true)
+      _ => ()
+    }
     match r.json {
       Some(json) => {
         let doc = views::parse_chat_find_doc(json)
-        let m = views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang)
-        match store::chat_find_put_one_part(d, key, m, r.prev) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => made_all.push(m)
-        }
+        plans.push(store::chat_find_plan_put(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang), r.prev))
       }
-      None =>
-      match store::chat_find_drop_one_part(d, r.prev) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => gone_all.push((r.station, r.id))
+      None => plans.push(store::chat_find_plan_drop(r.station, r.id, r.prev))
+    }
+  }
+  (plans, false)
+}
+
+/// The plans written a row at a time in `d`'s step, so its budget stops it at the row that runs out of it; each pushed
+/// to `made_all` / `gone_all` once written.
+fn chat_find_apply_plans(
+  d : sql::Sql, key : String, plans : Array[store::ChatFindRowPlan], made_all : Array[store::ChatFindMade], gone_all : Array[(String, String)],
+) -> sql::SqlResult[Unit] {
+  for plan in plans {
+    match store::chat_find_apply_plan_one(d, key, plan) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) =>
+      match plan.made {
+        Some(m) => made_all.push(m)
+        None => gone_all.push((plan.station, plan.id))
       }
     }
   }
-  sql::SqlResult::Ok(records.length() >= most)
+  sql::SqlResult::Ok(())
 }
 
 /// What a make of `made` and `gone` changed, noted (after its transaction committed); `more` false: none left.
@@ -242,6 +268,8 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
   if !self.chat_find_kept() || self.db.is_read_only() || self.chat_find_filling() {
     return false
   }
+  // (a row a step was writing in parts is read again as it stands: made here whole, or planned again by the next step)
+  self.station_searches.find_chunk_run = None
   let db = self.db
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
@@ -281,7 +309,14 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 /// One step of `chat.find` under `b`: `n` records already there marked while any are left, else `n` rows made, in a
 /// step of its own (one out of its budget rolled back, nothing noted). Once none are left, the searches answered
 /// meanwhile are said again.
+///
+/// The rows are read and their plans worked out before the step's transaction begins, so its budget is spent on writes
+/// alone. A single row whose writes do not fit it is written a part a step (`ChatFindChunkRun`): its part halved as a
+/// step runs out, the row in parts never found meanwhile, and what is left of it read of the database again where
+/// `chat` was written or the app stopped between.
 fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int) -> store::MaintStepped {
+  let s = self.station_searches
+  s.find_out_shrank = false
   if !self.chat_find_kept() || self.db.is_read_only() {
     return store::MaintStepped::More(false)
   }
@@ -298,26 +333,118 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
       None => ()
     }
   }
+  self.ensure_search_chat_observer()
+  let key = self.chat_find_key()
+  match s.find_chunk_run {
+    Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
+      return self.chat_find_chunk_step(b, run)
+    } else {
+      s.find_chunk_run = None
+    }
+    None => ()
+  }
+  let records = match store::chat_find_unmade(self.db, key, n) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => return store::maint_failed(e)
+  }
+  if records.length() == 0 {
+    return self.chat_find_stepped([], [], false)
+  }
+  let cap = match b {
+    Some(_) => Some(if self.maint_web() { CHAT_FIND_PLAN_MS_WEB } else { CHAT_FIND_PLAN_MS })
+    None => None
+  }
+  let (plans, cut) = self.chat_find_plans(records, cap)
+  let more = cut || records.length() >= n
+  if b.is_some() && plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
+    let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
+    s.find_chunk_run = Some(run)
+    return self.chat_find_chunk_step(b, run)
+  }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
-  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+  let w = store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
     made_all.clear()
     gone_all.clear()
-    self.chat_find_make_part(d, n, made_all, gone_all)
+    chat_find_apply_plans(d, key, plans, made_all, gone_all)
   })
   match w {
-    sql::Within::Done(more) => {
-      self.chat_find_made(made_all, gone_all, more)
-      if !more && self.station_searches.find_owed {
-        self.station_searches.find_owed = false
-        self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+    sql::Within::Done(_) => self.chat_find_stepped(made_all, gone_all, more)
+    sql::Within::Out(_) => {
+      // (one row alone out of its budget is written in parts from the next step on, its plan kept)
+      if b.is_some() && plans.length() == 1 && plans[0].grams() > 1 {
+        let total = plans[0].grams()
+        self.chat_find_cut(total)
+        s.find_chunk_run = Some(ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more })
       }
-      store::MaintStepped::More(more)
+      store::MaintStepped::Out
     }
-    sql::Within::Out(_) => store::MaintStepped::Out
     sql::Within::Refused(why) => store::MaintStepped::Refused(why)
     sql::Within::Failed(e) => store::maint_failed(e)
   }
+}
+
+/// The part a row is written in cut, `left` grams of it left: halved at least, and to half of what is left where that
+/// is less, so the next step writes it in parts at once; at one gram, it is at its least.
+fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
+  let s = self.station_searches
+  if s.find_gram_chunk <= 1 || left <= 1 {
+    return
+  }
+  let half = s.find_gram_chunk / 2
+  let of_left = if left / 2 < 1 { 1 } else { left / 2 }
+  s.find_gram_chunk = if of_left < half { of_left } else { half }
+  s.find_out_shrank = true
+}
+
+/// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
+/// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
+fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun) -> store::MaintStepped {
+  let s = self.station_searches
+  let total = run.plan.grams()
+  let chunk = s.find_gram_chunk
+  match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { store::chat_find_apply_plan_chunk(d, run.key, run.plan, run.at, chunk) }) {
+    sql::Within::Done(at) => {
+      run.at = at
+      if at < total {
+        return store::MaintStepped::More(true)
+      }
+      s.find_chunk_run = None
+      s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
+      match run.plan.made {
+        Some(m) => self.chat_find_stepped([m], [], run.more_after)
+        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after)
+      }
+    }
+    sql::Within::Out(_) => {
+      self.chat_find_cut(total - run.at)
+      store::MaintStepped::Out
+    }
+    sql::Within::Refused(why) => {
+      s.find_chunk_run = None
+      store::MaintStepped::Refused(why)
+    }
+    sql::Within::Failed(e) => {
+      s.find_chunk_run = None
+      store::maint_failed(e)
+    }
+  }
+}
+
+/// What a step of `chat.find` made and dropped, noted; `more` false: none left, the searches answered meanwhile said
+/// again.
+fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool) -> store::MaintStepped {
+  self.chat_find_made(made, gone, more)
+  if !more && self.station_searches.find_owed {
+    self.station_searches.find_owed = false
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+  }
+  store::MaintStepped::More(more)
+}
+
+/// Whether `chat.find`'s last step out of its budget was at its least: not where it cut the part a row is written in.
+fn ClientCore::chat_find_at_least(self : ClientCore) -> Bool {
+  !self.station_searches.find_out_shrank
 }
 
 /// Whether a search by words now could miss chats: rows are left to make (after an update, or as the app first
