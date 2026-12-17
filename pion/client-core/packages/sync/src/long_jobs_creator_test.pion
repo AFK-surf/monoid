@@ -259,3 +259,70 @@ test "longJobs: its members compared as kept, with no text made of them: the sam
   rt.advance(100)
   ljc_must(ljc_split(read()) == ("j-own,j-theirs", ""), "one member: every job the viewer's")
 }
+
+/// Chat `id` on `st1` whose agent is at work (`run`) or not (`""`), as the station's list keeps it.
+fn ljc_chat_state(core : ClientCore, id : String, ord : Int, state : String) -> Unit {
+  let now = core.rt.now()
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + ord.to_string() + ",\"title\":\"T " + id +
+  "\",\"mine\":true,\"agents\":[{\"key\":\"" + id + "\"}],\"lastActiveAt\":" + (now - 1000L).to_string() + "}"
+  let _ = core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(ch_st("st1")), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_num(ord.to_double()),
+    base_codec::json_int(ord), base_codec::json_str(id), base_codec::Json::Null, base_codec::json_int64(now - 1000L),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(0),
+    base_codec::Json::Null, base_codec::json_int(0), base_codec::Json::Null, base_codec::json_str(doc),
+    if state == "" { base_codec::json_null() } else { base_codec::json_str(state) }, base_codec::json_int(0),
+  ])
+}
+
+test "longJobs: an open job's chat says it is at work while its agent is, in one read for the stations however many jobs" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "busy", 1, "run")
+  ljc_chat_state(core, "idle", 2, "")
+  ljc_jobs(core, [("j-busy", "busy"), ("j-idle", "idle")])
+  let working = fn(v : base_codec::Json) -> String {
+    let ids : Array[String] = []
+    for of in ["groups", "otherGroups"] {
+      for g in present::cj_arr(v, of) {
+        for j in present::cj_arr(g, "jobs") {
+          if present::cj_true(present::cj_at(j, "chat"), "working") { ids.push(present::cj_string(j, "id").unwrap_or("")) }
+        }
+      }
+    }
+    ids.sort()
+    ids.join(",")
+  }
+  let v = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(working(v) == "j-busy", "the busy chat's job at work, the idle one's not: " + base_codec::json_stringify(v))
+  ljc_must(!base_codec::json_stringify(v).contains("\"working\":false"), "never said false")
+  // (its agent done: said no more as the chat's row is written)
+  ljc_chat_state(core, "busy", 1, "")
+  let v2 = ch_topic(core, 2, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  ljc_must(working(v2) == "", "no chat at work: " + base_codec::json_stringify(v2))
+}
+
+test "longJobs: whether a job's chat is at work, carried over the rows told, let go of where a row says neither what was nor what is" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, "1")
+  ljc_chat_state(core, "busy", 1, "run")
+  ljc_jobs(core, [("j-busy", "busy")])
+  let _ = ch_topic(core, 1, "{\"topic\":\"longJobs\",\"scope\":\"" + CH_WS + "\"}")
+  let st = ch_st("st1")
+  let k = job_chat_key(st, "busy")
+  let memo = core.job_chats_memo
+  ljc_must(memo.running.get(k) == Some(true), "the busy chat kept at work")
+  let gen = core.db.table_generation("chat")
+  let agent = core.db.table_generation("chat_agent")
+  memo.dirty = 0
+  // (its row told with its agent done: kept so, longJobs made again)
+  let done = ljc_parse("{\"id\":\"busy\",\"agents\":[{\"key\":\"busy\"}]}")
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, gen, agent, agent, rows=[RowTold::{ opened: None, id: "busy", before: Some(done), after: Some(done), counts: None }])
+  ljc_must(memo.running.get(k) == Some(false) && (memo.dirty & 4) == 4, "its agent done carried over")
+  // (a row told saying neither: let go of)
+  memo.running.set(k, true)
+  memo.dirty = 0
+  memo.advance_over_chat_writes(core.db, st, Map::new(), gen, gen, agent, agent, rows=[RowTold::{ opened: None, id: "busy", before: None, after: None, counts: None }])
+  ljc_must(memo.running.get(k).is_none() && (memo.dirty & 4) == 4, "an unknown write let go of, never kept as not at work")
+}

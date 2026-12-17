@@ -1817,7 +1817,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "imageNear" => fixture_image_near(params)
     // (待处理 open, Maple offline: decide_fixture.mbt)
     // (待处理 open, Maple offline: decide_fixture.mbt)
-    "chats" if f.mode.starts_with("home-attention") || f.mode.starts_with("home-foot") => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_trouble(v, params)) })
+    // (home-foot-dense: its stations well, the 运行中 chip leading the foot alone)
+    "chats" if f.mode.starts_with("home-attention") || (f.mode.starts_with("home-foot") && f.mode != "home-foot-dense") => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_trouble(v, params)) })
     "chats" if f.mode == "home-syncing" => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_syncing(v)) })
     "chats" if f.mode == "home-restart-interrupted" && f.step == 0 =>
     collections::opt_map(fixture_chats(f, params), fn(v) {
@@ -1979,6 +1980,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "longJobs" if f.mode.contains("stations-overview-fleet") => Some(fleet_long_jobs())
     "longJobs" if f.mode == "settings-jobs" => Some(long_every_view())
     "longJobs" if f.mode == "settings-jobs-queued" => Some(long_every_view_queued())
+    "longJobs" if f.mode == "settings-jobs-dense" => Some(long_dense_view(true))
     // (a new chat with none up beside a serverless station asleep: the workspace as the settings' fixture lists it,
     // a person's ask to wake it on `doing` as the core shows it under way or failed)
     "workspace" if f.mode.starts_with("newchat-noneup-serverless") => settings::fixture_topic(f.mode, name, params)
@@ -2504,8 +2506,9 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if mode.starts_with("projects-arc") {
     // (Arc's folders: the Arc sidebar its list)
     ({ let pairs : Array[(String, Bool)] = [("arcSidebar", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" {
-    // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on)
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" || mode == "home-foot-dense" {
+    // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on; home-foot-dense: its 运行中 the
+    // viewer's own)
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
   } else if remote_workspace_mode(mode) {
     // (the new 远程's modes: its switch on)

@@ -1036,6 +1036,27 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
+  } else if stmt == store::sql_chat_running_of() {
+    // (store::chat_running_of: those of the listed chats asked whose agent is at work)
+    match base_codec::json_parse(p_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
+        for pair in pairs {
+          match pair {
+            base_codec::Json::Arr(el) if el.length() >= 2 => {
+              let st = match el[0] { base_codec::Json::Str(x) => x; _ => "" }
+              let id = match el[1] { base_codec::Json::Str(x) => x; _ => "" }
+              let key = st + ":0:" + id
+              match (self.chats.get(key), self.chat_columns.get(key)) {
+                (Some(_), Some(cols)) if cols.state == Some("run") => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(id)]))
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == store::sql_chat_named_many() || sim_job_stmt(stmt, store::sql_chat_job_listed_many()) || sim_job_stmt(stmt, store::sql_chat_job_fallback_many()) {
     let listed = sim_job_stmt(stmt, store::sql_chat_job_listed_many())
     let jobs = listed || sim_job_stmt(stmt, store::sql_chat_job_fallback_many())

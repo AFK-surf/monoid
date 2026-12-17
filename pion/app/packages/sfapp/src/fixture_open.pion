@@ -114,6 +114,8 @@ pub fn open_fixture(mode : String) -> Unit {
       sfdesk::open_job_pop("j-ci")
     }
     "home-attention" | "home-attention-login" | "home-shared-bell" => sfdesk::open_attention()
+    // (the sidebar foot's 运行中 list open over its chip)
+    "home-foot-dense" => sfdesk::wide.jobs_open.set(true)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     // (what is beside it: the made-up core keeps it so, fixture.mbt fixture_chat_tabs)
     "chat-letters-side" => {

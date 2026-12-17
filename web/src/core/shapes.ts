@@ -41,6 +41,8 @@ export interface JobChat {
 	archived?: boolean;
 	/** The station the chat is on, when not the job's: a task another station's chat runs there. */
 	station?: string;
+	/** Among the open ones (`longJobs`): its chat's agent at work now (true alone). */
+	working?: boolean;
 }
 
 /** How one of the open ones that is not a job is stopped (`Job.stop`). */
@@ -111,6 +113,12 @@ export interface Job {
 	detail?: string;
 	/** When its output last grew, in words: 最后输出 · 3 分钟前. */
 	outputSaid?: string;
+	/** When its output last grew, how long ago alone (3 min ago). */
+	outputAgo?: string;
+	/** How long since its output last grew (3 hr). */
+	outputSpan?: string;
+	/** Running, its output still for half an hour or more: true alone. */
+	outputStale?: boolean;
 	/** How long it has been up: 3 小时. */
 	age?: string;
 	/**

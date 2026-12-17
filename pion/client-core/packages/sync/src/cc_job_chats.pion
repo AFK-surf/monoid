@@ -38,12 +38,16 @@ struct JobChatsMemo {
   mut tracked_mask : Int
   // If retention or a read failed, missing dependencies cannot prove a topic clean.
   mut incomplete : Int
+  // Whether each chat asked of is at work now (`store::chat_running_of`), by `job_chat_key`: kept as the chat table
+  // stands and carried over the writes told row by row (`advance_over_chat_writes`), a station's let go of where a
+  // write of it is not told so.
+  running : Map[String, Bool]
 }
 
 fn JobChatsMemo::new() -> JobChatsMemo {
   JobChatsMemo::{
     db_id: -1, chat_gen: -1L, agent_gen: -1L, found: Map::new(), by_station: Map::new(),
-    served_topics: Map::new(), dirty: 0, tracked_mask: 0, incomplete: 0,
+    served_topics: Map::new(), dirty: 0, tracked_mask: 0, incomplete: 0, running: Map::new(),
   }
 }
 
@@ -51,6 +55,7 @@ fn JobChatsMemo::clear(self : JobChatsMemo) -> Unit {
   self.found.clear()
   self.by_station.clear()
   self.served_topics.clear()
+  self.running.clear()
   self.db_id = -1
   self.chat_gen = -1L
   self.agent_gen = -1L
@@ -71,6 +76,7 @@ fn JobChatsMemo::sync(self : JobChatsMemo, db : sql::Sql) -> Unit {
     self.dirty = 7
     self.found.clear()
     self.by_station.clear()
+    self.running.clear()
   }
   self.db_id = db.id
   self.chat_gen = db.table_generation("chat")
@@ -143,8 +149,46 @@ fn JobChatsMemo::advance_over_chat_writes(
   self.chat_gen = after
   self.agent_gen = agent_after
   self.tracked_mask = 7
-  if station == "" { return }
+  if station == "" {
+    self.running.clear()
+    return
+  }
   if drop_station_all || archived { self.dirty = self.dirty | 1 }
+  // (whether a chat asked of is at work carried over the rows told; a station's let go of where its write is not told
+  // row by row)
+  if self.running.length() > 0 {
+    if drop_station_all || rows.length() == 0 {
+      let head = job_chat_key(station, "")
+      let gone : Array[String] = []
+      for k in self.running.keys() {
+        if k.starts_with(head) { gone.push(k) }
+      }
+      for k in gone { self.running.remove(k) }
+    } else {
+      for row in rows {
+        let k = job_chat_key(station, row.id)
+        match self.running.get(k) {
+          Some(was) => {
+            // (a write saying neither what was nor what is: let go of, read again as asked)
+            if row.before.is_none() && row.after.is_none() {
+              self.running.remove(k)
+              self.dirty = self.dirty | 4
+              continue
+            }
+            let now = match row.after {
+              Some(a) => !archived && !present::cj_is_obj(present::cj_at(a, "archived")) && session_state::row_state(session_state::raw_sessions_of_row(a)) == Some("run")
+              None => false
+            }
+            if now != was {
+              self.running.set(k, now)
+              self.dirty = self.dirty | 4
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
   let keys = self.by_station.get(station)
   let agents : Map[String, Bool] = Map::new()
   let mut unknown_agents = agent_before != agent_after
@@ -295,6 +339,44 @@ fn JobChats::read(self : JobChats) -> Unit {
       self.memo.keep(self.db, chat_gen, agent_gen, a, f, self.topic, true, creator)
     }
   }
+}
+
+/// Which of the chats `keys` names (`(station, id)`) are at work now, by `job_chat_key`: those kept as the chat table
+/// stands answered at once, the rest read together in one statement (`store::chat_running_of`) and kept; a read that
+/// fails finds none at work.
+fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[String, Bool] {
+  let read_only = self.db.is_read_only()
+  if !read_only { self.memo.sync(self.db) }
+  let out : Map[String, Bool] = Map::new()
+  let missing : Array[(String, String)] = []
+  for t in keys {
+    let k = job_chat_key(t.0, t.1)
+    if out.contains(k) { continue }
+    match (if read_only { None } else { self.memo.running.get(k) }) {
+      Some(v) => out.set(k, v)
+      None => {
+        out.set(k, false)
+        missing.push(t)
+      }
+    }
+  }
+  if missing.length() == 0 { return out }
+  let chat_gen = self.db.table_generation("chat")
+  match store::chat_running_of(self.db, missing) {
+    sql::SqlResult::Ok(m) => {
+      let keep = !read_only && chat_gen == self.memo.chat_gen
+      // (past the most kept, what is kept let go of whole and kept anew, as the chats found are)
+      if keep && self.memo.running.length() + missing.length() > JOB_CHATS_MEMO_LIMIT { self.memo.running.clear() }
+      for t in missing {
+        let k = job_chat_key(t.0, t.1)
+        let v = m.contains(k)
+        out.set(k, v)
+        if keep { self.memo.running.set(k, v) }
+      }
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  out
 }
 
 /// The chat `key` names on `station`; one not asked for before is read now, alone (or found kept).

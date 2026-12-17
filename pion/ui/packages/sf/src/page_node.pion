@@ -999,6 +999,11 @@ pub fn heading_node(parent : view::View, title : () -> String, ends? : (view::Vi
             styled_words(t, title, fn() { pg_heading }) |> ignore
           }, loc="src/controls/page_node.pion@ui")
           |> ignore
+          // (what is after its words, on their line after them, as without a lead)
+          match after {
+            Some(make) => make(w)
+            Option::None => ()
+          }
         }
         Option::None =>
         match after {
