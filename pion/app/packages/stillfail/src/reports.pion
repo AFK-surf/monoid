@@ -283,6 +283,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   hang_summary_glyph_resets_params(attrs, s.glyph_resets())
   hang_summary_atlas_reasons_params(attrs, s.atlas_reset_reasons())
   hang_summary_thermal_throttled_params(attrs, s.thermal_throttled_frames())
+  hang_summary_thermal_throttled_causes_params(attrs, s.thermal_throttled_causes())
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
@@ -631,6 +632,24 @@ fn hang_summary_atlas_reasons_params(attrs : collections::OrderedMap[String, cod
 fn hang_summary_thermal_throttled_params(attrs : collections::OrderedMap[String, codec::Json], frames : Int) -> Unit {
   if frames > 0 {
     attrs.set("thermal_throttled_frames", codec::Json::Number(frames.to_double(), Option::None))
+  }
+}
+
+///|
+/// A frame can count toward several causes, even if the device has cooled by the end of the window.
+fn hang_summary_thermal_throttled_causes_params(attrs : collections::OrderedMap[String, codec::Json], causes : (Int, Int, Int, Int)) -> Unit {
+  let (status, headroom, step_down, renderer) = causes
+  if status > 0 {
+    attrs.set("thermal_throttled_status", codec::Json::Number(status.to_double(), Option::None))
+  }
+  if headroom > 0 {
+    attrs.set("thermal_throttled_headroom", codec::Json::Number(headroom.to_double(), Option::None))
+  }
+  if step_down > 0 {
+    attrs.set("thermal_throttled_step_down", codec::Json::Number(step_down.to_double(), Option::None))
+  }
+  if renderer > 0 {
+    attrs.set("thermal_throttled_renderer", codec::Json::Number(renderer.to_double(), Option::None))
   }
 }
 

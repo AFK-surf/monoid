@@ -942,6 +942,73 @@ test "hang_summary_metric_params says why the glyph atlas started over and the f
 }
 
 ///|
+test "hang summary includes only nonzero thermal causes and clears them after a hot window" {
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_thermal_throttled_causes_params(all, (1, 2, 3, 4))
+  attr_is(all, "thermal_throttled_status", 1.0)
+  attr_is(all, "thermal_throttled_headroom", 2.0)
+  attr_is(all, "thermal_throttled_step_down", 3.0)
+  attr_is(all, "thermal_throttled_renderer", 4.0)
+  let sparse : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_thermal_throttled_causes_params(sparse, (0, 0, 0, 0))
+  if sparse.length() != 0 {
+    panic("a cool window has no thermal causes")
+  }
+  hang_summary_thermal_throttled_causes_params(sparse, (0, 2, 0, 0))
+  attr_is(sparse, "thermal_throttled_headroom", 2.0)
+  if sparse.length() != 1 {
+    panic("only headroom should be present")
+  }
+  let tick = signals::signal(0)
+  let summaries : Array[ui::HangSummary] = []
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick \{tick.get()}" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      ui::hang_summary_told(Some(fn(s) { summaries.push(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  t.set_thermal_throttled(true)
+  t.set_thermal_cause(5)
+  for i in 1..<3 {
+    tick.set(i)
+    t.frame(ms=16.0)
+  }
+  t.set_thermal_cause(10)
+  tick.set(3)
+  t.frame(ms=16.0)
+  t.set_thermal_throttled(false)
+  t.set_thermal_cause(0)
+  tick.set(4)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  t.app_state(true, true)
+  tick.set(5)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  t.dispose()
+  if summaries.length() != 2 {
+    panic("expected two windows")
+  }
+  let hot = attrs_of(hang_summary_metric_params(summaries[0], 10.0))
+  attr_is(hot, "thermal_throttled_frames", 3.0)
+  attr_is(hot, "thermal_throttled_status", 2.0)
+  attr_is(hot, "thermal_throttled_headroom", 1.0)
+  attr_is(hot, "thermal_throttled_step_down", 2.0)
+  attr_is(hot, "thermal_throttled_renderer", 1.0)
+  let cool = attrs_of(hang_summary_metric_params(summaries[1], 10.0))
+  for k in ["thermal_throttled_frames", "thermal_throttled_status", "thermal_throttled_headroom", "thermal_throttled_step_down", "thermal_throttled_renderer"] {
+    if collections::ordered_map_get_mapkey(cool, k) is Some(_) {
+      panic(k + " leaked into the next window")
+    }
+  }
+}
+
+///|
 test "hang_summary_metric_params says how the frames went at drawing a part of the surface alone, only where the host said it" {
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   hang_summary_surface_part_params(attrs, {
