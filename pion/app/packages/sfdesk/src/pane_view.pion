@@ -642,6 +642,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   nav_hold(src)
   // (a chat's detail asked as a page put beside its chat as it comes on top, before a frame builds it)
   beside_follow(v, src)
+  side_peek_taps(v, src)
   v.owns(fn() {
     side_at_c.dispose()
     rail_at_c.dispose()

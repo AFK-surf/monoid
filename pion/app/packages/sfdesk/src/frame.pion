@@ -1243,6 +1243,42 @@ fn whole_of(s : String) -> Option[Int] {
 }
 
 ///|
+/// A tap reaches the window tree after the target handles it. Remember whether the press
+/// started outside while the sidebar was free, before a menu closes or a title loses focus.
+fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
+  let previous : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+  let outside = signals::ref_new(false)
+  v.reacts(fn() {
+    if wide.peeking.get() && !sf::pointer_rests() {
+      Some((v.window_downs(), v.window_taps()))
+    } else {
+      None
+    }
+  }, fn(event) {
+    let last = previous.v
+    previous.v = event
+    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else {
+      outside.v = false
+      return
+    }
+    if downs != downs_was {
+      let (x, _) = v.window_down_point()
+      // Stay clear of both the visible list and the saved sidebar width (Inbox can differ).
+      let right = rail_left() - bar_gap_now() + place_side_w(src, v.window_w())
+      outside.v = x >= right && x >= bar_in_now() + rail_closed_w + wide.side_w.get() && !side_peek_held()
+    }
+    if taps != taps_was && outside.v && !side_peek_held() {
+      wide.peeking.set(false)
+    }
+  })
+}
+
+///|
+fn side_peek_held() -> Bool {
+  sf::presenting() || sfpages::renaming()
+}
+
+///|
 /// Folded, the sidebar shown a while over the page once the pointer rests on the rail's closed bar (peek_enter_ms,
 /// 300 ms), until the pointer has been off it a moment (PEEK_LEAVE, 400 ms) and nothing from it is open (a row's
 /// menu, the filter's, a row renamed in place, the workspaces' ＋); to a finger, from its press on the bar until a tap
@@ -1255,21 +1291,15 @@ fn side_peek(c : ui::Ctx, bar_x : Double, bar_y : Double, bar_r : Double, bar_b 
     return
   }
   let (px, py, _) = c.pointer()
-  // (something from it open: a row's menu, the filter's, a row renamed in place, the workspaces' list)
-  let held = sf::presenting() || sfpages::renaming()
+  let held = side_peek_held()
   // a finger, which rests on nothing: shown as it presses the bar (folded for the room: as its place is pressed,
-  // rail.mbt), until a tap off the bar and the sidebar shown with nothing from it open
+  // rail_node), until a tap off the bar and sidebar (side_peek_taps)
   if !sf::pointer_rests() {
     c.held("side/peek-enter", false, peek_enter_ms, loc="src/sfdesk/frame.pion@stillfail") |> ignore
     c.held("side/peek-away", false, peek_leave_ms, loc="src/sfdesk/frame.pion@stillfail") |> ignore
     let on_bar = fn(x : Double, y : Double) { x >= bar_x && x < bar_r && y >= bar_y && y < bar_b }
     if !wide.crowded && on_bar(px, py) && px < bar_x + rail_closed_w {
       wide.peeking.set(true)
-    }
-    match c.tapped_anywhere() {
-      Some((x, y)) if wide.peeking.get() && !held && !on_bar(x, y) && x >= bar_in_now() + rail_closed_w + wide.side_w.get() =>
-      wide.peeking.set(false)
-      _ => ()
     }
     return
   }
