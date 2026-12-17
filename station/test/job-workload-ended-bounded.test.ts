@@ -432,7 +432,7 @@ const prng = (seed: number) => () => {
 
 test(
   "stillfail-pion usageWorkload looks each job's session and remote run up once and matches the reference",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);

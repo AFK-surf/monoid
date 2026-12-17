@@ -375,7 +375,7 @@ const prng = (seed: number) => () => {
 
 test(
   "stillfail-pion usageWorkload looks each session up once and matches the reference for orphans, workspaces and old stores",
-  { skip: nativeReaderBinary === null ? "stillfail-pion binary not built" : false },
+  { skip: readerSkip(nativeReaderBinary, "stillfail-pion binary not built") },
   withDir(async (dir) => {
     const path = join(dir, "stillfail.db");
     const store = Store.open(path);
