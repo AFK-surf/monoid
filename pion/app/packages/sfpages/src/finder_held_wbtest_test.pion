@@ -221,3 +221,14 @@ test "finder effective station-only scopes never present an empty filter panel" 
   }
   finder_cleared()
 }
+
+test "search window reorder ignores headers and removals" {
+  let rows = match codec::parse_json("{\"items\":[{\"id\":\"a\",\"station\":\"s\",\"title\":\"A\"},{\"id\":\"b\",\"station\":\"s\",\"title\":\"B\"}]}") {
+    Ok(v) => sfbase::search_view(v).chats
+    Err(_) => panic("chat fixture")
+  }
+  let a = FindLine::Chat(rows[0])
+  let b = FindLine::Chat(rows[1])
+  if finder_late_delta([a, b], [.Head("Chats"), b]) != 0 { panic("Removed row") }
+  if finder_late_delta([a, b], [b, a]) != -1 { panic("Reordered rows") }
+}

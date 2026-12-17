@@ -76,7 +76,7 @@ test "search window: station receives only positive terms" {
     ("query", base_codec::json_str("deploy from:me -draft")),
   ] }
   let actual = station_search_path(search_station_topic("a", topic), false)
-  ch_must(actual == "/search?q=deploy&limit=50", actual)
+  ch_must(actual == "/search?q=deploy&limit=200", actual)
 }
 
 test "search window: a shallow page ranks the union and a deep page skips at source" {
