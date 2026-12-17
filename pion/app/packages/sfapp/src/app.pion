@@ -790,6 +790,12 @@ struct AppearancePrefsKey {
   glass : String
   glass_frost : String
   comma_look : Bool
+  comma_theme : String
+  comma_custom_hue : String
+  comma_custom_chroma : String
+  comma_custom_lightness : String
+  comma_custom_scheme : String
+  comma_preview : Option[sf::CommaStudio]
   board : Bool
   cmd_quote : Bool
   plugins : Bool
@@ -836,7 +842,7 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
     Some(AppearancePrefsKey::{
       has_prefs: p.is_some(),
       sys: sys,
-      dark: settings::dark(p, sys),
+      dark: sfbase::comma_dark_from(p, sys, settings::dark(p, sys)),
       appearance: settings::appearance(p),
       motion: settings::text(p, "motion"),
       haptics: settings::text(p, "haptics"),
@@ -845,6 +851,12 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
       glass: settings::pref_from(p, "glass"),
       glass_frost: settings::pref_from(p, "glassFrost"),
       comma_look: settings::feature_from(p, "commaLook"),
+      comma_theme: settings::pref_from(p, "commaTheme"),
+      comma_custom_hue: settings::pref_from(p, "commaCustomHue"),
+      comma_custom_chroma: settings::pref_from(p, "commaCustomChroma"),
+      comma_custom_lightness: settings::pref_from(p, "commaCustomLightness"),
+      comma_custom_scheme: settings::pref_from(p, "commaCustomScheme"),
+      comma_preview: sfbase::comma_theme_preview(),
       board: settings::feature_from(p, "board"),
       cmd_quote: settings::feature_from(p, "cmdQuote"),
       plugins: settings::feature_from(p, "plugins"),

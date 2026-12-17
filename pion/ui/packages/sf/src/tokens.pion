@@ -1482,14 +1482,16 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let plain = grounds_plain.untracked()
   let comma = comma_look_set.untracked()
   // (one of each: the same whenever it is asked, what is made of it kept as long as it is)
-  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }) {
+  let sample = if comma { comma_theme_set.untracked() } else { None }
+  let key = ThemeCacheKey::{ dark, touch, accent, more, plain, comma, sample }
+  match themes_made.get(key) {
     Some(t) => return t
     Option::None => ()
   }
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: lit_grounds(contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark),
+    p: lit_grounds(contrasted(if comma { comma_palette_for(dark, sample) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more), dark),
     t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
@@ -1498,7 +1500,9 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
     items: if touch { narrow_items } else { wide_items },
     chat_list: if touch && comma { comma_touch_chat_list } else if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
   }
-  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }, t)
+  // A drag may produce a new sample every frame. Bound the retained palettes.
+  if themes_made.length() >= 64 { themes_made.clear() }
+  themes_made.set(key, t)
   t
 }
 
@@ -1513,6 +1517,7 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
 
 #derive(Eq)
 struct ThemeCacheKey {
+  sample : Option[comma_tokens::Theme]
   dark : Bool
   touch : Bool
   accent : String
@@ -1528,6 +1533,11 @@ impl collections::Hash for ThemeCacheKey {
     self.more.hash_combine(hasher)
     self.plain.hash_combine(hasher)
     self.comma.hash_combine(hasher)
+    if self.sample is Some(t) {
+      (t.h * 100.0).to_int().hash_combine(hasher)
+      (t.c * 10000.0).to_int().hash_combine(hasher)
+      (t.l * 10000.0).to_int().hash_combine(hasher)
+    }
   }
 }
 
@@ -1583,7 +1593,7 @@ pub fn theme() -> Theme {
   // (and the grounds tinted or not: followed as it is set)
   grounds_plain.get() |> ignore
   // (and Comma's look or still.fail's own)
-  comma_look_set.get() |> ignore
+  if comma_look_set.get() { comma_theme_set.get() |> ignore }
   // (and the system asking for more contrast: @ui.more_contrast, followed as it changes)
   let more = ui::more_contrast()
   theme_of(dark, more)
@@ -1640,7 +1650,7 @@ fn comma_palette(dark : Bool) -> Palette {
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
   if comma_look_set.get() {
-    return lit_grounds(comma_palette(dark), dark)
+    return lit_grounds(comma_palette_for(dark, comma_theme_set.get()), dark)
   }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {

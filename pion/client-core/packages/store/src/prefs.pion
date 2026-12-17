@@ -16,6 +16,8 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" ||
   f == "listDisplay" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
+  f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
+  f == "commaCustomLightness" || f == "commaCustomScheme" ||
   f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" ||
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
   f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
@@ -68,6 +70,34 @@ fn is_bar_place(s : String) -> Bool {
 
 fn is_board_group(s : String) -> Bool {
   s == "state" || s == "station" || s == "person" || s == "project"
+}
+
+// Bounds are exact hundredths. Keep the remaining digits as a sticky bit so a
+// decimal just over the limit cannot round down to it in a Double.
+fn studio_decimal(s : String, low : Int, high : Int) -> Bool {
+  if s.length() == 0 || s.length() > 32 { return false }
+  let bytes = s.to_bytes()
+  let mut dot = false
+  let mut places = 0
+  let mut value = 0
+  let mut tail = false
+  for i in 0..<bytes.length() {
+    let ch = bytes[i].to_int()
+    if ch == 46 && !dot && i > 0 && i + 1 < bytes.length() {
+      dot = true
+    } else {
+      if ch < 48 || ch > 57 { return false }
+      if dot { places = places + 1 }
+      if places <= 2 {
+        value = value * 10 + (ch - 48)
+        if value > high { return false }
+      } else if ch != 48 {
+        tail = true
+      }
+    }
+  }
+  if places == 0 { value = value * 100 } else if places == 1 { value = value * 10 }
+  value >= low && (value < high || (value == high && !tail))
 }
 
 fn is_accent_named(s : String) -> Bool {
@@ -959,6 +989,24 @@ pub fn apply_prefs_patch(
     if !is_valid_glass_frost(s) { return Err("invalid:glassFrost") }
     Some(_) => return Err("invalid:glassFrost")
     None => ()
+  }
+  match prefs.get("commaTheme") {
+    Some(base_codec::Json::Str(s)) if s == "default" || s == "light" || s == "signal-light" || s == "dark" || s == "signal-dark" || s == "custom" => ()
+    Some(_) => return Err("invalid:commaTheme")
+    None => ()
+  }
+  match prefs.get("commaCustomScheme") {
+    Some(base_codec::Json::Str(s)) if s == "system" || s == "light" || s == "dark" => ()
+    Some(_) => return Err("invalid:commaCustomScheme")
+    None => ()
+  }
+  for bound in [("commaCustomHue", 0, 36000), ("commaCustomChroma", 0, 16), ("commaCustomLightness", 36, 64)] {
+    let (field, low, high) = bound
+    match prefs.get(field) {
+      Some(base_codec::Json::Str(s)) if studio_decimal(s, low, high) => ()
+      Some(_) => return Err("invalid:" + field)
+      None => ()
+    }
   }
   match prefs.get("accent") {
     Some(base_codec::Json::Str(s)) =>
