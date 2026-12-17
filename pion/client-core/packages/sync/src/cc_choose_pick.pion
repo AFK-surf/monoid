@@ -264,7 +264,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
     self.choose_now(),
     self.lang,
     make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
-      self.choose_lent_models(st, ov, p, fr)
+      self.choose_lent_models(st, ov, p, fr, sort=false)
     }),
     overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }),
   )
@@ -498,7 +498,7 @@ fn ClientCore::choose_liked_first(
   // (the same overview objects as it was made of last: what it made, each kept overview parsed once a row)
   let memo_key = scope_ws + "\u{1}" + (match station { Some(s) => s; None => "" })
   match self.choose.liked_made.get(memo_key) {
-    Some(m) => if choose_same_objects(m.overviews, overviews) { return m.keys.copy() }
+    Some(m) => if same_liked_inputs(m.overviews, overviews) { return m.keys.copy() }
     None => ()
   }
   for i in 0..<overviews.length() {
@@ -506,10 +506,7 @@ fn ClientCore::choose_liked_first(
     // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
     let ps = if i == 0 { raw_ps } else { present::sort_raw_overview_profiles(raw_ps) }
     for j in 0..<ps.length() {
-      let named = match present::cj_get(ps[j], "named") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => present::cj_arr(ps[j], "models")
-      }
+      let named = present::cj_arr_of(liked_models(ps[j]))
       for k in 0..<named.length() {
         match named[k] {
           base_codec::Json::Str(m) => {
@@ -731,7 +728,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // making it again: `choose.ts` `#pick` reads the accounts' allowances untracked since #10986, so an allowance
         // that moved, or anything else told that it does not show, makes it no more, its words and figures as they were)
         let key = protocol::topic_key(topic)
-        let stable = pick_stable_of(v)
+        let stable = pick_stable_part(v, top=true)
         match self.pick_kept(key, stable) {
           Some(out) => return Some(protocol::CoreEvent::Value(id, out, None))
           None => ()
@@ -754,16 +751,22 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
 /// window is used up and when such a one refills (`choose.ts` `projectBorrowQuota`), and what is said of the allowances
 /// (`quotaLine`, `accountWarn`, `accountNote`) left out, as text.
 fn pick_stable_of(v : base_codec::Json) -> String {
-  base_codec::json_stringify(pick_stable_part(v))
+  base_codec::json_stringify(pick_stable_part(v, top=true))
 }
 
-fn pick_stable_part(v : base_codec::Json) -> base_codec::Json {
+fn pick_stable_part(v : base_codec::Json, top : Bool = false) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => {
       let out : Array[(String, base_codec::Json)] = []
       for f in fields {
         let (k, x) = f
         if k == "quotaLine" || k == "accountWarn" || k == "accountNote" { continue }
+        // Only these panel projections have no account/quota descendants.
+        if top && (k == "options" || k == "liked" || k == "makers" || k == "combos" || k == "contexts" ||
+          k == "efforts" || k == "runtimes" || k == "was" || k == "becomes" || k == "valueOption") {
+          out.push((k, x))
+          continue
+        }
         out.push((k, if k == "quota" { pick_stable_quota(x) } else { pick_stable_part(x) }))
       }
       base_codec::json_obj(out)
@@ -790,22 +793,24 @@ fn pick_stable_quota(q : base_codec::Json) -> base_codec::Json {
 
 /// The control `key` as it went out last, where what it shows but its allowances (`stable`) is the same, in the same
 /// language and offset, and the minute clock is not making it again.
-fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Option[base_codec::Json] {
+fn ClientCore::pick_kept(self : ClientCore, key : String, stable : base_codec::Json) -> Option[base_codec::Json] {
   if self.minute_clock.remaking { return None }
   match self.made.entries.get("pickv\u{1}" + key) {
     Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) =>
     match e.of {
-      MadeOf::Pick(s, v) if s == stable => Some(v)
+      // Compare the exact serialized form (including field order and number
+      // tokens) without encoding a large page. No comparison on first make.
+      MadeOf::Json(base_codec::Json::Arr(pair)) if pair.length() == 2 && json_text_same(pair[0], stable) => Some(pair[1])
       _ => None
     }
     _ => None
   }
 }
 
-fn ClientCore::pick_keep(self : ClientCore, key : String, stable : String, out : base_codec::Json) -> Unit {
+fn ClientCore::pick_keep(self : ClientCore, key : String, stable : base_codec::Json, out : base_codec::Json) -> Unit {
   let at = "pickv\u{1}" + key
   self.made.entries.remove(at)
-  let _ = self.made.made(at, MadeOf::Pick(stable, out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
+  let _ = self.made.made(at, MadeOf::Json(base_codec::json_arr([stable, out])), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
 }
 
 /// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.
@@ -888,4 +893,185 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
       Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
   }
+}
+
+/// How a model would run, as `formatUsual` says it.
+struct UsualR {
+  runtime : Option[String]
+  effort : Option[String]
+  tui : Bool
+  speed : Option[String]
+  fast : Option[Bool]
+  context : Option[Double]
+}
+
+fn usual_of(r : present::Resolved) -> UsualR {
+  UsualR::{ runtime: r.runtime, effort: r.effort, tui: r.tui, speed: r.speed, fast: r.fast, context: r.context }
+}
+
+/// A choice of fields as `resolve` takes one (`{ model, runtime, effort, fast, speed?, tui?, context }`).
+fn ran_choice(model : String, runtime : base_codec::Json, ran : base_codec::Json, tui : Option[Bool]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("model", base_codec::json_str(model)),
+    ("runtime", runtime),
+    ("effort", present::cj_at(ran, "effort")),
+    ("fast", present::cj_at(ran, "fast")),
+  ]
+  present::push_speed(fields, present::model_speed_of(present::cj_get(ran, "speed")))
+  match tui {
+    Some(true) => fields.push(("tui", base_codec::json_bool(true)))
+    _ => ()
+  }
+  fields.push(("context", present::cj_at(ran, "context")))
+  base_codec::json_obj(fields)
+}
+
+/// `widerUsual`: the wider of two words (`usualTextSpan`, then the longer).
+fn wider_usual(a : Option[String], b : Option[String]) -> Option[String] {
+  match (a, b) {
+    (None, _) => b
+    (_, None) => a
+    (Some(x), Some(y)) => {
+      let wa = present::usual_text_span(x)
+      let wb = present::usual_text_span(y)
+      if wb > wa || (wb == wa && present::js_length(y) > present::js_length(x)) {
+        b
+      } else {
+        a
+      }
+    }
+  }
+}
+
+/// The runtimes of an option.
+fn option_runtimes(o : Option[base_codec::Json]) -> Array[String] {
+  match o {
+    Some(x) => present::ch_strings(present::cj_arr(x, "runtimes"))
+    None => []
+  }
+}
+
+struct PickLabel {
+  label : String
+  span : Int
+  size : Int
+}
+
+fn pick_label(label : String) -> PickLabel {
+  PickLabel::{ label, span: present::usual_text_span(label), size: present::js_length(label) }
+}
+
+fn pick_wider(old : Option[PickLabel], next : PickLabel) -> Bool {
+  match old {
+    None => true
+    Some(x) => next.label == x.label || next.span > x.span || (next.span == x.span && next.size > x.size)
+  }
+}
+
+// Only the ordered named/model lists feed choose_liked_first. Re-sort remote
+// profiles on identity changes since a rank change may reorder equal sets.
+fn same_liked_inputs(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if physical_equal(a[i], b[i]) { continue }
+    let rows = fn(v : base_codec::Json) -> Array[base_codec::Json] {
+      let ps = present::cj_arr(v, "profiles")
+      if i == 0 || ps.length() < 2 { ps } else { present::sort_raw_overview_profiles(ps) }
+    }
+    let xs = rows(a[i])
+    let ys = rows(b[i])
+    if xs.length() != ys.length() { return false }
+    for j in 0..<xs.length() {
+      if !json_text_same(liked_models(xs[j]), liked_models(ys[j])) { return false }
+    }
+  }
+  true
+}
+
+fn liked_models(p : base_codec::Json) -> base_codec::Json {
+  match present::cj_get(p, "named") {
+    Some(base_codec::Json::Arr(_)) => present::cj_at(p, "named")
+    _ => present::cj_at(p, "models")
+  }
+}
+
+fn pick_choices_key(opt : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    present::cj_at(opt, "runtimes"), present::cj_at(opt, "efforts"), present::cj_at(opt, "contexts"),
+  ]))
+}
+
+struct ChooseBorrowMade {
+  minute : Int64
+  lang : String
+  runtime : Option[String]
+  own : Array[String]
+  stations : Array[present::ChooseStation]
+  order : present::BorrowOrder
+  reads : Array[(String, base_codec::Json)]
+  list : Array[base_codec::Json]
+}
+
+fn same_borrow_stations(a : Array[present::ChooseStation], b : Array[present::ChooseStation]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x.station != y.station || x.id != y.id || x.name != y.name || x.online != y.online ||
+    x.joined != y.joined || x.unprotected != y.unprotected || x.emoji != y.emoji || x.icon != y.icon { return false }
+  }
+  true
+}
+
+fn ClientCore::choose_borrowable(
+  self : ClientCore,
+  scope_ws : String,
+  station : String,
+  own : Array[base_codec::Json],
+  stations : Array[present::ChooseStation],
+  runtime : Option[String],
+  read : (String) -> base_codec::Json,
+) -> Array[base_codec::Json] {
+  let key = scope_ws + "\u{1}" + station
+  let now = self.choose_now()
+  let minute = now / 60000L
+  let keys : Array[String] = []
+  for o in own { keys.push(present::model_key(match cj_string(o, "model") { Some(id) => id; None => "" })) }
+  match self.choose.borrow_made.get(key) {
+    Some(m) => if m.minute == minute && m.lang == self.lang && m.runtime == runtime &&
+    m.own.length() == keys.length() && same_borrow_stations(m.stations, stations) {
+      let mut same = true
+      for i in 0..<keys.length() { if m.own[i] != keys[i] { same = false } }
+      // Replay all resolver calls, including negative sharing checks, so a
+      // subscription still observes each participating station on a cache hit.
+      for pair in m.reads {
+        let (st, ov) = pair
+        let current = read(st)
+        if !physical_equal(ov, current) && (st != station || !present::same_copies_here(ov, current)) { same = false }
+      }
+      if same { return m.list }
+    }
+    None => ()
+  }
+  let reads : Array[(String, base_codec::Json)] = []
+  // A newly projected lender always rebuilds the list. Only the permutation
+  // can survive that change, validated against all keys in encounter order.
+  let order = match self.choose.borrow_made.get(key) {
+    Some(m) if m.lang == self.lang => m.order
+    _ => present::BorrowOrder::{ keys: [], indices: [] }
+  }
+  let list = present::borrowable_options(stations, station, own, runtime, now, self.lang,
+    order=Some(order),
+    make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      self.choose_lent_models(st, ov, p, fr, sort=false)
+    }),
+    overview_of=Some(fn(st : String) -> base_codec::Json {
+      let ov = read(st)
+      reads.push((st, ov))
+      ov
+    }),
+  )
+  if self.choose.borrow_made.length() >= 64 { self.choose.borrow_made.clear() }
+  self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, lang: self.lang, runtime, own: keys, stations, order, reads, list })
+  list
 }

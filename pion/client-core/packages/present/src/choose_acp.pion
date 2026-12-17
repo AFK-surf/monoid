@@ -74,12 +74,8 @@ pub fn pick_option_view(
   opt : base_codec::Json,
   extra : Option[(base_codec::Json, Option[String], Option[String], Bool)] = None,
 ) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("model", cj_at(opt, "model")),
-    ("name", cj_at(opt, "name")),
-    ("ids", cj_at(opt, "ids")),
-    ("runtimes", cj_at(opt, "runtimes")),
-  ]
+  // SH_ModelOption order lets shape conformance retain the object.
+  let fs : Array[(String, base_codec::Json)] = [("model", cj_at(opt, "model"))]
   if cj_true(opt, "acpDefault") {
     fs.push(("acpDefault", base_codec::json_bool(true)))
   }
@@ -87,17 +83,16 @@ pub fn pick_option_view(
     Some(pid) => fs.push(("acpProfile", base_codec::json_str(pid)))
     None => ()
   }
-  for k in ["shortName", "family", "maker", "spent", "availability", "fromText", "fromStation"] {
-    match cj_get(opt, k) {
-      Some(v) => fs.push((k, v))
-      None => ()
-    }
+  fs.push(("name", cj_at(opt, "name")))
+  for k in ["shortName", "family", "ids", "maker", "runtimes", "spent", "availability", "fromText", "fromStation"] {
+    let v = cj_at(opt, k)
+    if k == "ids" || k == "runtimes" || !cj_none(v) { fs.push((k, v)) }
   }
   match extra {
     Some((usual, usual_text, usual_most, liked)) => {
-      fs.push(("usual", usual))
-      fs.push(("usualText", cj_opt_str(usual_text)))
-      fs.push(("usualMost", cj_opt_str(usual_most)))
+      if !cj_none(usual) { fs.push(("usual", usual)) }
+      if usual_text.is_some() { fs.push(("usualText", cj_opt_str(usual_text))) }
+      if usual_most.is_some() { fs.push(("usualMost", cj_opt_str(usual_most))) }
       fs.push(("liked", base_codec::json_bool(liked)))
     }
     None => ()
