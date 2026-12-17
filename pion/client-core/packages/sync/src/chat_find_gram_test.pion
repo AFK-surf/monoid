@@ -82,6 +82,12 @@ test "chat_find gram: 0-hit short-circuit performs zero chat_find row walks, and
     }
     parts.join(" | ")
   }
+  let (recent, params) = store::sql_chat_find_walk(store::ChatFindWhich::Titled, key, [CF_WS + "/maple", CF_WS + "/cedar"], [], "", store::CHAT_FIND_PENDING, 512)
+  let recent_plan = explain(recent, params)
+  cf_must(recent_plan.contains("SEARCH f USING INDEX chat_find_recent") && !recent_plan.contains("TEMP B-TREE") && !recent_plan.contains("SCAN "), recent_plan)
+  let (scoped, args) = store::sql_chat_find_walk(store::ChatFindWhich::Titled, key, [CF_WS + "/maple"], [], "", store::CHAT_FIND_PENDING, 512, project=Some("First"))
+  let scoped_plan = explain(scoped, args)
+  cf_must(scoped_plan.contains("chat_find_recent") && scoped_plan.contains("SEARCH c") && !scoped_plan.contains("TEMP B-TREE") && !scoped_plan.contains("SCAN "), scoped_plan)
   let plan = explain(walk_sql, walk_params)
   cf_must(plan.contains("SEARCH g USING PRIMARY KEY"), "drives from chat_find_gram PK: " + plan)
   cf_must(plan.contains("SEARCH f USING INTEGER PRIMARY KEY"), "joins chat_find integer rowid: " + plan)
