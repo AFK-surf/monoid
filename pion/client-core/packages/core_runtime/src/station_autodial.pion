@@ -56,8 +56,9 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
 }
 
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
-/// those this linked that it no longer lists. Returns how many it dialled.
-fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
+/// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
+/// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
+fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
   sess.autodial_runs += 1
   if !autodial_enabled(sess) {
     reconcile_hub_routes(sess)
@@ -168,7 +169,11 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
       sess.live_sync_enabled = true
       sess.core.start()
     }
-    let _ = drain_and_emit(sess)
+    if frame_alone {
+      drain_frame_alone(sess)
+    } else {
+      let _ = drain_and_emit(sess)
+    }
   }
   dialled
 }
@@ -249,23 +254,25 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
       let slash = canon.index_of("/")
       let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
       sess.core.behind_in_view_k(Some(ws), views::OTHER_WORKSPACE_MOST_MS - views::OTHER_WORKSPACE_DELAY_MS, fn() {
-        autodial_waited(sess, canon, turn, gen, epoch)
+        let _ = autodial_waited(sess, canon, turn, gen, epoch)
       })
     })
   })
 }
 
 /// Station `canon`'s wait behind the workspace in view ended: dialed where its wait is the latest still, the session
-/// and the account it waited under stand and the cloud still lists it, as listed then.
-fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64) -> Unit {
+/// and the account it waited under stand and the cloud still lists it, as listed then. `batched`: one of several the
+/// caller dials together, its bindings kept and its drain made once by the caller after the last (`autodial_focus_moved`).
+/// Answers whether it dialed it.
+fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64, batched : Bool = false) -> Bool {
   if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
-    return
+    return false
   }
   sess.autodial_waiting.remove(canon)
   // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
   if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
     sess.core.dialed_changed()
-    return
+    return false
   }
   let targets = sess.core.autodial_targets()
   let mut found : Option[sync::AutodialTarget] = None
@@ -279,20 +286,21 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     Some(t) => t
     None => {
       sess.core.dialed_changed()
-      return
+      return false
     }
   }
   let (theirs, off) = workspace_ways(sess, t.workspace)
   runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
   sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
-  let _ = sess.core.membership.persist_station_bindings(sess.db)
+  if !batched { let _ = sess.core.membership.persist_station_bindings(sess.db) }
   sess.desired_live_sync = true
   if !sess.live_sync_enabled {
     sess.live_sync_enabled = true
     sess.core.start()
   }
   sess.core.dialed_changed()
-  let _ = drain_and_emit(sess)
+  if !batched { let _ = drain_and_emit(sess) }
+  true
 }
 
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
@@ -305,8 +313,11 @@ fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
 
 /// The workspace in view moved (`client.focus`, `prefs.set`'s `workspace`): a station waiting behind it whose own
 /// workspace no longer waits is dialed at once, its first `OTHER_WORKSPACE_DELAY_MS` too (`link.ts` `focusChanged`).
-fn autodial_focus_moved(sess : RuntimeSession) -> Unit {
+/// `frame_alone` (`client.focus`): those dialed together, their bindings kept once and one drain saying the frame alone
+/// after the last, what their links set going left to the wake after the message (`drain_frame_alone`).
+fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
   let waiting = sess.autodial_waiting.keys()
+  let mut dialed = 0
   for canon in waiting {
     let slash = canon.index_of("/")
     let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
@@ -314,9 +325,15 @@ fn autodial_focus_moved(sess : RuntimeSession) -> Unit {
       continue
     }
     match sess.autodial_waiting.get(canon) {
-      Some(turn) => autodial_waited(sess, canon, turn, sess.session_gen, sess.core.account_epoch)
+      Some(turn) => if autodial_waited(sess, canon, turn, sess.session_gen, sess.core.account_epoch, batched=frame_alone) {
+        dialed += 1
+      }
       None => ()
     }
+  }
+  if frame_alone && dialed > 0 {
+    let _ = sess.core.membership.persist_station_bindings(sess.db)
+    drain_frame_alone(sess)
   }
 }
 
