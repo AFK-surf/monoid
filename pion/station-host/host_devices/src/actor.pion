@@ -625,6 +625,7 @@ fn run_devices_actor(
   token : host_runtime::CancelToken,
   ready : Channel[Result[Unit, String]],
   clock : Option[DevicesClock] = None,
+  external_card_outbox : Bool = false,
 ) -> Unit {
   let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
     Ok(st) => st
@@ -633,6 +634,7 @@ fn run_devices_actor(
       return
     }
   }
+  store.external_card_outbox = external_card_outbox
   store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened_r {
@@ -670,7 +672,7 @@ fn run_devices_actor(
   let rig_reqs = build_host_rig_requests(store, now_ms_fn, [1L], words=Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) }), tell=event_subs)
   let mut next_id : Int64 = 1L
 
-  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(now_ms_fn()) }
+  if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, now_ms_fn()) }
   let _ = ready.send(Ok(()))
   scope(w, fn(s : Scope) -> Unit {
     let phone_displays = make_actor_phone_displays(w, s, cfg, store, event_subs, mailbox, token)
@@ -712,7 +714,7 @@ fn run_devices_actor(
       match rig_mod.grants.deadline() { Some(at) if at <= t_ms => rig_mod.grants.tick(); _ => () }
       if rig_tunnels.length() > 0 { let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L) }
       handle_rig_carry_tick_with(store, rig_reqs, t_ms, spawn_rig_outbox_dispatch(s, mailbox))
-      if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
+      if store.card_outcome_heads_count().unwrap_or(0) > 0 { store.flush_card_outbox(event_subs, t_ms) }
       tick_phone_links(w, s, store, mailbox, phones, retired_phones, event_subs, tcp_asked, product, t_ms)
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L, phone_displays=Some(phone_displays), grant_servers=Some(grant_servers))
       phone_displays.idle(t_ms)

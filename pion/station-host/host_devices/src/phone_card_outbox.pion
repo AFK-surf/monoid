@@ -78,6 +78,7 @@ pub fn enqueue_card_outcome_in_tx(
   agent : String,
   close_card : Bool,
   outcome_json : String,
+  field : String = "adb",
 ) -> Result[Int64, String] {
   ensure_card_outbox_in_tx(db)?
   let upd = match db.prepare(
@@ -111,7 +112,7 @@ pub fn enqueue_card_outcome_in_tx(
   }
 
   let ins = match db.prepare(
-    "INSERT INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES (?1, ?2, ?3, ?4, 'adb', ?5, ?6)",
+    "INSERT INTO card_outbox(thread, ts, id, agent, field, close_card, outcome) VALUES (?1, ?2, ?3, ?4, ?7, ?5, ?6)",
   ) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
@@ -122,6 +123,7 @@ pub fn enqueue_card_outcome_in_tx(
   let _ = ins.bind_text(4, agent)
   let _ = ins.bind_int64(5, if close_card { 1L } else { 0L })
   let _ = ins.bind_text(6, outcome_json)
+  let _ = ins.bind_text(7, field)
   let rc2 = ins.step()
   let _ = ins.finalize()
   if rc2 != sqlite_ffi::SQLITE_DONE {
@@ -194,7 +196,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
   Ok(())
 }
 
-fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
+fn merge_card_outcome(field : String, card_json : String, outcome_json : String) -> String {
   let outcome_val = match base_codec::json_parse(outcome_json) {
     Ok(v) => v
     Err(_) => base_codec::json_obj([])
@@ -204,13 +206,13 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
     _ => []
   }
   let next_card : Array[(String, base_codec::Json)] = []
-  let mut adb_fields : Array[(String, base_codec::Json)] = []
+  let mut fields : Array[(String, base_codec::Json)] = []
   for pair in base_card {
-    if pair.0 == "adb" {
+    if pair.0 == field {
       match pair.1 {
         Obj(afs) => {
           for ap in afs {
-            if ap.0 != "outcome" { adb_fields.push(ap) }
+            if ap.0 != "outcome" { fields.push(ap) }
           }
         }
         _ => ()
@@ -219,8 +221,8 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
       next_card.push(pair)
     }
   }
-  adb_fields.push(("outcome", outcome_val))
-  next_card.push(("adb", base_codec::json_obj(adb_fields)))
+  fields.push(("outcome", outcome_val))
+  next_card.push((field, base_codec::json_obj(fields)))
   base_codec::json_stringify(base_codec::json_obj(next_card))
 }
 
@@ -228,10 +230,15 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
 // returning the number of outcomes applied.
 pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -> Result[Int, String] {
   if !table_exists_in_tx(self.db, "entries") || !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
+  // Standalone stores with a minimal entries table cannot append edits. Leave the heads intact.
+  match self.db.prepare("SELECT target FROM entries LIMIT 0") {
+    Ok(s) => { let _ = s.finalize() }
+    Err(_) => return Ok(0)
+  }
   let mut applied = 0
   while true {
     let stmt = match self.db.prepare(
-      "SELECT q.id, q.thread, q.ts, q.agent, q.close_card, q.outcome FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id WHERE q.field = 'adb' ORDER BY h.id LIMIT 1",
+      "SELECT q.id, q.thread, q.ts, q.agent, q.close_card, q.outcome, q.field FROM card_outbox_head h CROSS JOIN card_outbox q ON q.thread = h.thread AND q.ts = h.ts AND q.id = h.id WHERE q.field IN ('adb', 'rig') ORDER BY h.id LIMIT 1",
     ) {
       Ok(s) => s
       Err(e) => return Err(sql_err(e))
@@ -252,6 +259,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
     let agent = stmt.column_text(3)
     let close_card = stmt.column_int64(4) != 0L
     let outcome = stmt.column_text(5)
+    let field = stmt.column_text(6)
     let _ = stmt.finalize()
 
     let mut claimed = false
@@ -325,7 +333,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
             }
             let _ = s_msg.finalize()
           }
-          let merged_card = merge_card_adb_outcome(cur_card, outcome)
+          let merged_card = merge_card_outcome(field, cur_card, outcome)
           let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
             Ok(s) => s
             Err(e) => return Err(sql_err(e))
@@ -765,7 +773,7 @@ fn notify_phone_link_change(
     if g.link == Some(adb_state) { continue }
     let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state) }
     if store.settle_phone_request_atomic(updated, false, false, owner_lc, now_ms, None).is_ok() {
-      let _ = store.replay_card_outcomes(now_ms)
+      store.flush_card_outbox(event_subs, now_ms)
       emit_device_event(event_subs, DeviceEvent::{
         name: "adb-grant",
         data_json: phone_request_shown_json(store, updated),

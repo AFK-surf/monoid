@@ -55,7 +55,7 @@ fn ClientCore::vault_settled(self : ClientCore, ws : String, id : String, outcom
 /// The chat request `id` of `ws` was asked in (its `session`, on the station that asked) kept in 待处理 as handled
 /// (`inbox_auto_keep_chat_by_session`): nothing where the inbox is off or the request is not held.
 fn ClientCore::vault_keep_asking_chat(self : ClientCore, ws : String, id : String) -> Unit {
-  if !self.inbox_feature_enabled() {
+  if !self.inbox_feature_enabled() || self.workspace_marks.is_ask_settled("vault:" + id) {
     return
   }
   let h = match self.vault_held(ws) {

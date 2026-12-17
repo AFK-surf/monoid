@@ -321,7 +321,7 @@ fn build_station_mark_summary(
   c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads, outbox_rev, ob_moved), 1)
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
-    vault_settled_rev: memo.vault_settled_rev,
+    ask_settled_rev: memo.ask_settled_rev,
     station_rev: st.rev,
     rows: [],
     station_name: sname,
@@ -543,7 +543,7 @@ fn build_station_mark_slice(
 
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
-    vault_settled_rev: memo.vault_settled_rev,
+    ask_settled_rev: memo.ask_settled_rev,
     station_rev,
     rows: marked,
     station_name: sname,
@@ -750,7 +750,7 @@ pub fn project_workspace_marks(
       marks_badge_kinds_json(bk),
       base_codec::json_bool(ws_muted),
     ]
-    if kept.vault_settled_rev != 0 { inputs.push(base_codec::json_int(kept.vault_settled_rev)) }
+    if kept.ask_settled_rev != 0 { inputs.push(base_codec::json_int(kept.ask_settled_rev)) }
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
@@ -850,7 +850,7 @@ pub fn project_workspace_marks(
       let slice_key = ws_id + "\u{0}" + st_addr + (if ws_summary { "\u{0}s" } else { "" })
       let prev_slice = kept.slices.get(slice_key)
       let slice = match prev_slice {
-        Some(prev) if prev.vault_settled_rev == kept.vault_settled_rev && prev.station_rev == st_state.rev && prev.station_name == sname &&
+        Some(prev) if prev.ask_settled_rev == kept.ask_settled_rev && prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
         (ws_summary || marks_logins_eq(prev.logins, st_logins)) &&

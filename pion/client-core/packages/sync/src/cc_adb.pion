@@ -638,12 +638,23 @@ fn ClientCore::adb_heard(self : ClientCore, st : String, d : base_codec::Json, c
   self.adb.retell(st, d, c.1)
   let had_grant = self.adb_grant_live(st)
   let id = adb_str(d, "id").unwrap_or("")
-  let was_granted = match self.adb_bucket(st) {
-    Some(b) => match b.grants.get(id) { Some(g) => adb_str(g, "status") == Some("granted"); None => false }
-    None => false
+  let prev = self.adb_grant_of(st, id)
+  let session = match adb_str(d, "session") {
+    Some(v) if v != "" => v
+    _ => match prev { Some(g) => adb_str(g, "session").unwrap_or(""); None => "" }
   }
+  let previous_status = match prev { Some(g) => adb_str(g, "status").unwrap_or(""); None => "" }
+  let was_granted = previous_status == "granted"
+  let was_settled = previous_status != "" && previous_status != "pending"
   if !self.adb_put_grant(c, st, d) {
     return
+  }
+  let status = adb_str(d, "status").unwrap_or("")
+  let answered = status == "granted" || (status == "denied" && adb_str(d, "why").unwrap_or("") == "")
+  if !was_settled && answered {
+    self.ask_answered(st, "phone:" + id, session=session)
+  } else if status != "" && status != "pending" {
+    self.ask_mark_settled("phone:" + id)
   }
   // (a grant of a station the Hub carries asked for or given: a decision the person's own lock makes, whose stations
   // are not read for a stream opening any more, every one of them read now, `#readPersonalWhole`)

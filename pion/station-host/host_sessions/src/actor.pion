@@ -596,6 +596,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         tell_vault_browser_changes(remoting.events,vault)
         tell_stt_changes(remoting.events,plugins)
         let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
+        if dev_ev.take_card_outbox_wake() || had_dev_ev { card_worker.wake(now_tick) }
         tell_device_notices(w,s,engine,db,owner,dev_ev.drain_notices(),now_tick)
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick

@@ -67,7 +67,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
             })
           }
           let dev_cfg = host_devices::DevicesConfig::{ db_path: path, home_workspace: home_ws, self_pid: getpid() }
-          match host_devices::DevicesService::start(w, s, dev_cfg, host_runtime::CancelToken::new()) {
+          match host_devices::DevicesService::start(w, s, dev_cfg, host_runtime::CancelToken::new(), external_card_outbox=true) {
             Err(e) => {
               h.stop()
               Err(e)
