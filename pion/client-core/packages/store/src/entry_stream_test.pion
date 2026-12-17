@@ -184,7 +184,6 @@ fn es_ref_window(
 fn es_ref_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int]) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   let raw : Array[(Int, base_codec::Json)] = []
   let entries : Array[Entry] = []
-  let mut has_edits = false
   let mut lo = first
   let mut gap = false
   while lo <= last {
@@ -204,9 +203,7 @@ fn es_ref_range(store : MdStore, thread : Int, first : Int, last : Int, known_ma
         _ => base_codec::json_null()
       }
       raw.push((n, item))
-      let e = es_ref_of_json(n, item)
-      if e.kind == "edit" { has_edits = true }
-      entries.push(e)
+      entries.push(es_ref_of_json(n, item))
     }
     if raw.length() - before < rs.length() {
       gap = true
@@ -237,7 +234,7 @@ fn es_ref_range(store : MdStore, thread : Int, first : Int, last : Int, known_ma
     }
     lo = hi + 1
   }
-  let _ = preload_chat_markdown(store, entries, raw, has_edits)
+  let _ = preload_chat_markdown(store, entries, raw)
   sql::SqlResult::Ok((raw, gap))
 }
 
@@ -360,13 +357,12 @@ fn es_window_case(what : String, entries : Array[(Int, String)], rows : Int, at 
   let sb = es_store(b)
   let fa = a.ran.length()
   let fb = b.ran.length()
-  let (ea, ra, ha) = es_ok(es_ref_window(sa, 5, rows, at, before, limit, weighted))
-  let (eb, rb, hb) = es_ok(chat_window(sb, 5, rows, at, before=before, limit=limit, weighted=weighted))
+  let (ea, ra, _) = es_ok(es_ref_window(sa, 5, rows, at, before, limit, weighted))
+  let (eb, rb) = es_ok(chat_window(sb, 5, rows, at, before=before, limit=limit, weighted=weighted))
   let tag = what + " (rows " + rows.to_string() + ", limit " + limit.to_string() + ")"
   es_must(ea.length() == eb.length(), tag + ": entries " + ea.length().to_string() + " vs " + eb.length().to_string())
   for i in 0..<ea.length() { es_must(es_entry_same(ea[i], eb[i]), tag + ": entry " + i.to_string()) }
   es_must(es_raw_text(ra) == es_raw_text(rb), tag + ": items")
-  es_must(ha == hb, tag + ": edits")
   es_must(es_ran(a, fa) == es_ran(b, fb), tag + ": statements " + es_ran(a, fa) + " vs " + es_ran(b, fb))
 }
 
@@ -418,7 +414,7 @@ test "a window read from the end stops at the row that ends it: a full window, o
     ("text", base_codec::json_str(es_text(EsRng::{ s: 3L }, 0) + "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl")),
   ]))
   // (each long reply weighs 6 rows: 30 rows are whole at the sixth shown)
-  let w = WindowWalk::{ entries: [], raw: [], has_edits: false, expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  let w = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
   let mut taken = 0
   for n in [100, 99, 98, 97, 96, 95, 94, 93, 92] {
     if !w.step_row(row(n, long)) { break }
@@ -426,11 +422,11 @@ test "a window read from the end stops at the row that ends it: a full window, o
   }
   es_must(w.done && w.entries.length() == 6 && taken == 5, "stops at the sixth: " + w.entries.length().to_string() + " " + taken.to_string())
   // (a hole: the row past it is not parsed, an unreadable text there never read)
-  let g = WindowWalk::{ entries: [], raw: [], has_edits: false, expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
+  let g = WindowWalk::{ entries: [], raw: [], expected: 0, fetched: 0, shown: 0, weight: 0, done: false, rows: 30, weighted: true, older: false }
   es_must(g.step_row(row(50, "{\"kind\":\"edit\"}")), "first row")
   es_must(g.step_row(row(49, "{}")), "second row")
   es_must(!g.step_row(row(47, "not json at all")), "stops past the hole")
-  es_must(g.done && g.entries.length() == 2 && g.raw.length() == 2 && g.has_edits && g.expected == 48, "two taken, an edit")
+  es_must(g.done && g.entries.length() == 2 && g.raw.length() == 2 && g.entries[0].kind == "edit" && g.expected == 48, "two taken, an edit")
 }
 
 /// `chat_entry_range` held to the reference over the same rows.
@@ -536,17 +532,17 @@ test "a cold window skips deleted words and their edits but a complete tree read
     (1, "{\"kind\":\"delete\",\"target\":3,\"authorKind\":\"person\"}"),
     (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"old\"}"),
     (4, "{\"kind\":\"edit\",\"target\":3,\"text\":\"draft\"}"),
-    (5, "{\"kind\":\"message\",\"text\":\"keep\"}"),
+    (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"keep\"}"),
   ]
   db.entries.set("s1 5", rows)
-  let (empty, _, _) = es_ok(chat_window(store, 5, 0, None))
+  let (empty, _) = es_ok(chat_window(store, 5, 0, None))
   es_must(empty.length() == 0, "zero rows")
-  let (entries, raw, edits) = es_ok(chat_window(store, 5, 6, Some(3)))
-  let keys = preload_chat_markdown(store, entries, raw, edits)
+  let (entries, raw) = es_ok(chat_window(store, 5, 6, Some(3)))
+  let keys = preload_chat_markdown(store, entries, raw)
   es_must(keys.length() == 1 && keys[0] == md_key("keep"), "sparse delete")
-  let all = preload_chat_markdown(store, entries, raw, edits, every=true)
+  let all = preload_chat_markdown(store, entries, raw, every=true)
   es_must(all.length() == 3 && all.contains(md_key("old")) && all.contains(md_key("draft")), "complete read")
   db.entries.set("s1 5", [rows[0], rows[1]])
-  let (pair, items, changed) = es_ok(chat_window(store, 5, 6, Some(3)))
-  es_must(!changed && preload_chat_markdown(store, pair, items, changed).length() == 0, "delete without edits")
+  let (pair, items) = es_ok(chat_window(store, 5, 6, Some(3)))
+  es_must(preload_chat_markdown(store, pair, items).length() == 0, "delete without edits")
 }

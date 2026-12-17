@@ -272,13 +272,14 @@ pub let HISTORY_COUNTED_MOST : Int = 512
 
 /// `history_entries_batch`'s statement where `entry_span` is whole (`ENTRY_SPAN_READY`): each thread's `thread.last`,
 /// its held entries' count, lowest and highest read of `entry_span` by its key (a bound let go of looked up by the log's
-/// key alone), `cnt` -1 where `max_n > 512` or `min_n < 0` as `sql_history_entries_batch_scan` says it, and whether its
+/// key alone), `cnt` -1 where `min_n < 0`, or `max_n > 512` with a hole between its bounds (a count kept unbroken from
+/// 1 or more says it has none, so a long chat held whole is never looked through a window at a time), and whether its
 /// chat is let go to the cloud archive (`HISTORY_CLOUD_EVICTED`): no count of any thread's numbers, each id evaluated
 /// once in a materialized CTE (`sqlite_autoindex_thread_1` for `thread`, zero temp B-tree).
 pub fn sql_history_entries_batch() -> String {
   let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
   let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
-  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, COALESCE(t.last, 0) AS last, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi, " + HISTORY_CLOUD_EVICTED + " AS ev FROM json_each(?1) AS k LEFT JOIN thread AS t INDEXED BY sqlite_autoindex_thread_1 ON t.station = ?2 AND t.id = k.value LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, s.last, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND (s.hi <= 512 OR (s.lo >= 1 AND s.ecnt = s.hi - s.lo + 1)) THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0), s.ev FROM s"
 }
 
 /// `history_entries_batch`'s statement till `entry_span` is whole (being filled, or a database that may not be written):
@@ -299,7 +300,8 @@ pub fn sql_history_entries_batch_for(db : sql::Sql) -> String {
 
 /// Batch summary of `ids`'s `thread.last` and held `entry` span (`cnt`, `min_n`, `max_n`), preserving input order
 /// (`entriesFillBatch`). `cnt` is -1 for a thread past `HISTORY_COUNTED_MOST` (its holes looked for a window at a
-/// time: `history_entry_numbers_window_desc`), so a 60,000-entry chat costs a few steps, not a walk of its numbers.
+/// time: `history_entry_numbers_window_desc`), so a 60,000-entry chat costs a few steps, not a walk of its numbers; of
+/// `entry_span`, one held unbroken from 1 or more is counted whatever its length, since its count proves it has no hole.
 /// Uses `sqlite_autoindex_thread_1` for `thread`, `entry_n` for `entry`, `ORDER BY k.rowid` with zero temp B-tree.
 /// Propagates SQL errors to callers instead of returning an empty array.
 pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sql::SqlResult[Array[EntryFillSummary]] {
@@ -315,7 +317,7 @@ pub fn history_entries_batch(db : sql::Sql, st : String, ids : Array[Int]) -> sq
 pub fn sql_history_entry_spans_batch() -> String {
   let lo = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.min_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n LIMIT 1)) END"
   let hi = "CASE WHEN ec.cnt IS NOT NULL THEN COALESCE(ec.max_n, (SELECT n FROM entry WHERE station = ?2 AND thread = k.value ORDER BY n DESC LIMIT 1)) END"
-  "WITH s AS MATERIALIZED (SELECT k.value AS id, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND s.hi <= 512 THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
+  "WITH s AS MATERIALIZED (SELECT k.value AS id, ec.cnt AS ecnt, " + lo + " AS lo, " + hi + " AS hi FROM json_each(?1) AS k LEFT JOIN entry_span AS ec ON ec.station = ?2 AND ec.thread = k.value ORDER BY k.rowid) SELECT s.id, CASE WHEN s.ecnt IS NULL THEN 0 WHEN s.lo >= 0 AND (s.hi <= 512 OR (s.lo >= 1 AND s.ecnt = s.hi - s.lo + 1)) THEN s.ecnt ELSE -1 END, COALESCE(s.lo, 0), COALESCE(s.hi, 0) FROM s"
 }
 
 /// Read (id, count, low, high) in input order. The caller has verified ENTRY_SPAN_READY.

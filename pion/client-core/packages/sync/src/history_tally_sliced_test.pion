@@ -62,7 +62,7 @@ test "history tally matches the old query for pinned, latest, unread and uncount
   ht_check(core, expected)
   // (21 pinned or latest and 46 unread: batches of 24, 24 and 19, one a turn)
   hrb_must(hrb_count_batch_queries(sh.ran) == 3, "split the combined IDs into three batches")
-  hrb_must(core.entry_span_cached(DL_ST, 7) == Some(Some((-1, -1, -1))) && core.entry_span_cached(DL_ST, 8) == Some(Some((1, 513, -1))), "uncounted spans cached")
+  hrb_must(core.entry_span_cached(DL_ST, 7) == Some(Some((-1, -1, -1))) && core.entry_span_cached(DL_ST, 8) == Some(Some((1, 513, 513))), "uncounted and long unbroken spans cached")
   sh.ran.clear()
   core.history_stream_resumed(DL_ST)
   let _ = rt.run_ready()

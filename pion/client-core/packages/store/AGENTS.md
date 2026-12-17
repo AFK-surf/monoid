@@ -38,7 +38,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 - A thread's held count and bounds are read of `entry_span` once it is whole (`ENTRY_SPAN_READY`), never counted: its
   triggers cost one key a row, so a bound deleted is let go of (`NULL`, unknown) and looked up by the log's key when
   read, never guessed from what is inserted after. Whatever writes `entry` with them dropped empties both
-  (`cache.clearAll`).
+  (`cache.clearAll`). Past `HISTORY_COUNTED_MOST` a thread is counted only where its count proves it unbroken from 1 or
+  more; one with a hole or a number below 1 is looked through a window at a time. A span kept in memory follows the
+  same rule as it is written, and lets go of one whose hole a write may have filled.
 - A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: messages with attachments
   and every edit), never of `entry_thing`, whose rows are mostly messages with a link alone; an edit's target is read
   too only where the edit gives attachments. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
@@ -59,6 +61,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open. A tree
   missed asks only the older readings `md_kept` keeps (`older_readings_present`: a skip scan of its key, known only of a
   table seen made, read again as anyone but the store's own flush writes it), never every older reading blind.
+- A page read ahead of its view (`read_chat_entries`, `older_chat_entries`, `chat_entry_range`) preloads the trees of
+  the words `views`' `project_chat` draws alone (`drawn_chat_words`: shown messages as the page's edits leave them, as
+  `merge_edits` does; agents' words, still.fail's uncoded notices), never a letter's, a tool row's, a draft's or a
+  person's. A change to what the view draws as Markdown changes it too; `open_chat` reads every text's tree.
 - A settings page opened first reads only the station parts it shows, its statements constant at 5× chat logs, but
   `cache.usage`'s pages (`cache_usage.pion`: one statement of at most `CACHE_ROWS_STEP` rows a turn). `cache.usage`
   reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows; the chats' files kept a page a turn down

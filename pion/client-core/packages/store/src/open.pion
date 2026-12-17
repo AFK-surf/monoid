@@ -57,7 +57,6 @@ fn entry_rows(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sq
 struct WindowWalk {
   entries : Array[Entry]
   raw : Array[(Int, base_codec::Json)]
-  mut has_edits : Bool
   /// The number the next row must have (one less each row), 0 before the first of a read from the end.
   mut expected : Int
   /// Rows of the read now going taken or found past a hole (`page.length()` of a page read whole).
@@ -78,7 +77,6 @@ fn WindowWalk::push(self : WindowWalk, n : Int, text : String) -> Entry {
   let e = Entry::of_json(n, parsed)
   self.entries.push(e)
   self.raw.push((n, parsed))
-  if e.kind == "edit" { self.has_edits = true }
   e
 }
 
@@ -129,11 +127,11 @@ fn chat_window(
   before : Option[Int] = None,
   limit : Int = 150,
   weighted : Bool = true,
-) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)], Bool)] {
+) -> sql::SqlResult[(Array[Entry], Array[(Int, base_codec::Json)])] {
   let station = sql::SqlParam::Text(store.station)
   let id = sql::SqlParam::Int(thread)
   let w = WindowWalk::{
-    entries: [], raw: [], has_edits: false, expected: match before { Some(n) => n - 1; None => 0 }, fetched: 0, shown: 0,
+    entries: [], raw: [], expected: match before { Some(n) => n - 1; None => 0 }, fetched: 0, shown: 0,
     weight: 0, done: false, rows, weighted, older: before.is_some(),
   }
   match at {
@@ -171,17 +169,10 @@ fn chat_window(
           sql::SqlResult::Ok(rs) => w.page(reversed_page(rs))
         }
       }
-      return sql::SqlResult::Ok((reversed_page(w.entries), reversed_page(w.raw), w.has_edits))
+      return sql::SqlResult::Ok((reversed_page(w.entries), reversed_page(w.raw)))
     }
   }
-  sql::SqlResult::Ok((w.entries, w.raw, w.has_edits))
-}
-
-// Only an explicit text on an edit of a message in this batch can replace its words.
-// A card without text leaves the preceding text in place (views/chat_messages.pion).
-fn plain_agent_text(e : Entry, raw : base_codec::Json) -> Bool {
-  e.author_kind == "agent" && e.author != "" && !e.letter && e.notice.is_none() &&
-  base_codec::json_get(raw, "noticeCode").is_none() && base_codec::json_get(raw, "text") is Some(base_codec::Json::Str(_))
+  sql::SqlResult::Ok((w.entries, w.raw))
 }
 
 // Match the target conversion in the chat view, including its fallback for numeric JSON.
@@ -190,49 +181,69 @@ fn chat_target(row : base_codec::Json) -> Option[Int] {
   Some(base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()).to_int())
 }
 
-fn has_chat_delete(entries : Array[Entry]) -> Bool {
-  for e in entries { if e.kind == "delete" { return true } }
-  false
+fn is_system_author(author_kind : String) -> Bool {
+  author_kind == "system" || author_kind == "station" || author_kind == "ember" || author_kind == "stillfail"
 }
 
-/// Map each superseded row to the edit replacing it. The message's slot always points
-/// at its latest text edit, so a further edit also retires the intermediate draft.
-/// Use row positions, not text: another message can still need the same words.
-fn replaced_chat_rows(entries : Array[Entry], raw : Array[(Int, base_codec::Json)]) -> Map[Int, Int] {
-  let replaced : Map[Int, Int] = Map::new()
-  if entries.length() == 0 { return replaced }
-  let deleted : Map[Int, Int] = Map::new()
-  for i in 0..<entries.length() {
-    if entries[i].kind == "delete" && chat_target(raw[i].1) is Some(t) { deleted.set(t, i) }
-  }
-  let first = entries[0].n
-  for i in 0..<entries.length() {
-    let edit = entries[i]
-    // Use actual row numbers even in a sparse window around an anchor.
-    if deleted.length() > 0 {
-      let key = if edit.kind == "message" { Some(edit.n) } else if edit.kind == "edit" { chat_target(raw[i].1) } else { None }
-      if key is Some(t) && deleted.get(t) is Some(at) {
-        replaced.set(i, at)
-        continue
+/// A message's words once its edits in the page are taken in order, and whether a code says them, as the chat view
+/// merges them (`views` `merge_edits`): a card leaves the words standing where the edit says the same or nothing, and
+/// an edit changing the words brings its own code, or none.
+fn edited_words(text : String, coded : Bool, steps : Array[base_codec::Json]) -> (String, Bool) {
+  let mut words = text
+  let mut code = coded
+  for e in steps {
+    let said = match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    if base_codec::json_get(e, "card") is Some(base_codec::Json::Obj(_)) && said.unwrap_or("") == words { continue }
+    match said {
+      Some(next) => if next != words {
+        code = base_codec::json_get(e, "noticeCode") is Some(base_codec::Json::Obj(_))
+        words = next
       }
-    }
-    if edit.kind != "edit" || !plain_agent_text(edit, raw[i].1) { continue }
-    let target = match base_codec::json_get(raw[i].1, "target") {
-      Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n < edit.n.to_double() && n == n.floor() => n.to_int()
-      _ => continue
-    }
-    // A window read about an entry can have gaps. Only accept a proven local match.
-    let pos = target - first
-    if pos < 0 || pos >= i { continue }
-    let msg = entries[pos]
-    if msg.n != target || msg.kind != "message" || msg.author != edit.author || !plain_agent_text(msg, raw[pos].1) { continue }
-    match replaced.get(pos) {
-      Some(previous) => replaced.set(previous, i)
       None => ()
     }
-    replaced.set(pos, i)
   }
-  replaced
+  (words, code)
+}
+
+/// The words of the page's Markdown the chat view draws (`views` `project_chat`): each message shown (not a letter, not
+/// deleted in the page) as its edits in the page leave it, an agent's where it says something, still.fail's where no
+/// code says it (its pill's words read of its text). Nothing else of the page is drawn as Markdown: letters, tool rows,
+/// deletes, a person's words, the drafts an edit replaced, an edit whose message is not in the page.
+fn drawn_chat_words(entries : Array[Entry], raw : Array[(Int, base_codec::Json)]) -> Array[String] {
+  let deleted : Map[Int, Bool] = Map::new()
+  let edits : Map[Int, Array[base_codec::Json]] = Map::new()
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    if e.kind == "delete" {
+      match chat_target(raw[i].1) { Some(t) => deleted.set(t, true); None => () }
+    } else if e.kind == "edit" {
+      match chat_target(raw[i].1) {
+        Some(t) if t < e.n => match edits.get(t) {
+          Some(steps) => steps.push(raw[i].1)
+          None => edits.set(t, [raw[i].1])
+        }
+        _ => ()
+      }
+    }
+  }
+  let out : Array[String] = []
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    if !e.shown() || deleted.contains(e.n) { continue }
+    let agent = e.author_kind == "agent"
+    if !agent && !is_system_author(e.author_kind) { continue }
+    let coded = base_codec::json_get(raw[i].1, "noticeCode") is Some(base_codec::Json::Obj(_))
+    let (words, coded) = match edits.get(e.n) {
+      Some(steps) => edited_words(e.text, coded, steps)
+      None => (e.text, coded)
+    }
+    if words.length() == 0 || (!agent && coded) { continue }
+    out.push(words)
+  }
+  out
 }
 
 /// The keys of the page's Markdown, their rows read in one statement: of those not read this run alone, or with `every`
@@ -241,27 +252,25 @@ fn preload_chat_markdown(
   store : MdStore,
   entries : Array[Entry],
   raw : Array[(Int, base_codec::Json)],
-  has_edits : Bool,
   every : Bool = false,
 ) -> Array[String] {
-  let replaced = if !every && (has_edits || has_chat_delete(entries)) { Some(replaced_chat_rows(entries, raw)) } else { None }
+  let words : Array[String] = []
+  if every {
+    for e in entries { match e.md_words() { Some(text) => words.push(text); None => () } }
+  } else {
+    for text in drawn_chat_words(entries, raw) { words.push(text) }
+  }
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
   // (none of those read this run: they are taken by their words, no key made nor row read, `views.ts` `markdownHere`)
   let trees = store.trees()
-  for i in 0..<entries.length() {
-    if replaced is Some(skip) && skip.contains(i) { continue }
-    match entries[i].md_words() {
-      Some(text) => {
-        if !every && trees.has(text) { continue }
-        if keyed.contains(text) { continue }
-        let k = md_key(text)
-        keyed.set(text, k)
-        store.remember_key(text, k)
-        keys.push(k)
-      }
-      None => ()
-    }
+  for text in words {
+    if !every && trees.has(text) { continue }
+    if keyed.contains(text) { continue }
+    let k = md_key(text)
+    keyed.set(text, k)
+    store.remember_key(text, k)
+    keys.push(k)
   }
   store.preload(keys)
   keys
@@ -276,7 +285,6 @@ struct RangeWalk {
   first : Int
   raw : Array[(Int, base_codec::Json)]
   entries : Array[Entry]
-  mut has_edits : Bool
   mut past_gap : Bool
 }
 
@@ -292,16 +300,14 @@ fn RangeWalk::step(self : RangeWalk, r : sql::SqlRow) -> Bool {
     _ => base_codec::json_null()
   }
   self.raw.push((n, item))
-  let e = Entry::of_json(n, item)
-  if e.kind == "edit" { self.has_edits = true }
-  self.entries.push(e)
+  self.entries.push(Entry::of_json(n, item))
   true
 }
 
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
 /// The flag says that an entry is held past the gap, up to `last`.
 pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int] = None) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
-  let w = RangeWalk::{ first, raw: [], entries: [], has_edits: false, past_gap: false }
+  let w = RangeWalk::{ first, raw: [], entries: [], past_gap: false }
   let raw = w.raw
   let mut lo = first
   let mut gap = false
@@ -344,7 +350,7 @@ pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, 
     }
     lo = hi + 1
   }
-  let _ = preload_chat_markdown(store, w.entries, raw, w.has_edits)
+  let _ = preload_chat_markdown(store, w.entries, raw)
   sql::SqlResult::Ok((raw, gap))
 }
 
@@ -353,8 +359,8 @@ pub fn older_chat_entries(store : MdStore, thread : Int, before : Int, rows : Op
   let limit = if rows.is_some() { 150 } else { 50 }
   match chat_window(store, thread, size, None, before=Some(before), limit=limit, weighted=rows.is_some()) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((entries, raw, has_edits)) => {
-      let _ = preload_chat_markdown(store, entries, raw, has_edits)
+    sql::SqlResult::Ok((entries, raw)) => {
+      let _ = preload_chat_markdown(store, entries, raw)
       let mut shown = 0
       for e in entries { if e.shown() { shown += 1 } }
       sql::SqlResult::Ok((raw, raw.length() == before - 1 || raw.length() >= limit || (rows.is_some() && shown >= size)))
@@ -372,8 +378,8 @@ pub fn read_chat_entries(
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match chat_window(store, thread, rows, at, limit=if rows > 150 { rows } else { 150 }, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok((entries, raw, has_edits)) => {
-      let _ = preload_chat_markdown(store, entries, raw, has_edits)
+    sql::SqlResult::Ok((entries, raw)) => {
+      let _ = preload_chat_markdown(store, entries, raw)
       store.note_opened("entry", thread.to_string(), now)
       sql::SqlResult::Ok(raw)
     }
@@ -389,11 +395,11 @@ pub fn open_chat(
   rows : Int = 30,
   at : Option[Int] = None,
 ) -> sql::SqlResult[ChatOpenView] {
-  let (entries, raw_entries, has_edits) = match chat_window(store, thread, rows, at) {
+  let (entries, raw_entries) = match chat_window(store, thread, rows, at) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  let keys = preload_chat_markdown(store, entries, raw_entries, has_edits, every=true)
+  let keys = preload_chat_markdown(store, entries, raw_entries, every=true)
   let trees : Map[String, String] = Map::new()
   let tree_keys : Array[String] = []
   let unread : Array[String] = []
