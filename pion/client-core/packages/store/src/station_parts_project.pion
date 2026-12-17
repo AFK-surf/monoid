@@ -79,6 +79,7 @@ fn part_platforms(v : base_codec::Json) -> Array[base_codec::Json] {
   platforms
 }
 
+// (`connectRuntimeChange` read by none, kept as the triggers make it: `station_parts.pion`'s `connects`)
 fn part_connects(v : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("connects", base_codec::json_arr(part_array(part_get(v, "connects")))),
