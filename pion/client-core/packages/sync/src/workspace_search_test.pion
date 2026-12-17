@@ -423,3 +423,50 @@ test "workspace search overflow recovers a tenth session with one warm cache and
   ss_must(!dp_s(other).contains("\"id\":\"c-2\""), "unmatched frequent chat stays out")
   core.stop()
 }
+
+test "workspace search filters on the indexed time before projecting a ChatItem" {
+  let core = ws_search_core(effect::Runtime::new(),HeldStation::new())
+  ws_search_row(core,"local","deploy page")
+  let yes = ws_search(core,1,"deploy after:1970-01-01")
+  let no = ws_search(core,2,"deploy before:1970-01-01")
+  ss_must(present::cj_arr(yes,"items").length() == 1 && present::cj_arr(no,"items").is_empty(),"activity bounds " + dp_s(yes) + dp_s(no))
+  let only = ws_search(core,3,"in:deploy")
+  ss_must(present::cj_arr(only,"items").length() == 1 && present::cj_arr(only,"words").is_empty() && present::cj_get(only,"recentQueries").is_none(),"room only " + dp_s(only))
+  core.stop()
+}
+
+fn review_operator_hits(query : String, hits : String) -> Array[base_codec::Json] {
+  let rt = effect::Runtime::new()
+  let station = HeldStation::new()
+  let core = ws_search_core(rt, station)
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1797444000000L })
+  core.utc_offset_min = 480
+  let _ = ws_search(core,1,"deploy " + query)
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(station,"GET /search?q=deploy&limit=50",0,200,"{\"groups\":[{\"kind\":\"message\",\"hits\":[" + hits + "]}]}")
+  let _ = rt.run_ready()
+  let merged = ws_search(core,2,"deploy " + query)
+  core.stop()
+  present::cj_arr(merged,"messages")
+}
+
+test "operator review: remote display name before grouping" {
+  let hits = review_operator_hits("from:Opus","{\"thread\":11,\"seq\":2,\"chat\":\"room\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy plan\",\"at\":1201},{\"thread\":11,\"seq\":1,\"chat\":\"room\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}")
+  ss_must(hits.length() == 1 && search_text(hits[0],"by").contains("Opus") && search_n(hits[0],"seq") == 1.0 && present::cj_get(hits[0],"moreInChat").is_none(), "expected only Opus: " + dp_s(base_codec::json_arr(hits)))
+}
+
+test "operator review: UTC plus eight uses the viewer midnight" {
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"early\",\"text\":\"deploy early\",\"at\":1797436799999},{\"thread\":11,\"seq\":2,\"chat\":\"late\",\"text\":\"deploy late\",\"at\":1797436800000}"
+  let after = review_operator_hits("after:today",rows)
+  let before = review_operator_hits("before:2026-12-17",rows)
+  ss_must(after.length() == 1 && before.length() == 1 && search_n(after[0],"seq") == 2.0 && search_n(before[0],"seq") == 1.0, "after/before counts: " + after.length().to_string() + "/" + before.length().to_string())
+}
+
+test "operator review: Unicode room and exclusion compare folded text in both directions" {
+  let rows = "{\"thread\":10,\"seq\":1,\"chat\":\"yes\",\"chatTitle\":\"ÉQUIPE\",\"text\":\"deploy now\",\"at\":1100},{\"thread\":11,\"seq\":2,\"chat\":\"no\",\"chatTitle\":\"équipe\",\"text\":\"deploy ÜBER\",\"at\":1200}"
+  for query in ["in:Équipe -Über","in:équipe -über"] {
+    let hits = review_operator_hits(query,rows)
+    ss_must(hits.length() == 1 && search_n(hits[0],"seq") == 1.0, query + " " + dp_s(base_codec::json_arr(hits)))
+  }
+}
