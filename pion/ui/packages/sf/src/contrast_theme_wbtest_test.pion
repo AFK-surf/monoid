@@ -29,9 +29,13 @@ test "dark grounds lit: hover and chosen stand off every ground they lie on by t
   for a in accents {
     palettes.push(accented(dark_palette, true, a.key))
   }
+  let mut at = 0
   for p in palettes {
-    let lit = lit_grounds(p, true)
-    for g in [lit.list, lit.raised, lit.card, lit.card2, lit.canvas] {
+    // (Comma's sidebar rows lie on the page's and the sidebar's grounds as they are: palettes[1])
+    let comma = at == 1
+    at += 1
+    let lit = lit_grounds(p, true, comma~)
+    for g in (if comma { [lit.bg, lit.sidebar, lit.list, lit.raised, lit.card, lit.card2, lit.canvas] } else { [lit.list, lit.raised, lit.card, lit.card2, lit.canvas] }) {
       let hovered = ui::contrast_ratio(g, over(g, lit.hover))
       let chosen = ui::contrast_ratio(g, lit.selected)
       if !(hovered >= hover_floor) { panic("hover \{hovered} under \{hover_floor} on \{g}") }
