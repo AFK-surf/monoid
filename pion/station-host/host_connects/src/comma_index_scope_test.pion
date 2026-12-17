@@ -20,6 +20,7 @@ test "comma-workspace-inflight: index_tick drops page and releases follow when w
       seen: 0,
       last_refusal: "",
       busy_tries: 0,
+      stalled: 0,
     },
   ]
   let (nid1, ok1) = index_tick(
@@ -61,6 +62,7 @@ test "comma-workspace-inflight: index_tick drops page and releases follow when w
       seen: 0,
       last_refusal: "",
       busy_tries: 0,
+      stalled: 0,
     },
   ]
   let (nid2, ok2) = index_tick(
@@ -100,6 +102,7 @@ test "comma-workspace-inflight: index_tick drops page and releases follow when w
       seen: 0,
       last_refusal: "",
       busy_tries: 1,
+      stalled: 0,
     },
   ]
   let mut tnow = 1000L

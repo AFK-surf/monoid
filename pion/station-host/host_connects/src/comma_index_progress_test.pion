@@ -1,0 +1,138 @@
+import "base_codec"
+
+let PROGRESS_PROBE : String = "{\"epoch\":\"e\",\"reset\":false,\"since\":4,\"through\":4,\"rows\":[]}"
+let PROGRESS_RESET : String = "{\"epoch\":\"e\",\"reset\":true,\"since\":0,\"through\":2,\"rows\":[{}]}"
+let PROGRESS_DATA : String = "{\"epoch\":\"e\",\"reset\":false,\"since\":2,\"through\":4,\"rows\":[{}]}"
+let PROGRESS_TWO : String = "{\"epoch\":\"e\",\"through\":2}"
+
+fn progress_reader(method : String) -> IndexFollow {
+  IndexFollow::{ method: method, token: 7L, pending_follow: None, pending_next: None, page: PROGRESS_PROBE,
+    held_epoch: None, held_through: 0L, step: IndexStep::Asked("r", 100L), seen: 0, last_refusal: "", busy_tries: 0, stalled: 0 }
+}
+
+fn progress_gone(b : CommaBridge, f : IndexFollow) -> Unit {
+  debug_assert(f.step is Ended && f.token == 0L, "ended reader cleared")
+  match b.index_in.try_recv() {
+    Ok(Some(Gone(ws, m, t))) => debug_assert(ws == "w" && m == f.method && t == 7L)
+    _ => panic("missing Gone")
+  }
+}
+
+// Supply the keeper's next page without a timer or a socket.
+fn progress_answer(b : CommaBridge, f : IndexFollow, result : String, next : String, error : Bool = false) -> Unit {
+  debug_assert(f.step is Asked(_, _) || f.step is SendAt(_))
+  f.step = IndexStep::Asked("r", 100L)
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let _ = reply.send(Ok(next))
+  f.pending_next = Some((INDEX_NEXT, reply))
+  let field = if error { "error" } else { "result" }
+  let msg = match base_codec::json_parse("{\"id\":\"r\",\"" + field + "\":" + result + "}") { Ok(j) => j; Err(_) => panic("bad fixture") }
+  debug_assert(index_answered(b, "w", "c", [f], if error { "error" } else { "response" }, msg, 1L))
+}
+
+test "Open Loop answers both indexes with empty objects even after reset" {
+  for method in ["stats.index", "task.index"] {
+    for page in [PROGRESS_RESET, "{\"epoch\":\"e\",\"reset\":true,\"since\":0,\"through\":0,\"rows\":[]}"] {
+      let b = CommaBridge::new()
+      let f = progress_reader(method)
+      progress_answer(b, f, "{}", page)
+      debug_assert(f.step is SendAt(_) && f.page == page)
+      progress_answer(b, f, "{}", page)
+      debug_assert(f.last_refusal == "index_not_advanced")
+      progress_gone(b, f)
+    }
+  }
+}
+
+test "short reset, unchanged data and repeated rebuild stop the reader" {
+  for mode in [0, 1, 2] {
+    let b = CommaBridge::new()
+    let f = progress_reader("stats.index")
+    progress_answer(b, f, "{}", PROGRESS_RESET)
+    if mode == 0 {
+      progress_answer(b, f, "{\"epoch\":\"e\",\"through\":1}", "")
+    } else {
+      progress_answer(b, f, PROGRESS_TWO, PROGRESS_DATA)
+      if mode == 1 {
+        progress_answer(b, f, PROGRESS_TWO, "")
+      } else {
+        progress_answer(b, f, "{}", PROGRESS_RESET)
+        progress_answer(b, f, PROGRESS_TWO, PROGRESS_DATA)
+        progress_answer(b, f, "{}", PROGRESS_RESET)
+      }
+    }
+    debug_assert(f.last_refusal == "index_not_advanced")
+    progress_gone(b, f)
+  }
+}
+
+test "one rebuild and rate limits allow completion, including an empty index" {
+  let b = CommaBridge::new()
+  let f = progress_reader("stats.index")
+  progress_answer(b, f, PROGRESS_TWO, PROGRESS_DATA)
+  progress_answer(b, f, "{}", PROGRESS_RESET)
+  for i in [1, 2] {
+    progress_answer(b, f, "\"rate_limited\"", "", error=true)
+    debug_assert(f.stalled == 1 && f.page == PROGRESS_RESET && f.step is SendAt(_))
+  }
+  progress_answer(b, f, PROGRESS_TWO, PROGRESS_DATA)
+  progress_answer(b, f, "{\"epoch\":\"e\",\"through\":4}", "")
+  debug_assert(f.step is Idle && f.stalled == 0 && f.token == 7L)
+  let empty = progress_reader("task.index")
+  progress_answer(b, empty, "{}", "{\"epoch\":\"e\",\"reset\":true,\"through\":0}")
+  progress_answer(b, empty, "{\"epoch\":\"e\",\"through\":0}", "")
+  debug_assert(empty.step is Idle)
+}
+
+test "refusals, malformed answers, timeouts and keeper errors release readers immediately" {
+  for mode in [0, 1, 2, 3, 4, 5, 6, 7] {
+    let b = CommaBridge::new()
+    let f = progress_reader("task.index")
+    match mode {
+      0 => progress_answer(b, f, "\"too_many_tasks\"", "", error=true)
+      1 => progress_answer(b, f, "null", "")
+      2 => progress_answer(b, f, "{\"epoch\":3}", "")
+      _ => {
+        let reply : Channel[Result[String, String]] = Channel::new(1)
+        let _ = reply.send(Err("failed"))
+        if mode == 4 { f.step = IndexStep::SendAt(0L); f.page = "{" }
+        if mode == 5 { f.step = IndexStep::SettleUntil(0L); f.pending_next = Some((INDEX_NEXT_OR_PROBE, reply)) }
+        if mode == 6 { f.step = IndexStep::RetryAt(0L, 1, INDEX_NEXT); f.pending_next = Some((INDEX_NEXT, reply)) }
+        if mode == 7 {
+          f.pending_next = Some((INDEX_NEXT, reply))
+          let msg = match base_codec::json_parse("{\"id\":\"r\",\"result\":{}}") { Ok(j) => j; Err(_) => panic("bad fixture") }
+          debug_assert(index_answered(b, "w", "c", [f], "response", msg, 1L))
+        } else {
+          let _ = index_tick(-1L, b, "w", "c", [f], 100L, 1)
+        }
+      }
+    }
+    progress_gone(b, f)
+  }
+}
+
+test "initial probe failure releases each new reader" (w : World) {
+  let b = CommaBridge::new()
+  b.index_kept.store(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      for method in ["stats.index", "task.index"] {
+        match b.index_in.recv_timeout(2000L) {
+          Ok(Some(Follow(_, _, ch, _))) => { let _ = ch.send(7L) }
+          _ => panic("expected Follow")
+        }
+        match b.index_in.recv_timeout(2000L) {
+          Ok(Some(Next(_, _, _, _, _, _, _, ch))) => { let _ = ch.send(Err("failed")) }
+          _ => panic("expected Next")
+        }
+        match b.index_in.recv_timeout(2000L) {
+          Ok(Some(Gone(ws, m, t))) => debug_assert(ws == "w" && m == method && t == 7L)
+          _ => panic("expected Gone")
+        }
+      }
+    })
+    let readers = index_follow_all(b, "w", "c", 0L)
+    debug_assert(readers.length() == 2)
+    for f in readers { debug_assert(f.step is Ended && f.token == 0L) }
+  })
+}
