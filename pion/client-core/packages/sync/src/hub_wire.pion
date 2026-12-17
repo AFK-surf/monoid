@@ -404,7 +404,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
   self.end_streams(why, remote_eof)
   self.client_wake = false
   for key in self.wakes.keys() {
-    if let Some(wake) = self.wakes.get(key) { let _ = wake.reply.fail(hub_error("station_wake_failed")) }
+    if let Some(wake) = self.wakes.get(key) { let _ = wake.reply.fail(hub_error("station_wake_dropped")) }
   }
   self.wakes.clear()
   (self.presence)()

@@ -193,6 +193,7 @@ fn is_doing_public_param(call : String, k : String) -> Bool {
     "title" => call == "chat.rename"
     "origin" | "gen" => call == "copies.restore"
     "pid" => call == "process.end"
+    "asleep" => call == "client.wake"
     _ => false
   }
 }
