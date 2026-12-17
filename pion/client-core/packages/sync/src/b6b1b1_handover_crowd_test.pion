@@ -998,6 +998,7 @@ test "b6b1b1 lock-handover-crowd [1]: 300-member moved workspace with phones on 
     Err(e) => panic(e)
   }
   ho_must(kept_logs == 299, "every member's log but own person's kept: " + kept_logs.to_string())
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [2]: 300 logs held back below LOGS_ANY_FROM_BUILD (9274), auto-moved at 9275" {
@@ -1013,6 +1014,7 @@ test "b6b1b1 lock-handover-crowd [2]: 300 logs held back below LOGS_ANY_FROM_BUI
   ho_must(able.host.asked.length() == 0 && able.core.personal_pinned().length() == 1, "silent: nobody asked, nothing on own log")
   let diff = rm_d4_diff(before, hc_d4_core(able.core))
   ho_must(diff.length() == 0, "D4 matches pre-move chain: " + diff.join("; "))
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [3]: 300 logs waits for station missing heads, surfaces upgrade.lines, then moves once heads advertised" {
@@ -1036,6 +1038,7 @@ test "b6b1b1 lock-handover-crowd [3]: 300 logs waits for station missing heads, 
   hc_read(w.rt, w.core)
   ho_must(w.a.moved_root() == Some(w.g_me) && w.b.moved_root() == Some(w.g_me), "moved once B says heads")
   ho_must(w.host.asked.length() == 0, "nobody asked")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [4]: 20 members with station missing heads hands over at once without waiting" {
@@ -1045,6 +1048,7 @@ test "b6b1b1 lock-handover-crowd [4]: 20 members with station missing heads hand
   ho_must(ho_state(w.core) == "-", "already moved, nothing held back: " + ho_state(w.core))
   ho_must(w.a.moved_root() == Some(w.g_me) && w.b.moved_root() == Some(w.g_me), "moved at A and B")
   ho_must(w.host.asked.length() == 0, "nobody asked")
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd [5]: 100 members and 3 stations handed over automatically with full D4 parity" {
@@ -1060,6 +1064,7 @@ test "b6b1b1 lock-handover-crowd [5]: 100 members and 3 stations handed over aut
   ho_must(rm_d4_diff(before, hc_d4_s4(w.a.state4(now_s))).length() == 0, "A D4 matches")
   ho_must(rm_d4_diff(before, hc_d4_s4(w.b.state4(now_s))).length() == 0, "B D4 matches")
   ho_must(rm_d4_diff(before, hc_d4_s4(sc.state4(now_s))).length() == 0, "C D4 matches")
+  ho_reset()
 }
 
 // ── File 5: `lock-handover-crowd-reads.test.ts` ([1]-[2]) ───────────────────
@@ -1146,6 +1151,7 @@ test "b6b1b1 lock-handover-crowd-reads [1]: differential reads at N=50 and N=300
     let got_old = hc_lock_reads_of(w.a, fa, w.b, fb)
     ho_must(got_old == ["A GET /lock/heads", "B GET /lock/bodies", "B GET /lock/logs"], "B whole: " + got_old.join(" | "))
   }
+  ho_reset()
 }
 
 test "b6b1b1 lock-handover-crowd-reads [2]: short POST /lock/given does not stand, rereads on resumed SSE stream, then stands once whole" {
@@ -1196,4 +1202,5 @@ test "b6b1b1 lock-handover-crowd-reads [2]: short POST /lock/given does not stan
   w.rt.advance(200)
   let _ = w.rt.run_ready()
   ho_must(count_lock_gets(from_a) == 0, "standing read: zero GET /lock on resumed stream")
+  ho_reset()
 }

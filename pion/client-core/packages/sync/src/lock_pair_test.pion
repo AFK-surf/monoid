@@ -237,6 +237,8 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
   }
   // (answers an earlier test left unread are none of this core's)
   LW_NOW.clear()
+  // (nor are the test host's flags an earlier test left: this core's host says them by its own clock)
+  ho_auto_by_clock(rt)
   let core = ClientCore::new(PT_WS, PT_WS + "/" + PT_ST, rt, db, st.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)

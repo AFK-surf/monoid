@@ -662,6 +662,7 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
   w40.rt.advance(500)
   let _ = w40.rt.run_ready()
   ho_must(got.length() == 1 && pt_pairing(core_pre).length() == 0, "P2-1: late personal refresh emitted 0 extra frames and 0 prompts")
+  ho_reset()
 }
 
 test "b6b1b1 r2 P2-3 & P2-4: shared 6-station cap + more formatter (6 vs 7 stations) and LOCK_PENDING_FAILED_MOST == 8" {
@@ -738,6 +739,7 @@ test "b6b1b1 r2 P2-3 & P2-4: shared 6-station cap + more formatter (6 vs 7 stati
   for i in 0..<want_ids.length() {
     ho_must(kept_lp[i].id == want_ids[i], "P2-4: item[" + i.to_string() + "] expected " + want_ids[i] + ", got " + kept_lp[i].id)
   }
+  ho_reset()
 }
 
 test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begin_as_k / personal_begin_k pre-reads (lock.pairCancel, reopen out-of-order, account switch)" {

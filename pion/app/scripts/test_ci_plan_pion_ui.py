@@ -1497,7 +1497,7 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn('if [ "$left" -ge 25 ]; then', pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 25 ]; then', replay)
-        fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
+        fused = "ci_run_replay_motion.sh --fused 1,2/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
@@ -1512,6 +1512,15 @@ class WorkflowTableTest(unittest.TestCase):
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
         self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
+        # (sfreplay_flows 3/4 rides on ui-motion 2/2 after its save, as 4/4 does on pages-test)
+        motion = self.blocks["pion-app-ui-motion"]
+        third = motion[motion.index("Run sfreplay_flows suite (3/4)"):]
+        self.assertIn("if: matrix.shard == '2/2'", third)
+        self.assertIn("pion/app/packages/sfreplay_flows", third)
+        self.assertIn('--shard "3/4"', third)
+        self.assertLess(motion.index("uses: actions/cache/save@"), motion.index("Run sfreplay_flows suite (3/4)"))
+        self.assertIn('if [ "$left" -ge 45 ]; then', motion)
+        self.assertEqual(self.text.count('--shard "3/4"'), 1)
         for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 

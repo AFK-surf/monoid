@@ -197,6 +197,7 @@ test "b6b1 lock-topic-work: an unchanged handover page does not step its workspa
   lw_must(lock::stepped_count() == count, "same checked input, no workspace rules run on any subsequent view")
   lw_must(lock::state4_count() == made && core.lock_writes.verified.count == signatures, "the handover prediction and its signatures are reused")
   lw_must(base_codec::json_stringify(first.unwrap_or(base_codec::json_null())) == base_codec::json_stringify(second.unwrap_or(base_codec::json_null())), "same handover answer")
+  ho_reset()
 }
 
 test "b6b1 lock-moved-carried: growing the root log changes the public lock without stepping its carried chain" {
