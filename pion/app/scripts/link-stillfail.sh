@@ -528,14 +528,15 @@ case "$PLATFORM" in
     $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -lm -Wl,-dead_strip
     ;;
   linux)
-    # Safe ICF folds identical code sections when lld is available and PION_NO_ICF != 1 (else fall back to GNU ld).
+    # Safe ICF folds identical code sections when lld is available and PION_NO_ICF != 1 (else keep CC's default linker).
     LINUX_ICF_FLAGS=""
     if [ "${PION_NO_ICF:-0}" != 1 ] && command -v ld.lld > /dev/null 2>&1; then
+      icf_probe=$(mktemp "${TMPDIR:-/tmp}/link-stillfail-icf.XXXXXX")
       # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-      if printf 'int main(void){return 0;}\n' | $CC_CMD -fuse-ld=lld -Wl,--icf=safe -x c - -o "$WORK/icf-probe" > /dev/null 2>&1; then
+      if printf 'int main(void){return 0;}\n' | $CC_CMD -fuse-ld=lld -Wl,--icf=safe -x c - -o "$icf_probe" > /dev/null 2>&1; then
         LINUX_ICF_FLAGS="-fuse-ld=lld -Wl,--icf=safe"
       fi
-      rm -f "$WORK/icf-probe"
+      rm -f "$icf_probe"
     fi
     # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)
     # shellcheck disable=SC2086
