@@ -578,3 +578,31 @@ test "outflowChats moves for no write of a Comma index or the store's tables its
     expect(deleting.pending_outflow_chats_write, "delete " + table)
   }
 }
+
+test "jobs_schedule_write_gen publishes changes to the schedule index at commit" {
+  let writer = Db::mock_for_test(3L)
+  for sql in [
+    "INSERT INTO jobs(id) VALUES(1)", "REPLACE INTO jobs(id) VALUES(1)", "DELETE FROM jobs",
+    "UPDATE jobs SET kind='schedule'", "UPDATE jobs SET state='stopped'", "UPDATE jobs SET paused=1",
+    "UPDATE jobs SET ran_at=1, next_run_at=2", "UPDATE jobs SET rowid=1", "UPDATE jobs SET _rowid_=2",
+    "UPDATE jobs SET oid=3", "UPDATE jobs SET ran_at=1; UPDATE jobs SET paused=1",
+    "WITH c AS (SELECT 1) UPDATE jobs SET ran_at=2", "CREATE TABLE x(y)", "ROLLBACK",
+  ] {
+    let gen = jobs_schedule_write_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(jobs_schedule_write_gen() == gen, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(jobs_schedule_write_gen() == gen + 1, "moves once: " + sql)
+  }
+  for sql in [
+    "UPDATE jobs SET pgid=1", "UPDATE jobs SET ran_at=2", "UPDATE jobs SET run_count=run_count+1",
+    "UPDATE jobs SET summary='state'", "UPDATE jobs SET prompt=?1 WHERE paused=0",
+    "UPDATE jobs SET last_slot=?1", "UPDATE jobs SET move_lease=NULL", "DELETE FROM sessions",
+  ] {
+    let gen = jobs_schedule_write_gen()
+    writer.note_table_write(sql, false)
+    writer.publish_shared_writes()
+    expect(jobs_schedule_write_gen() == gen, "stays: " + sql)
+  }
+}

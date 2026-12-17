@@ -13,12 +13,66 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 
-// The next schedule due, as a wait from `now` (-1: none), firing first what is due: read again each time the actor
-// waits, by `jobs_schedule_due` (one row), so whatever changed a schedule (a tool, a page, an archive, another engine
-// before a hand-over) is in it with nothing to tell.
-fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, now : Int64) -> Int64 {
+// One actor owns the answer, including an empty queue. A commit in this process moves the generation.
+// Check other processes on an existing wake only. A data_version belongs to one connection.
+let SCHEDULE_DUE_RECHECK_MS : Int64 = 15000L
+
+struct ScheduleDueCache {
+  mut valid : Bool
+  mut conn : Int64
+  mut shared_gen : Int
+  mut dv : Int64
+  mut dv_checked_mono : Int64
+  mut next_due : Option[Int64]
+}
+
+fn ScheduleDueCache::new() -> ScheduleDueCache {
+  { valid: false, conn: 0L, shared_gen: 0, dv: 0L, dv_checked_mono: 0L, next_due: None }
+}
+
+fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64) -> Result[Option[Int64], sql_db::SqlError] {
+  if db.is_closed() || !db.autocommit() { return job_runs::schedule_next_due(db) }
+  let conn = db.handle_id()
+  let gen = sql_db::jobs_schedule_write_gen()
+  let hit = cache.valid && cache.conn == conn && cache.shared_gen == gen
+  if hit && mono_ms >= cache.dv_checked_mono && mono_ms - cache.dv_checked_mono < SCHEDULE_DUE_RECHECK_MS {
+    return Ok(cache.next_due)
+  }
+  // Read the version before the deadline so a concurrent commit cannot give an old answer a new version.
+  let before = db.data_version()
+  match before {
+    Ok(v) if hit && v == cache.dv && sql_db::jobs_schedule_write_gen() == gen => {
+      cache.dv_checked_mono = mono_ms
+      return Ok(cache.next_due)
+    }
+    _ => ()
+  }
+  cache.valid = false
+  let due = job_runs::schedule_next_due(db)?
+  match before {
+    Ok(v) if !db.is_closed() && db.autocommit() && sql_db::jobs_schedule_write_gen() == gen => {
+      cache.conn = conn
+      cache.shared_gen = gen
+      cache.dv = v
+      cache.dv_checked_mono = mono_ms
+      cache.next_due = due
+      cache.valid = true
+    }
+    _ => ()
+  }
+  Ok(due)
+}
+
+// Fire due jobs first. Return the wait from now, or -1 if no schedule remains.
+fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, now : Int64, cache~ : Option[ScheduleDueCache] = None, mono_ms~ : Int64 = 0L) -> Int64 {
+  let next = fn() -> Result[Option[Int64], sql_db::SqlError] {
+    match cache {
+      Some(c) => schedule_next_due_cached(db, c, mono_ms)
+      None => job_runs::schedule_next_due(db)
+    }
+  }
   for ended in jobs.take_once_exited() { schedule_once_exited(db, jobs, notices, ended) }
-  let due = match job_runs::schedule_next_due(db) { Ok(Some(at)) => at; _ => return -1L }
+  let due = match next() { Ok(Some(at)) => at; _ => return -1L }
   if due > now {
     // timer: next scheduled job wall-clock trigger
     return due - now
@@ -48,7 +102,8 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
     }
     Err(_) => return SCHEDULE_RETRY_MS
   }
-  match job_runs::schedule_next_due(db) {
+  match cache { Some(c) => c.valid = false; None => () }
+  match next() {
     Ok(Some(at)) => if at > now {
       if retry_at > now && retry_at < at { retry_at - now } else { at - now }
     } else if full {

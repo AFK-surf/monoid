@@ -249,6 +249,7 @@ pub struct Db {
   mut pending_mesh_announcements_write : Bool
   mut pending_thread_ws_write : Bool
   mut pending_job_ws_write : Bool
+  mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
@@ -693,6 +694,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_mesh_announcements_write: false,
     pending_thread_ws_write: false,
     pending_job_ws_write: false,
+    pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     table_gens: Map::new(),
   }
@@ -760,6 +762,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_mesh_announcements_write: false,
     pending_thread_ws_write: false,
     pending_job_ws_write: false,
+    pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     table_gens: Map::new(),
   }

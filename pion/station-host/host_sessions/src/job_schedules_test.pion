@@ -43,6 +43,8 @@ test "a wake schedule: made with no process, woken at its time with its run, pau
   schedule.notices = Some(notices)
   let hour = 3600000L
   let t0 = 1797500000000L
+  let cache = Some(ScheduleDueCache::new())
+  js_must(schedules_wait(db, jobs, notices, t0, cache~) == -1L, "empty")
   let made = js_tool(db, jobs, schedule, dir, "job_start", [("schedule", base_codec::json_str("every 1h")), ("prompt", base_codec::json_str("Run the 12h review")), ("name", base_codec::json_str("reflect"))], t0)
   js_must(made.contains("\\\"kind\\\":\\\"schedule\\\"") && made.contains("\\\"state\\\":\\\"running\\\""), made)
   let id = match db.first("SELECT id FROM jobs WHERE kind = 'schedule'", []) { Ok(Some(r)) => text_column(r, "id"); _ => panic("no schedule kept") }
@@ -50,10 +52,10 @@ test "a wake schedule: made with no process, woken at its time with its run, pau
   js_must(int_column(js_row(db, id), "next_run_at") == t0 + hour && int_column(js_row(db, id), "watch") == 1L, "first run in an hour, watched")
   js_must(js_tool(db, jobs, schedule, dir, "job_list", [], t0).contains(id), "listed")
   // Before it is due: the wait till then, nothing told.
-  js_must(schedules_wait(db, jobs, notices, t0 + 1000L) == hour - 1000L, "the wait")
+  js_must(schedules_wait(db, jobs, notices, t0 + 1000L, cache~) == hour - 1000L, "the wait")
   js_must(notices.pending.get("live").unwrap_or([]).length() == 0, "nothing yet")
   // Due: one notice carrying its run, the next an hour on.
-  let after_due = schedules_wait(db, jobs, notices, t0 + hour + 5L)
+  let after_due = schedules_wait(db, jobs, notices, t0 + hour + 5L, cache~)
   js_must(after_due == hour - 5L, "the next wait " + after_due.to_string())
   let told = notices.pending.get("live").unwrap_or([])
   js_must(told.length() == 1 && told[0].text == "Job \"reflect\" (" + id + ") is due: Run the 12h review", "woken")
@@ -64,14 +66,17 @@ test "a wake schedule: made with no process, woken at its time with its run, pau
   }
   js_must(text_column(js_row(db, id), "last_slot") == (t0 + hour).to_string(), "its slot taken")
   // The same slot again: nothing more.
-  let _ = schedules_wait(db, jobs, notices, t0 + hour + 6L)
+  let mark = db.meter_mark()
+  js_must(schedules_wait(db, jobs, notices, t0 + hour + 6L, cache~) == hour - 6L, "warm after fire")
+  let (ran, whole) = db.ran_since(mark)
+  js_must(whole && ran.length() == 0, "no SQL after fire")
   js_must(notices.pending.get("live").unwrap_or([]).length() == 1, "once a slot")
   // Paused: out of watching, no next run, no wait.
   let paused = js_tool(db, jobs, schedule, dir, "job_manage", [("id", base_codec::json_str(id)), ("action", base_codec::json_str("pause"))], t0 + hour + 10L)
   js_must(paused.contains("paused"), paused)
   let p = js_row(db, id)
   js_must(text_column(p, "state") == "paused" && int_column(p, "watch") == 0L && int_column(p, "paused") == 1L && sql_db::row_val(p, "next_run_at") is Null, "paused")
-  js_must(schedules_wait(db, jobs, notices, t0 + 5L * hour) == -1L, "no wait while paused")
+  js_must(schedules_wait(db, jobs, notices, t0 + 5L * hour, cache~) == -1L, "no wait while paused")
   // Run by hand while paused: a manual run told, its slot as it was.
   let _ = js_tool(db, jobs, schedule, dir, "job_manage", [("id", base_codec::json_str(id)), ("action", base_codec::json_str("trigger"))], t0 + 5L * hour)
   let now_told = notices.pending.get("live").unwrap_or([])
@@ -80,12 +85,15 @@ test "a wake schedule: made with no process, woken at its time with its run, pau
   // Resumed: the next from now.
   let _ = js_tool(db, jobs, schedule, dir, "job_manage", [("id", base_codec::json_str(id)), ("action", base_codec::json_str("resume"))], t0 + 5L * hour + 1L)
   js_must(text_column(js_row(db, id), "state") == "running" && int_column(js_row(db, id), "next_run_at") == t0 + 6L * hour, "resumed")
+  js_must(schedules_wait(db, jobs, notices, t0 + 5L * hour, cache~) == hour, "resume changes the wait")
   // Updated to a cron in a zone, then stopped.
   let up = js_tool(db, jobs, schedule, dir, "job_manage", [("id", base_codec::json_str(id)), ("action", base_codec::json_str("update")), ("schedule", base_codec::json_str("0 9 * * *")), ("tz", base_codec::json_str("Asia/Shanghai"))], t0 + 5L * hour + 2L)
   js_must(up.contains("Updated."), up)
+  let updated = int_column(js_row(db, id), "next_run_at")
+  js_must(schedules_wait(db, jobs, notices, t0, cache~) == updated - t0, "update changes the wait")
   let stopped = js_tool(db, jobs, schedule, dir, "job_stop", [("id", base_codec::json_str(id))], t0 + 5L * hour + 3L)
   js_must(stopped.contains("is stopped"), stopped)
-  js_must(text_column(js_row(db, id), "state") == "stopped" && schedules_wait(db, jobs, notices, t0 + 100L * hour) == -1L, "stopped: never again")
+  js_must(text_column(js_row(db, id), "state") == "stopped" && schedules_wait(db, jobs, notices, t0 + 100L * hour, cache~) == -1L, "stopped: never again")
   db.close()
 }
 
@@ -324,11 +332,16 @@ test "round 3: an interval made a once is settled by its own time alone; one hel
   let bad = match db.first("SELECT id FROM jobs WHERE name = 'bad'", []) { Ok(Some(r)) => text_column(r, "id"); _ => panic("no bad") }
   js_must(db.run("CREATE TRIGGER bad_fire BEFORE UPDATE OF last_slot ON jobs WHEN NEW.id = '" + bad + "' BEGIN SELECT RAISE(ABORT, 'refused'); END", []).is_ok(), "trigger")
   let told = notices.pending.get("live").unwrap_or([]).length()
-  let wait_bad = schedules_wait(db, jobs, notices, t0 + hour + 2L)
+  let _ = js_tool(db, jobs, schedule, dir, "job_start", [("schedule", base_codec::json_str("every 1h")), ("prompt", base_codec::json_str("later")), ("name", base_codec::json_str("later"))], t0 + 502L)
+  let cache = Some(ScheduleDueCache::new())
+  let wait_bad = schedules_wait(db, jobs, notices, t0 + hour + 2L, cache~)
   let now_told = notices.pending.get("live").unwrap_or([])
   js_must(now_told.length() == told + 1 && now_told[now_told.length() - 1].text.contains("good"), "the rest fired")
   js_must(jobs.schedule_backoff.get(bad) == Some(t0 + hour + 2L + 1000L) && wait_bad == 1000L, "the failing one held a second: " + wait_bad.to_string())
-  js_must(schedules_wait(db, jobs, notices, t0 + hour + 500L) == 502L, "an early wake does not try it again")
+  js_must(schedules_wait(db, jobs, notices, t0 + hour + 500L, cache~) == 502L, "an early wake does not try it again")
+  let _ = schedules_wait(db, jobs, notices, t0 + hour + 502L, cache~)
+  let later = notices.pending.get("live").unwrap_or([])
+  js_must(later.length() == told + 2 && later[told + 1].text.contains("later"), "a held job cannot hide a later deadline")
   db.close()
 }
 
