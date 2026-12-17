@@ -1706,7 +1706,7 @@ jobs:
         run: node scripts/native.ts store-sync
 
   # quick runner (label quick, on macos-ci too) takes only the short jobs everything else waits on: natives (what a run's
-  # builds and checks need), and main's done and station-update. Behind the builds in macos-ci's four, natives waited
+  # builds and checks need), and main's done job. Behind the builds in macos-ci's four, natives waited
   # 4-5 minutes, and with it every job of the run, GitHub's too (2026-10-16).
   # No job may take over 5 minutes (2026-10-31, as asked: the aim is 3; 10 since 2026-10-16): one that does is stuck,
   # and on macos-ci it holds one of four runners every run waits on.
@@ -3683,7 +3683,7 @@ jobs:
   android:
     needs: [plan, natives-build]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
-    runs-on: [self-hosted, macos-ci]
+    runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
       monoid: ${{ steps.hand.outputs.packed == '1' && steps.monoid-hand.outcome == 'success' && steps.monoid-hand.outputs.key || '' }}
@@ -3695,36 +3695,20 @@ jobs:
       # (when the job began, for monoid's deadline below)
       - run: echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 } # versionCode is the commits in the history
-      - uses: ./.github/actions/setup-mac
+      - run: bash scripts/git-history.sh # versionCode counts commits
+      - uses: ./.github/actions/node
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once
-      # a pin on this machine's disk as the Pion station's is (pion/station/scripts/ensure-pionc.sh: locked, its files
-      # checked); its packages' checkouts and compiled units stay there too (~/.cache/pion).
-      - name: The pure-Pion UI's pionc
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN > /dev/null
-          pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
-          "$pionc" --version
-          echo "PIONC=$pionc" >> "$GITHUB_ENV"
+      - id: sdk
+        uses: ./.github/actions/setup-android-release
+      - id: pion-ui
+        uses: ./.github/actions/pion-ui
+        with: { slot: android, seed: pion-ui-cas-host-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Build and sign the beta Android app
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh .github/release.sh android
-      # Its files put (named by its version, nothing points at them until put writes the feed; the retired size workflow read the
-      # published APK from app.still.fail/releases instead of an actions/upload-artifact from Mini1, whose proxy stalled
-      # 60 s on every run and cancelled android at 304 s in 45517890562), then what is left handed to put through the
-      # bucket (scripts/release-put.sh --hand), beside monoid's beta Android app (build.monoid.android.beta, the same
-      # key) built from the same build: the put is the network's ~15-30 s and monoid's the CPU's, one after the other
-      # until 2026-11-20. Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/release alone;
-      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the app's warm cache under scripts/release.sh's
-      # lockf. Monoid's, in the same warm cache (its native code is this one's; only the package is made again: its id,
-      # name and links are in its manifest and resources), is handed to monoid-android through monoid's bucket below;
-      # left for the next release where this job has not the time for it, as desktop-win's (main 43e63e625's was cut at
-      # 351 s building monoid's, the job cancelled). Either failing fails the step, as before.
+      # Overlap still.fail's R2 upload with monoid's build. Only the second build writes the shared APK cache.
       - name: Put its files, and build and sign monoid's beta Android app from the same build
         id: hand
         env:
@@ -3773,11 +3757,7 @@ jobs:
             fi
           fi
           [ -z "$failed" ]
-      # Put monoid's APK and hand its feed to monoid-android through monoid's R2 bucket (direct Cloudflare API via
-      # STILLFAIL_DIRECT_DNS, ~15 s) instead of actions/upload-artifact@v4 over Mini1's proxy (which timed out at 60 s
-      # on 20 consecutive runs after build 11345 and triggered 85 s orphan-process teardown in 45478439684). Separate
-      # step so MONOID_CLOUDFLARE_API_TOKEN never enters still.fail's steps; bounded by min(JOB_BEGAN+255, now+50) so
-      # with-timeout always reaps its process group before timeout-minutes: 1 and leaves >=45 s for teardown.
+      # Keep the two buckets' tokens separate and finish the second handoff by second 255.
       - if: vars.MONOID_CI == 'on' && steps.hand.outputs.packed == '1'
         id: monoid-hand
         name: Put monoid's beta Android files and hand its feed to monoid-android
@@ -3797,6 +3777,26 @@ jobs:
           key=$(tail -1 "$RUNNER_TEMP/monoid-hand.out")
           [ -n "$key" ]
           echo "key=$key" >> "$GITHUB_OUTPUT"
+      # Leave room for the runner to finish even on a slow upload.
+      - id: budget
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "JOB_END=$(( JOB_BEGAN + 295 ))" >> "$GITHUB_ENV"
+          left=$(( JOB_BEGAN + 295 - $(date +%s) ))
+          if (( left >= 130 )); then echo "apk=true" >> "$GITHUB_OUTPUT"; fi
+          if (( left >= 70 )); then echo "save=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.budget.outputs.apk == 'true' && steps.sdk.outputs.apk-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/stillfail-apk
+          key: ${{ steps.sdk.outputs.apk-key }}
+      - if: steps.budget.outputs.save == 'true'
+        uses: ./.github/actions/pion-ui
+        continue-on-error: true
+        timeout-minutes: 1
+        with: { mode: save, slot: android, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
 
   # monoid's beta Android app (build.monoid.android.beta), built by android from its own build, put whole in monoid's
   # bucket.
@@ -5279,11 +5279,11 @@ jobs:
   # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
   # upstream build/native prerequisite failed (the run has failed then anyway). It ran as a step of timing, which now
   # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
-  # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
+  # runs measured), with nothing to check out. Independent of done and the tag.
   planned-out:
     needs: [plan, natives-build-linux, natives-readers-linux, natives-build, natives-linux-readers, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, app-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, android, desktop, desktop-win, desktop-win-arm64]
     if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-readers-linux.result) && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.app-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
-    runs-on: [self-hosted, quick]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - run: |

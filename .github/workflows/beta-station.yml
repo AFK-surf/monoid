@@ -378,31 +378,10 @@ jobs:
             git tag -d deployed/beta-station-prev >/dev/null 2>&1 || true
           fi
 
-  # (on Mini1, quick: vars.MINI1 == 'off' leaves it out, as check-mac's and natives-mac's place there)
-  station-update:
-    needs: [station, put-station]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.station.result == 'success' && needs.put-station.result == 'success' && vars.MINI1 != 'off'
-    runs-on: [self-hosted, quick]
-    timeout-minutes: 5
-    steps:
-      - name: Disk at start
-        run: |
-          echo "disk at start on $RUNNER_NAME: $(df -h /System/Volumes/Data | awk 'NR==2 {print $4 " free of " $2}')" || true # (never fails the job)
-      - name: Update the configured test station
-        run: |
-          target=$(cat "$HOME/stillfail-ci/station-update-host")
-          test -n "$target"
-          printf '::add-mask::%s\n' "$target"
-          ssh -o BatchMode=yes "$target" 'env -u STILLFAIL_DATA STILLFAIL_CHANNEL=beta ~/.local/bin/stillfail update --beta > /tmp/stillfail-station-update.log 2>&1 || { rc=$?; cat /tmp/stillfail-station-update.log >&2 || true; exit $rc; }; tail -2 /tmp/stillfail-station-update.log'
-      - name: Disk at end
-        if: always()
-        run: |
-          echo "disk at end on $RUNNER_NAME: $(df -h /System/Volumes/Data | awk 'NR==2 {print $4 " free of " $2}')" || true # (never fails the job)
-
   planned-out-station:
     needs: [plan, wait-natives, station]
     if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result)
-    runs-on: [self-hosted, quick]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - run: |

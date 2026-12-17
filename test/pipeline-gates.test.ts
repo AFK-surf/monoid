@@ -4,8 +4,9 @@
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
 import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
@@ -138,7 +139,7 @@ const jobIf = (block: string) => {
 const plannedBlock = jobBlock(pipeline, "planned-out");
 const PLANNED_NEEDS = plannedBlock.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
 const plannedScript = plannedBlock.match(/^      - run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
-assert.match(plannedBlock, /^    runs-on: \[self-hosted, quick\]$/m, "on Mini1's quick runner, as done");
+assert.match(plannedBlock, /^    runs-on: ubuntu-24\.04$/m);
 assert.doesNotMatch(plannedBlock, /uses: /, "nothing to check out or set up");
 assert.doesNotMatch(jobBlock(pipeline, "done"), /planned-out|scripts\/planned/, "done is left as it was");
 
@@ -538,14 +539,11 @@ test("beta-station: done-station moves deployed/beta-station only when station=t
   assert.match(doneBlock, /git tag -f deployed\/beta-station "\$GITHUB_SHA"/);
 });
 
-test("beta-station: station-update and planned-out-station gates", () => {
-  assert.deepEqual(needsOf(jobBlock(betaStation, "station-update")), ["station", "put-station"]);
-  assert.equal(evalStationJob("station-update", {}), true);
-  assert.equal(evalStationJob("station-update", { "put-station": "failure" }), false);
-  assert.equal(evalStationJob("station-update", { station: "skipped" }), false);
-  assert.equal(evalStationJob("station-update", {}, { vars: { MINI1: "off" } }), false);
+test("beta-station checks planned releases without updating a test station", () => {
+  assert.doesNotMatch(betaStation, /station-update/);
 
   const plannedStationBlock = jobBlock(betaStation, "planned-out-station");
+  assert.match(plannedStationBlock, /^    runs-on: ubuntu-24\.04$/m);
   const plannedStationNeeds = needsOf(plannedStationBlock);
   const plannedStationScript = plannedStationBlock.match(/^      - run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
   const runPlannedStation = (results: Record<string, string>, outputs: Record<string, string>, opts: { ref?: string; cancelled?: boolean } = {}) => {
@@ -662,6 +660,87 @@ test("the evaluator reads GitHub's rules: case-blind ==, implied success() over 
 const mainNatives = readFileSync(new URL("../.github/workflows/main-natives-linux.yml", import.meta.url), "utf8");
 const stationMain = readFileSync(new URL("../.github/workflows/pion-station-main.yml", import.meta.url), "utf8");
 const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
+
+test("hosted releases keep the selected revision, SDK and handoffs", () => {
+  for (const workflow of [pipeline, stable]) {
+    const android = jobBlock(workflow, "android");
+    assert.match(android, /^    runs-on: ubuntu-24\.04$/m);
+    assert.match(android, /actions\/setup-android-release/);
+    assert.match(android, /slot: android, seed: pion-ui-cas-host-linux-x64-v2-/);
+    if (workflow === pipeline) assert.match(android, /scripts\/git-history\.sh/);
+  }
+  for (const job of ["android", "desktop-build", "station-natives-mac", "site"]) {
+    const block = jobBlock(stable, job);
+    assert.match(block, /ref: '\$\{\{ needs\.plan\.outputs\.sha \}\}'/);
+    if (job !== "station-natives-mac") assert.match(block, /fetch-depth: 0/);
+    assert.doesNotMatch(block, /actions\/setup-mac|mode: save/);
+  }
+  assert.match(jobBlock(stable, "station-natives-mac"), /ensure --publish-store \$MISSING/);
+  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
+  assert.ok(sdk.includes("key: android-apk-linux-x64-v1-${{ hashFiles('pion/app/android/apk.lock') }}"));
+  assert.match(jobBlock(stable, "desktop-build"), /--hand "\$RUNNER_TEMP\/unsigned"/);
+  assert.match(jobBlock(stable, "desktop"), /needs\.desktop-build\.outputs\.hand/);
+  const warmer = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(jobBlock(warmer, "check"), /vars\.MINI1/);
+});
+
+test("Android releases use the image's SDK and install only missing packages", { skip: process.platform === "win32" }, (t) => {
+  const sdk = readFileSync(new URL("../.github/actions/setup-android-release/action.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(sdk, /android-ndk-/);
+  const script = sdk.split("      run: |\n")[1]!.split("\n    - id: apk")[0]!.replace(/^        /gm, "");
+  const dir = mkdtempSync(join(tmpdir(), "android sdk-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = (path: string, contents = "") => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), contents, { mode: 0o755 });
+  };
+  for (const tool of ["java", "javac", "node", "shasum", "xz", "unzip", "zip", "keytool", "flock"]) file("bin/" + tool);
+  const clang = "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang";
+  file("cmdline-tools/latest/bin/sdkmanager", `#!/bin/bash
+set -eu
+for pkg in "$@"; do
+  echo "$pkg" >> downloads
+  case "$pkg" in
+    'ndk;28.2.13676358') path="ndk/28.2.13676358/${clang}" ;;
+    'build-tools;36.0.0') path=build-tools/36.0.0/apksigner ;;
+    'platforms;android-36') path=platforms/android-36/android.jar ;;
+    *) exit 1 ;;
+  esac
+  mkdir -p "$(dirname "$path")"
+  touch "$path" && chmod +x "$path"
+done
+`);
+  function run(ndk: string, want: string[], home = "", latest = "") {
+    file("downloads");
+    file("env");
+    execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+      cwd: dir,
+      env: { PATH: join(dir, "bin") + ":/usr/bin:/bin", HOME: dir, ANDROID_HOME: dir, GITHUB_ENV: join(dir, "env"),
+        ANDROID_NDK_HOME: home, ANDROID_NDK_LATEST_HOME: latest },
+    });
+    assert.equal(readFileSync(join(dir, "downloads"), "utf8").trim(), want.join("\n"));
+    assert.equal(readFileSync(join(dir, "env"), "utf8").split("\n")[0], "ANDROID_NDK_HOME=" + join(dir, ndk));
+  }
+  const release = readFileSync(new URL("../scripts/release.sh", import.meta.url), "utf8");
+  file("scripts/release.sh", release);
+  file("platforms/android-36/android.jar");
+  file("build-tools/37.0.0/apksigner");
+  for (const v of ["29.9", "29.10", "explicit", "latest"]) file("ndk/" + v + "/" + clang);
+  run("ndk/explicit", [], join(dir, "ndk/explicit"), join(dir, "ndk/latest"));
+  run("ndk/latest", [], join(dir, "missing"), join(dir, "ndk/latest"));
+  for (const v of ["explicit", "latest"]) rmSync(join(dir, "ndk", v), { recursive: true });
+  file("ndk/30.0/incomplete");
+  run("ndk/29.10", []);
+  file("scripts/release.sh", 'apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"');
+  run("ndk/29.10", ["build-tools;36.0.0"]);
+  run("ndk/29.10", []);
+  file("scripts/release.sh", release);
+  rmSync(join(dir, "ndk"), { recursive: true });
+  run("ndk/28.2.13676358", ["ndk;28.2.13676358"]);
+  rmSync(join(dir, "build-tools"), { recursive: true });
+  run("ndk/28.2.13676358", ["build-tools;36.0.0"]);
+});
+
 const pionStation = readFileSync(new URL("../.github/workflows/pion-station.yml", import.meta.url), "utf8");
 const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 // Each step of a block running `native.ts ensure`, its own lines (a step starts at `      - `).

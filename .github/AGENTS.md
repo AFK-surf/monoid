@@ -33,12 +33,12 @@
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
-  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). `desktop-build` uses R2 `--hand`.
+  use `macos-26` in the queue (`macos-ci` on main unless `vars.MINI1 = 'off'`). Stable keeps R2 `--hand` on hosted Macs.
   `workflows/macos-pion-cache.yml` alone may save hosted CAS on `release/*` after a manual warm. Keep the four `natives-mac*` builds separate
-  so readers and the station shell can finish within five minutes. On main's self-hosted Macs these jobs and
-  `workflows/stable.yml`'s `station-natives-*` use `native.ts ensure --publish-store` (Cloudflare token, `production`
-  env), never `--publish` (Shanghai's uploads cut at 5m; native-artifacts keeps main's newest 10); `macos-26` or no
-  token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing use `macos-26`.
+  so readers and the station shell can finish within five minutes. Main's hosted Macs use `--publish`. Main's self-hosted
+  Macs and stable's `station-natives-*` use `--publish-store` when the production token is available. This avoids
+  slow uploads from Shanghai and keeps stable parts for reruns after main replaces the newest 10 in native-artifacts.
+  Android builds use `ubuntu-24.04`. Mac signing uses `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
@@ -67,7 +67,7 @@
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
 - In `workflows/rules.yml`, `built` runs independently (restoring or preparing Pion itself). `tools` caches upstream Lean
   only on main (passing misses by run artifact; `proved` fails on eviction) and proves fresh code; Tamarin stays independent.
-- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Windows reads the beta's CAS
+- Stable builds the Pion apps with the release's own scripts in `pion/app/scripts`. Android, macOS and Windows read the beta's CAS
   slots without saving; a release whose checkout still has the Hermes core's `win_core.c` (from before the native apps
   dropped Hermes) still gets the engine and `core.hbc` it builds with. Validate both toolchain pins bytewise as `check-toolchain.sh --read` does.
   Promote the beta web artifact (`cloud-web-pion-<sha>`, prefixed with `monoid-` for monoid) unchanged when present.
