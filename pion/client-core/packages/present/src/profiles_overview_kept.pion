@@ -528,16 +528,27 @@ fn PaceCursor::number(self : PaceCursor) -> Double {
     self.ok = false
     return 0.0
   }
-  self.pos = i
-  if self.take(46) {
-    let begin = self.pos
-    while self.pos < s.length() {
-      let c = s.code_unit_at(self.pos)
-      if c < 48 || c > 57 { break }
-      self.pos += 1
+  // (a fraction, then an exponent: `base_codec` writes a small double, `pace_round6`'s `5e-6`, with one)
+  let len = s.length()
+  let mut p = i
+  if p < len && s.code_unit_at(p) == 46 {
+    p += 1
+    let begin = p
+    while p < len && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 {
+      p += 1
     }
-    if self.pos == begin { self.ok = false; return 0.0 }
+    if p == begin { self.ok = false; return 0.0 }
   }
+  if p < len && (s.code_unit_at(p) == 101 || s.code_unit_at(p) == 69) {
+    p += 1
+    if p < len && (s.code_unit_at(p) == 43 || s.code_unit_at(p) == 45) { p += 1 }
+    let begin = p
+    while p < len && s.code_unit_at(p) >= 48 && s.code_unit_at(p) <= 57 {
+      p += 1
+    }
+    if p == begin { self.ok = false; return 0.0 }
+  }
+  self.pos = p
   if self.pos == i && i - first <= 15 && !(neg && n == 0L) {
     return if neg { (-n).to_double() } else { n.to_double() }
   }
@@ -572,6 +583,27 @@ fn PaceCursor::skip_list(self : PaceCursor) -> Unit {
     let c = s.code_unit_at(i)
     i += 1
     if (c >= 48 && c <= 57) || c == 44 || c == 45 || c == 46 { continue }
+    if c == 101 || c == 69 {
+      // An exponent closes a number the strict reader takes whole, followed by `,` or `]`.
+      if i < 2 || s.code_unit_at(i - 2) < 48 || s.code_unit_at(i - 2) > 57 { break }
+      let mut start = i - 2
+      while start > 0 {
+        let b = s.code_unit_at(start - 1)
+        if (b < 48 || b > 57) && b != 45 && b != 46 { break }
+        start -= 1
+      }
+      if start <= self.pos || (s.code_unit_at(start - 1) != 91 && s.code_unit_at(start - 1) != 44) { break }
+      if i < s.length() && (s.code_unit_at(i) == 43 || s.code_unit_at(i) == 45) { i += 1 }
+      let digits = i
+      while i < s.length() && s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57 {
+        i += 1
+      }
+      if i == digits || i >= s.length() || (s.code_unit_at(i) != 44 && s.code_unit_at(i) != 93) { break }
+      let r = pace_cursor(s, pos=start)
+      let _ = r.number()
+      if !r.ok || r.pos != i { break }
+      continue
+    }
     if c == 91 {
       depth += 1
       if depth > 5 { break }
