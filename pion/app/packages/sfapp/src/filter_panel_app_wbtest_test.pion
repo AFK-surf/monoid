@@ -455,3 +455,36 @@ test "archive funnel works end-to-end across phone pushed, phone bottom-bar root
   t2.run_for(ui::move_most_ms)
   assert_archive_route_funnel_flow(t2, "medium-split-pane")
 }
+
+///|
+test "phone archive search reports a failed read instead of leaving previous rows" {
+  new_run()
+  let base = sffixture::fixture("archived-filter-many")
+  let failure = "暂时无法搜索归档，请清除搜索后重试"
+  let searched = signals::ref_new(false)
+  let break_search = sffixture::failed_topics(base, ["archive"], failure)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "archive" && settings::text(Some(codec::Json::Object(params)), "q") != "" {
+      searched.v = true
+      (break_search.topic_read)(name, params)
+    } else {
+      (base.topic_read)(name, params)
+    }
+  } }
+  open_fixture_over("archived-filter-many", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=1)
+  t.run_for(ui::move_most_ms)
+  let old_row = "整理上个月的发票"
+  if t.find(old_row) is Option::None { panic("recent archive row should be present initially") }
+
+  t.tap_text(sf::t("web-pages.archive.search"))
+  t.type_text("月报")
+  t.run_for(ui::move_most_ms)
+  if !searched.v { panic("the typed query should reach the archive topic") }
+  if t.find(failure) is Option::None { panic("the archive search must show the core read error") }
+  if t.find(old_row) is Some(_) { panic("the old archive row should not look like a search result") }
+  t.key(ui::key_code_backspace)
+  t.key(ui::key_code_backspace)
+  t.run_for(ui::move_most_ms)
+  if t.find(old_row) is Option::None { panic("clearing the query should restore the archive") }
+}
