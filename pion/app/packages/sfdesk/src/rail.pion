@@ -336,7 +336,7 @@ fn rail_top_h(bar : Bool) -> Double {
     // out as that row's is, not read back from the frame's)
     tape_brand_under_buttons() + band_new_top + sf::band_row_h() / 2.0 - rail_item_side / 2.0
   } else if ui::window_keys_left() {
-    sf::dmax(rail_top_inset + rail_gap, ui::window_points_to_content(side_top_inset))
+    rail_keys_under()
   } else if wide.tape.get() {
     // (and its first place's middle on the line of the sidebar's first row beside it, 新建对话's: pengxiao, 2026-10-25)
     sf::dmax(sf::rail_in_tape(), tape_first_row_mid() - rail_item_side / 2.0)
@@ -357,9 +357,10 @@ fn comma_under_band() -> Bool {
 ///|
 /// How far under the window's top the rail's first place and the sidebar's first row stand in Comma's look: the window
 /// bar's height and LeftRail's room under it. Out of the window's corner there, so the corner's rule no longer ties how
-/// far it is in from the window's top to how far from its side.
+/// far it is in from the window's top to how far from its side. Never less than the closed bar's top (closed_bar_top
+/// window points, at the zoom drawn) with its padding, so a zoomed-out window's buttons stay clear of it.
 fn comma_band_under() -> Double {
-  sf::wide_bar_h() + comma_under_bar
+  sf::dmax(sf::wide_bar_h() + comma_under_bar, ui::window_points_to_content_now(closed_bar_top) + rail_closed_pad)
 }
 
 ///|
@@ -410,6 +411,33 @@ fn comma_tape_brand() -> Double {
     sf::tape_bar_over() + sf::wide_bar_h() + comma_under_bar - band_new_top
   } else {
     tape_keys_line() - band_new_top - sf::band_row_h() / 2.0
+  }
+}
+
+///|
+/// How far under the window's top the rail's first place stands beside the system's window buttons at its left
+/// (macOS's inset titlebar), off Comma's look: clear of them (rail_top_inset, rail_gap), and of the closed bar's top
+/// (closed_bar_top window points) with its padding, at the zoom the frame is drawn at (followed). The closed bar's top
+/// is worked back from it (closed_bar_above), so its first place stands where the open rail's does.
+fn rail_keys_under() -> Double {
+  sf::dmax(rail_top_inset + rail_gap, ui::window_points_to_content_now(closed_bar_top) + rail_closed_pad)
+}
+
+///|
+/// Where the closed bar's top stands under the window's top (its padding, rail_closed_pad, then its first place): the
+/// open rail's first place less that padding, so the first place does not move as the sidebar folds, in Comma's look
+/// and out of it. Beside the window's buttons that is at least closed_bar_top window points at every zoom (rail_keys_under,
+/// comma_band_under); without them, the bar's own gap from the window's edge; beside the system's tabs, as it has always
+/// stood.
+fn closed_bar_above() -> Double {
+  if !ui::window_keys_left() {
+    bar_in_now()
+  } else if sf::native_on() {
+    closed_bar_top
+  } else if sf::comma_look_now() {
+    comma_band_under() - rail_closed_pad
+  } else {
+    rail_keys_under() - rail_closed_pad
   }
 }
 
