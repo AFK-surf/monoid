@@ -101,6 +101,96 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.equal((await check()).state, "unavailable");
   });
 
+  test("Command Code reports 5-hour, weekly, and monthly windows, plan, extra credits, and refusals", async (t) => {
+    const fiveHourReset = 1_800_018_000_000;
+    const weeklyReset = 1_800_600_000_000;
+    const periodStart = "2026-12-01T00:00:00Z";
+    const periodEnd = "2027-01-01T00:00:00Z";
+    const periodEndMs = Date.parse(periodEnd);
+    let mode: "full" | "unlimited-windows" | "credits-only" | "payg-empty" | "expired" | "blocked" | "server-err" = "full";
+    const p = await provider((req) => {
+      if (req.url === "/v1/whoami?limits=1") {
+        if (mode === "expired") return { status: 401, body: { error: { message: "Invalid key" } } };
+        if (mode === "blocked") return { status: 403, body: { error: { message: "Account suspended" } } };
+        if (mode === "server-err") return { status: 503, body: { error: "down" } };
+        return { status: 200, body: { org: { id: "org_123" } } };
+      }
+      if (req.url === "/v1/billing/credits?orgId=org_123") {
+        if (mode === "payg-empty") return { status: 200, body: { credits: { monthlyCredits: 0, purchasedCredits: 0, freeCredits: 0 } } };
+        if (mode === "credits-only") return { status: 200, body: { credits: { purchasedCredits: 12.5, freeCredits: 2.5 } } };
+        return {
+          status: 200,
+          body: {
+            credits: { planId: "individual-pro-v1", monthlyCredits: 60, purchasedCredits: 10, freeCredits: 5 },
+            windowLimits: {
+              limited: mode !== "unlimited-windows",
+              fiveHour: { used: 1.5, cap: 5, resetAt: fiveHourReset },
+              weekly: { used: 12, cap: 40, resetAt: weeklyReset },
+            },
+          },
+        };
+      }
+      if (req.url === "/v1/billing/subscriptions?orgId=org_123") {
+        if (mode === "payg-empty" || mode === "credits-only") return { status: 200, body: { data: null } };
+        return {
+          status: 200,
+          body: {
+            data: { planId: "individual-pro-v1", status: "active", currentPeriodStart: periodStart, currentPeriodEnd: periodEnd },
+          },
+        };
+      }
+      return { status: 404, body: {} };
+    });
+    t.after(p.close);
+    const urls = { ...URLS, commandCode: `${p.base}/provider/v1` };
+    const profile = {
+      id: "cc", runtime: "claude", home: "homes/cc",
+      access: { kind: "api-provider", provider: "command-code", key: "cc-test-key" },
+    } as const;
+    const check = () => checkQuota(hubConfig({ profiles: [profile] }, "/x").profiles[0]!, {}, undefined, urls, "en");
+
+    const full = await check();
+    assert.equal(full.state, "ok");
+    assert.equal(full.plan, "Pro");
+    assert.deepEqual(full.credits, { hasCredits: true, unlimited: false, balance: "$15.00" });
+    assert.deepEqual(full.windows, [
+      { label: "5 小时", kind: "rolling", minutes: 300, usedPercent: 30, resetsAt: fiveHourReset },
+      { label: "每周", kind: "weekly", minutes: 10080, usedPercent: 30, resetsAt: weeklyReset },
+      { label: "每月", kind: "monthly", minutes: 31 * 24 * 60, usedPercent: 25, resetsAt: periodEndMs },
+    ]);
+    assert.deepEqual(p.asked.map((r) => [r.method, r.url, r.headers.authorization]), [
+      ["GET", "/v1/whoami?limits=1", "Bearer cc-test-key"],
+      ["GET", "/v1/billing/credits?orgId=org_123", "Bearer cc-test-key"],
+      ["GET", "/v1/billing/subscriptions?orgId=org_123", "Bearer cc-test-key"],
+    ]);
+
+    mode = "unlimited-windows";
+    const unw = await check();
+    assert.equal(unw.state, "ok");
+    assert.equal(unw.windows.length, 1);
+    assert.equal(unw.windows[0]?.kind, "monthly");
+
+    mode = "credits-only";
+    const co = await check();
+    assert.equal(co.state, "ok");
+    assert.deepEqual(co.windows, []);
+    assert.deepEqual(co.credits, { hasCredits: true, unlimited: false, balance: "$15.00" });
+
+    mode = "payg-empty";
+    assert.equal((await check()).state, "unsupported");
+
+    mode = "expired";
+    assert.equal((await check()).state, "unavailable");
+
+    mode = "blocked";
+    assert.equal((await check()).state, "blocked");
+
+    mode = "server-err";
+    const err = await check();
+    assert.equal(err.state, "unavailable");
+    assert.equal(err.unanswered, true);
+  });
+
   test("an account its provider refuses is blocked, a sign-in no longer good is not", async () => {
     let p = await provider(() => ({ status: 403, body: { error: { message: "This organization has been disabled." } } }));
     const blocked = await claudeUsage(p.base, "t", "zh");
