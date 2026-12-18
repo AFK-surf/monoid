@@ -137,11 +137,12 @@ pub fn read_linked_meta_many(db : sql::Sql, targets : Array[(String, String)]) -
 /// The most targets of one station `read_linked_meta_bounded` holds of it whole: of one keeping more, none.
 pub let LINKED_META_STATION_MOST : Int = 64
 
-/// `read_linked_meta_bounded`'s statement: each station of `?1` (JSON) its first `LINKED_META_STATION_MOST + 1`
-/// targets by its key (bounded by its 65th `req_id`, none where it keeps fewer: a text is below any blob), led by 1;
-/// then the targets `?2` (`[[station, req_id], …]`) by their key, led by 0.
+/// `read_linked_meta_bounded`'s statement: each station of `?1` (JSON) keeping more than `LINKED_META_STATION_MOST`
+/// targets named alone, led by 2, its count asked of the small covering `chat_linked_meta_id` (a 65th key there or
+/// not), never of the table's rows, whose records may run to pages of their own; each keeping fewer its targets whole,
+/// led by 1; then the targets `?2` (`[[station, req_id], …]`) by their key, led by 0.
 pub fn sql_chat_linked_meta_bounded() -> String {
-  "SELECT 1, k.value, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?1) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = k.value AND m.req_id <= coalesce((SELECT s.req_id FROM chat_linked_meta AS s WHERE s.station = k.value ORDER BY s.req_id LIMIT 1 OFFSET 64), x'') UNION ALL SELECT 0, m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?2) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+  "SELECT 2, k.value, '', 0, 0, '', NULL, NULL, 0, NULL, 0, 0 FROM json_each(?1) AS k WHERE EXISTS (SELECT 1 FROM chat_linked_meta AS s INDEXED BY chat_linked_meta_id WHERE s.station = k.value LIMIT 1 OFFSET 64) UNION ALL SELECT 1, k.value, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?1) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = k.value AND NOT EXISTS (SELECT 1 FROM chat_linked_meta AS s INDEXED BY chat_linked_meta_id WHERE s.station = k.value LIMIT 1 OFFSET 64) UNION ALL SELECT 0, m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?2) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
 }
 
 /// What `read_linked_meta_bounded` read: each station asked whole (`stations`: its targets by `req_id` where it keeps at
@@ -170,6 +171,7 @@ fn linked_meta_row(r : sql::SqlRow) -> ChatLinkedMeta {
 /// not made.
 pub fn read_linked_meta_bounded(db : sql::Sql, stations : Array[String], targets : Array[(String, String)]) -> sql::SqlResult[LinkedMetaBounded] {
   let whole : Map[String, Map[String, ChatLinkedMeta]] = Map::new()
+  let big : Map[String, Bool] = Map::new()
   let out = LinkedMetaBounded::{ stations: Map::new(), targets: Map::new() }
   if (stations.length() == 0 && targets.length() == 0) || !db.verified_tables.contains(CHAT_LINKED_META) {
     return sql::SqlResult::Ok(out)
@@ -187,7 +189,10 @@ pub fn read_linked_meta_bounded(db : sql::Sql, stations : Array[String], targets
   match db.query_each(sql_chat_linked_meta_bounded(), [
     sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs))),
   ], fn(r : sql::SqlRow) -> Bool {
-    if r.col_int(0) != 0 {
+    let tag = r.col_int(0)
+    if tag == 2 {
+      big.set(r.col_text(1), true)
+    } else if tag == 1 {
       match whole.get(r.col_text(1)) {
         Some(of) => of.set(r.col_text(2), linked_meta_row(r))
         None => ()
@@ -202,7 +207,7 @@ pub fn read_linked_meta_bounded(db : sql::Sql, stations : Array[String], targets
   }
   for st in whole.keys() {
     let of = whole.get(st).unwrap_or(Map::new())
-    out.stations.set(st, if of.length() > LINKED_META_STATION_MOST { None } else { Some(of) })
+    out.stations.set(st, if big.contains(st) || of.length() > LINKED_META_STATION_MOST { None } else { Some(of) })
   }
   sql::SqlResult::Ok(out)
 }

@@ -24,7 +24,7 @@ struct OpenedKeptEntry {
   mut opened_gen : Int64
   mut chat_gen : Int64
   moved_gen : Int64
-  workspace_gen : Int64
+  mut workspace_gen : Int64
   mut dirty : Bool
   dep_stations : Map[String, Bool]
   dep_station_auth : Array[(String, Bool, Bool, Bool)]
@@ -482,6 +482,9 @@ fn ClientCore::advance_opened_lists(
   self.stash_pending_drawn_pages(station, touched_pages)
 }
 
+/// Whether an entry stands as made: its parent's list, the rows and moves it read, the reads it was made under; a
+/// `workspace` write since is carried where every station's place it shows is still the same (`workspace` written of
+/// its name, emoji, icon or stations lets it go, any other field keeps it).
 fn ClientCore::opened_entry_valid(
   self : ClientCore,
   entry : OpenedKeptEntry,
@@ -489,7 +492,7 @@ fn ClientCore::opened_entry_valid(
   moved_gen : Int64,
   workspace_gen : Int64,
 ) -> Bool {
-  if entry.opened_gen != self.db.table_generation("chat_opened") || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen || entry.workspace_gen != workspace_gen {
+  if entry.opened_gen != self.db.table_generation("chat_opened") || entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen {
     return false
   }
   for auth in entry.dep_station_auth {
@@ -497,6 +500,60 @@ fn ClientCore::opened_entry_valid(
     let ws = choose_scope_of(at)
     let cur_ws = ws.length() > 0 && self.can_read_confirmed_key(ws, "workspace:" + ws)
     if self.can_read_station(at) != was_read || self.can_read_station_key(at, "chats:" + at) != was_chats || cur_ws != was_ws {
+      return false
+    }
+  }
+  if entry.workspace_gen != workspace_gen {
+    if !self.opened_places_still_match(entry) {
+      return false
+    }
+    entry.workspace_gen = workspace_gen
+  }
+  true
+}
+
+fn opened_place_eq(a : Option[present::OpenedPlace], b : Option[present::OpenedPlace]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x.name == y.name && x.emoji == y.emoji && x.icon == y.icon && x.several == y.several
+    _ => false
+  }
+}
+
+/// Station `at`'s place among `list`, the stations of its workspace `ws`.
+fn opened_place_in(ws : String, at : String, list : Array[base_codec::Json]) -> Option[present::OpenedPlace] {
+  for b in list {
+    if ws + "/" + cj_string(b, "id").unwrap_or("") == at {
+      return Some(present::OpenedPlace::{ name: cj_string(b, "name").unwrap_or(cj_string(b, "id").unwrap_or("")), emoji: cj_string(b, "emoji"), icon: cj_string(b, "icon"), several: list.length() > 1 })
+    }
+  }
+  None
+}
+
+/// Whether every station's place `entry` shows is as its workspace's record says now, each workspace read once;
+/// false where one could not be read.
+fn ClientCore::opened_places_still_match(self : ClientCore, entry : OpenedKeptEntry) -> Bool {
+  let failed = [false]
+  let lists : Map[String, Array[base_codec::Json]] = Map::new()
+  for at in entry.places.keys() {
+    let now = if !self.can_read_station_key(at, "chats:" + at) {
+      None
+    } else {
+      let ws = choose_scope_of(at)
+      let list = match lists.get(ws) {
+        Some(l) => l
+        None => {
+          let l = self.chat_opened_ws_stations(ws, Some(failed))
+          lists.set(ws, l)
+          l
+        }
+      }
+      if failed[0] {
+        return false
+      }
+      opened_place_in(ws, at, list)
+    }
+    if !opened_place_eq(entry.places.get(at).unwrap_or(None), now) {
       return false
     }
   }
@@ -692,6 +749,9 @@ fn ClientCore::chat_opened_cached(
   let key = if exact { previous.unwrap_or("") } else { prefix + opened_sig_of_sigs(raw_sigs) }
   let cached = if exact { prior } else { kept.entries.get(key) }
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
+  // (whether the list is mended of its persisted pack or the entry held before: where none is held under its key, or
+  // the one held was let go of by a write it was not told of, never by one it was told of (`dirty`))
+  let mut mend = cached.is_none()
   match cached {
     Some(entry) => {
       // The fresh array proved the entire signature equal, even if a conditional UPSERT wrote no rows.
@@ -786,14 +846,24 @@ fn ClientCore::chat_opened_cached(
         }
       }
       prev_opt = Some((entry.items, entry.items_json))
+      mend = !entry.dirty
     }
-    None => if parent_key.length() > 0 {
-      let loaded = if raw.length() >= OPENED_PACK_MIN && prior.is_none() && self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
+    None => ()
+  }
+  if mend && parent_key.length() > 0 {
+    {
+      // (a pack is read where nothing valid is held: its dirty edges, kept by triggers, name every sub-chat written
+      // since, told or not, so only those are read again)
+      let pack_ok = match (cached, prior) {
+        (Some(_), _) | (None, None) => true
+        (None, Some(e)) => !e.dirty && !self.opened_entry_valid(e, cur_chat_gen, cur_moved_gen, cur_ws_gen)
+      }
+      let loaded = if pack_ok && raw.length() >= OPENED_PACK_MIN && self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
         self.timed_part("chat.opened", fn() -> Option[OpenedKeptEntry] {
           self.read_opened_pack(station, parent_key, pack_key(station, parent_id, lang, brand_name), raw, raw_sigs, cur_chat_gen, cur_moved_gen, cur_ws_gen)
         })
       } else { None }
-      let source = match loaded { Some(e) => Some(e); None => prior }
+      let source = match loaded { Some(e) => Some(e); None => if cached.is_some() { None } else { prior } }
       match previous {
         _ if loaded.is_some() || previous != Some(key) => match source {
           Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
@@ -908,14 +978,7 @@ fn ClientCore::chat_opened_cached(
                       l
                     }
                   }
-                  let mut hit : Option[present::OpenedPlace] = None
-                  for b in list {
-                    if ws + "/" + cj_string(b, "id").unwrap_or("") == at {
-                      hit = Some(present::OpenedPlace::{ name: cj_string(b, "name").unwrap_or(cj_string(b, "id").unwrap_or("")), emoji: cj_string(b, "emoji"), icon: cj_string(b, "icon"), several: list.length() > 1 })
-                      break
-                    }
-                  }
-                  hit
+                  opened_place_in(ws, at, list)
                 }
                 new_places.set(at, res)
               }
@@ -1246,14 +1309,7 @@ pub fn ClientCore::chat_opened_entries(
           l
         }
       }
-      let mut hit : Option[present::OpenedPlace] = None
-      for b in list {
-        if ws + "/" + cj_string(b, "id").unwrap_or("") == at {
-          hit = Some(present::OpenedPlace::{ name: cj_string(b, "name").unwrap_or(cj_string(b, "id").unwrap_or("")), emoji: cj_string(b, "emoji"), icon: cj_string(b, "icon"), several: list.length() > 1 })
-          break
-        }
-      }
-      hit
+      opened_place_in(ws, at, list)
     }
     place_cache.set(at, res)
     match deps {
