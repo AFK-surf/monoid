@@ -256,21 +256,42 @@ fn bind_here(b : (String, String, String, String), ws : String) -> Bool {
 }
 
 ///|
-/// Bookmark `key` (realm/id) of workspace `ws` holding tab `tab`, as it was kept from it (carried into a folder, put
-/// there by 一键整理, opened from it): it alone holds that tab, and that tab alone is its, whatever else in the same
-/// folder of the same station runs. The account in view's in this shell alone, let go of as the tab goes.
-pub fn remote_item_bind(ws : String, key : String, tab : String) -> Unit {
-  let next = collections::arr_filter(remote_item_binds.untracked(), fn(b) { !(bind_here(b, ws) && (b.2 == key || b.3 == tab)) })
-  next.push((account_principal_now(), ws, key, tab))
-  remote_item_binds.set(next)
+/// Bookmark `id` of workspace `ws` holding tab `tab`, as it was kept from it (carried into a folder, put there by
+/// 一键整理, opened from it): that tab its own, whatever else in the same folder of the same station runs. By its id,
+/// which a bookmark keeps whichever folder or whose it is moved to (a move rewrites its row, never makes another), so
+/// what holds a tab never follows a move nor waits on one. The bookmarks a tab was given to before are kept behind it,
+/// the latest first (remote_item_tabs_of: the latest that still stands holds it), so one let go of by a write refused
+/// leaves it to the one before. The account in view's in this shell alone, let go of as the tab goes.
+pub fn remote_item_bind(ws : String, id : String, tab : String) -> Unit {
+  let me = account_principal_now()
+  let next = collections::arr_filter(remote_item_binds.untracked(), fn(b) { !(bind_here(b, ws) && b.2 == id) })
+  next.push((me, ws, id, tab))
+  // (a tab's bookmarks the latest few alone)
+  let mut over = collections::arr_filter(next, fn(b) { b.0 == me && b.1 == ws && b.3 == tab }).length() - remote_item_tab_kept_most
+  let kept : Array[(String, String, String, String)] = []
+  for b in next {
+    if over > 0 && b.0 == me && b.1 == ws && b.3 == tab {
+      over = over - 1
+      continue
+    }
+    kept.push(b)
+  }
+  remote_item_binds.set(kept)
 }
 
 ///|
-/// Bookmark `key` of workspace `ws` holding no tab of its own any more (its write refused, taken back).
-pub fn remote_item_unbind(ws : String, key : String) -> Unit {
+/// How many bookmarks a tab was given to are kept behind it, the latest.
+let remote_item_tab_kept_most : Int = 16
+
+///|
+/// Bookmark `id` of workspace `ws`, account `owner`'s, holding no tab of its own any more (the write that made it
+/// refused, or it taken away), whatever tab that is now (one named by its station meanwhile too); another account's
+/// left as they are.
+pub fn remote_item_unbind_for(owner : String, ws : String, id : String) -> Unit {
+  let mine = fn(b : (String, String, String, String)) { b.0 == owner && b.1 == ws && b.2 == id }
   let now = remote_item_binds.untracked()
-  if collections::arr_any(now, fn(b) { bind_here(b, ws) && b.2 == key }) {
-    remote_item_binds.set(collections::arr_filter(now, fn(b) { !(bind_here(b, ws) && b.2 == key) }))
+  if collections::arr_any(now, mine) {
+    remote_item_binds.set(collections::arr_filter(now, fn(b) { !mine(b) }))
   }
 }
 
@@ -304,7 +325,7 @@ pub fn remote_item_rebind_tab(owner : String, ws : String, old : String, new : S
 }
 
 ///|
-/// What workspace `ws`'s bookmarks were bound to here, the account in view's: (bookmark, tab) each. Not followed.
+/// What workspace `ws`'s bookmarks were bound to here, the account in view's: (bookmark's id, tab) each. Not followed.
 pub fn remote_item_binds_of(ws : String) -> Array[(String, String)] {
   collections::arr_map(collections::arr_filter(remote_item_binds.untracked(), fn(b) { bind_here(b, ws) }), fn(b) { (b.2, b.3) })
 }
@@ -317,7 +338,7 @@ fn remote_item_binds_reset() -> Unit {
 
 ///|
 /// Which tab each of bookmarks `items` of workspace `ws` holds among `tabs`, one each and each tab one bookmark's at
-/// most, by the bookmark's key (realm/id) to the tab's: first each one's kept tab (remote_item_bind) where it still
+/// most, by the bookmark's key (realm/id) to the tab's: first each one's kept tab (remote_item_bind, by its id) where it still
 /// holds what that tab shows; then the rest in their order, each the first tab it holds that none took (a screen its
 /// own; a terminal the first in its folder no other bookmark took). Followed (what was kept).
 pub fn remote_item_tabs_of(ws : String, items : Array[RemoteItem], tabs : Array[RemoteTabItem]) -> Map[String, String] {
@@ -325,24 +346,26 @@ pub fn remote_item_tabs_of(ws : String, items : Array[RemoteItem], tabs : Array[
   for t in tabs {
     tab_by_id.set(t.id, t)
   }
-  let kept : Map[String, String] = Map::new()
-  for b in remote_item_binds.get() {
-    if bind_here(b, ws) {
-      kept.set(b.2, b.3)
-    }
-  }
+  let binds = remote_item_binds.get()
   let out : Map[String, String] = Map::new()
   let taken : Map[String, Bool] = Map::new()
-  for i in items {
-    let k = remote_item_key(i)
-    match kept.get(k) {
-      Some(tid) =>
-      match tab_by_id.get(tid) {
-        Some(t) if !taken.contains(tid) && remote_item_holds(ws, i, t.page) => {
-          out.set(k, tid)
-          taken.set(tid, true)
+  // (each tab to the latest bookmark given it that still stands and holds what it shows; a bookmark one tab, a tab one
+  // bookmark, whichever row of an id asks first where two of one id stand a moment)
+  let mut bi = binds.length() - 1
+  while bi >= 0 {
+    let b = binds[bi]
+    bi = bi - 1
+    if !bind_here(b, ws) || taken.contains(b.3) {
+      continue
+    }
+    match tab_by_id.get(b.3) {
+      Some(t) =>
+      match collections::arr_find_first(items, fn(i) { i.id == b.2 && !out.contains(remote_item_key(i)) && remote_item_holds(ws, i, t.page) }) {
+        Some(i) => {
+          out.set(remote_item_key(i), b.3)
+          taken.set(b.3, true)
         }
-        _ => ()
+        Option::None => ()
       }
       Option::None => ()
     }
@@ -411,7 +434,7 @@ pub fn remote_item_open(src : Source, ws : String, item : RemoteItem) -> Unit {
       open_page(p)
       // (the tab it opened its own, whatever else of the same folder runs)
       match window_key(p) {
-        Some(key) if signals::untracked(fn() { remote_space_tab(ws, key) }) is Some(_) => remote_item_bind(ws, remote_item_key(item), key)
+        Some(key) if signals::untracked(fn() { remote_space_tab(ws, key) }) is Some(_) => remote_item_bind(ws, item.id, key)
         _ => ()
       }
     }

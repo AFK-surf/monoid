@@ -153,15 +153,16 @@ fn ClientCore::ws_records_told(self : ClientCore, ws : String) -> Unit {
 }
 
 /// A station's rows read: what changed since it was read last, or all of them the first time (`read`), read on while
-/// the station says there is more (`more`; one from before saying none, a page cut at its limit) or what it read reaches
-/// short of `want` (the rev an event or a first read said), `pages` more at most (views/ws-records.ts
-/// `READ_PAGES_MOST`). A first read is the live rows in their order with the workspace's rev, never cut by rev: one cut
+/// the station says there is more (`more`; one from before saying neither true nor false, a page cut at its limit, and
+/// of changes with nothing it was told to reach, while its rev moves: a page of others' own rows says none of them) or
+/// what it read reaches short of `want` (the rev an event or a first read said), `pages` more at most (views/ws-records.ts
+/// `READ_PAGES_MOST`), then on in a turn of its own, `rounds` of them at most (`ws_records_read_on`). A first read is the live rows in their order with the workspace's rev, never cut by rev: one cut
 /// keeps no rev (so a stop after it reads it all again) and is read on as changes from the first (`from` 0) up to the
 /// rev it said, or what lay past it were never read. A station never read of a workspace keeping rows (moved in from
 /// a document from before, or another station's) is read from its first change, deletions too: its live rows alone
 /// would leave a row it deleted kept here. An answer to a read begun before the records were let go of
 /// (`cache.clearAll`, the account's end) or its workspace taken out is taken as none.
-fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20, from : Option[Int64] = None, want : Option[Int64] = None) -> Unit {
+fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20, from : Option[Int64] = None, want : Option[Int64] = None, rounds : Int = WS_RECORDS_ROUNDS_MOST) -> Unit {
   let ws = choose_scope_of(st)
   let sid = present::choose_station_id(st)
   let gen = self.ws_records_gen
@@ -175,7 +176,7 @@ fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20,
     WsReady::Later => {
       let epoch = self.run_epoch
       let _ = self.rt.fork_quiet_named("ws-records:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        if self.run_epoch == epoch { self.read_ws_records(st, pages=pages, from=from, want=want) }
+        if self.run_epoch == epoch { self.read_ws_records(st, pages=pages, from=from, want=want, rounds=rounds) }
         done(effect::Exit::Succeeded(()))
       })
       return
@@ -202,27 +203,53 @@ fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20,
       // (one from before keeps none: 404, nothing)
       StationGot::Answered(200, body) => {
         if self.ws_records_gen != gen || self.ws_records_ws_gen.get(ws).unwrap_or(0) != ws_gen { return }
-        let more = match base_codec::json_get(body, "more") {
-          Some(base_codec::Json::Bool(m)) => m
-          _ => present::cj_arr(body, "rows").length() >= ws_records::WS_RECORDS_READ_MOST
+        // (`told`: a station that says `more` either way; one from before says it only where a page was cut)
+        let (more, told) = match base_codec::json_get(body, "more") {
+          Some(base_codec::Json::Bool(m)) => (m, true)
+          _ => (present::cj_arr(body, "rows").length() >= ws_records::WS_RECORDS_READ_MOST, false)
         }
         let rev = match base_codec::json_get(body, "rev") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
         match at {
           None if more => {
             self.ws_records_take(ws, sid, base_codec::json_obj([("rows", base_codec::json_get(body, "rows").unwrap_or(base_codec::json_arr([]))), ("viewer", base_codec::json_get(body, "viewer").unwrap_or(base_codec::json_null()))]))
-            if pages > 1 { self.read_ws_records(st, pages=pages - 1, from=Some(0L), want=rev) }
+            self.ws_records_read_on(st, gen, ws_gen, pages, rounds, Some(0L), rev)
           }
           None => self.ws_records_take(ws, sid, body)
           Some(was) => {
             self.ws_records_take(ws, sid, body)
             let short = match (want, rev) { (Some(t), Some(r)) => r < t; _ => false }
-            let on = match rev { Some(r) => (more || short) && r > was; None => false }
-            if on && pages > 1 { self.read_ws_records(st, pages=pages - 1, want=want) }
+            // (one from before, nothing it was told to reach: its rev moving says a page may have been cut)
+            let old_on = !told && want is None
+            let on = match rev { Some(r) => (more || short || old_on) && r > was; None => false }
+            if on { self.ws_records_read_on(st, gen, ws_gen, pages, rounds, None, want) }
           }
         }
       }
       _ => ()
     }
+  })
+}
+
+/// How many turns a station's records are read on in, `READ_PAGES_MOST` pages each, before it is left for its next
+/// event or link: a station whose pages never end reads no more than this.
+let WS_RECORDS_ROUNDS_MOST : Int = 5
+
+/// A read of station `st`'s records gone on from (`from`, `want` as `read_ws_records` takes them): the next page at once
+/// while `pages` lasts, else in a turn of its own (the app's messages and other stations' reads first), `rounds` of them
+/// at most; none where the records were let go of (`gen`) or the workspace taken out (`ws_gen`) since.
+fn ClientCore::ws_records_read_on(self : ClientCore, st : String, gen : Int, ws_gen : Int, pages : Int, rounds : Int, from : Option[Int64], want : Option[Int64]) -> Unit {
+  if pages > 1 {
+    self.read_ws_records(st, pages=pages - 1, from=from, want=want, rounds=rounds)
+    return
+  }
+  if rounds <= 1 { return }
+  let ws = choose_scope_of(st)
+  let epoch = self.run_epoch
+  let _ = self.rt.fork_quiet_named("ws-records-on:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.run_epoch == epoch && self.ws_records_gen == gen && self.ws_records_ws_gen.get(ws).unwrap_or(0) == ws_gen {
+      self.read_ws_records(st, from=from, want=want, rounds=rounds - 1)
+    }
+    done(effect::Exit::Succeeded(()))
   })
 }
 

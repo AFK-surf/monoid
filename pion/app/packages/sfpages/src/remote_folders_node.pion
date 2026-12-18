@@ -135,9 +135,9 @@ fn rrank_in(src : sfbase::Source, ws : String, realm : String, id : String, befo
 /// its end): what runs in it goes on. A sign-in waiting to end refused, said so. Whether it went.
 pub fn remote_tab_to_folder(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before? : String) -> Bool {
   match rtab_item_ops(src, ws, id, realm, folder, before.unwrap_or("")) {
-    Some((ops, key)) => {
+    Some((ops, item)) => {
       // (the bookmark holds this very tab, whatever else of its folder runs)
-      rwrite_apply(src, ws, RWrite::{ ops, binds: [(key, id)], unbinds: [] })
+      rwrite_apply(src, ws, RWrite::{ ops, created: [(item, id)] })
       true
     }
     Option::None => false
@@ -146,7 +146,7 @@ pub fn remote_tab_to_folder(src : sfbase::Source, ws : String, id : String, real
 
 ///|
 /// What keeps tab `id` of workspace `ws` as a bookmark in folder `folder` (whose: `realm`) before bookmark `before`
-/// ("": at its end), and the bookmark's key; None where it can be none (a sign-in waiting to end: said so).
+/// ("": at its end), and the bookmark's id; None where it can be none (a sign-in waiting to end: said so).
 fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String, folder : String, before : String) -> Option[(Array[codec::Json], String)] {
   guard signals::untracked(fn() { sfbase::remote_space_tab(ws, id) }) is Some(tab) else { return Option::None }
   if tab.page is sfbase::Page::Screen(at) && at.until_gone {
@@ -162,7 +162,7 @@ fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String,
   }
   let rank = rrank_in(src, ws, realm, folder, before, "")
   let item_id = sfbase::remote_record_id("ri")
-  Some(([sfbase::remote_op_item(realm, item_id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target)], realm + "/" + item_id))
+  Some(([sfbase::remote_op_item(realm, item_id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target)], item_id))
 }
 
 ///|
@@ -174,37 +174,26 @@ fn rwrote(ok : Bool) -> Unit {
 }
 
 ///|
-/// A write of a workspace's records and which tabs the bookmarks it writes hold after it: `ops` written; `unbinds`
-/// (bookmarks' keys) holding none, `binds` (a bookmark's key, a tab's id) each that one (sfbase's remote_item_bind).
+/// A write of a workspace's records (`ops`) and the bookmarks it makes holding tabs (`created`: a bookmark's id, a tab's
+/// id). A bookmark keeps its id whichever folder or whose it moves to, so a move holds what it held and says none.
 struct RWrite {
   ops : Array[codec::Json]
-  binds : Array[(String, String)]
-  unbinds : Array[String]
+  created : Array[(String, String)]
 }
 
 ///|
-/// Write `w` for workspace `ws`, the one way a bookmark's tab is said with what writes it: its tabs held as it says at
-/// once, its ops written; refused, what it changed of them put back as it was (only where nothing changed them since),
-/// said so; kept, `on_ok`. Nothing written, nothing changed.
+/// Write `w` for workspace `ws`: the bookmarks it makes holding their tabs at once, its ops written (the core shows them
+/// at once and takes them back if refused); kept, `on_ok`; refused, the bookmarks it made holding none (whatever their
+/// tabs are named now), said so where the account it was written for is in view. Nothing written, nothing changed.
 fn rwrite_apply(src : sfbase::Source, ws : String, w : RWrite, on_ok? : () -> Unit) -> Unit {
   guard !w.ops.is_empty() else { return }
-  let keys : Map[String, Bool] = Map::new()
-  let tabs : Map[String, Bool] = Map::new()
-  for k in w.unbinds {
-    keys.set(k, true)
-  }
-  for b in w.binds {
-    keys.set(b.0, true)
-    tabs.set(b.1, true)
-  }
-  let prior = collections::arr_filter(sfbase::remote_item_binds_of(ws), fn(b) { keys.contains(b.0) || tabs.contains(b.1) })
-  for k in w.unbinds {
-    sfbase::remote_item_unbind(ws, k)
-  }
-  for b in w.binds {
+  let owner = sfbase::account_principal_now()
+  for b in w.created {
     sfbase::remote_item_bind(ws, b.0, b.1)
   }
   sfbase::remote_records_write(src, ws, w.ops, done=fn(ok) {
+    // (another account's in view now: nothing of it touched, nothing said nor offered of a write it did not make)
+    guard sfbase::account_principal_now() == owner else { return }
     if ok {
       match on_ok {
         Some(f) => f()
@@ -212,21 +201,26 @@ fn rwrite_apply(src : sfbase::Source, ws : String, w : RWrite, on_ok? : () -> Un
       }
       return
     }
-    // (taken back: what this write bound let go of where it still stands so, what it let go of bound again where
-    // neither its bookmark nor its tab is held since and the tab is still there)
-    for b in w.binds {
-      if sfbase::remote_item_binds_of(ws).contains(b) {
-        sfbase::remote_item_unbind(ws, b.0)
-      }
-    }
-    for b in prior {
-      let now = sfbase::remote_item_binds_of(ws)
-      if !collections::arr_any(now, fn(x) { x.0 == b.0 || x.1 == b.1 }) && signals::untracked(fn() { sfbase::remote_space_tab(ws, b.1) }) is Some(_) {
-        sfbase::remote_item_bind(ws, b.0, b.1)
-      }
+    for b in w.created {
+      ritem_let_go(src, ws, owner, b.0)
     }
     rwrote(false)
   })
+}
+
+///|
+/// Whether bookmark `id` of workspace `ws` stands now (as the core shows its records, writes on their way over them).
+fn ritem_id_live(src : sfbase::Source, ws : String, id : String) -> Bool {
+  signals::untracked(fn() { collections::arr_any(sfbase::remote_records(src, ws).1, fn(i) { i.id == id }) })
+}
+
+///|
+/// Bookmark `id` of workspace `ws`, account `owner`'s, holding no tab any more where it stands no more (a write that
+/// made it refused, it taken away): one standing still (moved meanwhile by another write) holds what it held.
+fn ritem_let_go(src : sfbase::Source, ws : String, owner : String, id : String) -> Unit {
+  if !ritem_id_live(src, ws, id) {
+    sfbase::remote_item_unbind_for(owner, ws, id)
+  }
 }
 
 ///|
@@ -238,18 +232,9 @@ pub fn remote_item_move(src : sfbase::Source, ws : String, item : sfbase::Remote
 
 ///|
 /// What moves bookmark `item` of workspace `ws` to folder `folder` (whose: `realm`) before bookmark `before` ("": at
-/// its end), with the tab it holds held under its key there where that key is another (another whose's).
+/// its end): the tab it holds held still, by its id.
 fn ritem_move_write(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, realm : String, folder : String, before : String) -> RWrite {
-  let ops = ritem_move_ops(src, ws, item, realm, folder, before)
-  let old = sfbase::remote_item_key(item)
-  let new = realm + "/" + item.id
-  if old == new {
-    return RWrite::{ ops, binds: [], unbinds: [] }
-  }
-  match signals::untracked(fn() { sfbase::remote_item_tab(src, ws, item) }) {
-    Some(t) => RWrite::{ ops, binds: [(new, t.id)], unbinds: [old] }
-    Option::None => RWrite::{ ops, binds: [], unbinds: [old] }
-  }
+  RWrite::{ ops: ritem_move_ops(src, ws, item, realm, folder, before), created: [] }
 }
 
 ///|
@@ -271,7 +256,16 @@ fn ritem_move_ops(src : sfbase::Source, ws : String, item : sfbase::RemoteItem, 
 ///|
 /// Bookmark `item` of workspace `ws` taken away (移出文件夹, carried back to 已打开): its tab, running, goes on there.
 pub fn remote_item_out(src : sfbase::Source, ws : String, item : sfbase::RemoteItem) -> Unit {
-  sfbase::remote_records_write(src, ws, [sfbase::remote_op_delete("remote_item", item.realm, item.id)], done=rwrote)
+  let owner = sfbase::account_principal_now()
+  sfbase::remote_records_write(src, ws, [sfbase::remote_op_delete("remote_item", item.realm, item.id)], done=fn(ok) {
+    guard sfbase::account_principal_now() == owner else { return }
+    // (kept: it holds no tab any more where it stands no more; refused, as it was)
+    if ok {
+      ritem_let_go(src, ws, owner, item.id)
+    } else {
+      rwrote(false)
+    }
+  })
 }
 
 ///|
@@ -283,20 +277,12 @@ fn rfolder_realm(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder, re
   let there = if realm == "team" { team } else { mine }
   let rank = sfbase::remote_rank_after(collections::arr_map(there, fn(x) { x.rank }))
   let ops : Array[codec::Json] = [sfbase::remote_op_delete("remote_folder", f.realm, f.id), sfbase::remote_op_folder(realm, f.id, rank, f.name, f.note)]
-  // (which tab each bookmark holds read once, before anything is changed: each held under its key of the other whose)
-  let resolved = signals::untracked(fn() { sfbase::remote_item_tabs(src, ws) })
-  let binds : Array[(String, String)] = []
-  let unbinds : Array[String] = []
+  // (each bookmark keeps its id, so the tab it holds)
   for i in signals::untracked(fn() { sfbase::remote_folder_items(src, ws, f.realm, f.id) }) {
     ops.push(sfbase::remote_op_delete("remote_item", i.realm, i.id))
     ops.push(sfbase::remote_op_item_as(sfbase::RemoteItem::{ ..i, realm: realm }))
-    unbinds.push(sfbase::remote_item_key(i))
-    match resolved.get(sfbase::remote_item_key(i)) {
-      Some(tid) => binds.push((realm + "/" + i.id, tid))
-      Option::None => ()
-    }
   }
-  rwrite_apply(src, ws, RWrite::{ ops, binds, unbinds })
+  rwrite_apply(src, ws, RWrite::{ ops, created: [] })
 }
 
 ///|
@@ -310,9 +296,19 @@ fn rfolder_dissolve(src : sfbase::Source, ws : String, f : sfbase::RemoteFolder)
     ops.push(sfbase::remote_op_delete("remote_item", i.realm, i.id))
     back.push(sfbase::remote_op_item_as(i))
   }
+  let owner = sfbase::account_principal_now()
   sfbase::remote_records_write(src, ws, ops, done=fn(ok) {
+    // (another account's in view now: nothing said nor offered of a write it did not make)
+    guard sfbase::account_principal_now() == owner else { return }
     if ok {
-      rsay(sf::t("web-pages.remote.folders.dissolved", args=[("name", f.name)]), action=sf::t("web-pages.remote.folders.undo"), run=fn() { sfbase::remote_records_write(src, ws, back, done=rwrote) })
+      rsay(sf::t("web-pages.remote.folders.dissolved", args=[("name", f.name)]), action=sf::t("web-pages.remote.folders.undo"), run=fn() {
+        guard sfbase::account_principal_now() == owner else { return }
+        sfbase::remote_records_write(src, ws, back, done=fn(ok) {
+          if !ok && sfbase::account_principal_now() == owner {
+            rwrote(false)
+          }
+        })
+      })
     } else {
       rwrote(false)
     }
@@ -447,8 +443,8 @@ pub fn remote_tab_move_item(src : sfbase::Source, ws : String, tab : sfbase::Rem
     // (the bookmark made holds this very tab)
     rmove_menu(src, ws, "", fn(f) {
       match rtab_item_ops(src, ws, tab.id, f.realm, f.id, "") {
-        Some((ops, key)) => RWrite::{ ops, binds: [(key, tab.id)], unbinds: [] }
-        Option::None => RWrite::{ ops: [], binds: [], unbinds: [] }
+        Some((ops, item)) => RWrite::{ ops, created: [(item, tab.id)] }
+        Option::None => RWrite::{ ops: [], created: [] }
       }
     })
   }))
@@ -503,7 +499,7 @@ pub fn remote_folder_sheet(src : sfbase::Source, ws : String, editing? : sfbase:
         let ops = [sfbase::remote_op_folder(f.realm, f.id, f.rank, f.name, f.note)]
         let w = match also_write {
           Some(write_for) => write_for(f)
-          Option::None => RWrite::{ ops: [], binds: [], unbinds: [] }
+          Option::None => RWrite::{ ops: [], created: [] }
         }
         for o in w.ops {
           ops.push(o)
@@ -984,12 +980,14 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
 }
 
 ///|
-/// What an empty folder says (drag a tab in, or ＋) standing `at`, where its bookmarks' words would start, quietly: an
-/// empty chats' folder's (folder_heading_node's folder_hint_node).
+/// What an empty folder says (drag a tab in, or ＋; under a finger, which has no ＋ on the folder's line, its long press's
+/// 添加到此文件夹) standing `at`, where its bookmarks' words would start, quietly: an empty chats' folder's
+/// (folder_heading_node's folder_hint_node).
 fn rfolder_empty_node(line : view::View, at : sf::ListAt) -> Unit {
+  let touch = !signals::untracked(sf::pointer_rests)
   line.box(fn(b) {
     sf::style_node(b, fn() { (if at == .Whole { folder_none_whole } else { folder_none_side }).then(sf::list_row_in(at)).then(ui::style(pl=sf::room_of(sf::list_row_start(at) + folder_row_in))) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
-    sf::words_node(b, fn() { sf::t("web-pages.remote.folders.emptyFolder") }, fn() { folder_empty_words }, loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { sf::t(if touch { "web-pages.remote.folders.emptyFolderTouch" } else { "web-pages.remote.folders.emptyFolder" }) }, fn() { folder_empty_words }, loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/remote_folders_node.pion@stillfail")
   |> ignore
 }
@@ -1286,7 +1284,7 @@ pub fn remote_plan_apply(src : sfbase::Source) -> Unit {
     ops.push(sfbase::remote_op_item(realm, id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target))
     undo.push(sfbase::remote_op_delete("remote_item", realm, id))
     // (each bookmark holds the very tab it was made of)
-    bound.push((realm + "/" + id, m.key))
+    bound.push((id, m.key))
     flips.push(("t/" + m.key, "i/" + realm + "/" + id))
     opened.push((realm, folder))
   }
@@ -1299,10 +1297,24 @@ pub fn remote_plan_apply(src : sfbase::Source) -> Unit {
   }
   // (said done, with 撤销, only as the stations kept it: a refusal or no station reached says so instead)
   let n = flips.length()
-  rwrite_apply(src, ws, RWrite::{ ops, binds: bound, unbinds: [] }, on_ok=fn() {
-    // (撤销: what it made taken away, its bookmarks holding no tab; refused, as they were)
+  let owner = sfbase::account_principal_now()
+  rwrite_apply(src, ws, RWrite::{ ops, created: bound }, on_ok=fn() {
+    // (撤销: what it made taken away, then its bookmarks holding no tab; refused, as they were, their tabs by whatever
+    // they are named now)
     rsay(sf::t("web-pages.remote.folders.organized", args=[("items", n.to_string())]), action=sf::t("web-pages.remote.folders.undo"), run=fn() {
-      rwrite_apply(src, ws, RWrite::{ ops: undo, binds: [], unbinds: collections::arr_map(bound, fn(b) { b.0 }) })
+      // (another account's in view: no 撤销 of a write it did not make)
+      guard sfbase::account_principal_now() == owner else { return }
+      sfbase::remote_records_write(src, ws, undo, done=fn(ok) {
+        guard sfbase::account_principal_now() == owner else { return }
+        if ok {
+          // (what it made taken away holds no tab; one moved since, standing, holds what it held)
+          for b in bound {
+            ritem_let_go(src, ws, owner, b.0)
+          }
+        } else {
+          rwrote(false)
+        }
+      })
     })
   })
 }

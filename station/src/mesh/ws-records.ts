@@ -208,8 +208,9 @@ export class WsRecords {
   /// What a person reads of `ws` (`GET /ws-records`): the team's rows and their own, of `kinds`; live ones, or with
   /// `sinceRev` every one changed after it (deletions too). Bounded by WS_RECORDS_READ_MOST rows read (one more asked
   /// to know whether there are): a page cut there says `more`, and of changes its last row's rev, read on from it,
-  /// whatever of it the person may see (a page of others' own rows says none of them, and more all the same).
-  read(ws: string, viewer: string, kinds: string[], sinceRev: number | null): { rev: number; viewer: string; rows: WsRecordRow[]; more?: true } {
+  /// whatever of it the person may see (a page of others' own rows says none of them, and more all the same); the last
+  /// page says `more: false`, so a core tells a station that says it apart from one from before that says neither.
+  read(ws: string, viewer: string, kinds: string[], sinceRev: number | null): { rev: number; viewer: string; rows: WsRecordRow[]; more: boolean } {
     let rev = this.rev(ws);
     const rows: WsRecordRow[] = [];
     let more = false;
@@ -230,7 +231,7 @@ export class WsRecords {
         rows.push(rowOf(wireOf(r)));
       }
     }
-    return more ? { rev, viewer, rows, more: true } : { rev, viewer, rows };
+    return { rev, viewer, rows, more };
   }
 
   /// Every row of `ws` said in short (`wsRecords.digest`): what another station compares with what it keeps.

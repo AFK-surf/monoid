@@ -493,6 +493,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               let gen = next_place_actions_gen()
               last_gen.v = gen
               page_actions.set(Some((make, gen)))
+              // (let go of with what gave it, not only with the page: a part of the page made again in place (远程's
+              // list as 实验性功能's remoteWorkspace turns off) takes its keys off the bar with it)
+              signals::on_cleanup(fn() {
+                if page_actions.untracked() is Some((_, g)) && g == gen {
+                  page_actions.set(Option::None)
+                }
+              })
             }
             p.owns(fn() {
               if last_gen.v > 0 && page_actions.untracked() is Some((_, g)) && g == last_gen.v {

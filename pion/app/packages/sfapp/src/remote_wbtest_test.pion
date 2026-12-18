@@ -1037,3 +1037,29 @@ test "小屏 远程's 连接远程 sheet with a finger at 320, 360, 374, 375 and
   }
   if errs != [] { panic(errs.join("\n")) }
 }
+
+///|
+test "小屏 实验性功能 remoteWorkspace turned off and on again as 远程 is in view: off, no filter on its top bar and no ＋ on the bottom bar; on again, one filter that works" {
+  new_run()
+  let src = fixture_app("place-remote-ws")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:toggle-small")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Place("remote")) || t.all(.Button, label="筛选远程：与我有关").length() != 1 { panic("on: its filter") }
+  if !(bar_told_now.untracked() is Some(b) && b.action != "") { panic("on: the bottom bar's ＋") }
+  // off: 远程 as it was in place, nothing of the new 远程's on either bar
+  remote_workspace_set(t, src, false)
+  if sfbase::remote_workspace_on(src) || !(sfbase::app.nav.top() == .Place("remote")) { panic("off, in place") }
+  if t.query(.Button, label="筛选远程：与我有关") is Some(_) || t.query(.Button, label="筛选远程：全部") is Some(_) { panic("off: no filter left on the top bar") }
+  if bar_told_now.untracked() is Some(b) && b.action != "" { panic("off: no ＋ on the bottom bar") }
+  // on again: one filter, as it was, choosing 全部
+  remote_workspace_set(t, src, true)
+  if !(sfbase::app.nav.top() == .Place("remote")) { panic("on again: 远程's page") }
+  if t.all(.Button, label="筛选远程：与我有关").length() != 1 { panic("on again: one filter alone") }
+  if !(bar_told_now.untracked() is Some(b) && b.action != "") { panic("on again: the bottom bar's ＋") }
+  t.click(.Button, label="筛选远程：与我有关")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("全部")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_shows_all("ws1") { panic("on again: its filter works") }
+  if t.all(.Button, label="筛选远程：全部").length() != 1 || t.query(.Button, label="筛选远程：与我有关") is Some(_) { panic("on again: one filter alone, 全部 chosen") }
+}

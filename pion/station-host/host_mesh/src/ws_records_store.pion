@@ -172,8 +172,8 @@ fn WsRecordsStore::batch(self : WsRecordsStore, ws : String, owner : String, me 
   }
 }
 
-/// What a person reads of `ws` (`GET /ws-records`): `{rev, viewer, rows}`, and `more` where a page was cut at its
-/// limit (ws-records.ts `read`: one row more asked to know).
+/// What a person reads of `ws` (`GET /ws-records`): `{rev, viewer, rows, more}`, `more` true where a page was cut at
+/// its limit (ws-records.ts `read`: one row more asked to know), false on the last page.
 fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kinds : Array[String], since : Option[Int64]) -> Result[base_codec::Json, String] {
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
   let mut rev = match wsr_rev(db, ws) { Ok(r) => r; Err(e) => return Err(e) }
@@ -223,7 +223,7 @@ fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kin
     }
   }
   let out : Array[(String, base_codec::Json)] = [("rev", base_codec::json_int64(rev)), ("viewer", base_codec::json_str(viewer)), ("rows", base_codec::json_arr(rows))]
-  if more { out.push(("more", base_codec::json_bool(true))) }
+  out.push(("more", base_codec::json_bool(more)))
   Ok(base_codec::json_obj(out))
 }
 
