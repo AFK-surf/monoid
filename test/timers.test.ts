@@ -1,7 +1,12 @@
 // scripts/timers.ts: a line that sets a timer going says which it is with "timer:"; one that says so, or sets none, passes.
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { addedLines, untold, untoldIn } from "../scripts/timers.ts";
+import { fileURLToPath } from "node:url";
+import { addedLines, gitShowSpec, untold, untoldIn } from "../scripts/timers.ts";
 
 const POLLS = [
   "const id = setInterval(() => look(), 5_000);",
@@ -56,4 +61,45 @@ test("a whole file is read, and a timer whose lines a change touched is told: on
 test("the lines a unified diff adds, file by file", () => {
   const diff = "diff --git a/station/src/a.ts b/station/src/a.ts\n--- a/station/src/a.ts\n+++ b/station/src/a.ts\n@@ -3,0 +4,2 @@ x\n+a\n+b\n@@ -10 +12 @@\n-c\n+d\ndiff --git a/cloud/src/gone.ts b/cloud/src/gone.ts\n--- a/cloud/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-e\n";
   assert.deepEqual([...addedLines(diff)].map(([f, s]) => [f, [...s]]), [["station/src/a.ts", [4, 5, 12]]]);
+});
+
+test("gitShowSpec avoids double colon for the index", () => {
+  assert.equal(gitShowSpec(":", "station/src/a.ts"), ":station/src/a.ts");
+  assert.equal(gitShowSpec("HEAD", "station/src/a.ts"), "HEAD:station/src/a.ts");
+});
+
+test("CLI --at : reads staged files from the git index", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "timers-test-"));
+  const script = fileURLToPath(new URL("../scripts/timers.ts", import.meta.url));
+  const file = "station/src/a.ts";
+  // Strip inherited GIT_* vars (e.g. GIT_INDEX_FILE / GIT_DIR during pre-commit hooks) so git operates only on `tmp`.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  try {
+    mkdirSync(join(tmp, "station/src"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: tmp, env });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: tmp, env });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmp, env });
+
+    writeFileSync(join(tmp, file), "export const a = 1;\n");
+    execFileSync("git", ["add", file], { cwd: tmp, env });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: tmp, env });
+
+    writeFileSync(join(tmp, file), "export const a = 1;\nsetInterval(() => {}, 5_000);\n");
+    execFileSync("git", ["add", file], { cwd: tmp, env });
+    const diffUntold = execFileSync("git", ["diff", "--cached", "-U0"], { cwd: tmp, env, encoding: "utf8" });
+    const resUntold = spawnSync(process.execPath, [script, "--at", ":"], { cwd: tmp, env, input: diffUntold, encoding: "utf8" });
+    assert.equal(resUntold.status, 1);
+    assert.match(resUntold.stdout, /station\/src\/a\.ts:2:/);
+    assert.doesNotMatch(resUntold.stderr, /fatal:/);
+
+    writeFileSync(join(tmp, file), "export const a = 1;\nsetInterval(() => {}, 5_000); // timer: a heartbeat\n");
+    execFileSync("git", ["add", file], { cwd: tmp, env });
+    const diffTold = execFileSync("git", ["diff", "--cached", "-U0"], { cwd: tmp, env, encoding: "utf8" });
+    const resTold = spawnSync(process.execPath, [script, "--at", ":"], { cwd: tmp, env, input: diffTold, encoding: "utf8" });
+    assert.equal(resTold.status, 0);
+    assert.equal(resTold.stdout, "");
+    assert.doesNotMatch(resTold.stderr, /fatal:/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
