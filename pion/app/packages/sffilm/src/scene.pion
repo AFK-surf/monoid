@@ -74,6 +74,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         sffixture::fix_cascade_said(arg("STILLFAIL_FIX_CASCADE"))
         // (the first workspace's lists the person's own alone: STILLFAIL_FIX_MINE_ONLY=1)
         sffixture::fix_mine_only_said(arg("STILLFAIL_FIX_MINE_ONLY"))
+        // (the first workspace an org's as an org's starts: STILLFAIL_FIX_ORG=1)
+        sffixture::fix_org_said(arg("STILLFAIL_FIX_ORG"))
         // (a picture of a screen of the film's own: STILLFAIL_SCREEN_JPEG, its size STILLFAIL_SCREEN_SIZE as WxH)
         if arg("STILLFAIL_SCREEN_JPEG") != "" {
           match film::read_file_bytes(arg("STILLFAIL_SCREEN_JPEG")) {

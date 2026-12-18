@@ -1580,7 +1580,9 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       Some(diag.unwrap_or(codec::Json::Null))
     }
     // (the workspace as a member sees it, where its plugins are shown so: plugins_fixture.pion)
-    "workspace" => fixture_plugins_workspace(f.mode, value)
+    "workspace" => fix_org_workspace(fixture_plugins_workspace(f.mode, value))
+    // (an org's workspace holds no lock: the cloud refuses one, org_managed_no_lock)
+    "lock" => fix_org_lock(params, value)
     _ => value
   }
   // (chat-plugin-unchecked: its station's plugins could not be read)

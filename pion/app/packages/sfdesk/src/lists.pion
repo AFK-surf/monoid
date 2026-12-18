@@ -21,7 +21,8 @@ import "view"
 /// lists no station down).
 fn foot_trouble_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Option[codec::Json] {
   match workspace() {
-    Some(w) if sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention") =>
+    // (none where the workspace's org hid its stations from the person: nowhere for it to lead)
+    Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "stations") =>
     match settings::field(sfbase::chats_topic(src, w.id).value, "trouble") {
       t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => t
       _ => Option::None
@@ -44,6 +45,15 @@ fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 }
 
 ///|
+/// Whether 远程 shows in the workspace in view (none in view: it does), as the foot's live line asks.
+fn foot_remote_ok(workspace : () -> Option[sfbase::Workspace]) -> Bool {
+  match workspace() {
+    Some(w) => sfbase::workspace_feature_allowed(w.id, "remote")
+    Option::None => true
+  }
+}
+
+///|
 /// Smoothstep top scroll-edge fade span on the sidebar foot's topmost band. Kept strictly shorter than `foot_band`'s
 /// `pt = S4` (16pt) so the scrim reaches 100% opacity 4pt above the 32pt foot pills and scrolled chat rows never
 /// bleed through the semi-transparent `运行中 N` or station trouble controls.
@@ -54,7 +64,7 @@ let foot_fade_top : Double = 12.0
 /// row or the chip, the taller), none where it does not: what the lists under it leave clear at their foot, their last
 /// row and their bar.
 fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace]) -> Double {
-  let live = sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
+  let live = foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0
   let band = foot_trouble_of(src, workspace) is Some(_) || foot_jobs_of(src, workspace) > 0
   if !live && !band {
     return 0.0
@@ -78,7 +88,7 @@ fn lists_foot_h(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
 fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool) -> Unit {
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
-  let live_shows = fn() { sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
+  let live_shows = fn() { foot_remote_ok(workspace) && sfbase::remote_workspace_on(src) && sfpages::remote_urgent_count(src) > 0 }
   let band_shows = fn() { trouble() is Some(_) || jobs() > 0 }
   // Keep both optional foot rows grouped in one child of `o` (whose `lies_along(.Between)` separates top band and foot).
   o.show(at_once=true, fn() { live_shows() || band_shows() }, fn(foot) {

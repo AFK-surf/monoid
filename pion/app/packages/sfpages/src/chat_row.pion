@@ -982,13 +982,15 @@ pub fn chat_extra_items(src : sfbase::Source, r : sfbase::ChatRef, chat : Option
 /// workspace, 分享图片, 在 Slack 打开, 在飞书打开 or 在 Comma 打开, each where the viewer may.
 fn share_items(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double], may_share~ : Bool, may_publish~ : Bool, slack_url~ : String, slack_app~ : String, feishu_url~ : String, comma_url~ : String, comma_app~ : String) -> Array[Option[sf::MenuItem]] {
   let items : Array[Option[sf::MenuItem]] = []
-  if may_share {
+  // (sharing to other workspaces and as a picture is no item where the chat's workspace's org hid it from the person)
+  let sharing = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share")
+  if may_share && sharing {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.xshare"), icon="users", fn() {
       open_xshare(src, r, thread, from=.Unanchored)
     }),))
   }
   match thread {
-    Some(th) if may_publish =>
+    Some(th) if may_publish && sharing =>
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chat.shareImage"), icon="image-upload", fn() { open_publish(src, r, th) }),))
     _ => ()
   }

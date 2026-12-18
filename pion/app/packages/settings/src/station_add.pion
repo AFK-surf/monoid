@@ -73,6 +73,7 @@ fn station_ids(core : Core, here : Here) -> Option[Array[String]] {
 /// owners' and admins', none there yet nor any that only runs tasks. A ＋ or 添加 station over or beside it is not shown
 /// then, the page saying the same (place_action stays what the viewer may do).
 pub fn stations_first_here(core : Core, here : Here) -> Bool {
+  guard station_byod_here(core, here) else { return false }
   match station_ids(core, here) {
     Some(ids) => manager_of(core, here) == Some(true) && ids.length() == 0 && rigs_listed(core, here).length() == 0
     Option::None => false
@@ -87,6 +88,8 @@ pub fn stations_first_here(core : Core, here : Here) -> Bool {
 /// 连接's is its page's (src/sfpages connects.mbt connects_add).
 pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Beside) -> Unit] {
   match place {
+    // (none where the workspace's org binds its stations itself: station_byod_here)
+    "stations" if !station_byod_here(core, here) => Option::None
     "stations" =>
     match station_ids(core, here) {
       Some(ids) if manager_of(core, here) == Some(true) => Some(fn(from) { open_add_station(core, here, ids, from=from.anchor()) })
@@ -130,7 +133,7 @@ fn open_add_station(core : Core, here : Here, known : Array[String], existing? :
   let manager = manager_of(core, here) == Some(true)
   // (whether this machine can be added here, as the host says it as the panel opens: what the panel shows, on its way
   // out too, as sfpages' 本机 Station reads the host as it is asked)
-  let here_addable = local_station_addable_in(here.workspace, known)
+  let here_addable = local_station_addable_in(here.workspace, known) && station_byod_here(core, here)
   sf::panel_nodes(tr("android-settings.station.add"), fn(v, close) { add_station_body(v, core, here, manager, here_addable, close) }, from=from, tall=0.72, form=true, foot=fn(v, close) { add_station_foot(v, core, here, manager, close) })
 }
 
@@ -332,7 +335,7 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
   if !signals::untracked(sf::presenting) && (adding.workspace.untracked() != here.workspace || adding.known.untracked().length() > 0) {
     adding_reset([], false, workspace=here.workspace)
   }
-  let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) })
+  let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) && station_byod_here(core, here) })
   let relay = station_relay()
   let now = adding_now(core, here)
   v.box(fn(col) {
@@ -1047,4 +1050,26 @@ pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) ->
     if hub is codec::Json::Object(_) { return false }
   }
   true
+}
+
+///|
+/// Whether people may bring stations of their own into the workspace in view: always, unless its org binds its
+/// stations itself (`org.allow_byod_station: false`), when no way of adding one or this machine is offered here.
+pub fn station_byod_here(core : Core, here : Here) -> Bool {
+  let _ = here
+  (core.stations_own)()
+}
+
+///|
+/// Whether station `station` of the workspace in view is its org's (`stations[].managed: "org"` in its view): how it is
+/// named, run, retired or taken out is the org's console's, not this app's.
+pub fn station_org_managed(core : Core, here : Here, station : String) -> Bool {
+  let ws = workspace_of(station)
+  let id = if ws != "" && station.starts_with(ws + "/") { station.slice(ws.length() + 1, station.length()) } else { station }
+  for s in items(workspace_view(core, here).value, "stations") {
+    if text(Some(s), "id") == id {
+      return text(Some(s), "managed") == "org"
+    }
+  }
+  false
 }

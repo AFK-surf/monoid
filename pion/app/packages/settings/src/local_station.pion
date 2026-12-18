@@ -204,8 +204,9 @@ fn press_add_here(core : Core, here : Here, join_station : Option[String], close
 /// station): the viewer manages it (only they are given a token) and this machine can be added to it, its home's
 /// safe mode not keeping it out (that one is said, with why, on the stations' page, where 添加 station leads).
 pub fn add_here_offered(core : Core, here : Here) -> Bool {
-  // (nothing of the core read where the app adds no station here: a phone's, a page's)
-  if !local_station_managed() {
+  // (nothing of the core read where the app adds no station here: a phone's, a page's; nor where the workspace's org
+  // binds its stations itself)
+  if !local_station_managed() || !station_byod_here(core, here) {
     return false
   }
   match station_ids(core, here) {

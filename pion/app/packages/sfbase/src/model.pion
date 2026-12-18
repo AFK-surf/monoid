@@ -771,6 +771,9 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
             if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
             ui_changed = true
           }
+          let (org_moved, hidden_moved) = workspace_policy_note(id, w)
+          if org_moved { org_changed = true }
+          if hidden_moved { ui_changed = true }
           workspace_stations_known.set(id, count(Some(w), "stations"))
           all.push(Workspace::{
             id: id,
@@ -797,6 +800,11 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
       workspace_ui_config_known.remove(id)
       ui_changed = true
     }
+  }
+  if answered {
+    let (orgs_gone, hidden_gone) = workspace_policy_keep(seen)
+    if orgs_gone { org_changed = true }
+    if hidden_gone { ui_changed = true }
   }
   if org_changed { workspace_org_version.set(workspace_org_version.untracked() + 1) }
   if ui_changed { workspace_ui_config_version.set(workspace_ui_config_version.untracked() + 1) }

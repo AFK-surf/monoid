@@ -23,6 +23,10 @@ pub struct XsharePlace {
   pub role : Option[String]
   pub emoji : Option[String]
   pub icon : Option[String]
+  /// The org it belongs to (`org.id`), `""` for a workspace of none.
+  pub org : String
+  /// Whether its org lets its chats be shared outside the org (`org.allow_external_xshare`; true where unsaid).
+  pub outside : Bool
 }
 
 /// What `chat.xshare` asked: the workspaces to share with, and whether their agents may send (`Asked`).
@@ -395,15 +399,18 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
     }
     sb.to_string() + " · " + (if write { i18n::tr(lang, "core-views.xshare.write") } else { i18n::tr(lang, "core-views.xshare.read") })
   }
-  let may = starter || role == Some("owner") || role == Some("admin")
+  // (an org keeping its chats in: a workspace outside it is offered only where the chat is shared with it already,
+  // to be unticked; with nothing left to offer and nothing shared, there is nothing to ask)
+  let offer = xshare_offerable(places, ws_here, others, ids)
+  let may = (starter || role == Some("owner") || role == Some("admin")) && (offer.length() > 0 || ids.length() > 0)
   let offered : Array[base_codec::Json] = []
-  for i in 0..<others.length() {
-    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(others[i].id)), ("name", base_codec::json_str(others[i].name))]
-    let marks = xshare_mark_of(Some(others[i]))
+  for i in 0..<offer.length() {
+    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(offer[i].id)), ("name", base_codec::json_str(offer[i].name))]
+    let marks = xshare_mark_of(Some(offer[i]))
     for m in 0..<marks.length() {
       fields.push(marks[m])
     }
-    fields.push(("on", base_codec::json_bool(ids.contains(others[i].id))))
+    fields.push(("on", base_codec::json_bool(ids.contains(offer[i].id))))
     offered.push(base_codec::json_obj(fields))
   }
   let out_fields : Array[(String, base_codec::Json)] = [
@@ -718,6 +725,13 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
     None => None
   }
   let (before_to, _) = match a.before { Some(b) => b; None => { let (t, w, _) = xshare_held(kept); (t, w) } }
+  match xshare_outside_refused(lang, all, addr_ws, a.to, before_to) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   // Those it is shared with that the viewer is not in stay: they are not ticked or unticked here.
   let to : Array[String] = []
   for i in 0..<a.to.length() {
@@ -1256,7 +1270,8 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     }
     let may = match place {
       None => false
-      Some(p) => row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")
+      // (its org keeping its chats in: never offered to a workspace outside it, cc_xshare_org.pion)
+      Some(p) => (row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")) && xshare_may_reach(place, xshare_place(all, here))
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(chat_st)),

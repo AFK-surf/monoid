@@ -492,6 +492,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stateBusy", "bool", { default: true, doc: "As StationView's." }],
     ["problems", vec("StationProblem"), { doc: "As StationView's." }],
     ["unprotected", opt("bool"), { doc: "As StationView's." }],
+    ["managed", opt("String"), { doc: "`org` where the workspace's org owns it (the cloud's `stations[].managed`): how it is named, run, retired or taken out is the org console's. Absent otherwise, and from a cloud before it." }],
     ["protect", opt("bool"), { doc: "As StationView's." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "As StationView's." }],
     ["lastSeen", opt("i64"), { client: opt("I54"), doc: "Last online time in seconds. When offline, includes confirmed contact on this device." }],

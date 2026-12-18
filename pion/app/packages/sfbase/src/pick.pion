@@ -121,12 +121,21 @@ pub fn message_items(link : String, words : String, go : () -> Unit) -> Array[Op
       copy_out(link, said=sf::t("common.link.copied"))
     }),))
   }
-  items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
-    pick_clear()
-    go()
-  }),))
+  // (多选 none where its turn is offered no picture: message_pick_none)
+  if !physical_equal(go, message_pick_none) {
+    items.push(Some(sf::menu_item_of(sf::t("web-main.chat.selectMessages"), icon="check-circle", fn() {
+      pick_clear()
+      go()
+    }),))
+  }
   items
 }
+
+///|
+/// A message's turn offered with no 多选 to share it as a picture (its workspace's org hid `chat_share` from the
+/// person): its words and link alone in its menus (message_items, a right click's).
+// monoid-process-global: a constant compared by identity, never written.
+pub let message_pick_none : () -> Unit = fn() { }
 
 ///|
 /// Let go of what is picked.

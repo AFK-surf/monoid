@@ -931,7 +931,7 @@ fn first_station_bar_node(bar : view::View, src : sfbase::Source) -> Unit {
   .gap(.Is(8.0), loc="src/sfdesk/page_pane.pion@stillfail")
   .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/page_pane.pion@stillfail")
   |> ignore
-  bar.show(fn() { sfbase::inbox_on(src) }, fn(left) {
+  bar.show(fn() { sfbase::inbox_on(src) && sfbase::attention_allowed(src) }, fn(left) {
     sf::bar_pill_group_node(left, height=40.0, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
       sf::round_key_node(pill, "bell", fn() { sfbase::tr("web-main.attention.inboxTitle") }, fn() { sfbase::open_page(.Place("attention")) }, loc="src/sfdesk/page_pane.pion@stillfail")
     }, loc="src/sfdesk/page_pane.pion@stillfail")

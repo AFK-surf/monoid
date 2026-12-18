@@ -1061,6 +1061,24 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     host_reacts(root, wid, fn() { sfbase::activity_snapshot(src) }, sfbase::activity_send)
     host_reacts(root, wid, fn() { sfbase::activity_destination(src) }, fn(dest) { sfbase::activity_open(src, dest) })
   }
+  // (a page of a feature the workspace in view's org hid from the person as it showed: gone back from at once, to the
+  // page under it or Home, each window its own stack: sfbase's pages_fall_back)
+  // (heard as what the org hides changes and as a page is put on the stack, a page reached by a link or history too)
+  root.reacts(fn() {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) =>
+      match sfbase::pages_hidden_from(w.id, sfbase::app.nav.pages()) {
+        Some(i) => Some((w.id, i))
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
+  }, fn(hidden : Option[(String, Int)]) {
+    match hidden {
+      Some((id, _)) => sfbase::pages_fall_back(id)
+      Option::None => ()
+    }
+  })
   // Keep the prefs reader with the tree from its first read, including before the first frame is built.
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value

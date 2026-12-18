@@ -261,19 +261,35 @@ pub fn project_chat_row_of_record(
   let mut ws_role = "member"
   let mut members : Array[base_codec::Json] = []
   let mut has_other_workspace = false
+  // (an org keeping its chats in: a workspace outside it is no other to share with, as `chat.xshare` offers none,
+  // `cc_xshare_org.pion`; the org of each workspace this account keeps, by its id)
+  let orgs : Map[String, String] = Map::new()
+  let mut here_org = ""
+  let mut here_keeps_in = false
+  let others : Array[String] = []
   match store::list_workspaces(db) {
     sql::SqlResult::Ok(wrows) => {
       for wi in 0..<wrows.length() {
         let wr = wrows[wi]
+        let wj = parse_json_or_null(wr.json)
+        let org_id = match base_codec::json_get(wj, "org") {
+          Some(o) => j_str(o, "id")
+          None => ""
+        }
+        orgs.set(wr.id, org_id)
         if wr.id == ws_id {
-          let wj = parse_json_or_null(wr.json)
           members = j_arr(wj, "members")
           match j_opt_str(wj, "role") {
             Some(r) => { ws_role = r }
             None => ()
           }
+          here_org = org_id
+          here_keeps_in = org_id != "" && (match base_codec::json_get(wj, "org") {
+            Some(o) => base_codec::json_get(o, "allow_external_xshare") is Some(base_codec::Json::Bool(false))
+            None => false
+          })
         } else if places.is_none() && ws_id.length() > 0 && wr.id.length() > 0 {
-          has_other_workspace = true
+          others.push(wr.id)
         }
       }
     }
@@ -289,9 +305,23 @@ pub fn project_chat_row_of_record(
             None => ()
           }
         } else if ws_id.length() > 0 && pid.length() > 0 {
+          // (the places the core gives are those the chat's workspace may reach already: xshare_roles_for)
           has_other_workspace = true
         }
       }
+    }
+    None => ()
+  }
+  for i in 0..<others.length() {
+    if !here_keeps_in || orgs.get(others[i]) == Some(here_org) {
+      has_other_workspace = true
+    }
+  }
+  // (one it is shared with already, outside the org too: its sharing opened to be unticked)
+  match base_codec::json_get(raw, "xshare") {
+    Some(x) => match base_codec::json_get(x, "to") {
+      Some(base_codec::Json::Arr(to)) if to.length() > 0 => has_other_workspace = true
+      _ => ()
     }
     None => ()
   }

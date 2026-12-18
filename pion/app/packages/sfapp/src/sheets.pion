@@ -159,7 +159,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let outlines = fn() { finds() && (src.asks_outline)() }
   let remote = fn() {
     match view() {
-      Some(cv) => sfbase::chat_has_remote(cv)
+      Some(cv) => sfbase::chat_has_remote(cv) && sfbase::remote_allowed_at(r.station)
       Option::None => false
     }
   }
@@ -868,7 +868,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     }, loc="src/sfapp/sheets.pion@stillfail")
     let has_remote = fn() {
       match chat_cv() {
-        Some(cv) => sfbase::chat_has_remote(cv)
+        Some(cv) => sfbase::chat_has_remote(cv) && sfbase::remote_allowed_at(r.station)
         Option::None => false
       }
     }

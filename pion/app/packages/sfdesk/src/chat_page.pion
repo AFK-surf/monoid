@@ -394,7 +394,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
         []
       }
       let screens = view.screens
-      let screen = if sfbase::chat_has_remote(view) {
+      let screen = if sfbase::chat_has_remote(view) && sfbase::remote_allowed_at(r.station) {
         Some(
           (
             fn() {

@@ -78,6 +78,11 @@ pub struct Core {
   pub pick_picture : ((Option[Bytes]) -> Unit) -> Bool
   pub bars : () -> (Array[Array[String]], Int)
   pub set_bars : (Array[Array[String]], Int) -> Unit
+  /// Whether a place (a bar's, a rail's) shows in the workspace in view: not one its org hid from the person.
+  pub place_shown : (String) -> Bool
+  /// Whether people may bring stations of their own into the workspace in view (its org's `allow_byod_station`),
+  /// as the workspaces' list says it: read with no topic of its own.
+  pub stations_own : () -> Bool
   pub reporting : () -> Option[Bool]
   pub set_reporting : (Bool) -> Unit
   pub share_card : () -> Unit

@@ -140,6 +140,11 @@ fn chat_picked_words(p : ui::WordsPicked, m : sfbase::Message, whole : Bool) -> 
 /// trimmed, nothing where that is empty), what is picked let go then. One for each pick (its `made`). A finger's pick
 /// in what `v` holds has the page's bar over it instead (@sf.pick_bar_node: 引用, 复制, 全选, the message's own items, its
 /// MessageShare in the chat `here` is: message_share_of).
+fn chat_share_ok(r : sfbase::ChatRef) -> Bool {
+  sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share")
+}
+
+///|
 fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, here : MessageNodeHere, rows : ChatBodyList) -> Unit {
   let draft = r.station + ":" + r.session
   let wid = ui::reactive_window_id()
@@ -156,7 +161,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
         }
       }
       let single = match chat_picked_message(v, rows) {
-        Some((sp, sm)) if !here_moving(here) => Some((fn() { if !here_moving_refused(here) { chat_quote_of(src, draft, sp, sm) } }, fn() { chat_excerpt_share_of(src, here, sp, sm) }))
+        Some((sp, sm)) if !here_moving(here) => Some((fn() { if !here_moving_refused(here) { chat_quote_of(src, draft, sp, sm) } }, if chat_share_ok(r) { Some(fn() { chat_excerpt_share_of(src, here, sp, sm) }) } else { Option::None }))
         _ => Option::None
       }
       Some((share_keys, single))
@@ -225,12 +230,14 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
           ui::picked_let_go()
         },
       })
-      items.push(sf::PickBarItem::{
-        label: sf::t("web-main.chat.shareExcerpt.pill"),
-        icon: "share",
-        mark: false,
-        press: fn() { chat_excerpt_share_of(src, here, p, m, whole=whole) },
-      })
+      if chat_share_ok(r) {
+        items.push(sf::PickBarItem::{
+          label: sf::t("web-main.chat.shareExcerpt.pill"),
+          icon: "share",
+          mark: false,
+          press: fn() { chat_excerpt_share_of(src, here, p, m, whole=whole) },
+        })
+      }
       if !whole {
         items.push(sf::PickBarItem::{
           label: sf::t("android-chat.annotate.selectAll"),
@@ -317,7 +324,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       }
       let actions : Array[sf::PickBarAction] = [sf::pick_bar_action(fn() { sf::t("web-main.chat.quote") }, icon=if p.ends_at_start { "quote-open" } else { "quote" }, fn(_) { if !here_moving_refused(here) { chat_quote_take(v, src, draft, rows) } })]
       actions.push(sf::pick_bar_action(fn() { sf::t("web-main.chat.sideAsk") }, icon="chat", fn(_) { chat_side_take(v, src, r, here, rows) }))
-      if utf16::trim(p.text, chars=" \n\t\r") != "" {
+      if utf16::trim(p.text, chars=" \n\t\r") != "" && chat_share_ok(r) {
         actions.push(sf::pick_bar_action(fn() { sf::t("web-main.chat.shareExcerpt.pill") }, icon="share", fn(_) { chat_excerpt_share_take(v, src, here, rows) }))
       }
       let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.pion@stillfail")
