@@ -3464,7 +3464,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
             }
             _ => ()
           }
-          // (a switch of 实验性功能: true on, null off)
+          // (a switch of 实验性功能: true on, false or null off; the made-up app's switches are all off by default)
           match settings::field(Some(params), "experimental") {
             Some(codec::Json::Object(m)) =>
             { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {

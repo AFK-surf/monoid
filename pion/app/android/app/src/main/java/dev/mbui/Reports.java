@@ -122,12 +122,12 @@ final class Reports {
             // Comma's look as the prefs last said it (n 1 on, 0 off), kept so the next run's first frame is made in it
             case "set_comma_look": {
                 android.content.SharedPreferences prefs = app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE);
-                if (prefs.getBoolean(COMMA_LOOK_KEY, false) != (n != 0)) prefs.edit().putBoolean(COMMA_LOOK_KEY, n != 0).apply();
+                if (!prefs.contains(COMMA_LOOK_KEY) || prefs.getBoolean(COMMA_LOOK_KEY, true) != (n != 0)) prefs.edit().putBoolean(COMMA_LOOK_KEY, n != 0).apply();
                 return 1;
             }
-            // Comma's look kept: 1 on, 0 off or none kept
+            // Comma's look kept: 1 on or none kept (it is on by default), 0 off
             case "comma_look":
-                return app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(COMMA_LOOK_KEY, false) ? 1 : 0;
+                return app.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(COMMA_LOOK_KEY, true) ? 1 : 0;
             // the workspace last in view, kept for frame-0 cold-start pre-subscription (Reports.saveLastWorkspace)
             case "set_last_workspace":
                 saveLastWorkspace(app, a);

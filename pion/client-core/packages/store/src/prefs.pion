@@ -701,7 +701,8 @@ pub fn apply_prefs_patch(
           }
           _ => ()
         }
-        // (an experimental switch of a feature the registry has as one, on or off; off is none kept)
+        // (an experimental switch of a feature the registry has as one, on or off; its default is none kept, so `true`
+        // of one on by default lets go of the device's `false`)
         if field == "experimental" {
           let on = match entry {
             base_codec::Json::Bool(b) => b
@@ -710,7 +711,7 @@ pub fn apply_prefs_patch(
           if !is_experimental_feature(sk) {
             return Err("invalid:experimental." + sk)
           }
-          if !on {
+          if on == feature_default_on(sk) {
             map_m.remove(sk)
             continue
           }

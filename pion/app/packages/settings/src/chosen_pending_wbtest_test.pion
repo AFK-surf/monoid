@@ -226,3 +226,26 @@ test "chosen: one the core already keeps, another device's dark coming before it
   stop()
   reset()
 }
+
+///|
+test "a switch of 实验性功能 turned off says false, so one on by default (commaLook) stays off; turned on says true" {
+  reset()
+  let calls : Array[(String, codec::Json)] = []
+  let core = Core::{
+    ..pw_ask_test_core(signals::signal(codec::Json::Null), []),
+    call: fn(name, params, _done) { calls.push((name, params)) },
+  }
+  let on_by_default = Some(obj([("features", obj([("commaLook", codec::Json::True)]))]))
+  set_experimental(core, "commaLook", false)
+  if calls.length() != 1 || calls[0].0 != "prefs.set" || calls[0].1.stringify() != "{\"experimental\":{\"commaLook\":false}}" {
+    panic("off: " + collections::arr_map(calls, fn(c) { c.0 + " " + c.1.stringify() }).join(", "))
+  }
+  if feature_from(on_by_default, "commaLook") {
+    panic("off shown at once, before the core keeps it")
+  }
+  set_experimental(core, "commaLook", true)
+  if calls.length() != 2 || calls[1].1.stringify() != "{\"experimental\":{\"commaLook\":true}}" || !feature_from(on_by_default, "commaLook") {
+    panic("on: " + calls[calls.length() - 1].1.stringify())
+  }
+  reset()
+}

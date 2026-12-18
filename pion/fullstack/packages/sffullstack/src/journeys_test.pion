@@ -220,7 +220,8 @@ fn fs_image_journey(seed : Int) -> Option[String] {
       fs.close()
       return Some("the image was shown failed")
     }
-    if fs.t.drawn_images().length() > 0 {
+    // (the screenshot's own picture: Comma's look draws its icons as pictures too, comma_ui's SVG icons)
+    if fs_drawn_picture(fs.t, "/shot.png") {
       settled = (fs.rt.now() - start).to_int()
     }
   }
@@ -231,6 +232,16 @@ fn fs_image_journey(seed : Int) -> Option[String] {
   }
   fs_note("image", settled)
   None
+}
+
+/// Whether the last frame drew the picture handed over as the file ending `name`.
+fn fs_drawn_picture(t : ui::Tester, name : String) -> Bool {
+  for e in t.drawlist_images() {
+    if e.1.ends_with(name) {
+      return true
+    }
+  }
+  false
 }
 
 /// A chat with two unread messages open in a window shown but not in front (so this device reads none of it), read
