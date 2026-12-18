@@ -732,12 +732,3 @@ pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[B
   let armed = self.client_reports.fresh.on_link(st, snap, self.rt.now(), self.fresh_wall_now())
   self.fresh_flush_emitted(armed)
 }
-
-pub fn ClientCore::fresh_try(self : ClientCore, st : String) -> Unit {
-  self.client_reports.fresh.on_try(st)
-}
-
-pub fn ClientCore::fresh_heard(self : ClientCore, st : String) -> Unit {
-  self.client_reports.fresh.on_heard(st, self.rt.now(), self.fresh_wall_now())
-  self.fresh_flush_emitted(false)
-}

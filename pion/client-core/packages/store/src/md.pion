@@ -1203,15 +1203,6 @@ fn read_sizes_of(b : sql::Burst, station : sql::SqlParam, keys : Array[String]) 
   sql::SqlResult::Ok(out)
 }
 
-/// Flush all pending `log_use`, touch, and `md_kept` writes using an already-open `Burst`
-/// (caller owns `in_tx` commit/rollback). When `allow_evict` is true, performs at most one
-/// bounded eviction page (`md_evict_page()`) and leaves `self.budget.evicting` set until size
-/// falls to `md_kept_most() * md_kept_to_percent() / 100`.
-pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Bool = true) -> sql::SqlResult[Bool] {
-  // External transactions can roll back after we return. Leave the next read to SQLite.
-  self.flush_owned(b, false, allow_evict=allow_evict)
-}
-
 fn MdStore::flush_owned(self : MdStore, b : sql::Burst, cache_reads : Bool, allow_evict : Bool = true) -> sql::SqlResult[Bool] {
   self.drain_evicted()
   self.asked_later = false

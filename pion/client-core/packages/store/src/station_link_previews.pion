@@ -8,11 +8,6 @@ pub fn sql_station_link_previews_prune() -> String {
   "OR (recent.confirmed IS old.confirmed AND recent.kind < old.kind)) LIMIT 1 OFFSET max(0, ?4 - 1)))"
 }
 
-/// Retain the latest confirmations of one station's link-preview documents.
-pub fn prune_station_link_previews(db : sql::Sql, station : String, most : Int) -> sql::SqlResult[Unit] {
-  prune_station_memory_kind(db, station, "linkPreview", most)
-}
-
 /// Retain the latest `most` confirmations of one station's memory documents of `kind` (`memory\n<kind>\n…`,
 /// `docs.ts` `boundStationDocs`: `linkPreview`, `filePeek`, `messagePeek`).
 pub fn prune_station_memory_kind(db : sql::Sql, station : String, kind : String, most : Int) -> sql::SqlResult[Unit] {

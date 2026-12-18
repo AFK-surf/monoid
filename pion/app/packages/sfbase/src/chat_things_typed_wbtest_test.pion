@@ -11,7 +11,20 @@ test "chat things and pulls alone agree with JSON for duplicate keys, odd rows a
   let plain = Some(tt_codec(text))
   let rows = chat_things_of(plain)
   let fallback = chat_things_pulls_of(plain)
+  let kinds = ["media", "files", "links", "pulls", "other"]
+  let typed_kinds : Array[Array[ChatThing]] = []
+  let plain_kinds : Array[Array[ChatThing]] = []
+  for k in kinds {
+    typed_kinds.push(chat_things_list_of(Some(head), k))
+    plain_kinds.push(chat_things_list_of(plain, k))
+  }
+  let typed_media = chat_things_media_of(Some(head))
+  let plain_media = chat_things_media_of(plain)
   chats_typed_lookup.v = was
+  for i, got in [typed_kinds, plain_kinds] {
+    if got[0] != rows.media || got[1] != rows.files || got[2] != rows.links || got[3] != rows.pulls || got[4].length() != 0 { panic("kind \{i}") }
+  }
+  if typed_media != (rows.media, rows.media_days) || plain_media != typed_media || rows.files.length() != 3 || rows.links.length() != 1 { panic("media alone") }
   if typed != rows || pulls != rows.pulls || fallback != pulls || pulls[0].checks_failed != 2 { panic("different rows") }
   if typed.files[0] != chat_thing_empty() || typed.files[1] != chat_thing_empty() || typed.media[0].file.name != "M" || typed.media_days[0].groups[0].items[0].key != "n" { panic("file or day") }
   if chat_things_of(Some(head)) != chat_things_empty() || chat_things_of(Option::None) != chat_things_empty() { panic("no rows") }

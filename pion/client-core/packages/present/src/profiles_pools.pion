@@ -1223,20 +1223,6 @@ fn ov_add_speed(out : Array[(String, OvTook)], pool : String, at : Double, outpu
   t.add(at, output, ms)
 }
 
-/// `speedsOf`: each pool's quarters and hours, of the stations its accounts are on, merged in their order.
-pub fn ov_speeds_of(items : Array[base_codec::Json], pace : (String) -> base_codec::Json, memo : Option[OvPaceMemo] = None) -> Array[(String, OvTook, OvTook)] {
-  let stations : Array[String] = []
-  for i in items {
-    for m in cj_arr(i, "members") {
-      let st = ov_str(m, "station")
-      if !stations.contains(st) {
-        stations.push(st)
-      }
-    }
-  }
-  ov_speeds_of_stations(stations, pace, memo=memo)
-}
-
 /// `sliding`: each window's tokens a second (to a tenth), the windows `width` long ending at each of `ends`.
 fn ov_sliding(took : OvTook, ends : Array[Double], width : Int) -> Array[Double] {
   let out : Array[Double] = []

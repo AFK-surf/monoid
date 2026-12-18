@@ -1012,18 +1012,6 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   ops_station_admin_request(op, params)
 }
 
-/// Real station HTTP request for `chat.send` (`POST /threads/<thread>/messages`, `station/sync.ts` `post`).
-pub fn chat_send_request(station : String, thread : Int, body : base_codec::Json) -> OpRequest {
-  OpRequest::{
-    target: OpTarget::Station(station),
-    method: "POST",
-    path: "/threads/" + thread.to_string() + "/messages",
-    body: Some(body),
-    fallback: None,
-    effect: OpEffect::Thread(false),
-  }
-}
-
 /// Real station HTTP request for `markRead` (`PUT /threads/<thread>/read`, `{ n }`, `station/sync.ts` `read`).
 pub fn chat_read_request(station : String, thread : Int, n : Int) -> OpRequest {
   OpRequest::{
