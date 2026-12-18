@@ -30,6 +30,17 @@ enum LeafPostWait {
 
 /// The scope a dial of `address` (`<workspace>/<target>`) on `endpoint` goes in, none to dial it as before (`prepare`).
 pub fn LeafLinks::prepare_k(self : LeafLinks, address : String, endpoint : base_codec::Json, k : (effect::Exit[Option[String]]) -> Unit, trace : Option[mesh::PrepareTrace] = None) -> Unit {
+  self.prepare_inner_k(address, endpoint, false, k, trace=trace)
+}
+
+fn LeafLinks::prepare_inner_k(
+  self : LeafLinks,
+  address : String,
+  endpoint : base_codec::Json,
+  known : Bool,
+  k : (effect::Exit[Option[String]]) -> Unit,
+  trace : Option[mesh::PrepareTrace] = None,
+) -> Unit {
   let at = address.index_of("/")
   if at < 1 {
     leaf_trace_stage(trace, "skip:addr")
@@ -47,7 +58,61 @@ pub fn LeafLinks::prepare_k(self : LeafLinks, address : String, endpoint : base_
     }
   }
   let deadline = self.sh.rt.now() + leaf_attach_timeout_ms(self.effective_slot_rtt_ms(slot)).to_int64()
-  self.prepare_loop(slot, target, deadline, [false], k, trace)
+  self.prepare_loop(slot, target, deadline, [known], k, trace)
+}
+
+/// Dial-site wrapper over `prepare_k`: if a dial fails with `leaf_no_ingress` because the workspace's last ingress
+/// left and its endpoint scope was cleanly removed (or a replacement ingress is already present), retry `prepare_inner_k`
+/// once so concurrent dials do not fail as a storm. When a replacement slot is already live, retry with `known=true` so
+/// the dial waits for its first config rather than downgrading via `skip:no-config`. When `iroh.meshRemove` failed and
+/// the old slot remains without an owner or active link, never retry or downgrade.
+pub fn LeafLinks::prepare_dial_k(
+  self : LeafLinks,
+  address : String,
+  endpoint : base_codec::Json,
+  k : (effect::Exit[Option[String]]) -> Unit,
+  trace : Option[mesh::PrepareTrace] = None,
+) -> Unit {
+  self.prepare_k(address, endpoint, fn(ex : effect::Exit[Option[String]]) -> Unit {
+    match ex {
+      effect::Exit::Failed(e) =>
+      match mesh::mesh_error_of(e) {
+        Some(me) if me.cause == "leaf_no_ingress" => {
+          let at = address.index_of("/")
+          if at >= 1 {
+            let workspace = address.slice(0, at)
+            let retry_known : Option[Bool] = match self.slot_of(endpoint, workspace, false) {
+              None => Some(false)
+              Some(s) => if s.owner.is_some() || s.active_links > 0 || s.removing.is_some() { Some(true) } else { None }
+            }
+            match retry_known {
+              Some(known) => {
+                match trace {
+                  Some(t) => {
+                    t.ingress = ""
+                    t.stage = "enter"
+                    t.held_by = ""
+                    t.done_ms = -1
+                    t.configure_ms = -1
+                    t.post_head_ms = -1
+                    t.post_body_ms = -1
+                    t.use_ms = -1
+                  }
+                  None => ()
+                }
+                self.prepare_inner_k(address, endpoint, known, k, trace=trace)
+                return
+              }
+              None => ()
+            }
+          }
+          k(effect::Exit::Failed(e))
+        }
+        _ => k(effect::Exit::Failed(e))
+      }
+      other => k(other)
+    }
+  }, trace=trace)
 }
 
 /// The owner, if it is one that has not answered its first config in time, marked stalled and aborted where another
