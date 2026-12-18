@@ -924,6 +924,11 @@ test "window_keys_faults: the new 远程 (实验性功能 remoteWorkspace on: it
     // (all of the workspace's views: the simulator's row, pressed, its screen over the page, no window opening here)
     sfbase::remote_show_all("ws1", true)
     t.run_for(ui::move_most_ms)
+    // (what runs on the machines is 远程's list's: on the tape, the list brought in to press it)
+    if sfdesk::wide.tape.get() {
+      sfdesk::wide.tape_at.set(sfdesk::TapePane::Side)
+      t.run_for(ui::move_most_ms)
+    }
     t.tap_text("iPhone 17 Pro")
     t.run_for(ui::move_most_ms)
     // (a tab of 远程's workspace on the wide frame, its screen over the page on a phone's)
@@ -936,16 +941,14 @@ test "window_keys_faults: the new 远程 (实验性功能 remoteWorkspace on: it
       sfbase::go_back() |> ignore
     }
     t.run_for(ui::move_most_ms)
-    // (与我有关 again: 全部's cards of every view take the window over the machines' lines)
+    // (与我有关 again; on the tape the machines' page brought over the list)
     sfbase::remote_show_all("ws1", false)
     t.run_for(ui::move_most_ms)
-    // Willow's card's 终端 (remote screens intentionally catch Ctrl+T after #8708 once focused)
-    // (its words on a wide page; its mark alone, said with its machine's name, where the page is narrower)
-    match t.query(.Button, label="Willow 终端") {
-      Some(_) => t.click(.Button, label="Willow 终端")
-      Option::None => t.tap_text("终端")
+    if sfdesk::wide.tape.get() && !(sfdesk::wide.tape_at.get() is Page) {
+      page_over(t, win.1)
     }
-    t.run_for(ui::move_most_ms)
+    // Willow's line, then its 新建终端 (remote screens intentionally catch Ctrl+T after #8708 once focused)
+    launcher_connect(t, "Willow", "新建终端")
     if !(named_at(t, "粘贴") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:800: place-remote 终端 did not open Terminal (\{win.0})") }
     assert_no_wk_faults(t, "place-remote terminal \{win.0}")
   }

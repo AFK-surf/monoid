@@ -179,9 +179,11 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (what the app's UI links itself whatever the core: its words and their JSON, the shell its on-device
     # speech-to-text provider reaches the network by, and their workspaces' manifests)
     # (and the core's bus its frames come on, `core_bus`, which the app's `core` takes them off whatever the host)
+    # (and the workspace records the app reads, `ws_records`, with the rules package it is made of)
     (("pion/client-core/packages/i18n/", "pion/client-core/packages/words/", "pion/base/packages/base_codec/",
       "pion/client-core/packages/core_bus/", "pion/base/packages/shell/",
-      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock"),
+      "pion/client-core/pion.toml", "pion/client-core/pion.lock", "pion/base/pion.toml", "pion/base/pion.lock",
+      "pion/rules/packages/ws_records/", "pion/rules/packages/form/", "pion/rules/pion.toml", "pion/rules/pion.lock"),
      ("ui_smoke", "ui_suites")),
     # (the manifests of the plugins' workspaces, which their packages above take their dependencies from)
     (("pion/plugin_registry/pion.toml", "pion/plugin_registry/pion.lock"),

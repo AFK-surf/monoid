@@ -417,7 +417,7 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
           b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
           if on {
             sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
-              sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips, live_listed=false)
+              sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips)
             }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k))
           } else {
             sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {

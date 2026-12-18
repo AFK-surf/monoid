@@ -408,6 +408,9 @@ fn ClientCore::drop_workspace_locked(
   let _ = self.membership.complete_purge(ws, op_gen)
   let has_bound_sub = self.membership.effective_sub().length() > 0
 
+  // (a workspace's records' reads begun before it went take nothing of their answers, every other workspace's
+  // taken as ever: cc_ws_records.pion)
+  self.ws_records_ws_gone(ws)
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     if self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {

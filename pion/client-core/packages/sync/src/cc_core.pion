@@ -334,6 +334,12 @@ pub struct ClientCore {
   pub board_drafts_held : Array[views::BoardDraftRecord]
   // A workspace's records written here and not yet answered, by `<workspace>\u{1f}<row key>` (cc_ws_records.pion).
   pub ws_records_pending : Map[String, base_codec::Json]
+  /// What the workspaces' records were let go of as (`cache.clearAll`, an account's end): a read begun under another
+  /// takes nothing of what it is answered (cc_ws_records.pion).
+  pub mut ws_records_gen : Int
+  /// What each workspace's records were let go of as it was taken out of the account: a read of it begun under
+  /// another takes nothing of what it is answered, other workspaces' reads going on (cc_ws_records.pion).
+  pub mut ws_records_ws_gen : Map[String, Int]
   /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
   mut progress_seq : Int64
   /// Single deadline wakeup generation and target timestamp for snoozed inbox items (`cc_inbox_state.pion`).
@@ -837,6 +843,8 @@ pub fn ClientCore::new(
     stars_held: [],
     board_drafts_held: [],
     ws_records_pending: Map::new(),
+    ws_records_gen: 0,
+    ws_records_ws_gen: Map::new(),
     progress_seq: 1L,
     inbox_wake_gen: 0L,
     inbox_wake_at: None,

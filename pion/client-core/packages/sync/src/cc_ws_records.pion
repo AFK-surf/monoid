@@ -1,6 +1,6 @@
 // A workspace's records as its stations keep them, 1:1 with client/core-ts/src/views/ws-records.ts (the rules both sides
-// keep: pion/rules' `ws_records`, shared/ws-records.ts): kept in the workspace's database (`workspace_pref(ws,
-// "wsRecords")`: `{rows, viewer, revs}`, every row by key, deletions too); a station read as its link opens and as it
+// keep: pion/rules' `ws_records`, shared/ws-records.ts): kept in the account's database a row each (store's
+// ws_records.pion: every row by key, deletions too, how far each station was read, who the person is); a station read as its link opens and as it
 // tells `wsRecords` (from where it was read last, `sinceRev`), rows taken by last writer wins; the `wsRecords` topic the
 // team's rows and the person's own of the kinds asked, live, in order. A write (`wsRecords.batch`) shows at once (its
 // rows held in memory, `ws_records_pending`) till a station answers: what it kept takes their place, a refusal or no
@@ -8,6 +8,7 @@
 // made here by the same rules.
 
 import "base_codec"
+import "effect"
 import "i18n"
 import "present"
 import "protocol"
@@ -15,14 +16,32 @@ import "sql"
 import "store"
 import "ws_records"
 
-fn ClientCore::ws_records_held(self : ClientCore, ws : String) -> base_codec::Json {
-  match store::get_workspace_pref(self.db, ws, "wsRecords") {
-    sql::SqlResult::Ok(Some(raw)) =>
-    match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(v) => v
-      _ => base_codec::json_obj([])
-    }
-    _ => base_codec::json_obj([])
+/// Whether `ws`'s records' tables are ready to be written (`Ready`), or are to be made first where nothing else is
+/// being written (`Later`: a burst's savepoint is open), or cannot be (`Refused`).
+enum WsReady {
+  Ready
+  Later
+  Refused
+}
+
+/// `ws`'s records' tables ready to be written (store's ws_records_ready: made, the rows kept before as one document
+/// moved in): `Refused` where SQLite could not, or the database is read only (a newer program's: nothing written to
+/// it). Made in a transaction of their own, the deferred batch committed first, never under a burst's savepoint
+/// (`Later`): a table made moves every table's generation, and what the batch held for its commit (where each station's
+/// stream is) would be let go of with it. Only a write asks it: a read reads what stands.
+fn ClientCore::ws_records_ready(self : ClientCore, ws : String) -> WsReady {
+  if self.db.is_read_only() { return WsReady::Refused }
+  let made = match store::ws_records_made(self.db) { sql::SqlResult::Ok(m) => m; sql::SqlResult::Err(_) => return WsReady::Refused }
+  let former = match store::get_workspace_pref(self.db, ws, store::WS_RECORDS_FORMER_PREF) {
+    sql::SqlResult::Ok(f) => f.is_some()
+    sql::SqlResult::Err(_) => return WsReady::Refused
+  }
+  if made && !former { return WsReady::Ready }
+  if self.db.in_savepoint() { return WsReady::Later }
+  match self.db.flush_soon() { sql::SqlResult::Err(_) => return WsReady::Refused; _ => () }
+  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::ws_records_ready(b, ws, ws_records::record_wins) }) {
+    sql::SqlResult::Ok(_) => WsReady::Ready
+    sql::SqlResult::Err(_) => WsReady::Refused
   }
 }
 
@@ -45,87 +64,162 @@ fn wsr_row_of(raw : base_codec::Json) -> Option[base_codec::Json] {
   Some(base_codec::json_obj(fields))
 }
 
-fn wsr_key_of(row : base_codec::Json) -> String {
-  ws_records::record_key(j_str(row, "kind"), j_str(row, "scope"), j_str(row, "owner"), j_str(row, "id"))
-}
-
 fn wsr_stamp(row : base_codec::Json) -> (Int64, String) {
   (present::cj_num(row, "updatedAt").unwrap_or(0.0).to_int64(), j_str(row, "updatedBy"))
 }
 
-/// Who the person is for their own rows in `ws`: as a station said, else their email (or sub) as a station takes it.
-fn ClientCore::ws_records_viewer(self : ClientCore, ws : String) -> String {
-  let kept = j_str(self.ws_records_held(ws), "viewer")
-  if kept.length() > 0 { return kept }
+/// Who the person is for their own rows in `ws`: as a station said, else their email (or sub) as a station takes it;
+/// `Err` where what is kept cannot be read (never taken as none).
+fn ClientCore::ws_records_viewer(self : ClientCore, ws : String) -> Result[String, String] {
+  match store::ws_records_viewer_read(self.db, ws) {
+    sql::SqlResult::Err(e) => return Err(e.to_string())
+    sql::SqlResult::Ok(Some(v)) if v.length() > 0 => return Ok(v)
+    sql::SqlResult::Ok(_) => ()
+  }
   let sub = self.membership.effective_sub()
-  if sub.length() == 0 { return "" }
-  ws_records::record_owner_of(self.view_member_email(ws, sub).unwrap_or(""), sub)
+  if sub.length() == 0 { return Ok("") }
+  Ok(ws_records::record_owner_of(self.view_member_email(ws, sub).unwrap_or(""), sub))
 }
 
-/// Rows a station gave kept where they win, and the rev it was read up to (`take`).
+/// Rows a station gave kept where they win, each alone, and the rev it was read up to and who the person is (`take`),
+/// in one turn of the account's deferred transaction; pages told only where something moved.
 fn ClientCore::ws_records_take(self : ClientCore, ws : String, station_id : String, said : base_codec::Json) -> Unit {
-  let held = self.ws_records_held(ws)
-  let rows = match base_codec::json_get(held, "rows") { Some(Obj(f)) => f.copy(); _ => [] }
-  let mut changed = false
+  if !(self.ws_records_ready(ws) is WsReady::Ready) { return }
+  let rows : Array[base_codec::Json] = []
   for raw in present::cj_arr(said, "rows") {
-    match wsr_row_of(raw) {
-      Some(row) => {
-        let key = wsr_key_of(row)
-        let (at, by) = wsr_stamp(row)
-        let cur = match base_codec::json_obj_get(rows, key) { Some(c) => Some(wsr_stamp(c)); None => None }
-        if ws_records::record_wins(at, by, cur) {
-          base_codec::json_obj_set(rows, key, row)
+    match wsr_row_of(raw) { Some(row) => rows.push(row); None => () }
+  }
+  let rev = match base_codec::json_get(said, "rev") { Some(Num(n, _)) if n == n.floor() => Some(n.to_int64()); _ => None }
+  let viewer = match base_codec::json_get(said, "viewer") { Some(Str(v)) if v.length() > 0 => Some(v); _ => None }
+  let moved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let won = match store::ws_records_put_winners(b, ws, rows, ws_records::record_wins) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => n
+    }
+    let mut changed = won > 0
+    match rev {
+      Some(n) =>
+      match store::ws_record_rev(b.db, ws, station_id) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        // (never back: an answer come late, of a read begun before one that read further, leaves the rev it reached)
+        sql::SqlResult::Ok(Some(was)) if was >= n => ()
+        sql::SqlResult::Ok(_) => {
+          match store::ws_record_rev_put(b, ws, station_id, n) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
           changed = true
         }
       }
       None => ()
     }
-  }
-  let revs = match base_codec::json_get(held, "revs") { Some(Obj(f)) => f.copy(); _ => [] }
-  let was_rev = base_codec::json_obj_get(revs, station_id)
-  match base_codec::json_get(said, "rev") {
-    Some(Num(n, _)) if n == n.floor() => base_codec::json_obj_set(revs, station_id, base_codec::json_int64(n.to_int64()))
+    match viewer {
+      Some(v) =>
+      match store::ws_record_viewer(b.db, ws) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(was)) if was == v => ()
+        sql::SqlResult::Ok(_) => {
+          match store::ws_record_viewer_put(b, ws, v) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+          changed = true
+        }
+      }
+      None => ()
+    }
+    sql::SqlResult::Ok(changed)
+  })
+  match moved {
+    sql::SqlResult::Ok(true) => self.ws_records_told(ws)
     _ => ()
   }
-  let viewer = match base_codec::json_get(said, "viewer") { Some(Str(v)) if v.length() > 0 => v; _ => j_str(held, "viewer") }
-  let rev_moved = match (was_rev, base_codec::json_obj_get(revs, station_id)) {
-    (Some(a), Some(b)) => !base_codec::json_eq(a, b)
-    (None, Some(_)) => true
-    _ => false
+}
+
+/// Every workspace's records let go of (`cache.clearAll`, kept as rows or as a document from before): a read begun
+/// before takes nothing of its answer (`ws_records_gen`), each page of them told, each linked station read again where
+/// the tables stood (`read_again`; none made where none were, a document from before alone let go of).
+fn ClientCore::ws_records_cleared(self : ClientCore, read_again : Bool = true) -> Unit {
+  self.ws_records_gen = self.ws_records_gen + 1
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "wsRecords" })
+  if !read_again { return }
+  for st in self.host_stations() {
+    if self.stars_reached(st) { self.read_ws_records(st) }
   }
-  if !changed && viewer == j_str(held, "viewer") && !rev_moved { return }
-  let rec = base_codec::json_obj([("rows", base_codec::json_obj(rows)), ("viewer", base_codec::json_str(viewer)), ("revs", base_codec::json_obj(revs))])
-  match self.put_workspace_pref_soon(ws, "wsRecords", base_codec::json_stringify(rec)) {
-    sql::SqlResult::Ok(_) => self.ws_records_told(ws)
-    sql::SqlResult::Err(_) => ()
-  }
+}
+
+/// `ws` taken out of the account: a read of its records begun before takes nothing of its answer, while every other
+/// workspace's reads go on (`ws_records_ws_gen`).
+fn ClientCore::ws_records_ws_gone(self : ClientCore, ws : String) -> Unit {
+  self.ws_records_ws_gen.set(ws, self.ws_records_ws_gen.get(ws).unwrap_or(0) + 1)
 }
 
 fn ClientCore::ws_records_told(self : ClientCore, ws : String) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "wsRecords" && topic_text(t, "workspace") == ws })
 }
 
-/// A station's rows read: what changed since it was read last, or all of them the first time (`read`).
-/// A page of changes cut at the station's limit is read on from its last (`pages` more at most: views/ws-records.ts
-/// `READ_PAGES_MOST`).
-fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20) -> Unit {
+/// A station's rows read: what changed since it was read last, or all of them the first time (`read`), read on while
+/// the station says there is more (`more`; one from before saying none, a page cut at its limit) or what it read reaches
+/// short of `want` (the rev an event or a first read said), `pages` more at most (views/ws-records.ts
+/// `READ_PAGES_MOST`). A first read is the live rows in their order with the workspace's rev, never cut by rev: one cut
+/// keeps no rev (so a stop after it reads it all again) and is read on as changes from the first (`from` 0) up to the
+/// rev it said, or what lay past it were never read. A station never read of a workspace keeping rows (moved in from
+/// a document from before, or another station's) is read from its first change, deletions too: its live rows alone
+/// would leave a row it deleted kept here. An answer to a read begun before the records were let go of
+/// (`cache.clearAll`, the account's end) or its workspace taken out is taken as none.
+fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20, from : Option[Int64] = None, want : Option[Int64] = None) -> Unit {
   let ws = choose_scope_of(st)
   let sid = present::choose_station_id(st)
-  let at = match base_codec::json_get(base_codec::json_get(self.ws_records_held(ws), "revs").unwrap_or(base_codec::json_null()), sid) {
-    Some(Num(n, _)) => Some(n.to_int64())
-    _ => None
+  let gen = self.ws_records_gen
+  let ws_gen = self.ws_records_ws_gen.get(ws).unwrap_or(0)
+  // (made ready as the read is asked, a write on its way; asked in a burst of the station's events (an event's
+  // `wsRecords` before any read made them, a stream gone on resumed), asked again in a turn of its own after it;
+  // nothing asked of a database read only, which takes nothing)
+  match self.ws_records_ready(ws) {
+    WsReady::Ready => ()
+    WsReady::Refused => return
+    WsReady::Later => {
+      let epoch = self.run_epoch
+      let _ = self.rt.fork_quiet_named("ws-records:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        if self.run_epoch == epoch { self.read_ws_records(st, pages=pages, from=from, want=want) }
+        done(effect::Exit::Succeeded(()))
+      })
+      return
+    }
+  }
+  let at = match from {
+    Some(n) => Some(n)
+    None =>
+    match store::ws_record_rev(self.db, ws, sid) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      sql::SqlResult::Ok(None) =>
+      match store::ws_records_has_any(self.db, ws) {
+        sql::SqlResult::Ok(true) => Some(0L)
+        sql::SqlResult::Ok(false) => None
+        sql::SqlResult::Err(_) => return
+      }
+      // (what was read cannot be told: nothing read over it)
+      sql::SqlResult::Err(_) => return
+    }
   }
   let path = match at { Some(n) => "/ws-records?sinceRev=" + n.to_string(); None => "/ws-records" }
   let _ = self.station_get_k(st, path, "ws-records", fn(got : StationGot) -> Unit {
     match got {
       // (one from before keeps none: 404, nothing)
       StationGot::Answered(200, body) => {
-        self.ws_records_take(ws, sid, body)
-        let more = match (at, base_codec::json_get(body, "rev")) {
-          (Some(was), Some(Num(rev, _))) => present::cj_arr(body, "rows").length() >= ws_records::WS_RECORDS_READ_MOST && rev.to_int64() > was
-          _ => false
+        if self.ws_records_gen != gen || self.ws_records_ws_gen.get(ws).unwrap_or(0) != ws_gen { return }
+        let more = match base_codec::json_get(body, "more") {
+          Some(base_codec::Json::Bool(m)) => m
+          _ => present::cj_arr(body, "rows").length() >= ws_records::WS_RECORDS_READ_MOST
         }
-        if more && pages > 1 { self.read_ws_records(st, pages=pages - 1) }
+        let rev = match base_codec::json_get(body, "rev") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
+        match at {
+          None if more => {
+            self.ws_records_take(ws, sid, base_codec::json_obj([("rows", base_codec::json_get(body, "rows").unwrap_or(base_codec::json_arr([]))), ("viewer", base_codec::json_get(body, "viewer").unwrap_or(base_codec::json_null()))]))
+            if pages > 1 { self.read_ws_records(st, pages=pages - 1, from=Some(0L), want=rev) }
+          }
+          None => self.ws_records_take(ws, sid, body)
+          Some(was) => {
+            self.ws_records_take(ws, sid, body)
+            let short = match (want, rev) { (Some(t), Some(r)) => r < t; _ => false }
+            let on = match rev { Some(r) => (more || short) && r > was; None => false }
+            if on && pages > 1 { self.read_ws_records(st, pages=pages - 1, want=want) }
+          }
+        }
       }
       _ => ()
     }
@@ -136,13 +230,31 @@ fn ClientCore::read_ws_records(self : ClientCore, st : String, pages : Int = 20)
 fn ClientCore::evaluate_ws_records_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = topic_text(topic, "workspace")
   let kinds = ws_records::record_kinds(topic_text(topic, "kinds"))
-  let held = self.ws_records_held(ws)
-  let rows = match base_codec::json_get(held, "rows") { Some(Obj(f)) => f.copy(); _ => [] }
+  let viewer = match self.ws_records_viewer(ws) {
+    Ok(v) => v
+    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
+  }
+  // (what is kept, a row each, read by what the page asks writing nothing, then what is on its way over it)
+  let kept = match store::ws_records_live_read(self.db, ws, kinds, viewer, ws_records::record_seen) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+  }
+  let rows : Array[(String, base_codec::Json)] = []
+  for k in kept {
+    // (a body kept that cannot be read, or is not an object as every row's is, is never shown as none)
+    let body = match base_codec::json_parse(k.body) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
+      _ => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "ws_records: a row's body cannot be read" }))
+    }
+    rows.push((ws_records::record_key(k.kind, k.realm, k.owner, k.id), base_codec::json_obj([
+      ("kind", base_codec::json_str(k.kind)), ("scope", base_codec::json_str(k.realm)), ("owner", base_codec::json_str(k.owner)),
+      ("id", base_codec::json_str(k.id)), ("rank", base_codec::json_str(k.rank)), ("body", body), ("updatedAt", base_codec::json_int64(k.updated_at)),
+    ])))
+  }
   let prefix = ws + "\u{1f}"
   for k in self.ws_records_pending.keys() {
     if k.starts_with(prefix) { base_codec::json_obj_set(rows, k.slice(prefix.length(), k.length()), self.ws_records_pending[k]) }
   }
-  let viewer = self.ws_records_viewer(ws)
   let shown : Array[base_codec::Json] = []
   for pair in rows {
     let r = pair.1
@@ -187,18 +299,48 @@ fn ClientCore::call_ws_records_batch(self : ClientCore, id : Int64, params : bas
   }
   let ws = param_str(p, "workspace")
   let given = base_codec::json_get(params, "ops").unwrap_or(base_codec::json_null())
-  let ops = match ws_records::record_ops(base_codec::json_obj([("ops", given)]), self.ws_records_viewer(ws)) {
+  let viewer = match self.ws_records_viewer(ws) {
+    Ok(v) => v
+    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
+  }
+  // (nothing sent that could not be written down as the station answers: a database read only, turned so since it
+  // opened (`PRAGMA query_only`) or whose tables could not be made)
+  match store::ws_records_writable(self.db) {
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "the account's database is read only" }))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+  }
+  let ops = match ws_records::record_ops(base_codec::json_obj([("ops", given)]), viewer) {
     Ok(o) => o
     Err(r) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid", message: r.message }))
   }
+  if !(self.ws_records_ready(ws) is WsReady::Ready) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "ws_records: the records cannot be written" }))
+  }
   let now = self.choose_now()
-  let held_rows = base_codec::json_get(self.ws_records_held(ws), "rows").unwrap_or(base_codec::json_null())
+  // (when what is kept of each was written, read first in one statement: one that cannot be read leaves nothing shown
+  // of the batch)
+  let probes : Array[base_codec::Json] = []
+  for op in ops {
+    probes.push(base_codec::json_obj([
+      ("kind", base_codec::json_str(op.kind)), ("scope", base_codec::json_str(op.realm)), ("owner", base_codec::json_str(op.owner)),
+      ("id", base_codec::json_str(op.id)),
+    ]))
+  }
+  let kept_at = match store::ws_record_stamps(self.db, ws, probes) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e.to_string() }))
+  }
   let written : Array[(String, base_codec::Json)] = []
   for op in ops {
     let key = ws_records::record_key(op.kind, op.realm, op.owner, op.id)
     let pk = ws + "\u{1f}" + key
-    let was = match self.ws_records_pending.get(pk) { Some(r) => Some(r); None => base_codec::json_get(held_rows, key) }
-    let floor = match was { Some(r) => wsr_stamp(r).0 + 1L; None => 0L }
+    let was = match self.ws_records_pending.get(pk) {
+      Some(r) => Some(wsr_stamp(r).0)
+      None => match kept_at.get(key) { Some(st) => Some(st.0); None => None }
+    }
+    let floor = match was { Some(at) => at + 1L; None => 0L }
     let at = if now > floor { now } else { floor }
     let fields : Array[(String, base_codec::Json)] = [
       ("kind", base_codec::json_str(op.kind)), ("scope", base_codec::json_str(op.realm)), ("owner", base_codec::json_str(op.owner)),

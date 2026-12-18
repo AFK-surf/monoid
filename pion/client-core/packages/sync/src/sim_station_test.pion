@@ -179,6 +179,8 @@ struct SimAccountDb {
   pace_parts : Map[String, String]
   mut has_profile_pace_table : Bool
   profile_pace_rows : Map[String, Array[base_codec::Json]]
+  /// A workspace's records (store's ws_records.pion), as ws_records_sync_test.pion's `ws_answer` keeps them.
+  ws_recs : Map[String, String]
   // (what its shell answers through: itself, let go of by `dispose`)
   holder : Array[SimAccountDb]
 }
@@ -268,6 +270,7 @@ fn SimAccountDb::new(rt : effect::Runtime, open_id : Int = 1) -> SimAccountDb {
     pace_parts: Map::new(),
     has_profile_pace_table: false,
     profile_pace_rows: Map::new(),
+    ws_recs: Map::new(),
     holder,
   }
   holder.push(db)
@@ -368,6 +371,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
     if stmt == store::sql_ensure_profile_pace() {
       self.has_profile_pace_table = true
+      return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if store::WS_RECORDS_TABLES.contains(stmt) {
+      self.ws_recs.set("made", "1")
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == "BEGIN IMMEDIATE" {
@@ -548,6 +555,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     return shell::AskResult::Err(shell::ShellError::{ message: "sim_injected_sql_failure" })
   }
   match self.tr_answer(op, stmt, p) {
+    Some(r) => return r
+    None => ()
+  }
+  match self.ws_answer(op, stmt, p) {
     Some(r) => return r
     None => ()
   }

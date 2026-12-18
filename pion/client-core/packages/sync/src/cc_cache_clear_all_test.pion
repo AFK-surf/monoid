@@ -189,6 +189,8 @@ test "cache.clearAll: a trigger neither core makes: every table emptied in one t
   for t in store::CLEARED_TABLES {
     emptied.push("DELETE FROM " + t)
   }
+  // (and a workspace's records' document from before, the workspaces' records going with them: store's ws_records.pion)
+  emptied.push("DELETE FROM workspace_pref WHERE key = 'wsRecords'")
   cca_must(plan.statements.join(";") == emptied.join(";"), "every table emptied, nothing else: " + plan.statements.join(";"))
   let before = cca_dump(core.db)
   let a = cca_answered(core, rt, 1, "cache.clearAll", "{}")

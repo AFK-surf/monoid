@@ -1,3 +1,4 @@
+import "motion"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -8,20 +9,18 @@ import "view"
 // 远程's tabs on a phone (sfbase's remote_space: a station's screen, a terminal, kept going as its page is gone back
 // from) but the one on top of the stack: a small tag floating over the pages at the window's side, never a bar across
 // their top (it pushed every page down and read as another bar of × to close): its mark (a sign-in's key in the
-// accent) with a dot saying it runs, and a word or two (等待登录, the one's name, 远程 · N); pressed, the one back on
+// accent) with a dot saying it runs, and a word or two (等待登录, the one's name, 远程 N); pressed, the one back on
 // top, or their list from it, where each is closed (no × on the tag). A finger carries it up and down and across;
-// let go, it goes to the nearer side, `active_float_side` in from it (clear of the system's swipe back at the edge),
+// let go, it springs to the side it was going to (`active_float_throw`), `active_float_side` in from it (clear of the system's swipe back at the edge),
 // between the pages' bar and the bars at the foot. Made only while one is, not on 远程's page (which lists them first)
 // nor over a station's screen or terminal (a page of 远程's own), nor while ⌘K's search or the safe mode's wait is over
 // all; a sheet risen over the pages fades it.
 
 ///|
-/// Where the tag stands now in a shell: the side it keeps to, how far down (none: where it stands first), and how far a
-/// finger has carried it from there.
+/// Where the tag rests now in a shell: the side it keeps to and how far down (none: where it stands first).
 struct ActiveFloatAt {
   right : signals::Signal[Bool]
   down : signals::Signal[Option[Double]]
-  carried : signals::Signal[(Double, Double)]
 }
 
 ///|
@@ -47,13 +46,13 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
   v.owns(fn() { sfbase::active_strip_said(false) }) |> ignore
   let rows = fn() { sfpages::remote_strip_rows(src) }
   // (kept by the shell's node while it lives: where it was let go stays as it comes and goes)
-  let at = ActiveFloatAt::{ right: signals::signal(true), down: signals::signal(Option::None), carried: signals::signal((0.0, 0.0)) }
+  let at = ActiveFloatAt::{ right: signals::signal(true), down: signals::signal(Option::None) }
   v.show(up, fn(stand) {
     let shown : signals::Ref[Int] = signals::ref_new(0)
     let t = fn() { sf::theme() }
     // (how far down it stands, between the pages' bar and the bars at the foot)
     let least = fn() { status_top_bare(stand.window_w()) + active_float_top_clear }
-    let most = fn() { sf::dmax(least(), stand.window_h() - nav_foot() - active_float_foot_clear - active_float_h) }
+    let most = fn() { sf::dmax(least(), stand.window_h() - nav_foot() - active_float_foot_clear - active_float_reach) }
     let down = fn() {
       let want = match at.down.get() {
         Some(y) => y
@@ -74,6 +73,9 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
     .alpha(.By(fn() { sf::sheet_foot_alpha(stand) }), loc="src/sfapp/active_strip.pion@stillfail")
     |> ignore
     let opener : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    // (how far it is off where it rests, across and down: a finger's 1:1 as it carries it, a spring's as it is let go)
+    let off_x = motion::NodeWay::new(0.0)
+    let off_y = motion::NodeWay::new(0.0)
     let tag = sf::action_box_node(stand, fn() { sfpages::remote_float_label(rows) }, fn(_) {
       if signals::untracked(fn() { rows().length() }) == 1 {
         sfpages::remote_live_open_one(src, rows)
@@ -96,7 +98,17 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
         })
       }, from=from, w=active_float_list_w, side=.Bottom, hugs=true, gone=fn() { shown.v = 0 })
       shown.v = sf::last_presented()
-    }, fn(k) {
+    }, fn(hold) {
+      // (what a finger takes: active_float_reach high, the tag as drawn in its middle; moved as a whole layer, nothing
+      // of it laid out again as it goes)
+      hold
+      .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
+      .height(.Is(Some(active_float_reach)), loc="src/sfapp/active_strip.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
+      .offset(.By(fn() { (off_x.shown(hold), off_y.shown(hold)) }), loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+      let k = hold.box(fn(_) { }, loc="src/sfapp/active_strip.pion@stillfail")
       k
       .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
@@ -105,7 +117,6 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
       .padding(.Is((active_float_pad, 0.0, active_float_pad, 0.0)), loc="src/sfapp/active_strip.pion@stillfail")
       .gap(.Is(active_float_gap), loc="src/sfapp/active_strip.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
-      .offset(.By(fn() { at.carried.get() }), loc="src/sfapp/active_strip.pion@stillfail")
       |> ignore
       // (Comma's look: a raised ground, a surface's line, a small shadow, a float's corner; else the floating capsules'
       // glass, as the chat's float over its composer)
@@ -138,28 +149,54 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
       |> ignore
     }, loc="src/sfapp/active_strip.pion@stillfail")
     opener.v = Some(tag)
-    // (carried by a finger past the slop: where it goes as it moves; let go, to the nearer side, as far down as it was
-    // let go within the band)
-    let from : signals::Ref[(Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0))
+    // (carried by a finger past the slop, 1:1 as it moves, caught again where it is wherever it goes; let go, to the
+    // side and the height it was going to (where it was let go, carried on as far as it was flung), a spring from
+    // where it was and as fast as it went, its rest moved there at once and its way off it what is left to go, so
+    // nothing jumps: only the way moves the tag, a layer's offset each frame; with motion reduced, there at once)
+    let from : signals::Ref[(Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0))
+    let carried = fn(d : view::Drag) {
+      let (x0, y0, ox, oy) = from.v
+      (ox + (d.wx - x0), oy + (d.wy - y0))
+    }
     tag
     .claims(fn(dx, dy) { dx * dx + dy * dy > ui::touch_slop() * ui::touch_slop() })
     .on_drag(fn(d) {
       match d.kind {
         view::DragIs::Down => {
-          let (x, _, w, _) = tag.placed_window_now()
-          from.v = (d.wx, d.wy, x + w / 2.0)
+          let ox = signals::untracked(fn() { off_x.shown(tag) })
+          let oy = signals::untracked(fn() { off_y.shown(tag) })
+          off_x.put(ox, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.put(oy, loc="src/sfapp/active_strip.pion@stillfail")
+          from.v = (d.wx, d.wy, ox, oy)
         }
         view::DragIs::Moved => {
-          let (x0, y0, _) = from.v
-          at.carried.set((d.wx - x0, d.wy - y0))
+          let (cx, cy) = carried(d)
+          off_x.put(cx, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.put(cy, loc="src/sfapp/active_strip.pion@stillfail")
         }
-        view::DragIs::Up | view::DragIs::Off => {
-          let (x0, y0, mid) = from.v
-          if d.kind == view::DragIs::Up {
-            at.right.set(mid + (d.wx - x0) > stand.window_w() / 2.0)
-            at.down.set(Some(sf::dclamp(signals::untracked(down) + (d.wy - y0), signals::untracked(least), signals::untracked(most))))
-          }
-          at.carried.set((0.0, 0.0))
+        view::DragIs::Up => {
+          let (cx, cy) = carried(d)
+          let ww = stand.window_w()
+          let (_, _, w, _) = tag.placed_window_now()
+          let rest_x = fn(right : Bool) { if right { ww - active_float_side - w } else { active_float_side } }
+          let was_right = signals::untracked(fn() { at.right.get() })
+          let was_down = signals::untracked(down)
+          let x = rest_x(was_right) + cx
+          let y = was_down + cy
+          let vx = sf::dclamp(d.vx() * 1000.0, -active_float_fling_most, active_float_fling_most)
+          let vy = sf::dclamp(d.vy() * 1000.0, -active_float_fling_most, active_float_fling_most)
+          let right = x + w / 2.0 + vx * active_float_throw > ww / 2.0
+          let to_down = sf::dclamp(y + vy * active_float_throw, signals::untracked(least), signals::untracked(most))
+          at.right.set(right)
+          at.down.set(Some(to_down))
+          off_x.put(x - rest_x(right), loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.put(y - to_down, loc="src/sfapp/active_strip.pion@stillfail")
+          off_x.go(tag, 0.0, motion::move_damped, velocity=vx, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.go(tag, 0.0, motion::move_damped, velocity=vy, loc="src/sfapp/active_strip.pion@stillfail")
+        }
+        view::DragIs::Off => {
+          off_x.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
         }
       }
     })
@@ -176,7 +213,20 @@ fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
 ///|
 /// The tag's height, its ends' room, the room between what it holds, its dot's and mark's sizes, how wide it may be,
 /// and its list's width (a sheet on a phone).
-let active_float_h : Double = 36.0
+let active_float_h : Double = 40.0
+
+///|
+/// The room a finger takes of it (44: Apple's HIG's least), the tag as drawn in its middle.
+let active_float_reach : Double = 44.0
+
+///|
+/// How far a fling carries it on as it is let go: its speed then (points a second) times this (seconds), as a
+/// picture-in-picture is thrown to a corner.
+let active_float_throw : Double = 0.12
+
+///|
+/// The fastest a fling is taken as (points a second): one faster carried no further, its spring no faster.
+let active_float_fling_most : Double = 3000.0
 
 ///|
 let active_float_pad : Double = 12.0

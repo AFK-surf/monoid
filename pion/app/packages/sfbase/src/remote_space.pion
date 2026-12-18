@@ -4,8 +4,7 @@ import "signals"
 
 // 远程's tabs, the one model of what is open of the stations' (a station's screen, a terminal) on every width: each a
 // tab kept going as another is shown, by workspace. On a desktop's wide frame 远程 is a browser's (Arc's) workspace of
-// them: those pinned (已固定) stay as 清理 closes the rest (今日打开), one is shown (`active`; none: its launchpad,
-// remote_hub_node's page). On a phone the page of the one opened is
+// them, one shown (`active`; none: its launchpad, remote_hub_node's page). On a phone the page of the one opened is
 // on the stack over what it was opened from, kept going as it is gone back from, its strip over the pages
 // (sfapp's active_float_node) bringing it back. Each shell's own, the account each tab was opened under's: another
 // account's never listed, and let go of as that one leaves. A tab closed lets go of what it held (Shell's `release`)
@@ -13,13 +12,12 @@ import "signals"
 // (remote_space_detach) lets go of nothing, its window taking it as it was.
 
 ///|
-/// A tab of 远程's workspace: its key (window_key's, whose account it is under), the page it shows, whether it is
-/// pinned, and the account it was opened under.
+/// A tab of 远程's workspace: its key (window_key's, whose account it is under), the page it shows and the account it
+/// was opened under.
 #derive(Eq)
 pub struct RemoteTabItem {
   pub id : String
   pub page : Page
-  pub pinned : Bool
   pub owner : String
 }
 
@@ -72,18 +70,11 @@ fn remote_tab_seen(t : RemoteTabItem) -> Bool {
 }
 
 ///|
-/// Workspace `ws`'s tabs the account in view sees, the pinned first, each part in the order opened. Followed.
+/// Workspace `ws`'s tabs the account in view sees, in the order opened. Followed.
 pub fn remote_space_tabs(ws : String) -> Array[RemoteTabItem] {
   workspace_owners_version.get() |> ignore
   account_principal_sig.get() |> ignore
-  let seen = collections::arr_filter(remote_space_state(ws).tabs, remote_tab_seen)
-  let out = collections::arr_filter(seen, fn(t : RemoteTabItem) { t.pinned })
-  for t in seen {
-    if !t.pinned {
-      out.push(t)
-    }
-  }
-  out
+  collections::arr_filter(remote_space_state(ws).tabs, remote_tab_seen)
 }
 
 ///|
@@ -100,13 +91,33 @@ pub fn remote_space_tab(ws : String, id : String) -> Option[RemoteTabItem] {
 }
 
 ///|
-/// Page `p` opened in workspace `ws`'s 远程 as a tab (one showing it already shown again), shown; `pin` pinned. A new
+/// Page `p` opened in workspace `ws`'s 远程 as a tab (one showing it already shown again), shown. A new
 /// terminal asked bare is one of its own each time (`new#<n>`, as
 /// open_window numbers it), its key its own as the station names it (remote_space_replace). Its key, "" where `p` is
 /// none a tab holds.
-pub fn remote_space_open(ws : String, p : Page, pin? : Bool) -> String {
+pub fn remote_space_open(ws : String, p : Page) -> String {
   guard remote_space_kind(p) else { return "" }
-  let p = match p {
+  let p = remote_page_fresh(p)
+  guard window_key(p) is Some(key) else { return "" }
+  let s = remote_space_state_now(ws)
+  let owner = window_page_owner(p)
+  let has = collections::arr_any(s.tabs, fn(t) { t.id == key })
+  let tabs = if has {
+    collections::arr_map(s.tabs, fn(t : RemoteTabItem) { if t.id == key { RemoteTabItem::{ ..t, page: p, owner: owner } } else { t } })
+  } else {
+    let out = s.tabs.copy()
+    out.push(RemoteTabItem::{ id: key, page: p, owner: owner })
+    out
+  }
+  remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: key })
+  key
+}
+
+///|
+/// Page `p` as it is opened: a new terminal asked bare one of its own (`new#<n>`, a chat it says kept), keyed apart
+/// till its station names it; any other as it is.
+pub fn remote_page_fresh(p : Page) -> Page {
+  match p {
     Page::Terminal(at) if terminal_base_id(at.terminal) == "new" => {
       terminal_window_seq.v = terminal_window_seq.v + 1
       let chat = terminal_open_chat(at.terminal)
@@ -115,19 +126,6 @@ pub fn remote_space_open(ws : String, p : Page, pin? : Bool) -> String {
     }
     _ => p
   }
-  guard window_key(p) is Some(key) else { return "" }
-  let s = remote_space_state_now(ws)
-  let owner = window_page_owner(p)
-  let has = collections::arr_any(s.tabs, fn(t) { t.id == key })
-  let tabs = if has {
-    collections::arr_map(s.tabs, fn(t : RemoteTabItem) { if t.id == key { RemoteTabItem::{ ..t, page: p, owner: owner, pinned: t.pinned || pin.unwrap_or(false) } } else { t } })
-  } else {
-    let out = s.tabs.copy()
-    out.push(RemoteTabItem::{ id: key, page: p, pinned: pin.unwrap_or(false), owner: owner })
-    out
-  }
-  remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: key })
-  key
 }
 
 ///|
@@ -141,13 +139,6 @@ pub fn remote_space_select(ws : String, id : String) -> Unit {
   // (one the account in view sees alone)
   guard signals::untracked(fn() { remote_space_tab(ws, id) }) is Some(_) else { return }
   remote_space_put(RemoteSpaceState::{ ..s, active: id })
-}
-
-///|
-/// Tab `id` of workspace `ws` pinned (已固定) or not (今日打开).
-pub fn remote_space_pin(ws : String, id : String, pinned : Bool) -> Unit {
-  let s = remote_space_state_now(ws)
-  remote_space_put(RemoteSpaceState::{ ..s, tabs: collections::arr_map(s.tabs, fn(t : RemoteTabItem) { if t.id == id { RemoteTabItem::{ ..t, pinned: pinned } } else { t } }) })
 }
 
 ///|
@@ -172,6 +163,8 @@ fn remote_space_take(ws : String, id : String, release : Bool) -> Unit {
     active_now
   }
   remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: active })
+  // (no bookmark holds it any more: remote_folders.pion remote_item_unbind_tab)
+  remote_item_unbind_tab(gone.owner, ws, id)
   if release {
     remote_space_let_go(gone.page)
   }
@@ -196,6 +189,7 @@ pub fn remote_space_close_all() -> Unit {
     }
     active_strip_on.set(false)
     remote_plan_set(Option::None)
+    remote_item_binds_reset()
     false
   })
   |> ignore
@@ -209,37 +203,25 @@ pub fn remote_space_detach(ws : String, id : String) -> Unit {
 }
 
 ///|
-/// 清理: every tab of workspace `ws` not pinned closed, the pinned kept (the one shown one of them, else the launchpad).
-pub fn remote_space_clear_today(ws : String) -> Unit {
-  let today = collections::arr_filter(signals::untracked(fn() { remote_space_tabs(ws) }), fn(t) { !t.pinned })
-  for t in today {
-    remote_space_close(ws, t.id)
-  }
-}
-
-///|
 /// Tab `id` of workspace `ws` showing `p` now (a new terminal named by its station: its key its own), shown where it
 /// was. Its key now.
 pub fn remote_space_replace(ws : String, id : String, p : Page) -> String {
   guard window_key(p) is Some(key) else { return id }
   let s = remote_space_state_now(ws)
-  guard collections::arr_any(s.tabs, fn(t) { t.id == id }) else { return id }
-  // (one open already under that key (a new terminal named as one shown already): one tab of them, pinned where
-  // either was, where the one renamed stood)
-  let other = collections::arr_find_first(s.tabs, fn(t) { t.id == key && t.id != id })
-  let was_pinned = match other {
-    Some(o) => o.pinned
-    Option::None => false
-  }
+  guard collections::arr_find_first(s.tabs, fn(t) { t.id == id }) is Some(was) else { return id }
+  // (one open already under that key (a new terminal named as one shown already): one tab of them, where the one
+  // renamed stood)
   let tabs : Array[RemoteTabItem] = []
   for t in s.tabs {
     if t.id == id {
-      tabs.push(RemoteTabItem::{ ..t, id: key, page: p, pinned: t.pinned || was_pinned })
+      tabs.push(RemoteTabItem::{ ..t, id: key, page: p })
     } else if t.id != key {
       tabs.push(t)
     }
   }
   remote_space_put(RemoteSpaceState::{ ..s, tabs: tabs, active: if s.active == id { key } else { s.active } })
+  // (its bookmark's still, by its key now)
+  remote_item_rebind_tab(was.owner, ws, id, key)
   key
 }
 

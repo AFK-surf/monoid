@@ -272,6 +272,12 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
   match p {
     .Chat(r) => open_chat_beside(r)
     .NewChat => new_chat_beside()
+    // (连接远程 on the wide frame: 远程 in place, its canvas the machines' page, its tabs kept beside it)
+    .RemoteConnect =>
+    match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => sfpages::remote_connect_show(w.id, on_pick=sfdesk::show_page)
+      Option::None => ()
+    }
     // the settings: their list the sidebar's, the page of its first row beside it
     // the settings: their list the sidebar's, the page of its first row beside it
     .Settings => sfdesk::settings_beside(sfdesk::settings_landing)

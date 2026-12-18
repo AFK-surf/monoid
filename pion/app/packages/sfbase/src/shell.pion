@@ -216,6 +216,16 @@ pub fn close_page(p : Page) -> Bool {
 }
 
 ///|
+/// Page `p` straight under the page on top taken out of the stack (连接远程's, as a new chat becomes its chat: what it
+/// opened in its place), so back from the top goes to what was under `p`; else nothing.
+pub fn page_left_under_top(p : Page) -> Unit {
+  let pages = app.nav.pages()
+  let n = pages.length()
+  guard n >= 3 && pages[n - 2] == p && pages[n - 1] != p else { return }
+  app.nav.replace_above(n - 2, [pages[n - 1]])
+}
+
+///|
 /// Chat `r` gone up to from the chat on top of a phone's stack (a sub-chat's crumb to a chat leading it), the way back
 /// goes, never in from the side a pushed page comes from: under the top on the stack, back to it (those over it taken
 /// off); else put under the top and the top taken off over it. The top not a chat, opened as any page.

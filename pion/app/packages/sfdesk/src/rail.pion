@@ -177,10 +177,9 @@ pub fn place_bare(place : String) -> Bool {
 ///|
 /// Whether the place is drawn with no sidebar of its own now: place_bare's, 看板 off the tape (大屏: the sidebar
 /// closed to its bar, the board the pane's whole; on the tape the board is the page's panel's, the chats' list beside
-/// it as ever), and 远程 with nothing open (no tab nor window of its own: its launchpad the pane's whole,
-/// sfpages' remote_sidebar_shown).
+/// it as ever). 远程's list stands beside its canvas always, as the chats' does.
 pub fn place_bare_now(place : String) -> Bool {
-  place_bare(place) || (place == "board" && !wide.tape.get()) || (place == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
+  place_bare(place) || (place == "board" && !wide.tape.get())
 }
 
 ///|
@@ -203,6 +202,8 @@ pub fn lit_place() -> String {
     match pages[k] {
       sfbase::Page::Files | .Drive(_) | .DriveRead(_) | .DrivePlay(_) => return "files"
       sfbase::Page::Place(p) => return p
+      // (连接远程: 远程's own, its page over its list)
+      sfbase::Page::RemoteConnect => return "remote"
       // (Home as the board: 看板's, board.mbt)
       // (Home as the board: 看板's, board.mbt)
       sfbase::Page::Home if k == 0 && board_bare() => return "board"

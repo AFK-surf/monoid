@@ -8,9 +8,9 @@ import "signals"
 import "ui"
 import "utf16"
 
-// 远程's machines, two of them or twenty: 已打开 (what runs on them to take over, cards with a look at each) and 在线机器, a line each, on the
-// launchpad (its keys with their words on a wide page, their marks alone on a phone) and in the panel 新建 (⌘T) opens
-// over the tab shown, which it leaves as it was.
+// 连接远程: 远程's machines, two of them or twenty, a line each pressed whole, on its canvas while no tab is shown (its
+// sidebar's 连接远程 and ⌘T show it, the tabs kept in the list) and on a phone's page of it (the bottom bar's ＋); what runs
+// on them is 远程's list's, a line each under 已打开, and under a machine's line as it opens.
 
 ///|
 /// The twenty machines of place-remote-20, in the order they joined.
@@ -38,6 +38,53 @@ fn launcher_keys(t : ui::Tester, label : String) -> Array[ui::SemNode] {
 }
 
 ///|
+/// `words` typed in 连接远程's field (pressed, what it holds taken back first).
+fn launcher_find(t : ui::Tester, words : String) -> Unit {
+  t.click(.TextField, label="筛选机器")
+  t.run_for(ui::move_most_ms)
+  for _ in 0..<12 {
+    t.press("Backspace")
+  }
+  t.type_text(words)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Machine `name`'s line in `t` (pressed whole to connect), shown.
+fn launcher_line(t : ui::Tester, name : String) -> Array[ui::SemNode] {
+  collections::arr_filter(t.all(.Button), fn(b) { (b.label == name || b.label.starts_with(name + ", ")) && !b.hidden })
+}
+
+///|
+/// Machine `name`'s line pressed (one with more than one thing to open: what each is opened under it).
+fn launcher_connect_open(t : ui::Tester, name : String) -> Unit {
+  let line = launcher_line(t, name)
+  if line.is_empty() { panic("no line of " + name) }
+  t.tap(line[0].rect.0 + line[0].rect.2 / 2.0, line[0].rect.1 + line[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Machine `name`'s line pressed, then `what` of it (its line open under it: 查看桌面, 打开浏览器, 新建终端, what runs);
+/// a machine with that alone to open opens it as its line is pressed.
+fn launcher_connect(t : ui::Tester, name : String, what : String, away? : Bool) -> Unit {
+  let line = launcher_line(t, name)
+  if line.is_empty() { panic("no line of " + name) }
+  t.tap(line[0].rect.0 + line[0].rect.2 / 2.0, line[0].rect.1 + line[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let item = launcher_keys(t, name + " " + what)
+  // (a machine with that alone to open: opened as its line is pressed, 连接远程 gone)
+  if item.is_empty() && !remote_connect_up() { return }
+  if item.is_empty() { panic(name + ": no " + what + " under its line") }
+  t.tap(item[0].rect.0 + item[0].rect.2 / 2.0, item[0].rect.1 + item[0].rect.3 / 2.0)
+  // (`away`: a mouse's pointer then off what it pressed, as a hand moves on)
+  if away.unwrap_or(false) {
+    t.move_to(1200.0, 700.0)
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
 /// The machines of `names` whose line ends above `bottom` (seen without scrolling), by where their names are drawn.
 fn launcher_seen(t : ui::Tester, names : Array[String], bottom : Double) -> Array[String] {
   collections::arr_filter(names, fn(n) {
@@ -58,72 +105,55 @@ fn launcher_clean(t : ui::Tester, at : String) -> Unit {
 }
 
 ///|
-test "大屏 远程's 新建: the machines' panel over the tab shown, nothing switched nor ended; a machine's 终端 a new tab shown and the panel closed; ⌘T opens it, ⌘T again closes it, never two; Escape closes it alone" {
+test "大屏 远程's 连接远程 as 新建对话 is: pressed, no panel, the canvas the machines' page (连接远程 lit), the tab shown before kept in the list; a machine's line, then its 新建终端, a new tab shown (连接远程 no more lit); ⌘T the same" {
   let t = launcher_desk("place-remote-ws")
   let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
   sfbase::open_page(desk)
   t.run_for(ui::move_most_ms)
   let shown = sfbase::remote_space_active("ws1")
   if shown == "" || sfbase::remote_space_tabs("ws1").length() != 1 { panic("the desktop a tab shown") }
-  // 新建: the panel, the desktop's tab still shown under it
-  t.click(.Button, label="新建")
+  // 连接远程: the machines' page in the canvas, nothing presented over anything, the desktop's tab kept
+  t.click(.Button, label="连接远程")
   t.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() { panic("新建: the machines' panel") }
-  if sfbase::remote_space_active("ws1") != shown || sfbase::remote_space_tabs("ws1").length() != 1 { panic("新建: the tab shown kept, nothing switched") }
+  if !remote_connect_up() || sf::presenting() { panic("连接远程: the machines' page, no panel") }
+  if sfbase::remote_space_tabs("ws1").length() != 1 || t.query(.Link, label="Willow 的桌面") is Option::None { panic("连接远程: the tab kept in the list") }
   if t.find("Maple") is Option::None || t.find("Apple M3 · 空闲") is Option::None { panic("each machine with how it is") }
-  if t.find("筛选机器或会话") is Some(_) { panic("two machines: no words' field") }
-  // Willow's 终端 (its mark, said with its name): a new tab shown, the panel closed
-  let keys = launcher_keys(t, "Willow 终端")
-  if keys.length() != 1 || launcher_keys(t, "Maple 终端").length() != 1 { panic("each machine's 终端") }
-  t.tap(keys[0].rect.0 + keys[0].rect.2 / 2.0, keys[0].rect.1 + keys[0].rect.3 / 2.0)
-  t.run_for(ui::move_most_ms)
-  if sfpages::remote_launcher_open() { panic("终端: the panel closed") }
+  if t.find("筛选机器") is Some(_) { panic("two machines: no words' field") }
+  // Willow's line, then its 新建终端: a new tab shown, 连接远程 lit no more
+  if launcher_line(t, "Willow").length() != 1 || launcher_line(t, "Maple").length() != 1 { panic("each machine's line") }
+  launcher_connect(t, "Willow", "新建终端", away=true)
+  if remote_connect_up() { panic("终端: a tab shown") }
   let tabs = sfbase::remote_space_tabs("ws1")
   if tabs.length() != 2 || !(tabs[1].page is sfbase::Page::Terminal(_)) || sfbase::remote_space_active("ws1") != tabs[1].id { panic("终端: a new tab shown") }
   if t.windows_beside().length() != 0 { panic("终端: no window of its own") }
-  // ⌘T: open; ⌘T again: closed, never a second over it
+  // ⌘T: the machines' page again, no panel, both tabs kept
   ignore(ui::view_action("remote.tab_new"))
   t.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() || launcher_keys(t, "Willow 终端").length() != 1 { panic("⌘T: one panel") }
-  ignore(ui::view_action("remote.tab_new"))
-  t.run_for(ui::move_most_ms)
-  if sfpages::remote_launcher_open() || launcher_keys(t, "Willow 终端").length() != 0 { panic("⌘T again: closed") }
-  // Escape: closed, the tab shown as it was
-  let now = sfbase::remote_space_active("ws1")
-  ignore(ui::view_action("remote.tab_new"))
-  t.run_for(ui::move_most_ms)
-  // (the pointer off its keys, where it was pressed: no tip of theirs up for Escape to put away first)
-  t.move_to(1200.0, 700.0)
-  t.run_for(ui::move_most_ms)
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  if sfpages::remote_launcher_open() { panic("Escape: closed") }
-  if sfbase::remote_space_active("ws1") != now || sfbase::remote_space_tabs("ws1").length() != 2 { panic("Escape: nothing else: \{sfbase::remote_space_tabs("ws1").length()}") }
+  if !remote_connect_up() || sf::presenting() || launcher_line(t, "Willow").length() != 1 || sfbase::remote_space_tabs("ws1").length() != 2 { panic("⌘T: the machines' page, the tabs kept") }
 }
 
 ///|
-test "大屏 远程 with two machines: 已打开 over 在线机器 (2), a line each with its keys' words, no words' field; in the panel in the middle too; no fault of its own" {
+test "大屏 远程 with two machines: 已打开 over 在线机器 (2), a line each pressed whole, no words' field; ⌘T its page as it is; no fault of its own" {
   let t = launcher_desk("place-remote-ws")
   for w in ["已打开", "收件箱 - Proton Mail", "在线机器 (2)", "Willow", "Maple"] {
     if t.find(w) is Option::None { panic("says " + w) }
   }
-  if t.find("筛选机器或会话") is Some(_) || t.find("屏幕") is Some(_) { panic("no form over two machines") }
-  if launcher_keys(t, "终端").length() != 2 { panic("each machine's 终端 with its words") }
-  // (a line each, its keys on it: their 终端s no more than 52 apart)
-  let terms = launcher_keys(t, "终端")
-  if terms[1].rect.1 - terms[0].rect.1 > 52.0 || terms[1].rect.1 <= terms[0].rect.1 { panic("a line each, 52 at most: \{terms[0].rect.1} \{terms[1].rect.1}") }
+  if t.find("筛选机器") is Some(_) || t.find("屏幕") is Some(_) { panic("no form over two machines") }
+  // (a line each, pressed whole: no more than 52 apart)
+  let lines = [launcher_line(t, "Willow"), launcher_line(t, "Maple")]
+  if lines[0].length() != 1 || lines[1].length() != 1 { panic("each machine's line") }
+  let (a, b) = (lines[0][0].rect.1, lines[1][0].rect.1)
+  if (b - a).abs() > 52.0 || a == b { panic("a line each, 52 at most: \{a} \{b}") }
   launcher_clean(t, "two machines")
-  // ⌘T with no sidebar: the panel in the middle, its head clear of its close button
+  // ⌘T on the launchpad: its page as it is, no panel over it
   ignore(ui::view_action("remote.tab_new"))
   t.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() { panic("⌘T on the launchpad: the panel in the middle") }
-  launcher_clean(t, "the panel in the middle")
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
+  if !remote_connect_up() || sf::presenting() { panic("⌘T on the launchpad: its page") }
+  launcher_clean(t, "⌘T's page")
 }
 
 ///|
-test "大屏 远程 with twenty machines: a line each no taller than 52, as many seen at once under 已打开's cards as that many fit, a quiet field over them; office finds its two; no fault of its own" {
+test "大屏 远程 with twenty machines: a line each no taller than 52, as many seen at once as fit, a quiet field over them; office finds its two; no fault of its own" {
   let t = launcher_desk("place-remote-20")
   let seen = launcher_seen(t, launcher_twenty, 800.0)
   // (from 在线机器's heading to the window's foot, a line each 52 at most: no room lost between them)
@@ -137,63 +167,65 @@ test "大屏 远程 with twenty machines: a line each no taller than 52, as many
     (Some(a), Some(b)) => if b.1 - a.1 > 52.0 || b.1 <= a.1 { panic("a line each, 52 at most: \{a.1} \{b.1}") }
     _ => panic("office-north's two listed")
   }
-  if t.find("筛选机器或会话") is Option::None { panic("past six machines: its field") }
+  if t.find("筛选机器") is Option::None { panic("past six machines: its field") }
   launcher_clean(t, "twenty machines")
-  t.tap_text("筛选机器或会话")
+  t.tap_text("筛选机器")
   t.type_text("office")
   t.run_for(ui::move_most_ms)
-  let found = collections::arr_filter(launcher_twenty, fn(n) { t.find(n) is Some(_) })
+  // (the canvas's lines alone: the list beside it names machines too)
+  let found = collections::arr_filter(launcher_twenty, fn(n) { collections::arr_any(t.text_runs(), fn(r) { r.text == n && r.x0 > 300.0 }) })
   if found != ["office-north-1", "office-north-2"] { panic("office: its two alone: " + found.join(", ")) }
   if t.find("在线机器 (2)") is Option::None { panic("office: 在线机器 (2)") }
 }
 
 ///|
-test "大屏 远程's 新建 with twenty machines: a line each, eight and more seen, the keyboard in its field: studio finds one; its 终端 a new tab, the panel closed; Escape and ⌘T close it; in the middle no fault of its own" {
+test "大屏 远程's 连接远程 with twenty machines: its page a line each, eight and more seen, its field: studio finds one; its 新建终端 a new tab; ⌘T its page again; no fault of its own" {
   let t = launcher_desk("place-remote-20-folders")
   let shown = sfbase::remote_space_active("ws1")
-  t.click(.Button, label="新建")
+  ignore(shown)
+  t.click(.Button, label="连接远程")
   t.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() || sfbase::remote_space_active("ws1") != shown { panic("新建: the panel, the tab shown kept") }
-  let terms = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" 终端") && !b.hidden && b.rect.1 + b.rect.3 <= 600.0 })
-  if terms.length() < 8 { panic("eight and more seen at once: \{terms.length()}") }
-  // (the keyboard in its field: two letters find one)
-  t.type_text("studio")
+  if !remote_connect_up() || sf::presenting() { panic("连接远程: the machines' page, no panel") }
+  let seen_lines = collections::arr_filter(launcher_twenty, fn(n) { collections::arr_any(launcher_line(t, n), fn(b) { b.rect.1 + b.rect.3 <= 600.0 }) })
+  if seen_lines.length() < 8 { panic("eight and more seen at once: \{seen_lines.length()}") }
+  // (its field: two letters find one)
+  launcher_find(t, "studio")
   t.run_for(ui::move_most_ms)
-  let left = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" 终端") && !b.hidden })
-  if left.length() != 1 || left[0].label != "studio-east-0 终端" { panic("studio: its one alone: \{left.length()}") }
+  let left = collections::arr_filter(launcher_twenty, fn(n) { !launcher_line(t, n).is_empty() })
+  if left != ["studio-east-0"] { panic("studio: its one alone: \{left.length()}") }
   let before = sfbase::remote_space_tabs("ws1").length()
-  t.tap(left[0].rect.0 + left[0].rect.2 / 2.0, left[0].rect.1 + left[0].rect.3 / 2.0)
-  t.run_for(ui::move_most_ms)
-  if sfpages::remote_launcher_open() { panic("终端: the panel closed") }
+  launcher_connect(t, "studio-east-0", "新建终端", away=true)
+  if remote_connect_up() { panic("终端: a tab shown") }
   let tabs = sfbase::remote_space_tabs("ws1")
   if tabs.length() != before + 1 || sfbase::remote_space_active("ws1") != tabs[tabs.length() - 1].id { panic("终端: a new tab shown") }
   ignore(ui::view_action("remote.tab_new"))
   t.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() { panic("⌘T: open") }
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  if sfpages::remote_launcher_open() { panic("Escape: closed") }
-  // the panel in the middle (no sidebar: the launchpad bare)
+  if !remote_connect_up() || sf::presenting() { panic("⌘T: the machines' page") }
+  // the launchpad bare: ⌘T its page as it is, no fault
   let bare = launcher_desk("place-remote-20")
   ignore(ui::view_action("remote.tab_new"))
   bare.run_for(ui::move_most_ms)
-  if !sfpages::remote_launcher_open() { panic("⌘T on the launchpad: the panel in the middle") }
-  launcher_clean(bare, "twenty machines, the panel in the middle")
+  if !remote_connect_up() || sf::presenting() { panic("⌘T on the launchpad: its page") }
+  launcher_clean(bare, "twenty machines, its page")
 }
 
 ///|
-test "小屏 远程's machines: a line each with its keys' marks, twenty of them, nothing squeezed or past the end; two of them under 正在打开 and the folders" {
+test "小屏 远程's machines in ＋'s sheet: a line each pressed whole, twenty of them, nothing squeezed or past the end; the folders and 已打开 on its page" {
   new_run()
   let src = fixture_app("place-remote-20")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_launcher_wbtest_test.pion:150")
   t.run_for(first_page_ms + ui::move_most_ms)
   if !(sfbase::app.nav.top() == .Place("remote")) { panic("远程's page") }
-  if launcher_keys(t, "studio-east-0 终端").length() != 1 { panic("its keys' marks, said with its name") }
-  launcher_clean(t, "twenty on a phone")
+  launcher_clean(t, "a phone's list")
   // 全部: a terminal's long folder and who types beside its name, cut, nothing past the end
   sfbase::remote_show_all("ws1", true)
   t.run_for(ui::move_most_ms)
   launcher_clean(t, "全部 on a phone")
+  remote_phone_new(t)
+  if launcher_line(t, "studio-east-0").length() != 1 { panic("its line, said with its name") }
+  launcher_clean(t, "twenty in ＋'s sheet")
+  remote_connect_back(t)
+  t.run_for(ui::move_most_ms)
   // two machines, the folders and what is open now over them
   new_run()
   let src2 = fixture_app("place-remote-folders")
@@ -201,7 +233,7 @@ test "小屏 远程's machines: a line each with its keys' marks, twenty of them
   p.run_for(first_page_ms + ui::move_most_ms)
   sfbase::go_place("remote", kept=true) |> ignore
   p.run_for(ui::move_most_ms)
-  for w in ["正在打开", "发布值守", "我的调试", "文件夹", "在线机器 (2)"] {
+  for w in ["已固定", "发布值守", "我的调试", "已打开"] {
     if p.find(w) is Option::None { panic("its page says " + w) }
   }
   launcher_clean(p, "two on a phone")
@@ -253,75 +285,17 @@ fn launcher_peek_tabs(base : sfbase::Source, tabs : () -> Int, sim? : Bool) -> s
 }
 
 ///|
-/// Where 已打开's cards (the buttons whose words start `prefix`) stand over 在线机器's heading `head` under them, ""
-/// none: each card 190 high at least (its look and its words), its foot 16 over the heading's top at least.
-fn launcher_cards_clear(t : ui::Tester, prefix : String, head : String, at : String) -> String {
-  let head_top = match t.rect_of(head) {
-    Some(r) => r.1
-    Option::None => return at + ": no " + head
-  }
-  let cards = collections::arr_filter(t.all(.Button), fn(b) { b.label.starts_with(prefix) && !b.hidden })
-  if cards.is_empty() {
-    return at + ": no cards"
-  }
-  for c in cards {
-    if c.rect.3 < 190.0 {
-      return at + ": " + c.label + " only \{c.rect.3} high"
-    }
-    if c.rect.1 + c.rect.3 + 16.0 > head_top {
-      return at + ": " + c.label + " ends at \{c.rect.1 + c.rect.3}, " + head + " at \{head_top}"
-    }
-  }
-  ""
-}
-
-///|
-test "大屏 远程's 已打开 of live previews over long words, a second line short (3 + 1, 3 + 2) or whole, as it opens and as more come, 查看全部 all of them: every card whole, 在线机器 under the last line, never over it" {
-  let errs : Array[String] = []
-  for first in [2, 3, 4] {
-    new_run()
-    let n : signals::Signal[Int] = signals::signal(first)
-    let src = launcher_peek_tabs(fixture_app("place-remote-20"), fn() { n.get() })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1400.0, platform=0, windows_beside=true, loc="src/sfapp/remote_launcher_wbtest_test.pion:peek")
-    t.host_says_finger(Some(false))
-    t.run_for(first_page_ms + ui::move_most_ms)
-    t.click(.Button, label="远程")
-    t.run_for(ui::move_most_ms)
-    let check = fn(at : String) {
-      let e = launcher_cards_clear(t, "peek-tab-", "在线机器 (20)", "from \{first}, " + at)
-      if e != "" {
-        errs.push(e)
-      }
-      for f in t.audit() {
-        if f.contains("overlap") {
-          errs.push("from \{first}, " + at + ": " + f)
-        }
-      }
-    }
-    check("as it opens")
-    // (more come as the station says them: a line grows, then a second fills, then past two lines 查看全部)
-    for more in [first + 1, 5] {
-      n.set(more)
-      t.run_for(ui::move_most_ms)
-      check("\{more} tabs")
-    }
-    t.tap_text("查看全部")
-    t.run_for(ui::move_most_ms)
-    check("all of them")
-  }
-  if errs != [] { panic(errs.join("\n")) }
-}
-
-///|
 /// The four machines of place-remote-20 that say how they are at a Linux station's length (its CPU's and kernel's
 /// whole names, 80 and more characters), and two that say it short.
 let launcher_long : Array[String] = ["us-west-build-1", "us-west-build-2", "lab-linux-a", "ci-x64-0", "studio-east-0", "sg-edge-0"]
 
 ///|
-/// Where machine `name`'s line in `t` breaks the rule of 在线机器 (its name before how it is, which is cut first; neither
-/// ever into its keys; `whole`: its name drawn whole, else cut short but some of it there; `baseline`: the two on one
-/// baseline), "" none; its lines looked for within `within` (a panel's) where said, else anywhere.
+/// Where machine `name`'s line in `t` breaks the rule of 在线机器 (its name on a line of its own, how it is under it,
+/// each cut short at its line's end, never past it; `whole`: its name drawn whole, else cut short but some of it
+/// there), "" none; its lines looked for within `within` (连接远程's page's) where said, else anywhere. `baseline` is kept for
+/// its callers: how it is under its name now, never on its baseline.
 fn launcher_name_whole(t : ui::Tester, name : String, baseline : Bool, whole? : Bool, within? : (Double, Double, Double, Double)) -> String {
+  ignore(baseline)
   let whole = whole.unwrap_or(true)
   let inside = fn(x : Double, y : Double) {
     match within {
@@ -336,39 +310,36 @@ fn launcher_name_whole(t : ui::Tester, name : String, baseline : Bool, whole? : 
     let near = collections::arr_filter(runs, fn(r) { r.text.starts_with(utf16::substr(name, start=0, end=4)) }).length()
     return name + ": not drawn" + (if whole { " whole" } else { "" }) + " (\{near} runs like it)"
   }
-  // (each line it is drawn on with its keys: the page's, the panel's over it; not a card's words naming it)
+  // (each line it is drawn on: the machine's line pressed whole, its name at its top, how it is under it)
   let mut lines = 0
   for n in own {
-    // (its keys: those on its line; what else is on its line: its name and how it is)
-    let keys = collections::arr_filter(t.all(.Button), fn(b) { !b.hidden && b.rect.0 > n.x0 && b.rect.3 < 60.0 && b.rect.1 <= n.base && b.rect.1 + b.rect.3 >= n.base && inside(b.rect.0, n.base) })
-    if keys.is_empty() {
-      continue
-    }
+    let line = collections::arr_find_first(t.all(.Button), fn(b) { !b.hidden && b.label.starts_with(name) && b.rect.0 <= n.x0 && n.x0 < b.rect.0 + b.rect.2 && b.rect.1 <= n.base && n.base <= b.rect.1 + b.rect.3 })
+    guard line is Some(l) else { continue }
     lines = lines + 1
     if n.x1 - n.x0 < 20.0 {
       return name + ": \{n.x1 - n.x0} wide"
     }
-    let keys_from = collections::arr_fold(keys, 100000.0, fn(a, b) { if b.rect.0 < a { b.rect.0 } else { a } })
-    let line = collections::arr_filter(runs, fn(r) { r.x0 >= n.x0 && r.x0 < keys_from && (r.base - n.base).abs() < 6.0 && r.text != "桌面" && r.text != "终端" && r.text != "浏览器" })
-    for r in line {
-      if r.x1 > keys_from + 0.5 {
-        return name + ": " + r.text + " runs to \{r.x1}, into its keys at \{keys_from}"
+    let end = l.rect.0 + l.rect.2
+    for r in collections::arr_filter(runs, fn(r) { r.x0 >= l.rect.0 && r.x0 < end && r.base >= l.rect.1 && r.base <= l.rect.1 + l.rect.3 }) {
+      if r.x1 > end + 0.5 {
+        return name + ": " + r.text + " runs to \{r.x1}, past its line's end at \{end}"
       }
-      if baseline && r.x0 > n.x1 && (r.base - n.base).abs() > 0.05 {
-        return name + ": how it is (" + r.text + ") on baseline \{r.base}, its name on \{n.base}"
+      if r.base > n.base + 0.5 && r.x0 < n.x0 - 0.5 {
+        return name + ": how it is (" + r.text + ") starts at \{r.x0}, before its name at \{n.x0}"
       }
     }
   }
   if lines == 0 {
-    return name + ": no line of it with its keys"
+    return name + ": no line of it"
   }
   ""
 }
 
 ///|
-/// The ⌘T panel's box in `t` (its dialog's), none where it is not up.
+/// 连接远程's page's box in `t` (the canvas beside the list, past the sidebar), none where it is not up.
 fn launcher_panel_rect(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
-  collections::opt_map(t.query(.Dialog), fn(d) { d.rect })
+  ignore(t)
+  if remote_connect_up() { Some((300.0, 0.0, 2000.0, 2000.0)) } else { Option::None }
 }
 
 ///|
@@ -396,7 +367,7 @@ fn launcher_renamed(base : sfbase::Source, name : String, summary : String) -> s
 }
 
 ///|
-test "大屏 远程's 在线机器 with Linux machines saying their long CPU and kernel: each name whole before how it is, which is cut first, on its baseline, never into its keys; the same in the panel (⌘T)" {
+test "大屏 远程's 在线机器 with Linux machines saying their long CPU and kernel: each name whole over how it is, which is cut short, never past its line's end; the same on ⌘T's page, found by its field" {
   new_run()
   let src = fixture_app("place-remote-20")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1600.0, platform=0, windows_beside=true, loc="src/sfapp/remote_launcher_wbtest_test.pion:long")
@@ -405,8 +376,9 @@ test "大屏 远程's 在线机器 with Linux machines saying their long CPU and
   t.click(.Button, label="远程")
   t.run_for(ui::move_most_ms)
   let errs : Array[String] = []
+  // (the canvas's lines alone, beside the list, whose 已打开 says machines' names too)
   for name in launcher_long {
-    let e = launcher_name_whole(t, name, true)
+    let e = launcher_name_whole(t, name, true, within=(300.0, 0.0, 980.0, 1600.0))
     if e != "" {
       errs.push("page: " + e)
     }
@@ -416,15 +388,14 @@ test "大屏 远程's 在线机器 with Linux machines saying their long CPU and
       errs.push("page squeezed: " + f)
     }
   }
-  // the panel ⌘T opens, 440 wide: each name whole in it, how it is cut first (looked for in the panel alone, not on the
-  // page under it)
+  // 连接远程's page ⌘T shows: each name whole in it, how it is cut short (looked for in the canvas alone, not in the list
+  // beside it)
   for at in [("build", ["us-west-build-1", "us-west-build-2"], "ci-x64-0"), ("x64", ["ci-x64-0"], "us-west-build-1")] {
     let (typed, names, away) = at
     ignore(ui::view_action("remote.tab_new"))
     t.run_for(ui::move_most_ms)
-    if !sfpages::remote_launcher_open() { panic("⌘T: the panel") }
-    t.type_text(typed)
-    t.run_for(ui::move_most_ms)
+    if !remote_connect_up() { panic("⌘T: its page") }
+    launcher_find(t, typed)
     let panel = match launcher_panel_rect(t) {
       Some(r) => r
       Option::None => panic("⌘T: the panel's box")
@@ -438,15 +409,12 @@ test "大屏 远程's 在线机器 with Linux machines saying their long CPU and
     if launcher_name_whole(t, away, false, within=panel) == "" {
       errs.push("panel " + typed + ": " + away + " found in it, not filtered out")
     }
-    ignore(ui::view_action("remote.tab_new"))
-    t.run_for(ui::move_most_ms)
-    if sfpages::remote_launcher_open() { panic("⌘T again: the panel closed") }
   }
   if errs != [] { panic(errs.join("\n")) }
 }
 
 ///|
-test "大屏 ⌘T's panel in the middle: 新建 on its close button's line, the filter and 与我有关 / 全部 on one line under them; a short note right after its name as a long one is; no fault of its own, its contrast's none, light and dark, in either look" {
+test "大屏 ⌘T's 连接远程 page: the filter's line over the machines alone (与我有关 / 全部 the list's); a short note under its name as a long one is; no fault of its own, its contrast's none, light and dark, in either look" {
   for look in [(false, false), (true, false), (false, true), (true, true)] {
     let (dark, comma) = look
     let at = (if dark { "dark" } else { "light" }) + (if comma { " comma" } else { "" })
@@ -460,14 +428,13 @@ test "大屏 ⌘T's panel in the middle: 新建 on its close button's line, the 
     t.run_for(first_page_ms + ui::move_most_ms)
     t.click(.Button, label="远程")
     t.run_for(ui::move_most_ms)
-    // (the page under it first: its keys a machine has not as faint as they are in the panel, read out as doing nothing)
+    // (远程's canvas first: nothing on it below the contrast's floor)
     let page_low = collections::arr_filter(t.contrast_faults(), fn(f) { f.contains("remote") })
     if page_low != [] { panic(at + ": 远程, contrast: " + page_low.join("; ")) }
     ignore(ui::view_action("remote.tab_new"))
     t.run_for(ui::move_most_ms)
-    if !sfpages::remote_launcher_open() { panic("⌘T: the panel") }
-    t.type_text("x64")
-    t.run_for(ui::move_most_ms)
+    if !remote_connect_up() || sf::presenting() { panic("⌘T: its page, no panel") }
+    launcher_find(t, "x64")
     let panel = match launcher_panel_rect(t) {
       Some(r) => r
       Option::None => panic("⌘T: the panel's box")
@@ -480,38 +447,23 @@ test "大屏 ⌘T's panel in the middle: 新建 on its close button's line, the 
         Option::None => panic("the panel says " + what)
       }
     }
-    let mid = fn(r : ui::TextRun) { (r.top + r.bottom) / 2.0 }
-    // (its title and its close button on one line)
-    let title = run("新建", false)
-    let close = match collections::arr_find_first(t.all(.Button), fn(b) { b.label == "关闭" && !b.hidden && inside(b.rect.0, b.rect.1) }) {
-      Some(b) => b
-      Option::None => panic("the panel's close button")
-    }
-    let close_mid = close.rect.1 + close.rect.3 / 2.0
-    if (mid(title) - close_mid).abs() > 3.0 { panic("新建 at \{mid(title)}, its close button at \{close_mid}") }
-    // (the filter and 与我有关 / 全部 on one line, under the title's)
-    let typed = run("x64", false)
-    let mine = run("与我有关", false)
-    if (mid(typed) - mid(mine)).abs() > 3.0 { panic("the filter at \{mid(typed)}, 与我有关 at \{mid(mine)}") }
-    if mine.x0 <= typed.x1 { panic("与我有关 after the filter") }
-    if mine.top < close.rect.1 + close.rect.3 { panic("与我有关 under the title's line: \{mine.top}") }
-    // (a short note right after its name, as the long one above it)
+    // (与我有关 / 全部 the list's, never the panel's)
+    if collections::arr_any(runs, fn(r) { r.text == "与我有关" }) { panic("与我有关 on its page") }
+    // (a short note under its name, from where its name starts, as the long one above it)
     for at in [("ci-x64-1", "x64 CI"), ("ci-x64-0", "5 个 agent")] {
       let (name, note) = at
       let n = run(name, false)
       let s = run(note, true)
-      if s.x0 - n.x1 > 20.0 || s.x0 < n.x1 { panic(name + ": its note \{s.x0 - n.x1} after its name") }
+      if (s.x0 - n.x0).abs() > 0.5 || s.base <= n.base { panic(name + ": its note at \{s.x0},\{s.base}, its name at \{n.x0},\{n.base}") }
     }
-    launcher_clean(t, at + ": ⌘T in the middle")
+    launcher_clean(t, at + ": ⌘T's page")
     let low = collections::arr_filter(t.contrast_faults(), fn(f) { f.contains("remote") || f.contains("ci-x64") })
-    if low != [] { panic(at + ": ⌘T in the middle, contrast: " + low.join("; ")) }
-    t.key(ui::key_escape)
-    t.run_for(ui::move_most_ms)
+    if low != [] { panic(at + ": ⌘T's page, contrast: " + low.join("; ")) }
   }
 }
 
 ///|
-test "大屏 远程's 已打开: a tab with no site says it is a tab of the browser on its machine, a simulator that it is one, never their size and that no one watches them; a tab with a site its site" {
+test "大屏 远程's 已打开: what runs on a machine a line each, its machine's name beside its name as a tab's, never its size and that no one watches it" {
   new_run()
   let src = launcher_peek_tabs(fixture_app("place-remote-20"), fn() { 1 }, sim=true)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=1000.0, platform=0, windows_beside=true, loc="src/sfapp/remote_launcher_wbtest_test.pion:under")
@@ -519,10 +471,20 @@ test "大屏 远程's 已打开: a tab with no site says it is a tab of the brow
   t.run_for(first_page_ms + ui::move_most_ms)
   t.click(.Button, label="远程")
   t.run_for(ui::move_most_ms)
-  for w in ["office-north-2 · 浏览器标签页", "office-north-2 · iOS 模拟器", "studio-east-0 · mail.proton.me"] {
-    if t.find(w) is Option::None { panic("says " + w) }
+  // (its machine's name after its name on its line, as a tab's says its station's, never joined by a ·)
+  for w in [("peek", "office-north-2"), ("iPho", "office-north-2"), ("收件", "studio-east-0")] {
+    let (what, machine) = w
+    let a = match collections::arr_find_first(t.text_runs(), fn(r) { r.text.starts_with(what) && r.x0 < 300.0 }) { Some(r) => r; Option::None => panic("says " + what) }
+    let found = collections::arr_filter(t.text_runs(), fn(r) { r.text.starts_with(utf16::substr(machine, start=0, end=2)) && (r.base - a.base).abs() < 6.0 && r.x0 > a.x0 && r.x0 < 300.0 })
+    if found.is_empty() {
+      let line = collections::arr_filter(t.text_runs(), fn(r) { (r.base - a.base).abs() < 6.0 && r.x0 < 300.0 })
+      panic(what + ": its machine's name after it on its line: " + collections::arr_map(line, fn(r) { r.text }).join(" | "))
+    }
   }
-  for w in ["office-north-2 · 浏览器标签页 · 1280 × 720 · 无人在看", "office-north-2 · iOS 模拟器 · 1206 × 2622 · 无人在看"] {
+  for r in t.text_runs() {
+    if r.text.contains(" · ") && (r.text.contains("office-north-2") || r.text.contains("studio-east-0")) { panic("a machine's name joined by a ·: " + r.text) }
+  }
+  for w in ["1280 × 720", "1206 × 2622", "无人在看"] {
     if t.find(w) is Some(_) { panic("says no more than what it is: " + w) }
   }
 }
@@ -578,7 +540,7 @@ test "远程 with five live previews (3 + 2) and Linux machines' long CPU and ke
 }
 
 ///|
-test "远程's 在线机器 with a machine's name past its line, saying how it is or nothing: its name cut short, never into its keys, on a wide page, a phone, a small phone and in the panel (⌘T)" {
+test "远程's 在线机器 with a machine's name past its line, saying how it is or nothing: its name cut short, never past its line's end, on a wide page, a phone, a small phone and on ⌘T's page" {
   let long = "prod-linux-worker-01-with-a-very-long-hostname-eu-west-2-availability-zone-c-rack-17-slot-04-node-0815"
   let errs : Array[String] = []
   for summary in ["5 个 agent 正在运行 · Intel(R) Xeon(R) Platinum 8481C CPU @ 2.70GHz · 8 GB · Linux 6.8.0-1019-gcp", ""] {
@@ -592,6 +554,12 @@ test "远程's 在线机器 with a machine's name past its line, saying how it i
       if platform == 0 {
         t.click(.Button, label="远程")
         t.run_for(ui::move_most_ms)
+      } else {
+        // (the machines in ＋'s sheet, found by the words of its line)
+        remote_phone_new(t)
+        t.tap_text("筛选机器")
+        t.type_text("rack-17")
+        t.run_for(ui::move_most_ms)
       }
       t.scroll_to_end()
       t.run_for(ui::move_most_ms)
@@ -603,8 +571,7 @@ test "远程's 在线机器 with a machine's name past its line, saying how it i
       if platform == 0 {
         ignore(ui::view_action("remote.tab_new"))
         t.run_for(ui::move_most_ms)
-        t.type_text("rack-17")
-        t.run_for(ui::move_most_ms)
+        launcher_find(t, "rack-17")
         match launcher_panel_rect(t) {
           Some(panel) => {
             let e = launcher_name_whole(t, long, false, whole=false, within=panel)
@@ -618,4 +585,28 @@ test "远程's 在线机器 with a machine's name past its line, saying how it i
     }
   }
   if errs != [] { panic(errs.join("\n")) }
+}
+
+///|
+test "大屏 远程 in Comma's look, light and dark: its folders' rows and ⌘T's panel over twenty machines, no corner off its ladder nor out of its corner's" {
+  for dark in [false, true] {
+    for mode in ["place-remote-folders", "place-remote-20"] {
+      new_run()
+      let src = fixture_app(mode)
+      let env = [("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", "comma")]
+      if dark { env.push(("STILLFAIL_DARK", "1")) }
+      sf::set_comma_look(true)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, windows_beside=true, env=env, loc="src/sfapp/remote_launcher_wbtest_test.pion:comma-corners")
+      t.host_says_finger(Some(false))
+      t.run_for(first_page_ms + ui::move_most_ms)
+      if mode == "place-remote-20" {
+        ignore(ui::view_action("remote.tab_new"))
+        t.run_for(ui::move_most_ms)
+      }
+      let at = mode + (if dark { " dark" } else { " light" })
+      let faults = t.corner_faults()
+      sf::set_comma_look(false)
+      if faults != [] { panic(at + ": " + faults.join("; ")) }
+    }
+  }
 }

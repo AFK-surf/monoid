@@ -322,6 +322,9 @@ pub fn ClientCore::commit_cloud_me(
     let _ = self.membership.record_rejoin_completed_gen(rejoined[i])
   }
 
+  // (a workspace's records' reads begun before it went take nothing of their answers, every other workspace's
+  // taken as ever: cc_ws_records.pion)
+  for d in drop_op_gens { self.ws_records_ws_gone(d.0) }
   let meta_changed = need_ddl || rejoined.length() > 0
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
