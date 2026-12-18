@@ -1147,6 +1147,44 @@ fn t_physical(g : PerfGate, world : World) -> Result[Unit, String] {
     }
     base_codec::json_stringify(v)
   }
+  // (d) A wide row beside small writes: a 120 KB station overview told again as it is writes nothing, and 20 moves of a
+  // thread's read marks beside its chat's 32 KB record write the thread's pages alone, never that record's overflow
+  // chain (~10 pages a write). Baseline measured: 0 pages, 0 commits; 20 pages over 20 updates (1.00/update).
+  let wr = said(["wideReplay"])
+  ensure(num(ok, ["wideReplay", "station", "overviewBytes"]) >= 122880.0, "the station's overview must hold >= 120 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "station", "dirtyPages"]) == 0.0, "a 120 KB overview told again as it is must dirty 0 physical pages: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "chatJsonBytes"]) >= 32768.0, "the chat beside the thread must hold >= 32 KB: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "threadRead"]) == 20.0, "the thread's last read mark must be kept: " + wr)?
+  ensure(num(ok, ["wideReplay", "thread", "commits"]) == 20.0, "20 flushed thread mark updates must commit 20 times: " + wr)?
+  let marks_dirty = num(ok, ["wideReplay", "thread", "dirtyPages"])
+  ensure(marks_dirty > 0.0 && marks_dirty / 20.0 <= 5.0, "a thread's marks beside a 32 KB chat must dirty <= 5 pages/update: " + wr)?
+  // (e) Cold reads: the hot reads of a database whose pages are all let go of (checkpointed into its file, closed and
+  // opened again) ask the file only for their keys and the columns they show, never the overflow chains of 24 KB
+  // chats, 16 KB profiles or a 120 KB overview; each answers its rows, so an empty read cannot pass. What the file is
+  // asked is counted by `phys_meter_vfs` (`readOps`, `readBytes`), as `cacheMisses` cannot see overflow pages read past
+  // the cache. Measured: chats 15 reads (61,440 B) against 247 (1,003,382 B) for their records read whole; the brief 0;
+  // profiles 225 (904,305 B) and the workspace's alerts 31 (126,784 B), known to read what they do not show
+  // (`PHYS_COLD_CEILING`).
+  let cold = perf_cold_read_gate(g.dir + "/physical-cold-read-gate.db", WS, WS + "/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])?
+  print_line(world, g, jobj([("coldDiskReads", cold)]))
+  let cs = base_codec::json_stringify(cold)
+  ensure(num(cold, ["kept", "chats"]) == 40.0 && num(cold, ["kept", "chatJsonMin"]) >= 24576.0, "40 chats of >= 24 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "chatRows"]) == 40.0, "the 40 chats' list rows kept beside them: " + cs)?
+  ensure(num(cold, ["kept", "profiles"]) == 40.0 && num(cold, ["kept", "profileRawMin"]) >= 16384.0, "40 profiles of >= 16 KB kept: " + cs)?
+  ensure(num(cold, ["kept", "overviewBytes"]) >= 122880.0, "a >= 120 KB overview kept: " + cs)?
+  for want in [("chats", 40.0), ("profiles", 40.0), ("stationBrief", 1.0), ("workspaceMarks", 1.0), ("chatJsonScan", 40.0), ("profileRawScan", 40.0)] {
+    ensure(num(cold, [want.0, "rows"]) == want.1, "cold " + want.0 + " must answer " + want.1.to_string() + " rows: " + cs)?
+    ensure(num(cold, [want.0, "readOps"]) >= 0.0 && num(cold, [want.0, "readBytes"]) >= 0.0, "cold " + want.0 + "'s reads of the file must be measured: " + cs)?
+    let open_ops = num(cold, [want.0, "openReadOps"])
+    ensure(open_ops >= 0.0 && num(cold, [want.0, "openReadBytes"]) >= 0.0 && open_ops <= PHYS_COLD_OPEN_MOST.to_double() && num(cold, [want.0, "openReadBytes"]) <= (PHYS_COLD_OPEN_MOST * 4096).to_double(), "opening the account cold must read the file <= " + PHYS_COLD_OPEN_MOST.to_string() + " times before " + want.0 + ": " + cs)?
+  }
+  for read in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
+    let ops = phys_cold_ceiling(read).to_double()
+    let bytes = phys_cold_bytes_ceiling(read).to_double()
+    ensure(num(cold, [read, "readOps"]) <= ops && num(cold, [read, "readBytes"]) <= bytes, "cold " + read + " must read the file <= " + ops.to_string() + " times, <= " + bytes.to_string() + " bytes: " + cs)?
+  }
+  // (a record read whole is far past them: the gate sees overflow chains)
+  ensure(num(cold, ["chatJsonScan", "readOps"]) >= 3.0 * num(cold, ["chats", "readOps"]) && num(cold, ["chatJsonScan", "readOps"]) > phys_cold_ceiling("chats").to_double(), "the chats' records read whole must read far past the list: " + cs)?
   // (a) Identical replay zero-dirty-pages gate: replaying 30 identical entry/letter/job/thread records must write 0
   // physical dirty pages (guarded writes + targeted thread updates).
   for kind in ["entry", "letter", "job", "thread"] {

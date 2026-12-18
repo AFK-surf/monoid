@@ -142,6 +142,26 @@
 //    makes itself and hands it otherwise (`MEMORY_MADE`): an event taken there and not let through is dropped on the
 //    stream unseen. Each of `MEMORY_MADE` is one it takes, or its entry goes.
 //
+// 20. No production source under `packages/` (`*_test.pion` and the test driver `core_gate` aside) adds an
+//    `INSERT OR REPLACE` (or a bare `REPLACE INTO`): SQLite deletes the row it meets and writes it whole again, every
+//    page of its overflow chain and every index entry, where a write of what changed costs a page. Each is read of the
+//    SQL a source joins (its string literals across `+`, `#|` raw lines one after another, a value in a name's place
+//    read as `*`; never a comment's words), counted by file and table and held to `R20_REPLACE_MOST`, which only falls
+//    (a file holding fewer passes). Write `INSERT INTO t(…) VALUES(…) ON CONFLICT(…) DO UPDATE SET … WHERE … IS NOT
+//    excluded.…` instead.
+//
+// 21. No such source makes a new `WITHOUT ROWID` table (`CREATE TABLE … ( … ) WITHOUT ROWID`, or a kept table's
+//    `KeptDecl` columns) holding a wide column beside its key (`R21_WIDE`: `json`, `body`, `raw`, … or a name ending in
+//    `_json`; a column a value names counted as one): its key's b-tree carries the value on every leaf, so a read of its
+//    keys reads the values' pages and a row past a quarter page spills. Tables of keys and counts pass; a table that
+//    holds one is in `R21_WIDE_WITHOUT_ROWID`, which only falls. Make it a rowid table, or keep the value apart.
+//
+// 22. Every topic `packages/protocol/src/protocol.pion`'s `topic_spec_fields` names (at least 20, or it was not read)
+//    that `packages/core_runtime/src/bus_out.pion` does not say typed (`router_typed_topic`, `typed_sub`: a
+//    `core_bus::TypedView` of it, made by a branch of its own in `bus_router_sub_said`, `emit_typed`, or the one their
+//    `else` makes: `R22_TYPED_VIEWS`) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
+//    JSON the app parses on its frame thread.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -244,6 +264,120 @@ const MEMORY_MADE = {
 };
 const MEMORY_TOLD = { file: "packages/sync/src/cc_station_reads.pion", fn: "ClientCore::station_memory_told" };
 const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_memory_event" };
+// Rule 20: the most `INSERT OR REPLACE` writes of each table each file may hold (`<file>#<table>`, `*` a table a value
+// names), which only fall.
+const R20_REPLACE_MOST = {
+  "packages/core_runtime/src/account_recovery.pion#*": 1,
+  "packages/store/src/chat_find.pion#meta": 3,
+  "packages/store/src/chat_held.pion#entry": 2,
+  "packages/store/src/chat_held.pion#letter": 2,
+  "packages/store/src/chat_linked_meta.pion#chat_linked_meta": 1,
+  "packages/store/src/chat_list.pion#account_doc": 1,
+  "packages/store/src/chat_list.pion#station": 1,
+  "packages/store/src/chat_list.pion#sync_tag": 1,
+  "packages/store/src/chat_list.pion#workspace": 1,
+  "packages/store/src/chat_marks.pion#chat_marks_row": 1,
+  "packages/store/src/chat_marks.pion#chat_marks_sum": 1,
+  "packages/store/src/chat_named.pion#chat_opened_named": 1,
+  "packages/store/src/chat_opened_pack.pion#chat_opened_pack": 1,
+  "packages/store/src/chat_opened_write.pion#chat_opened_named": 2,
+  "packages/store/src/chat_tag.pion#chat_tag": 3,
+  "packages/store/src/chat_tag.pion#meta": 3,
+  "packages/store/src/chat_tag_backfill.pion#meta": 4,
+  "packages/store/src/connect_active.pion#session_connect_active_row": 1,
+  "packages/store/src/count_fill.pion#*": 1,
+  "packages/store/src/detail_jobs.pion#session_detail_jobs": 1,
+  "packages/store/src/detail_jobs.pion#session_job": 1,
+  "packages/store/src/entry_media.pion#meta": 1,
+  "packages/store/src/entry_span.pion#entry_span_fill": 1,
+  "packages/store/src/entry_thing.pion#meta": 1,
+  "packages/store/src/event_cursor.pion#workspace_pref": 1,
+  "packages/store/src/jobs_kept.pion#job": 2,
+  "packages/store/src/kept_rows.pion#*": 1,
+  "packages/store/src/kept_rows.pion#meta": 1,
+  "packages/store/src/maint.pion#session_detail": 1,
+  "packages/store/src/md.pion#md_kept": 1,
+  "packages/store/src/md_batch.pion#md_kept": 4,
+  "packages/store/src/moved.pion#moved": 1,
+  "packages/store/src/ops.pion#draft": 1,
+  "packages/store/src/ops.pion#meta": 1,
+  "packages/store/src/ops.pion#shared_mark": 1,
+  "packages/store/src/ops.pion#workspace_pref": 1,
+  "packages/store/src/overview_profiles.pion#station_profile": 1,
+  "packages/store/src/pc_accounts.pion#meta": 1,
+  "packages/store/src/pc_accounts.pion#pc_account": 1,
+  "packages/store/src/pc_accounts.pion#pc_account_member": 1,
+  "packages/store/src/pc_accounts.pion#pc_account_rank": 1,
+  "packages/store/src/pc_accounts.pion#pc_connect": 1,
+  "packages/store/src/pc_accounts.pion#pc_machine_login": 1,
+  "packages/store/src/pc_accounts.pion#pc_profile": 1,
+  "packages/store/src/pc_accounts.pion#pc_station_head": 1,
+  "packages/store/src/pc_accounts.pion#pc_unread": 1,
+  "packages/store/src/pc_accounts.pion#pc_view_gen": 1,
+  "packages/store/src/profile_pace.pion#profile_pace": 2,
+  "packages/store/src/profile_pace.pion#profile_pace_part": 1,
+  "packages/store/src/schema.pion#meta": 2,
+  "packages/store/src/schema_open.pion#meta": 1,
+  "packages/store/src/slack_said.pion#meta": 10,
+  "packages/store/src/slack_said.pion#slack_said": 1,
+  "packages/store/src/slack_said.pion#slack_who": 1,
+  "packages/store/src/station_usage_store.pion#sync_tag": 2,
+  "packages/store/src/transcript.pion#session_detail": 2,
+  "packages/store/src/transcript.pion#transcript": 2,
+  "packages/store/src/transcript_room.pion#meta": 1,
+  "packages/store/src/transcript_room.pion#pc_log_count": 1,
+  "packages/sync/src/cc_maint_opened.pion#meta": 2,
+  "packages/sync/src/cc_station_file_whole.pion#file_kept": 1,
+  "packages/sync/src/cc_thread_list.pion#thread_digest": 1,
+  "packages/sync/src/cloud_sync.pion#account_doc": 1,
+  "packages/sync/src/cloud_sync.pion#workspace": 1,
+  "packages/sync/src/drive_kept.pion#download": 1,
+  "packages/sync/src/drive_kept.pion#origin": 1,
+  "packages/sync/src/drive_kept.pion#saved": 1,
+  "packages/sync/src/drive_kept.pion#upload": 1,
+  "packages/sync/src/drive_kept_wanted.pion#wanted": 1,
+  "packages/sync/src/entry_preview.pion#entry_preview": 1,
+  "packages/sync/src/local_outbox.pion#outbox": 1,
+  "packages/sync/src/local_outbox.pion#pending": 1,
+  "packages/sync/src/local_outbox_first.pion#first": 1,
+  "packages/sync/src/local_outbox_writes.pion#changing": 1,
+  "packages/sync/src/overview_fit.pion#station_fit": 2,
+  "packages/sync/src/station_events.pion#job": 1,
+  "packages/sync/src/station_events.pion#thread": 1,
+  "packages/sync/src/station_events_burst.pion#shared_mark": 1,
+  "packages/sync/src/station_marks_whole.pion#shared_mark": 1,
+  "packages/sync/src/station_shared_row.pion#sync_tag": 1,
+  "packages/sync/src/station_thread_list.pion#thread": 1,
+  "packages/views/src/kept_chat_rows.pion#chat_row": 2,
+  "packages/views/src/kept_profiles.pion#profile_row": 1,
+};
+// Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
+const R21_WIDE_WITHOUT_ROWID = new Set([
+  "chat_linked_meta", "chat_marks_row", "chat_marks_sum", "chat_opened", "chat_opened_named", "chat_opened_pack",
+  "entry", "entry_media", "entry_preview", "letter", "pc_connect", "pc_machine_login", "pc_profile",
+  "pc_station_head", "pc_view_gen", "session_detail_jobs", "session_job", "shared_meta", "station_overview_profiles",
+  "station_profile", "transcript",
+]);
+// Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
+const R22_UNTYPED_TOPICS = new Set([
+  "accounts", "adbCard", "adbShare", "agentCard", "agentEnvForm", "agentRates", "archivedRows",
+  "boardDrafts", "changelog", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
+  "chatRows", "chatSearch", "chatSubchats", "chatThings", "chatWatch", "composer", "connect", "connectCandidates",
+  "connectFlow", "connection", "connects", "devices", "doing", "downloads", "draft", "driveBrowse", "drivePlace",
+  "driveTransfers", "filePeek", "filesTabs", "fleet", "folder", "folders", "fonts", "history", "host", "hub",
+  "hubNet", "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
+  "memberships", "memory", "messagePeek", "modelCache", "net", "newChat", "notices", "notify", "otherPresets",
+  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "preset", "presets", "previewLoad", "profile",
+  "profileDetail", "profileFlow", "profileModels", "profilePace", "profilePlaces", "profiles", "profilesOverview",
+  "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "search", "session", "sessions",
+  "settings", "shareIn", "slackApp", "slackTokens", "station", "stationDiag", "stationMove", "stationNet",
+  "stationPart", "stationRates", "stationResources", "stationSearch", "stationUpdates", "stationUsage",
+  "stationWorkload", "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread", "threads",
+  "usage", "vaultGrants", "vaultItems", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
+  "workspaces",
+]);
+const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = [
@@ -2092,6 +2226,342 @@ function checkOutlinePlans(read) {
   }
 }
 
+/// Rules 20 and 21: the sources they read, production `.pion` files of `packages/` but the test driver `core_gate`.
+function sqlSources(files) {
+  return files.filter((rel) => !rel.endsWith("_test.pion") && !rel.startsWith("packages/core_gate/"));
+}
+
+/// Rules 20 and 21: the SQL `text` (`.pion`) writes, each statement as it is joined: its string literals (`"…"`, a `\`
+/// escape read as Pion reads it; `#|` raw lines, one after another joined by a newline) read of `withStrings` (its
+/// comments blanked, so no comment's words count), one joined to the next across a `+` alone, and across `+ <value> +`
+/// with `\u0001` in the value's place (a name made of a value, `"INSERT INTO " + t + " …"`); a literal after anything
+/// else begins a statement of its own. Each as `{ sql, at }`: `at(i)` the line of `sql[i]`.
+const SQL_VALUE = "\u0001";
+function sqlChains(text) {
+  const src = withStrings(text, true);
+  const n = src.length;
+  const lits = [];
+  let i = 0;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === "#" && src[i + 1] === "|") {
+      let j = i + 2;
+      while (j < n && src[j] !== "\n") j++;
+      lits.push({ start: i, end: j, value: src.slice(i + 2, j), raw: true });
+      i = j;
+      continue;
+    }
+    if (ch === "'" || (ch === "b" && src[i + 1] === "'" && !/[A-Za-z0-9_]/.test(src[i - 1] ?? ""))) {
+      i += ch === "b" ? 2 : 1;
+      while (i < n && src[i] !== "\n" && src[i] !== "'") i += src[i] === "\\" ? 2 : 1;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let value = "";
+      while (j < n && src[j] !== '"' && src[j] !== "\n") {
+        if (src[j] === "\\" && j + 1 < n) {
+          const e = src[j + 1];
+          if (e === "{") {
+            // (an interpolation: a value in the words' place, read to the `}` that closes it)
+            let depth = 1;
+            j += 2;
+            while (j < n && depth > 0) {
+              if (src[j] === "{") depth++;
+              else if (src[j] === "}") depth--;
+              j++;
+            }
+            value += SQL_VALUE;
+            continue;
+          }
+          value += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
+          j += 2;
+          continue;
+        }
+        value += src[j];
+        j++;
+      }
+      lits.push({ start: i, end: j + 1, value, raw: false });
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  const lineAt = (() => {
+    const starts = [0];
+    for (let k = 0; k < n; k++) if (text[k] === "\n") starts.push(k + 1);
+    return (pos) => {
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= pos) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo + 1;
+    };
+  })();
+  const chains = [];
+  let cur = null;
+  for (let k = 0; k < lits.length; k++) {
+    const l = lits[k];
+    const prev = k > 0 ? lits[k - 1] : null;
+    const gap = prev ? src.slice(prev.end, l.start) : null;
+    let join = null;
+    if (prev && prev.raw && l.raw && /^\s*$/.test(gap)) join = "\n";
+    else if (prev && /^\s*\+\s*$/.test(gap)) join = "";
+    else if (prev && gap.length < 200 && /^\s*\+[^;{}"]*\+\s*$/.test(gap) && !/\n\s*\n|\blet\b|\breturn\b|=>/.test(gap)) join = SQL_VALUE;
+    if (join === null || cur === null) {
+      cur = { sql: "", marks: [] };
+      chains.push(cur);
+    } else cur.sql += join;
+    cur.marks.push([cur.sql.length, lineAt(l.start)]);
+    cur.sql += l.value;
+  }
+  return chains.map((c) => ({
+    sql: c.sql,
+    at: (idx) => {
+      let line = c.marks[0][1];
+      for (const [off, ln] of c.marks) if (off <= idx) line = ln;
+      return line;
+    },
+  }));
+}
+
+/// Rules 20 and 21: `sql` with what SQLite reads as no statement blanked, its length kept: its string literals'
+/// words (`'…'`, `''` one quote in it) and its comments (`-- …` to the line's end, `/* … */`).
+function sqlCode(sql) {
+  let out = "";
+  let k = 0;
+  while (k < sql.length) {
+    const c = sql[k];
+    if (c === "'") {
+      let j = k + 1;
+      while (j < sql.length && !(sql[j] === "'" && sql[j + 1] !== "'")) j += sql[j] === "'" ? 2 : 1;
+      out += "'" + sql.slice(k + 1, j).replace(/[^\n]/g, " ") + (j < sql.length ? "'" : "");
+      k = j + 1;
+    } else if (c === "-" && sql[k + 1] === "-") {
+      let j = sql.indexOf("\n", k);
+      if (j < 0) j = sql.length;
+      out += " ".repeat(j - k);
+      k = j;
+    } else if (c === "/" && sql[k + 1] === "*") {
+      let j = sql.indexOf("*/", k + 2);
+      j = j < 0 ? sql.length : j + 2;
+      out += sql.slice(k, j).replace(/[^\n]/g, " ");
+      k = j;
+    } else {
+      out += c;
+      k++;
+    }
+  }
+  return out;
+}
+
+/// Rules 20 and 21: the name of a table as `sql` says it at `at` (`"t"`, `[t]`, `` `t` `` or bare, after a schema's
+/// `main.` or `temp.`): in lower case, `*` where a value names it, null where none is.
+const SQL_NAME = /^\s*(?:(?:"[^"]*"|\[[^\]]*\]|`[^`]*`|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?(?:"([^"]+)"|\[([^\]]+)\]|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*)|(\u0001))/;
+function sqlTableName(sql, at) {
+  const m = SQL_NAME.exec(sql.slice(at));
+  if (!m) return null;
+  if (m[5]) return { name: "*", end: at + m[0].length };
+  return { name: (m[1] ?? m[2] ?? m[3] ?? m[4]).toLowerCase(), end: at + m[0].length };
+}
+
+/// Rule 20: each `INSERT OR REPLACE INTO <table>` (or a bare `REPLACE INTO <table>`, the same statement) `text` writes:
+/// `{ table, line }`, its table in lower case, `*` where a value names it.
+function replaceWrites(text) {
+  const out = [];
+  const re = /\b(?:INSERT\s+OR\s+REPLACE|(?<!\bOR\s+)(?<![A-Za-z0-9_.(])REPLACE)\s+INTO\b/gi;
+  for (const c of sqlChains(text)) {
+    const sql = sqlCode(c.sql);
+    for (const m of sql.matchAll(re)) out.push({ table: sqlTableName(sql, m.index + m[0].length)?.name ?? "*", line: c.at(m.index) });
+  }
+  return out;
+}
+
+/// Rule 20: what `files` (read by `read`) write with `INSERT OR REPLACE` past `most` (`<file>#<table>`: the most it may
+/// hold), and a `most` that is no count.
+function checkInsertOrReplace(files, read, most = R20_REPLACE_MOST) {
+  const errors = [];
+  for (const [k, v] of Object.entries(most)) {
+    if (!Number.isInteger(v) || v < 0) errors.push(`rule 20: R20_REPLACE_MOST's \`${k}\` is ${v}, not a count`);
+  }
+  for (const rel of sqlSources(files)) {
+    const by = new Map();
+    for (const w of replaceWrites(read(rel))) {
+      if (!by.has(w.table)) by.set(w.table, []);
+      by.get(w.table).push(w.line);
+    }
+    for (const [table, lines] of by) {
+      const cap = Object.hasOwn(most, `${rel}#${table}`) ? most[`${rel}#${table}`] : 0;
+      if (lines.length <= cap) continue;
+      const name = table === "*" ? "a table a value names" : table;
+      errors.push(`rule 20: ${rel}:${lines.join(",")}: ${lines.length} INSERT OR REPLACE into ${name}, ${cap === 0 ? "none" : `at most ${cap}`} allowed (R20_REPLACE_MOST, which only falls): a REPLACE deletes and writes the whole row again, every page of its overflow chain and every index; write INSERT INTO ${table === "*" ? "<table>" : table}(…) VALUES(…) ON CONFLICT(…) DO UPDATE SET … WHERE … IS NOT excluded.… instead`);
+    }
+  }
+  return errors;
+}
+
+/// Rule 21: the column names whose values are wide or of any length: a `WITHOUT ROWID` table keeps them in its key's
+/// b-tree, every leaf beside the key, so a scan of its keys reads their pages and a row past a quarter page spills.
+const R21_WIDE = new Set(["json", "body", "raw", "content", "payload", "detail", "blob", "text", "logins", "base", "overview", "data", "media", "row", "jobs", "selves", "roster", "head"]);
+const R21_CONSTRAINT = /^(?:PRIMARY|UNIQUE|CHECK|FOREIGN|CONSTRAINT)\b/i;
+
+/// Rule 21: the parts of a column list `body` (inside its brackets) split at its own commas.
+function sqlParts(body) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  let quote = null;
+  for (let k = 0; k < body.length; k++) {
+    const c = body[k];
+    if (quote) {
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(body.slice(from, k).trim());
+      from = k + 1;
+    }
+  }
+  parts.push(body.slice(from).trim());
+  return parts.filter((p) => p.length > 0);
+}
+
+/// Rule 21: the column a part of a column list names first (`"c"`, `[c]`, `` `c` `` or bare), in lower case.
+function sqlColumnName(part) {
+  const m = /^\s*(?:"([^"]+)"|\[([^\]]+)\]|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))/.exec(part);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? m[4]).toLowerCase() : null;
+}
+
+/// Rule 21: a table's columns (`body`, inside its brackets) whose values are wide and are not its key, or `[SQL_VALUE]`
+/// where a value is among its columns (what it holds is not read here).
+function wideColumns(body) {
+  if (body.includes(SQL_VALUE)) return [SQL_VALUE];
+  const parts = sqlParts(body);
+  const key = new Set();
+  const cols = [];
+  for (const p of parts) {
+    const pk = /^PRIMARY\s+KEY\s*\(([^)]*)\)/i.exec(p);
+    if (pk) for (const c of pk[1].split(",")) { const k = sqlColumnName(c); if (k) key.add(k); }
+    if (R21_CONSTRAINT.test(p)) continue;
+    const name = sqlColumnName(p);
+    if (!name) continue;
+    if (/\bPRIMARY\s+KEY\b/i.test(p)) key.add(name);
+    cols.push(name);
+  }
+  return cols.filter((c) => !key.has(c) && (R21_WIDE.has(c) || c.endsWith("_json")));
+}
+
+/// Rule 21: each `WITHOUT ROWID` table `text` makes (`CREATE TABLE … ( … ) WITHOUT ROWID`, or a kept table's
+/// `KeptDecl::{table: "<name>", columns: "(…) WITHOUT ROWID"`): `{ table, wide, line }`, `wide` its wide columns (not its
+/// key), its name in lower case, `*` where a value names it.
+function withoutRowidTables(text) {
+  const out = [];
+  const make = (name, body, after, line) => {
+    if (!/^\s*WITHOUT\s+ROWID\b/i.test(after)) return;
+    out.push({ table: name, wide: wideColumns(body), line });
+  };
+  // (from the `(` at `open` of `sql`: what is inside its brackets and what follows the one closing it)
+  const bracket = (sql, open) => {
+    let depth = 0;
+    let quote = null;
+    for (let k = open; k < sql.length; k++) {
+      const c = sql[k];
+      if (quote) {
+        if (c === quote) quote = null;
+        continue;
+      }
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) return [sql.slice(open + 1, k), sql.slice(k + 1)];
+    }
+    return null;
+  };
+  const create = /\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/gi;
+  for (const c of sqlChains(text)) {
+    const sql = sqlCode(c.sql);
+    for (const m of sql.matchAll(create)) {
+      const name = sqlTableName(sql, m.index + m[0].length);
+      if (name === null) continue;
+      const open = /^\s*\(/.exec(sql.slice(name.end));
+      if (!open) continue;
+      const got = bracket(sql, name.end + open[0].length - 1);
+      if (got) make(name.name, got[0], got[1], c.at(m.index));
+    }
+  }
+  // (a kept table's columns: its literals joined across `+`)
+  const code = withStrings(text, false);
+  for (const m of code.matchAll(/KeptDecl::\{\s*table:\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*,\s*columns:\s*((?:"[^"\n]*"\s*\+\s*)*"[^"\n]*")/g)) {
+    const columns = sqlCode([...m[2].matchAll(/"([^"\n]*)"/g)].map((l) => l[1]).join(""));
+    const got = bracket(columns, columns.indexOf("("));
+    if (got) make(m[1].toLowerCase(), got[0], got[1], code.slice(0, m.index).split("\n").length);
+  }
+  return out;
+}
+
+/// Rule 21: each `WITHOUT ROWID` table `files` (read by `read`) make holding a wide column apart from its key that
+/// `allowed` does not name (which only falls: a table gone or made a rowid table passes).
+function checkWideWithoutRowid(files, read, allowed = R21_WIDE_WITHOUT_ROWID) {
+  const errors = [];
+  for (const rel of sqlSources(files)) {
+    for (const t of withoutRowidTables(read(rel))) {
+      if (t.wide.length === 0 || allowed.has(t.table)) continue;
+      const what = t.wide[0] === SQL_VALUE ? "columns a value names" : `wide column(s) ${t.wide.join(", ")}`;
+      errors.push(`rule 21: ${rel}:${t.line}: WITHOUT ROWID table ${t.table === "*" ? "a value names" : t.table} holds ${what} beside its key, in its key's b-tree (R21_WIDE_WITHOUT_ROWID, which only falls): make it a rowid table, or keep the wide value in a table of its own`);
+    }
+  }
+  return errors;
+}
+
+/// Rule 22: the names `<x>name == "…"` (or `"…" == <x>name`) compares in function `fn` of `text` (its `//` comments
+/// aside) where they say yes: never one a negation stands before (`!(…`, `!=`) or whose condition opens a branch
+/// answering `false` (`if topic.name == "x" { return false }`). Null where the function is not found.
+function fnNames(text, fn) {
+  const body = fnBodyRange(codeOnly(text), fn);
+  if (body === null) return null;
+  const words = withStrings(text, false).slice(body[0], body[1]);
+  const out = new Set();
+  const re = /(?<![A-Za-z0-9_.])(?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*"([^"]+)"|"([^"]+)"\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name(?![A-Za-z0-9_])/g;
+  for (const m of words.matchAll(re)) {
+    // (the condition it stands in, as far as the branch it opens: `{` of an `if`, or the end of the function)
+    const before = words.slice(0, m.index);
+    const cond = before.slice(Math.max(before.lastIndexOf("{"), before.lastIndexOf("}"), before.lastIndexOf(";")) + 1);
+    if (/!\s*\(?\s*$/.test(cond) || /\bnot\s*$/.test(cond)) continue;
+    const after = words.slice(m.index + m[0].length);
+    const open = after.search(/\{/);
+    if (/\bif\b/.test(cond) && open >= 0 && /^\{\s*(?:return\s+)?false\b/.test(after.slice(open))) continue;
+    out.add(m[1] ?? m[2]);
+  }
+  return out;
+}
+
+/// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes.
+const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", "jobLog"], ["typed_sub", "emit_typed", "chats"]];
+
+/// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
+/// says typed nowhere and `allowed` does not name (which only falls: a topic made typed passes).
+function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS) {
+  const known = fnNames(protocolText, "topic_spec_fields");
+  if (known === null) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` not found`];
+  if (known.size < 20) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` names ${known.size} topics, fewer than 20: read it again`];
+  // (a topic said typed is typed only where the function making its view names it too, or is the one its `else` makes)
+  const typed = new Set();
+  for (const [fn, view, rest] of R22_TYPED_VIEWS) {
+    const names = fnNames(busText, fn);
+    if (names === null) return [`rule 22: ${BUS_OUT_SRC}: \`${fn}\` not found`];
+    const made = fnNames(busText, view);
+    if (made === null) return [`rule 22: ${BUS_OUT_SRC}: \`${view}\` not found`];
+    for (const t of names) if (made.has(t) || t === rest) typed.add(t);
+  }
+  return [...known].filter((t) => !typed.has(t) && !allowed.has(t)).sort().map((t) => `rule 22: topic \`${t}\` (${PROTOCOL_SRC}) goes on the core bus as untyped JSON (R22_UNTYPED_TOPICS, which only falls): give it a core_bus::TypedView in ${BUS_OUT_SRC} (\`router_typed_topic\` or \`typed_sub\`)`);
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -2629,6 +3099,135 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(without !== read(MEMORY_GATE.file), "rule 19: inboxState taken out of is_memory_event");
     assert(checkMemoryEvents(read(MEMORY_TOLD.file), without).some((e) => e.includes('"inboxState"')), "rule 19: inboxState left out of is_memory_event fails");
   }
+  // Rule 20: INSERT OR REPLACE held to R20_REPLACE_MOST by file and table, read of the SQL a source joins.
+  {
+    const rel = "packages/store/src/x.pion";
+    const one = (text, most = {}) => checkInsertOrReplace([rel], () => text, most);
+    const tables = (text) => replaceWrites(text).map((w) => `${w.table}@${w.line}`).join(",");
+    assert(tables('let q = "INSERT OR REPLACE INTO Meta (key, value) VALUES (?, ?)"\n') === "meta@1", "rule 20: a write found, its table in lower case");
+    assert(tables('let q = "insert or replace into draft (a) values (?)"\n') === "draft@1", "rule 20: in any case");
+    assert(tables('// INSERT OR REPLACE INTO meta\n/// INSERT OR REPLACE INTO draft\nlet q = "SELECT 1" // INSERT OR REPLACE INTO x\n') === "", "rule 20: comments are no SQL");
+    assert(tables('let q = "INSERT OR " +\n  "REPLACE INTO chat_tag (" + chat_tag_columns() + ")"\n') === "chat_tag@1", "rule 20: a statement joined across lines");
+    assert(tables('let q = "INSERT OR REPLACE " + "INTO " +\n  "pc_profile (address) VALUES (?)"\n') === "pc_profile@1", "rule 20: its table in the third literal");
+    assert(tables('let q =\n  #|INSERT OR\n  #|REPLACE INTO md_kept (station)\n  #|VALUES (?)\n') === "md_kept@2", "rule 20: raw lines joined");
+    assert(tables('let q = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ")"\n') === "*@1", "rule 20: a table a value names is *");
+    assert(tables('let q = "INSERT OR REPLACE INTO \\{t} VALUES (?)"\n') === "*@1", "rule 20: an interpolated table is *");
+    assert(tables('let q = "REPLACE INTO meta (key) VALUES (?)"\nlet r = "SELECT replace(a, b) INTO x"\n') === "meta@1", "rule 20: a bare REPLACE INTO counts, replace() does not");
+    assert(tables('let a = "INSERT OR REPLACE"\nlet b = " INTO meta"\n') === "", "rule 20: literals apart are statements apart");
+    assert(tables('let q = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value"\n') === "", "rule 20: an upsert passes");
+    assert(tables('let s = "INSERT OR REPLACE INTO \\"meta\\" (k) VALUES (\\"x\\")"\n') === "meta@1", "rule 20: escaped quotes read as Pion does");
+    assert(tables("let c = '\"'\nlet q = \"INSERT OR REPLACE INTO meta\"\n") === "meta@2", "rule 20: a quote in a char literal opens no string");
+    const two = 'let a = "INSERT OR REPLACE INTO meta (k) VALUES (?)"\nlet b = "INSERT OR REPLACE INTO meta (k) VALUES (?)"\n';
+    assert(one(two, { [`${rel}#meta`]: 2 }).length === 0, "rule 20: at its cap passes");
+    assert(one(two, { [`${rel}#meta`]: 3 }).length === 0, "rule 20: under its cap passes (it only falls)");
+    assert(one("", { [`${rel}#meta`]: 3 }).length === 0, "rule 20: none left passes");
+    const over = one(two, { [`${rel}#meta`]: 1 });
+    assert(over.length === 1 && over[0].includes(`${rel}:1,2`) && over[0].includes("ON CONFLICT"), "rule 20: past its cap fails, with where and what to write");
+    assert(one(two).length === 1 && one(two)[0].includes("none allowed"), "rule 20: a table not listed fails");
+    assert(one(two, { [`${rel}#draft`]: 2 }).length === 1, "rule 20: another table's cap allows none");
+    assert(one(two, { [`packages/store/src/y.pion#meta`]: 2 }).length === 1, "rule 20: another file's cap allows none");
+    assert(checkInsertOrReplace(["packages/store/src/x_test.pion", "packages/core_gate/src/g.pion"], () => two, {}).length === 0, "rule 20: tests and core_gate are not read");
+    assert(one("", { a: -1 }).length === 1 && one("", { a: 1.5 }).length === 1 && one("", { a: "2" }).length === 1, "rule 20: a cap that is no count fails");
+    assert(tables('let q = "INSERT OR REPLACE INTO [Note] (k) VALUES (?)"\nlet r = "INSERT OR REPLACE INTO `note` (k) VALUES (?)"\nlet s = "REPLACE INTO \\"note\\" (k) VALUES (?)"\n') === "note@1,note@2,note@3", "rule 20: a quoted or bracketed name is its bare name");
+    assert(tables('let q = "INSERT OR REPLACE INTO main.note (k) VALUES (?)"\nlet r = "REPLACE INTO temp . [note] (k) VALUES (?)"\n') === "note@1,note@2", "rule 20: a schema before the name is not the table");
+    assert(tables("let q = \"SELECT 'REPLACE INTO note' AS words, 'it''s INSERT OR REPLACE INTO meta'\"\n") === "", "rule 20: SQL's own string literals are no statement");
+    assert(tables('let q = "SELECT 1 -- REPLACE INTO note\\n"\nlet r = "SELECT /* INSERT OR REPLACE INTO meta */ 2"\n') === "", "rule 20: SQL comments are no statement");
+    assert(tables('let q = "SELECT 1; /* a */ INSERT OR REPLACE INTO meta (k) VALUES (?)"\n') === "meta@1", "rule 20: a write after a comment counts");
+    assert(one(two, { ["__proto__"]: 9, toString: 9 }).length === 1 && checkInsertOrReplace([rel], () => 'let q = "INSERT OR REPLACE INTO constructor (k) VALUES (?)"\n', {}).length === 1, "rule 20: no name of an object's prototype is a cap");
+  }
+  // Rule 21: a WITHOUT ROWID table holding a wide column beside its key is a listed one.
+  {
+    const rel = "packages/store/src/x.pion";
+    const found = (text) => withoutRowidTables(text).map((t) => `${t.table}[${t.wide.join("|")}]@${t.line}`).join(",");
+    const one = (text, allowed = new Set()) => checkWideWithoutRowid([rel], () => text, allowed);
+    assert(found('let t = "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID"\n') === "pc_dirty[]@1", "rule 21: a key's table read, none wide");
+    assert(found('let t = "CREATE TABLE IF NOT EXISTS chat_counts (station TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (station)) WITHOUT ROWID"\n') === "chat_counts[]@1", "rule 21: counts are narrow");
+    assert(found('let t = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID"\n') === "note[body]@1", "rule 21: a wide column found");
+    assert(found('let t = "CREATE TABLE note (id TEXT, items_json TEXT, PRIMARY KEY (id)) WITHOUT ROWID"\n') === "note[items_json]@1", "rule 21: a _json column is wide");
+    assert(found('let t = "CREATE TABLE note (json TEXT NOT NULL, n INTEGER, PRIMARY KEY (json, n)) WITHOUT ROWID"\n') === "note[]@1", "rule 21: a wide name in the key is the key");
+    assert(found('let t = "CREATE TABLE json (id TEXT PRIMARY KEY, n INTEGER, CHECK (n > 0)) WITHOUT ROWID"\n') === "json[]@1", "rule 21: the table's name and constraints are no column");
+    assert(found('let t = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT)"\n') === "", "rule 21: a rowid table passes");
+    assert(found('// "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID"\n') === "", "rule 21: a comment makes no table");
+    assert(found('let t = "CREATE TABLE IF NOT EXISTS note (\\n" +\n  "  id TEXT NOT NULL,\\n" +\n  "  raw TEXT,\\n" +\n  "  PRIMARY KEY (id)\\n" +\n  ") WITHOUT ROWID;\\n"\n') === "note[raw]@1", "rule 21: a table joined across lines");
+    assert(found('let t =\n  #|CREATE TABLE note (\n  #|  id TEXT PRIMARY KEY,\n  #|  payload BLOB\n  #|) WITHOUT ROWID\n') === "note[payload]@2", "rule 21: raw lines joined");
+    assert(found('let t = "CREATE TABLE note (id TEXT PRIMARY KEY, " + cols + ") WITHOUT ROWID"\n') === `note[${SQL_VALUE}]@1`, "rule 21: columns a value names count as wide");
+    assert(found('KeptDecl::{table: "kept_x", columns: "(address TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address)) WITHOUT ROWID", source: "s"}\n') === "kept_x[row]@1", "rule 21: a kept table read");
+    assert(found('KeptDecl::{table: "kept_y", columns: "(address TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address))", source: "s"}\n') === "", "rule 21: a kept rowid table passes");
+    assert(found('KeptDecl::{table: "kept_z", columns: "(address TEXT NOT NULL, " +\n  "row TEXT NOT NULL, PRIMARY KEY (address)) " + "WITHOUT ROWID", source: "s"}\n') === "kept_z[row]@1", "rule 21: a kept table's columns joined across lines");
+    assert(found('let t = "CREATE TABLE IF NOT EXISTS main.[Note] (id TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID"\n') === "note[body]@1", "rule 21: a schema and brackets read as SQLite does");
+    assert(found('let t = "CREATE TABLE `note` (id TEXT PRIMARY KEY, -- body TEXT,\\n n INTEGER /* , raw TEXT */) WITHOUT ROWID"\n') === "note[]@1", "rule 21: a column in an SQL comment is none");
+    assert(found('let t = "CREATE TABLE main.[Note] ([id] TEXT PRIMARY KEY, [body] TEXT, `raw` TEXT, \\"data\\" TEXT) WITHOUT ROWID"\n') === "note[body|raw|data]@1", "rule 21: quoted and bracketed column names read bare");
+    assert(found('let t = "CREATE TABLE note ([json] TEXT, `n` INTEGER, PRIMARY KEY ([json], `n`)) WITHOUT ROWID"\n') === "note[]@1", "rule 21: a bracketed key is the key");
+    assert(found("let t = \"SELECT 'CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID'\"\n") === "", "rule 21: SQL's own string literal makes no table");
+    const wide = 'let t = "CREATE TABLE note (id TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID"\n';
+    assert(one(wide).length === 1 && one(wide)[0].includes(`${rel}:1`) && one(wide)[0].includes("body"), "rule 21: a new wide table fails, with where");
+    assert(one(wide, new Set(["note"])).length === 0, "rule 21: a listed one passes");
+    assert(one("", new Set(["note"])).length === 0, "rule 21: a listed one gone passes (it only falls)");
+    assert(one(wide.replace(" WITHOUT ROWID", ""), new Set(["note"])).length === 0, "rule 21: a listed one made a rowid table passes");
+    assert(one('let t = "CREATE TABLE pc_unread (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL) WITHOUT ROWID"\n').length === 0, "rule 21: a narrow table needs no entry");
+    assert(checkWideWithoutRowid(["packages/store/src/x_test.pion", "packages/core_gate/src/g.pion"], () => wide, new Set()).length === 0, "rule 21: tests and core_gate are not read");
+  }
+  // Rule 22: a topic the protocol knows goes typed on the bus or is listed.
+  {
+    const known = Array.from({ length: 22 }, (_, k) => `t${k}`);
+    const proto = (names) => `fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow)]] {\n  if ${names.map((t) => `name == "${t}"`).join(" ||\n  ")} {\n    return Some([])\n  }\n  // name == "inComment"\n  None\n}\n`;
+    const views = (routed, subs) => `\nfn bus_router_sub_said(topic : protocol::Topic) -> Bool {\n  let view = ${routed.map((t) => `if topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n\nfn emit_typed(sub : RuntimeSub) -> Bool {\n  let view = ${subs.map((t) => `if sub.topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n`;
+    const bus = (routed, subs, made = routed, emitted = subs) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${routed.map((t) => `topic.name == "${t}"`).join(" || ")}\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  (${subs.map((t) => `sub.topic.name == "${t}"`).join(" || ")}) && bus_id(sub.id)\n}\n` + views(made, emitted);
+    const allowed = new Set(known.slice(4));
+    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
+    const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
+    assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
+    assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1", "t4", "t5"], ["t2", "t3"]), allowed).length === 0, "rule 22: listed topics made typed pass (it only falls)");
+    assert(checkUntypedBusTopics(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic gone passes");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2"]), allowed).length === 1, "rule 22: a typed topic made untyped fails");
+    const commented = bus(["t0"], ["t2", "t3"]).replace('topic.name == "t0"', 'topic.name == "t0"\n  // || topic.name == "t1"');
+    assert(checkUntypedBusTopics(proto(known), commented, allowed).some((e) => e.includes("`t1`")), "rule 22: a name in a comment is not typed");
+    assert(checkUntypedBusTopics("fn other() {}\n", bus(["t0"], ["t2"]), allowed)[0].includes("topic_spec_fields` not found"), "rule 22: no topic_spec_fields fails");
+    assert(checkUntypedBusTopics(proto(known.slice(0, 5)), bus(["t0"], ["t2"]), allowed)[0].includes("fewer than 20"), "rule 22: fewer than 20 topics read fails");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn typed_sub", "fn typed_sub_old"), allowed)[0].includes("`typed_sub` not found"), "rule 22: no typed_sub fails");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
+    const flipped = bus(["t0", "t1"], ["t2", "t3"]).replace('topic.name == "t1"', '"t1" == topic.name');
+    assert(checkUntypedBusTopics(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
+    const refused = (pre) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${pre}\n  topic.name == "t0" || topic.name == "t1"\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  sub.topic.name == "t2" || sub.topic.name == "t3"\n}\n` + views(["t0", "t1", "fresh"], ["t2", "t3"]);
+    const proto23 = proto([...known, "fresh"]);
+    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
+    assert(checkUntypedBusTopics(proto23, refused('if "fresh" == topic.name {\n    false\n  } else'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a branch answering false is no yes");
+    assert(checkUntypedBusTopics(proto23, refused('guard !(topic.name == "fresh") else { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a negated name is not typed");
+    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return true }'), allowed).length === 0, "rule 22: a branch answering true is typed");
+    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh"], ["t2", "t3"], ["t0", "t1"]), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic said typed whose view no branch makes fails");
+    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh", "jobLog"], ["t2", "t3"], ["t0", "t1", "fresh"]), new Set([...allowed, "jobLog"])).length === 0, "rule 22: the view the else makes is typed");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"], ["t0", "t1"], ["t2"]), allowed).some((e) => e.includes("`t3`")), "rule 22: a subscription said typed whose view emit_typed makes not fails");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn bus_router_sub_said", "fn router_said"), allowed)[0].includes("`bus_router_sub_said` not found"), "rule 22: no bus_router_sub_said fails");
+    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn emit_typed", "fn emit_old"), allowed)[0].includes("`emit_typed` not found"), "rule 22: no emit_typed fails");
+    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "t9" ||\n    topic.name == "fresh" {\n    return false\n  }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a refusing if across lines is no yes");
+  }
+  // Rules 20, 21 and 22 of the sources as they stand, and each of them caught as a write is added.
+  {
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    const files = productionSources();
+    assert(checkInsertOrReplace(files, read).length === 0 && checkWideWithoutRowid(files, read).length === 0 && checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)).length === 0, "rules 20-22: the sources as they stand pass");
+    const ops = "packages/store/src/ops.pion";
+    // (a table no file may write so: whatever ops.pion holds today, and however much of it is cleaned up later)
+    const more = (rel) => rel === ops ? read(rel) + '\nlet EXTRA : String = "INSERT OR REPLACE INTO __probe_table__ (k) VALUES (?)"\n' : read(rel);
+    const probed = checkInsertOrReplace(files, more);
+    assert(probed.length === 1 && probed[0].includes("__probe_table__"), "rule 20: one more INSERT OR REPLACE in ops.pion fails");
+    const fewer = Object.fromEntries(Object.entries(R20_REPLACE_MOST).map(([k, v]) => [k, v + 1]));
+    assert(checkInsertOrReplace(files, read, fewer).length === 0, "rule 20: every file under its cap passes");
+    const widened = (rel) => rel === ops ? read(rel) + '\nlet NOTE : String = "CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID"\n' : read(rel);
+    assert(checkWideWithoutRowid(files, widened).length === 1, "rule 21: a new wide WITHOUT ROWID table fails");
+    // (every typed topic in turn taken out of the bus's two functions, however they are laid out: each one fails)
+    const bus = read(BUS_OUT_SRC);
+    const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
+    assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
+    const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
+    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"archive"/, 'topic.name == "__gone__"') + bus.slice(said[1]);
+    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`archive`")), "rule 22: archive's view taken out of bus_router_sub_said fails");
+    for (const t of typedNow) {
+      const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
+      assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);
+    }
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -2682,11 +3281,14 @@ if (process.argv.includes("--self-test")) {
     ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes, R18_ELSEWHERE, R18_ELSEWHERE_MOST, silentWrites(read(CALL_DOING))),
     ...checkMenuItemsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
     ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
+    ...checkInsertOrReplace(files, read),
+    ...checkWideWithoutRowid(files, read),
+    ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC)),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${R22_UNTYPED_TOPICS.size})`);
 }
