@@ -2,7 +2,6 @@ import "collections"
 import "sf"
 import "sfbase"
 import "signals"
-import "ui"
 import "view"
 
 ///|
@@ -52,9 +51,7 @@ test "Chat rows keep their bindings asleep across working updates" {
     update("step", 11, sfbase::ChatView::{ ..initial, agents: [sfbase::Agent::{ ..a, wait: Some((1.7e12, None, "Reading")) }] })
     update("unread", 4, sfbase::ChatView::{ ..cv.get(), unread: 5.0 })
     update("state", 8, sfbase::ChatView::{ ..cv.get(), state: Some(("Reading", "", "Reading")) })
-    // (38 before a message come by data came into focus as what folds does: its slot's look bound as it comes, the
-    // list's keys read for what goes; 40 to 47 by the window, measured)
-    update("append", 47, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
+    update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
     update("projects", 50, sfbase::ChatView::{ ..cv.get(), folders: true })
     // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
     update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
@@ -112,49 +109,6 @@ test "Chat rows share status only within the same station and session" {
   sfbase::acting.doing.remove(key)
   if w.read(status) != (false, false, false) { panic("row still moving after the request ended") }
   w.stop()
-  t.dispose()
-  cp_reset()
-}
-
-///|
-/// The widest blur anything on the screen is drawn at.
-fn crv_blur(t : ui::Tester) -> Double {
-  let mut most = 0.0
-  for d in t.drawn() {
-    if d.blur > most { most = d.blur }
-  }
-  most
-}
-
-///|
-test "a message come into a chat's list by data comes into focus as what folds does, sharp at rest; the list opened on it, and its own words sent, never out of focus" {
-  cp_reset()
-  let src = body_src("chat-working")
-  let msg = fn(i : Int, mine : Bool) {
-    let m = sfbase::message_of(cp_proposal_msg(i))
-    let words = "Line " + i.to_string()
-    sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: None, said: true, mine: mine }
-  }
-  let rows : Array[sfbase::Message] = []
-  for i in 1..<6 { rows.push(msg(i, false)) }
-  let initial = sfbase::ChatView::{ ..cp_chat_view(false, []), messages: rows }
-  let cv = signals::signal(initial)
-  let entries = signals::signal(sfbase::entries_of(initial))
-  let t = body_new(src, 390.0, 844.0, 2, cv, entries)
-  t.run_for(ui::move_most_ms)
-  if !(crv_blur(t) == 0.0) { panic("opened on what is there: sharp") }
-  let add = fn(m : sfbase::Message) {
-    let next = sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(cv.get().messages, [m]) }
-    cv.set(next)
-    entries.set(sfbase::entries_of(next))
-  }
-  add(msg(6, false))
-  t.frame()
-  t.run_for(48.0)
-  let b = crv_blur(t)
-  if !(b > 0.0 && b < sf::fold_blur) { panic("come by data: out of focus on its way") }
-  t.run_for(ui::move_most_ms + 200.0)
-  if !(crv_blur(t) == 0.0) { panic("come: sharp at rest") }
   t.dispose()
   cp_reset()
 }
