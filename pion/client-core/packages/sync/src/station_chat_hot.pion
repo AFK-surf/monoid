@@ -158,8 +158,11 @@ fn HotChatRows::put(self : HotChatRows, archived : Int, id : String, row : Optio
 /// held is carried to `after`. Anything else (held of another generation, a rollback since, a burst under way) carries
 /// nothing, and what is held is let go of as it is next looked at.
 fn HotChatRows::advance_other_station(self : HotChatRows, db : sql::Sql, before : Int64, after : Int64) -> Unit {
-  if self.held && self.burst.is_none() && self.db == db.id && self.losses == db.soon_rollback_count() && self.chat_gen == before &&
-  before < after && db.table_generation("chat") == after && self.tag_gen == db.table_generation("chat_tag") &&
+  let chat_now = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  if !db.is_read_only() && self.burst.is_none() && before < after && chat_now == after { self.texts.carry(db.id, true, "", before, after, losses) }
+  if self.held && self.burst.is_none() && self.db == db.id && self.losses == losses && self.chat_gen == before &&
+  before < after && chat_now == after && self.tag_gen == db.table_generation("chat_tag") &&
   self.kept == db.verified_tables.contains("chat_row") {
     self.chat_gen = after
   }
