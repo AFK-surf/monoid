@@ -17,14 +17,11 @@ struct RowTarget {
   station : String
   thread : Int
   epoch : Int64
-  chat : Int64
-  agent : Int64
-  moved : Int64
   auth : Int
 }
 
 struct RowReaders {
-  targets : Map[String, RowTarget]
+  targets : store::DbKeyedCache[RowTarget]
   readers : Map[Int64, RowReader]
   // Session, then raw station. Empty and pending keys share the
   // wildcard bucket: a new:<clientKey> may have been made since opening.
@@ -41,7 +38,7 @@ struct RowReaders {
 let ROW_ROUTES_PENDING : Int = 64
 
 fn RowReaders::new() -> RowReaders {
-  RowReaders::{ targets: Map::new(), readers: Map::new(), groups: Map::new(), routes: Map::new(), moved: Map::new(), pending: Map::new() }
+  RowReaders::{ targets: store::DbKeyedCache::new(["chat", "chat_agent", "moved"], max_entries=512, require_trusted=false), readers: Map::new(), groups: Map::new(), routes: Map::new(), moved: Map::new(), pending: Map::new() }
 }
 
 /// Reader `id` of the topic keyed `of` (`row_target_key`) read its chat where `now` says (none: where it names it): kept
@@ -335,12 +332,11 @@ fn row_target_key(topic : protocol::Topic) -> String {
 /// Bound the hints even for a one-shot evaluation without a subscription.
 fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, station : String, row : base_codec::Json) -> Unit {
   let targets = self.holders.rows.targets
-  if targets.length() >= 512 { targets.clear() }
+  if !targets.settle(self.db) { return }
   let key = row_target_key(topic)
   match proto_int(row, "thread") {
-    Some(th) if th > 0 => targets.set(key, RowTarget::{
-      station, thread: th, epoch: self.account_epoch, chat: self.db.table_generation("chat"),
-      agent: self.db.table_generation("chat_agent"), moved: self.db.table_generation("moved"), auth: self.auth.auth_gen_of(topic),
+    Some(th) if th > 0 => targets.put(key, RowTarget::{
+      station, thread: th, epoch: self.account_epoch, auth: self.auth.auth_gen_of(topic),
     })
     _ => targets.remove(key)
   }
@@ -349,9 +345,8 @@ fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, stati
 pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topic, station : String, thread : Int) -> Bool {
   let session = topic_text(topic, "session")
   if session == "" || session.starts_with("new:") || !topic_text(topic, "station").contains("/") { return true }
-  match self.holders.rows.targets.get(row_target_key(topic)) {
-    Some(t) if t.epoch == self.account_epoch && t.chat == self.db.table_generation("chat") &&
-    t.agent == self.db.table_generation("chat_agent") && t.moved == self.db.table_generation("moved") && t.auth == self.auth.auth_gen_of(topic) =>
+  match self.holders.rows.targets.hit(self.db, row_target_key(topic)) {
+    Some(t) if t.epoch == self.account_epoch && t.auth == self.auth.auth_gen_of(topic) =>
     (t.station == station && t.thread == thread) || (t.station != station && topic_text(topic, "station") == station)
     _ => true
   }

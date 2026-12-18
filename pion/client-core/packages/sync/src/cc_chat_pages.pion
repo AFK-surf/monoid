@@ -19,6 +19,7 @@ import "views"
 /// through, which only the numbered commit callback can advance. A missed generation,
 /// changed endpoint or authorization starts a new run and drops all its prefixes.
 struct PageEntryRun {
+  losses : Int64
   db_id : Int
   ws : String
   auth : Int
@@ -568,10 +569,15 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
   fn(text : String) -> base_codec::Json { views::md_for_origin(views::md_of(md, text, th, now), origin) }
 }
 
+fn PageEntryRun::usable(self : PageEntryRun, db : sql::Sql) -> Bool {
+  !db.is_closed() && !db.is_read_only() && self.db_id == db.id && self.losses == db.soon_rollback_count()
+}
+
 fn ClientCore::current_entry_run(self : ClientCore, st : String, th : Int) -> Option[PageEntryRun] {
   let key = st + "\u{1}" + th.to_string()
   match self.chat_page_reads.entry_runs.get(key) {
-    Some(run) if run.db_id == self.db.id && run.entry_gen == self.db.table_generation("entry") &&
+    Some(run) if !run.usable(self.db) => { self.chat_page_reads.entry_runs.remove(key); None }
+    Some(run) if run.entry_gen == self.db.table_generation("entry") &&
     run.ws == self.membership.station_workspace(st, fallback_ws=self.workspace) && run.auth == self.auth.workspace_auth_gen(run.ws) => Some(run)
     _ => None
   }
@@ -593,7 +599,8 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let auth = self.auth.workspace_auth_gen(ws)
   let entry_gen = self.db.table_generation("entry")
-  let run = PageEntryRun::{ db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  let run = PageEntryRun::{ losses: self.db.soon_rollback_count(), db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  if !run.usable(self.db) { return run }
   pages.entry_runs.set(key, run)
   if pages.entry_runs.length() > 16 {
     let mut oldest = key

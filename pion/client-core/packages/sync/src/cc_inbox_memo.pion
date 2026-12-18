@@ -92,15 +92,8 @@ struct InboxRootHeld {
   out : base_codec::Json
 }
 
-struct InboxRecordHeld {
-  db_id : Int
-  sub : String
-  wp_gen : Int64
-  held : InboxHeld
-}
-
 struct InboxMemo {
-  records : Map[String, InboxRecordHeld]
+  records : store::DbKeyedCache[(String, InboxHeld)]
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
@@ -128,7 +121,7 @@ struct InboxMemo {
 
 fn InboxMemo::new() -> InboxMemo {
   InboxMemo::{
-    records: Map::new(), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
+    records: store::DbKeyedCache::new(["workspace_pref"], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
     no_items: [],
@@ -363,15 +356,15 @@ fn ClientCore::inbox_carry_fail(self : ClientCore, ws : String, sub : String, id
 
 /// Callers copy the state and station lists before edits. A failed write leaves the snapshot intact.
 fn InboxMemo::keep_record(self : InboxMemo, db : sql::Sql, ws : String, sub : String, held : InboxHeld) -> Unit {
-  if !db.is_read_only() && store::heard_pending_get(db, ws, "inboxState") is None {
-    self.records.set(ws, InboxRecordHeld::{db_id: db.id, sub, wp_gen: db.table_generation("workspace_pref"), held})
+  if self.records.settle(db) && store::heard_pending_get(db, ws, "inboxState") is None {
+    self.records.put(ws, (sub, held))
   }
 }
 
 fn InboxMemo::record(self : InboxMemo, db : sql::Sql, ws : String, sub : String) -> Result[InboxHeld, String] {
-  if !db.is_read_only() && store::heard_pending_get(db, ws, "inboxState") is None {
+  if self.records.settle(db) && store::heard_pending_get(db, ws, "inboxState") is None {
     match self.records.get(ws) {
-      Some(h) if h.db_id == db.id && h.sub == sub && h.wp_gen == db.table_generation("workspace_pref") => return Ok(h.held)
+      Some((who, held)) if who == sub => return Ok(held)
       _ => ()
     }
   }

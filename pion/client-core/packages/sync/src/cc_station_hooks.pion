@@ -58,7 +58,7 @@ fn ClientCore::wire_station_hooks(
   events.woke.archive_outbox = Some(local_outbox)
   events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
-    if db.is_read_only() { return }
+    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
     // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
     if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
     history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed, writes=events.last_entry_write_stmts)
@@ -70,7 +70,7 @@ fn ClientCore::wire_station_hooks(
     for pair in numbers {
       let key = station + "\u{1}" + pair.0.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if c.db_id == db.id && (c.entry_gen == before || c.entry_gen == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
+        Some(c) if c.usable(db) && (c.entry_gen == before || c.entry_gen == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
           c.entry_gen = after
           c.through = pair.1
           match c.span {
@@ -84,17 +84,18 @@ fn ClientCore::wire_station_hooks(
     }
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if after == before || db.is_read_only() || reads.entry_runs.length() == 0 { return }
+    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
+    if after == before || reads.entry_runs.length() == 0 { return }
     for th in threads {
       let key = station + "\u{1}" + th.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if after > before && c.db_id == db.id && c.entry_gen == after => ()
+        Some(c) if after > before && c.usable(db) && c.entry_gen == after => ()
         _ => reads.entry_runs.remove(key)
       }
     }
     for key in reads.entry_runs.keys() {
       match reads.entry_runs.get(key) {
-        Some(c) if c.db_id == db.id && c.entry_gen == before => c.entry_gen = after
+        Some(c) if c.usable(db) && c.entry_gen == before => c.entry_gen = after
         _ => ()
       }
     }
