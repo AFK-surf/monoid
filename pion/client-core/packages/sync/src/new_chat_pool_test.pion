@@ -61,7 +61,13 @@ test "model lists follow the minute, language, joined flag and exact projection"
   let list = core.choose_models_of(addr, ov, OPS_WS, Some(false))
   let copy = dk_parse(base_codec::json_stringify(ov))
   ch_must(physical_equal(list, core.choose_models_of(addr, copy, OPS_WS, Some(false))), "equal projection")
-  let _ = core.choose_models_of(addr, ov, OPS_WS, Some(true))
+  // All profiles in `ov` serve both joined=false and joined=true, so `None` shares the same entry;
+  // mark one profile unserved for `joined=true` to verify joined-flag isolation still rebuilds.
+  ch_must(physical_equal(list, core.choose_models_of(addr, ov, OPS_WS, None)), "all-serving shares None key")
+  let unserved_ov = present::cj_with(ov, "profiles", base_codec::json_arr([
+    present::cj_without(present::cj_arr(ov, "profiles")[0], "serves"),
+  ]))
+  let _ = core.choose_models_of(addr, unserved_ov, OPS_WS, Some(true))
   core.lang = if core.lang == "zh" { "en" } else { "zh" }
   let _ = core.choose_models_of(addr, ov, OPS_WS, Some(false))
   core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 120000L })

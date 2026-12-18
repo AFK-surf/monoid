@@ -60,26 +60,55 @@ fn profiles_running_raw(overview : base_codec::Json, runtime : String, m : Optio
     }
     None => None
   }
+  let id_key = match m {
+    Some(id) if runtime != "acp" => model_key(id)
+    _ => ""
+  }
+  let base_key : Option[String] = match (m, base) {
+    (Some(id), Some(b)) if runtime != "acp" && b != id => Some(model_key(b))
+    _ => None
+  }
+  let keys : Map[String, String] = Map::new()
   let picked : Array[base_codec::Json] = []
   let profiles = enabled_profiles_of(overview)
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    if !profile_runs(p, runtime) {
+    let p_rts = cj_arr(p, "runtimes")
+    let mut runs_rt = false
+    for r in 0..<p_rts.length() {
+      match p_rts[r] {
+        base_codec::Json::Str(s) if s == runtime => { runs_rt = true; break }
+        _ => ()
+      }
+    }
+    if !runs_rt {
       continue
     }
     match m {
       None => picked.push(p)
       Some(id) => {
-        let xs = ch_strings(cj_arr(p, "models"))
+        let xs = cj_arr(p, "models")
         let mut any = false
         for j in 0..<xs.length() {
-          let b_ok = match base {
-            Some(b) => b != id && model_same(xs[j], b)
-            None => false
-          }
-          if (runtime == "acp" && xs[j] == id) || (runtime != "acp" && (model_same(xs[j], id) || b_ok)) {
-            any = true
-            break
+          match xs[j] {
+            base_codec::Json::Str(s) =>
+            if runtime == "acp" {
+              if s == id {
+                any = true
+                break
+              }
+            } else {
+              let sk = catalog_key(keys, s)
+              let b_ok = match base_key {
+                Some(bk) => sk == bk
+                None => false
+              }
+              if sk == id_key || b_ok {
+                any = true
+                break
+              }
+            }
+            _ => ()
           }
         }
         if any {
@@ -126,6 +155,7 @@ pub fn runnable_names(overview : base_codec::Json, session : base_codec::Json) -
 
 struct ModelAccount {
   profile : base_codec::Json
+  raw_quota : base_codec::Json
   catalog : base_codec::Json
   efforts : EffortIndex
   rts : Array[String]
@@ -134,7 +164,20 @@ struct ModelAccount {
   priority : Double
   grouped : Bool
   scopes : Array[Array[String]]
-  base : (Option[Double], base_codec::Json)
+  // Precomputed account-level invariants shared across every model line of this profile.
+  id_json : base_codec::Json
+  name_json : base_codec::Json
+  kind_json : base_codec::Json
+  runtime_json : base_codec::Json
+  mark_json : Option[base_codec::Json]
+  plan_text_json : Option[base_codec::Json]
+  default_efforts : Option[base_codec::Json]
+  // Lazily memoized (spent_until, quota_json, optional profile_line) buckets for this build only.
+  mut base : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  mut group_gemini : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  mut group_3p : Option[(Option[Double], base_codec::Json, Option[base_codec::Json])]
+  scoped_cache : Map[String, (Option[Double], base_codec::Json, Option[base_codec::Json])]
+  scoped_base : Map[String, Bool]
 }
 
 fn model_account_order(a : ModelAccount, b : ModelAccount) -> Int {
@@ -142,12 +185,58 @@ fn model_account_order(a : ModelAccount, b : ModelAccount) -> Int {
   if a.priority == b.priority { 0 } else if a.priority < b.priority { -1 } else { 1 }
 }
 
-fn model_allowance(p : base_codec::Json, m : Option[String], now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
-  let quota = quota_for(cj_at(p, "quota"), m)
-  (spent_until(quota), if lines { profile_line(p, quota, base_codec::Json::Null, None, now, lang) } else { base_codec::Json::Null })
+fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_at : Option[Double], now : Int64, lang : String) -> base_codec::Json {
+  let spent = match spent_at {
+    Some(at) => spent_view(at, now, lang)
+    None => base_codec::Json::Null
+  }
+  let line : Array[(String, base_codec::Json)] = [
+    ("id", self.id_json),
+    ("name", self.name_json),
+    ("current", base_codec::json_bool(false)),
+    ("spent", spent),
+    ("efforts", match self.default_efforts { Some(e) => e; None => base_codec::Json::Null }),
+    ("kind", self.kind_json),
+    ("runtime", self.runtime_json),
+    ("quota", quota),
+    ("quotaLine", quota_line(quota, lang)),
+  ]
+  match self.mark_json {
+    Some(m) => line.push(("mark", m))
+    None => ()
+  }
+  match self.plan_text_json {
+    Some(pt) => line.push(("planText", pt))
+    None => ()
+  }
+  base_codec::json_obj(line)
 }
 
-fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], now : Int64, lang : String, lines : Bool, keys : Map[String, String]) -> ModelAccount {
+fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
+  match self.base {
+    Some((spent_at, quota, Some(line))) => (spent_at, if lines { line } else { base_codec::Json::Null })
+    Some((spent_at, quota, None)) => {
+      if !lines { return (spent_at, base_codec::Json::Null) }
+      let line = self.make_line(quota, spent_at, now, lang)
+      self.base = Some((spent_at, quota, Some(line)))
+      (spent_at, line)
+    }
+    None => {
+      let quota = quota_for(self.raw_quota, None)
+      let spent_at = spent_until(quota)
+      if lines {
+        let line = self.make_line(quota, spent_at, now, lang)
+        self.base = Some((spent_at, quota, Some(line)))
+        (spent_at, line)
+      } else {
+        self.base = Some((spent_at, quota, None))
+        (spent_at, base_codec::Json::Null)
+      }
+    }
+  }
+}
+
+fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], _now : Int64, lang : String, _lines : Bool, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
   let sub = models_subscription(p)
   let q = cj_at(p, "quota")
   let mut grouped = false
@@ -160,34 +249,107 @@ fn model_account(p : base_codec::Json, rts : Array[String], models : Array[Strin
     let words = model_words(cj_string(w, "scope").unwrap_or(""))
     if words.length() > 0 { scopes.push(words) }
   }
+  let id = match cj_string(p, "id") {
+    Some(s) => s
+    None => ""
+  }
+  let plan = profile_plan_text(p, lang)
   ModelAccount::{
     efforts: EffortIndex::{ keys, by_runtime: Map::new() },
-    profile: p, catalog: cj_at(cj_at(p, "check"), "modelEfforts"), rts, models,
+    profile: p, raw_quota: q, catalog: cj_at(cj_at(p, "check"), "modelEfforts"), rts, models,
     tier: if sub { 0 } else { 1 }, priority: if sub { 0.0 } else { models_key_prio(p) },
-    grouped, scopes, base: model_allowance(p, None, now, lang, lines),
+    grouped, scopes,
+    id_json: base_codec::json_str(id),
+    name_json: base_codec::json_str(profile_name_of(p)),
+    kind_json: cj_opt_str(cj_string(cj_at(p, "access"), "kind")),
+    runtime_json: cj_opt_str(cj_text(p, "runtime")),
+    mark_json: match cj_string(p, "providerMark") { Some(m) => Some(base_codec::json_str(m)); None => None },
+    plan_text_json: if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None },
+    default_efforts,
+    base: None,
+    group_gemini: None,
+    group_3p: None,
+    scoped_cache: Map::new(),
+    scoped_base: Map::new(),
   }
 }
 
 /// Without a matching scope, quota_for returns the account windows alone. Efforts still depend on the runtime and model.
 fn ModelAccount::allowance(self : ModelAccount, m : String, keys : Map[String, String], words : Map[String, Array[String]], now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
-  if self.grouped { return model_allowance(self.profile, Some(m), now, lang, lines) }
-  if self.scopes.length() == 0 { return self.base }
-  let parts = match words.get(m) {
-    Some(xs) => xs
-    None => {
-      let xs = model_words(catalog_key(keys, m))
-      words.set(m, xs)
-      xs
+  if self.scopes.length() == 0 {
+    if !self.grouped {
+      return self.base_allowance(now, lang, lines)
+    }
+    let k = catalog_key(keys, m)
+    let is_gemini = k.starts_with("gemini") || k.starts_with("gemma")
+    let cached = if is_gemini { self.group_gemini } else { self.group_3p }
+    match cached {
+      Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
+      Some((spent_at, quota, None)) => {
+        if !lines { return (spent_at, base_codec::Json::Null) }
+        let line = self.make_line(quota, spent_at, now, lang)
+        if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
+        return (spent_at, line)
+      }
+      None => {
+        let quota = quota_for(self.raw_quota, Some(m))
+        let spent_at = spent_until(quota)
+        if lines {
+          let line = self.make_line(quota, spent_at, now, lang)
+          if is_gemini { self.group_gemini = Some((spent_at, quota, Some(line))) } else { self.group_3p = Some((spent_at, quota, Some(line))) }
+          return (spent_at, line)
+        }
+        if is_gemini { self.group_gemini = Some((spent_at, quota, None)) } else { self.group_3p = Some((spent_at, quota, None)) }
+        return (spent_at, base_codec::Json::Null)
+      }
     }
   }
-  for terms in self.scopes {
-    let mut matches = true
-    for word in terms {
-      if !ch_has(parts, word) { matches = false; break }
-    }
-    if matches { return model_allowance(self.profile, Some(m), now, lang, lines) }
+  let k = catalog_key(keys, m)
+  if !self.grouped && self.scoped_base.contains(k) {
+    return self.base_allowance(now, lang, lines)
   }
-  self.base
+  match self.scoped_cache.get(k) {
+    Some((spent_at, _, Some(line))) => return (spent_at, if lines { line } else { base_codec::Json::Null })
+    Some((spent_at, quota, None)) => {
+      if !lines { return (spent_at, base_codec::Json::Null) }
+      let line = self.make_line(quota, spent_at, now, lang)
+      self.scoped_cache.set(k, (spent_at, quota, Some(line)))
+      return (spent_at, line)
+    }
+    None => ()
+  }
+  let mut matched = self.grouped
+  if !matched {
+    let parts = match words.get(k) {
+      Some(xs) => xs
+      None => {
+        let xs = model_words(k)
+        words.set(k, xs)
+        xs
+      }
+    }
+    for terms in self.scopes {
+      let mut all = true
+      for word in terms {
+        if !ch_has(parts, word) { all = false; break }
+      }
+      if all { matched = true; break }
+    }
+  }
+  if !matched {
+    self.scoped_base.set(k, true)
+    return self.base_allowance(now, lang, lines)
+  }
+  let quota = quota_for(self.raw_quota, Some(m))
+  let spent_at = spent_until(quota)
+  if lines {
+    let line = self.make_line(quota, spent_at, now, lang)
+    self.scoped_cache.set(k, (spent_at, quota, Some(line)))
+    (spent_at, line)
+  } else {
+    self.scoped_cache.set(k, (spent_at, quota, None))
+    (spent_at, base_codec::Json::Null)
+  }
 }
 
 /// Exact spellings still win. For aliases keep the first matching field in catalog order,

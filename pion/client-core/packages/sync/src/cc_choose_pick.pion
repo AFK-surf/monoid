@@ -763,7 +763,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // very value going out again; what of its station's accounts it does not show, a session's count, a check's time,
         // leaves it as it was, as `choose.ts` projects it)
         let c = self.made_clock_json("pick", key, v)
-        let out = present::as_shaped("PickView", present::present_times(v, c), tolerant=true)
+        let out = present::as_shaped("PickView", present::present_times_siblings(v, c), tolerant=true)
         self.pick_keep(key, stable, out)
         Some(protocol::CoreEvent::Value(id, out, None))
       }
