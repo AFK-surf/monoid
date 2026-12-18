@@ -315,7 +315,7 @@ pub fn sql_opened() -> String {
 }
 
 pub fn sql_note_opened() -> String {
-  "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0"
+  "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0 WHERE log_use.opened IS NOT excluded.opened OR log_use.evicted IS NOT 0"
 }
 
 pub fn sql_md_make() -> String {
