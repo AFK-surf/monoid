@@ -434,7 +434,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
   if !station_sys::mkdir_p(s1_ws) || !station_sys::mkdir_p(data + "/mesh") { return Err("mkdir relay-parity") }
   if !station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"station\":\"st-here\",\"workspace\":\"ws1\"}".to_bytes()) { return Err("write relay cloud.json") }
   let cfg_json =
-  "{\"lang\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
+  "{\"lang\":\"en\",\"autoArchiveDays\":0,\"slackArchiveDays\":0,\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\"}]," +
   "\"connects\":[{\"id\":\"cl\",\"kind\":\"slack\",\"slack\":{\"botToken\":\"xoxb-relay\",\"appToken\":\"xapp-relay\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}},\"bind\":{\"runtime\":\"claude\"}}]}"
   if !station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes()) { return Err("write relay config") }
 
