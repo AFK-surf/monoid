@@ -16,12 +16,23 @@ let REGISTRY : String = "https://registry.npmjs.org"
 let DEVIN_MANIFEST : String = "https://static.devin.ai/cli/current/manifest.json"
 let CLAUDE_VERSIONS : String = "/.local/share/claude/versions/"
 
-fn kind_command(kind : String) -> String { if kind == "kiro" { "kiro-cli" } else { kind } }
+fn is_qoder(kind : String) -> Bool { kind == "qoder" || kind == "qodercn" }
+
+fn kind_command(kind : String) -> String {
+  match kind {
+    "kiro" => "kiro-cli"
+    "qoder" => "qodercli"
+    "qodercn" => "qoderclicn"
+    _ => kind
+  }
+}
 
 fn kind_package(kind : String) -> String {
   match kind {
     "claude" => "@anthropic-ai/claude-code"
     "codex" => "@openai/codex"
+    "qoder" => "@qoder-ai/qodercli"
+    "qodercn" => "@qodercn-ai/qoderclicn"
     "dsh" => "@deepseek-ai/dsh"
     "grok" => "@xai-official/grok"
     "cursor" => "@cursor/sdk"
@@ -145,7 +156,7 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
     return match vp_of(path, found) { Some(vp) => how(vp, ["install", "-g", kind_package(kind) + "@latest"]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
   let brew = fn() -> Result[String, Plan] { match find_command_for_os(path, "brew", os) { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noBrew", [("name", name)])) } }
-  let npm_only = kind == "dsh" || kind == "grok" || kind == "pi"
+  let npm_only = is_qoder(kind) || kind == "dsh" || kind == "grok" || kind == "pi"
   let formula = if kind == "claude" { "claude-code" } else { "codex" }
   if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["upgrade", "--cask", formula]) }
   if !npm_only && real.contains("/Cellar/") { return using(brew(), ["upgrade", formula]) }
@@ -154,7 +165,7 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
     let target = if data != "" && is_own_node_dir(prefix, data, os) { own_node_global_for(data, os) } else { prefix }
     return using(npm_of_path(path, found, name), ["install", "-g", kind_package(kind) + "@latest", "--prefix", target])
   }
-  if kind == "claude" { return how(found.on_path, ["update"]) }
+  if kind == "claude" || is_qoder(kind) { return how(found.on_path, ["update"]) }
   if npm_only { return Plan::Unable("station.updates.codexElsewhere", [("path", real)]) }
   if os != "win32" && real.contains("/packages/standalone/releases/") { return standalone_codex_update(found) }
   Plan::Unable("station.updates.codexElsewhere", [("path", real)])
@@ -194,7 +205,7 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
     return match vp_of(path, found) { Some(vp) => how(vp, ["uninstall", "-g", pkg]); None => Plan::Unable("station.updates.noVp", [("name", name)]) }
   }
   let brew = fn() -> Result[String, Plan] { match find_command_for_os(path, "brew", os) { Some(f) => Ok(f.on_path); None => Err(Plan::Unable("station.updates.noBrew", [("name", name)])) } }
-  let npm_only = kind == "dsh" || kind == "grok" || kind == "pi"
+  let npm_only = is_qoder(kind) || kind == "dsh" || kind == "grok" || kind == "pi"
   let formula = if kind == "claude" { "claude-code" } else { "codex" }
   if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["uninstall", "--cask", brew_package_in(real, "/Caskroom/", formula)]) }
   if !npm_only && real.contains("/Cellar/") { return using(brew(), ["uninstall", brew_package_in(real, "/Cellar/", formula)]) }
@@ -476,7 +487,7 @@ fn uninstall_refusal(words : host_upkeep::Words, kind : String, item : Item) -> 
 fn running_on(data : String, kind : String) -> Int {
   match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => {
-      let n = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND runtime=?1", [base_codec::json_str(kind)]) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => 0 }
+      let n = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND runtime=?1", [base_codec::json_str(if is_qoder(kind) { "acp" } else { kind })]) { Ok(Some(r)) => sql_db::row_int(r, "n"); _ => 0 }
       db.close()
       n
     }

@@ -202,6 +202,8 @@ struct Updates {
 
 fn kind_name(kind : String) -> String {
   if kind == "station" { return "Station" }
+  if kind == "qoder" { return "Qoder" }
+  if kind == "qodercn" { return "Qoder CN" }
   match station_drivers::runtime_kind_from_str(kind) { Some(k) => station_drivers::runtime_label(k); None => kind }
 }
 

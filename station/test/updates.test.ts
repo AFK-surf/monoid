@@ -2009,3 +2009,21 @@ describe("a download's progress told at most every two seconds", () => {
     assert.equal(told.length, 4, "nothing held back left");
   });
 });
+
+test("Qoder editions locate the CLI and install the matching package", async () => {
+  for (const [id, command, pkg] of [
+    ["qoder", "qodercli", "@qoder-ai/qodercli"],
+    ["qodercn", "qoderclicn", "@qodercn-ai/qoderclicn"],
+  ] as const) {
+    assert.equal(kindCommand(id), command);
+    assert.equal(kindPackage(id), pkg);
+    const own = ownNode("/data", "24.22.1")!;
+    const plan = await howToInstallSoon(id, { PATH: "/nowhere" }, own);
+    assert.ok(!(plan instanceof Unable));
+    assert.deepEqual(plan.args, ["install", "-g", pkg + "@latest", "--prefix", own.global]);
+    if (!WINDOWS) {
+      const bin = "/home/user/.local/bin/" + command;
+      assert.deepEqual(await howToUpdateSoon(id, { onPath: bin, real: bin }, {}), { program: bin, args: ["update"] });
+    }
+  }
+});

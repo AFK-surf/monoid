@@ -209,3 +209,36 @@ test "fm_profile_edit rejects oversized ACP draft fields before mutating draft" 
   for _i in 0..<85 { cjk85 = cjk85 + "中" }
   acp_must(fm_profile_edit(d, ov, base_codec::json_obj([("acpName", base_codec::json_str(cjk85))]), "en").is_ok(), "255-byte CJK acpName accepted")
 }
+
+test "Qoder editions install separately and bind a new chat to the selected account" {
+  let software = fn(id : String, installed : Bool) {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("installed", base_codec::json_bool(installed)), ("updatable", base_codec::json_bool(true))])
+  }
+  let profiles : Array[base_codec::Json] = []
+  for pair in [("qoder", "qodercli"), ("qodercn", "qoderclicn")] {
+    let (edition, command) = pair
+    let missing = base_codec::json_obj([
+      ("canManageAcp", base_codec::json_bool(true)),
+      ("updates", base_codec::json_arr([software("acp", true), software(edition, false)])),
+    ])
+    acp_must(fm_find_tile(fm_groups_of(cj_with(missing, "canManageAcp", base_codec::json_bool(false)), "en"), edition).is_none(), "only a home manager can add this local account")
+    let draft = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+    let _ = fm_profile_edit(draft, missing, base_codec::json_obj([("provider", base_codec::json_str(edition))]), "en")
+    let view = fm_profile_view("ws/st", draft.value, missing, true, draft.rev, "en")
+    acp_must(cj_string(cj_at(view, "install"), "runtime") == Some(edition) && !cj_true(view, "canSubmit"), "install the selected edition first")
+    let installed = cj_with(missing, "updates", base_codec::json_arr([software("acp", true), software(edition, true)]))
+    let payload = match fm_profile_begin(draft, "ws/st", installed, "en") { Ok(v) => v; Err(_) => panic("Qoder account not ready") }
+    acp_must(cj_string(payload, "runtime") == Some("acp") && qoder_profile_edition(payload) == Some(edition), "built-in ACP account")
+    acp_must(cj_string(cj_at(payload, "acp"), "command") == Some(command), "edition-specific executable")
+    let profile = cj_with(cj_with(payload, "id", base_codec::json_str(edition)), "runtimes", ch_str_arr(["acp"]))
+    profiles.push(cj_with(cj_with(profile, "models", ch_str_arr(["shared-model"])), "enabled", base_codec::json_bool(true)))
+  }
+  let overview = base_codec::json_obj([("profiles", base_codec::json_arr(profiles))])
+  let options = station_models(overview, 1700000000000L, "en")
+  acp_must(option_of_acp_default(options, Some("acp"), Some("another-account")).is_none(), "keep explicit accounts on their own harness")
+  for pair in [("qoder", "Qoder"), ("qodercn", "Qoder CN")] {
+    let (edition, name) = pair
+    let option = option_of_acp_default(options, Some("acp"), Some(edition)).unwrap_or(base_codec::Json::Null)
+    acp_must(cj_string(option, "name") == Some(name) && cj_string(option, "acpProfile") == Some(edition), "preserve the edition even with overlapping model catalogs")
+  }
+}

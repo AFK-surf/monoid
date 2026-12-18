@@ -37,7 +37,19 @@ fn fm_station_runtimes(overview : base_codec::Json) -> Array[String] {
       }
     }
   }
+  for item in updates {
+    let id = fm_str(item, "id")
+    if fm_qoder_cli(id).is_some() && !ch_has(out, id) { out.push(id) }
+  }
   out
+}
+
+fn fm_qoder_cli(edition : String) -> Option[String] {
+  match edition {
+    "qoder" => Some("qodercli")
+    "qodercn" => Some("qoderclicn")
+    _ => None
+  }
 }
 
 /// `usesOf`: what a source runs at its endpoints (an endpoint of one's own: as typed, else its example), of those the
@@ -216,22 +228,23 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
       for i in 0..<runtimes.length() {
         let runtime = runtimes[i]
         if runtime == "mar" { continue }
-        if runtime == "acp" {
-          if can_manage_acp {
+        let qoder = fm_qoder_cli(runtime).is_some()
+        if runtime == "acp" || qoder {
+          if can_manage_acp && ch_has(runtimes, "acp") {
             tiles.push(base_codec::json_obj([
-              ("id", base_codec::json_str("acp-custom")),
-              ("name", base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))),
+              ("id", base_codec::json_str(if qoder { runtime } else { "acp-custom" })),
+              ("name", base_codec::json_str(if qoder { runtime_label(runtime) } else { i18n::tr(lang, "core-views.flow.acp") })),
               ("group", base_codec::json_str("local")),
               ("mark", base_codec::json_str("acp")),
               ("kind", base_codec::json_str("env")),
               ("hasKey", base_codec::json_bool(false)),
               ("hasPlan", base_codec::json_bool(false)),
-              ("runtime", base_codec::json_str("acp")),
+              ("runtime", base_codec::json_str(runtime)),
               ("endpointRequired", base_codec::json_bool(false)),
               ("protocols", base_codec::json_arr([])),
               ("keyOptional", base_codec::json_bool(true)),
               ("uses", ch_str_arr(["acp"])),
-              ("usesText", base_codec::json_str(fm_uses_text(["acp"], lang))),
+              ("usesText", base_codec::json_str(runtime_label(runtime))),
             ]))
           }
           continue
@@ -848,6 +861,17 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     install_or_sign_in(None)
     return base_codec::json_obj(fields)
   }
+  if fm_qoder_cli(tile_id) is Some(command) {
+    match fm_install_view(tile_id, updates, manages, lang) {
+      Some(install) if cj_string(install, "state") != Some("installed") => set("install", install)
+      _ => {
+        set("hint", s(i18n::tr(lang, "core-views.flow.qoder_login", [("name", name), ("command", command + " login")])))
+        set("canSubmit", base_codec::json_bool(allow_submit))
+        set("submitLabel", s(i18n::tr(lang, "core-views.flow.verify_add")))
+      }
+    }
+    return base_codec::json_obj(fields)
+  }
   if tile_id == "acp-custom" {
     let cmd = fm_str(draft, "acpCommand")
     let env_raw = fm_str(draft, "acpEnv")
@@ -1070,6 +1094,13 @@ pub fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec
       ("provider", base_codec::json_str("google-vertex")),
       ("key", base_codec::json_str(fm_trim(fm_str(d.value, "key")))),
     ]))])
+  } else if fm_qoder_cli(fm_str(tile, "id")) is Some(command) {
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str("acp")),
+      ("name", cj_at(tile, "name")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+      ("acp", base_codec::json_obj([("command", base_codec::json_str(command)), ("args", ch_str_arr(["--acp"]))])),
+    ])
   } else if cj_string(tile, "id") == Some("acp-custom") {
     let name = fm_trim(fm_str(d.value, "acpName"))
     let command = fm_trim(fm_str(d.value, "acpCommand"))

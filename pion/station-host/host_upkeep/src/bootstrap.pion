@@ -34,6 +34,7 @@ pub fn BootstrapState::new() -> BootstrapState {
 }
 
 fn is_allowed_bootstrap_runtime(id : String) -> Bool {
+  if id == "qoder" || id == "qodercn" { return true }
   match station_drivers::runtime_kind_from_str(id) {
     Some(Acp) | None => false
     Some(_) => true
