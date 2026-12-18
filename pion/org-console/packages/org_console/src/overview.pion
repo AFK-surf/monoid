@@ -25,8 +25,8 @@ fn steps_done(a : App) -> Array[(String,Bool)] {
 // (whether the caller may take a step: its people, a workspace, an agent station, each by its own permission)
 fn step_allowed(a : App,key : String) -> Bool {
   match key {
-    "stepPeople" => can_any(a,"people.manage")
-    "stepSpace" => can_any(a,"workspaces.manage")
+    "stepPeople" => writer(a) && can_any(a,"people.manage")
+    "stepSpace" => writer(a) && can_any(a,"workspaces.manage")
     _ => enrolls_agents(a)
   }
 }
@@ -76,10 +76,10 @@ fn setup(n : view::View,a : App) -> Unit {
               "stepPeople" => {
                 // (the tree first, then its people: the department leads until there is one)
                 let tree=a.teams.length()==0 && has_org_perm(a,"people.manage")
-                if (!a.narrow || tree) && has_org_perm(a,"people.manage") {command(act,a,tr(a,"teamNew"),fn(){ if !a.busy {go(a,"teams");open_dialog(a,"teamNew",json("{}"))} },primary=first && tree)}
-                if (!a.narrow || !tree) && can_any(a,"people.manage") {command(act,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=first && !tree)}
+                if (!a.narrow || tree) && writer(a) && has_org_perm(a,"people.manage") {command(act,a,tr(a,"teamNew"),fn(){ if !a.busy {go(a,"teams");open_dialog(a,"teamNew",json("{}"))} },primary=first && tree)}
+                if (!a.narrow || !tree) && can_invite(a) {command(act,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=first && !tree)}
               }
-              "stepSpace" => if can_any(a,"workspaces.manage") {
+              "stepSpace" => if writer(a) && can_any(a,"workspaces.manage") {
                 if !a.narrow {command(act,a,tr(a,"adoptShort"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })}
                 command(act,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=first)
               }

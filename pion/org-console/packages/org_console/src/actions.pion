@@ -35,6 +35,13 @@ fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0
     let change = a.dialog
     // (a deleted team and those under it, read before the dialog lets its item go)
     let gone = if change == "teamDelete" { subtree(a, str(a.item, "id")) } else { [] }
+    // (a workspace brought into the organization is no longer the caller's own to bring)
+    let adopted = if change == "adoptConfirm" { str(a.item, "workspace") } else { "" }
+    if adopted != "" {
+      let kept : Array[codec::Json] = []
+      for w in a.mine { if str(w, "id") != adopted { kept.push(w) } }
+      a.mine = kept
+    }
     close(a)
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
@@ -83,6 +90,68 @@ fn points(s : String) -> Int {
   for i in 0..<bytes.length() { if bytes[i].to_int() / 64 != 2 { n += 1 } }
   n
 }
+
+// A name as the cloud keeps it (directory/types.ts `cleanName`): trimmed, each run of whitespace one space, 1 to 80
+// UTF-16 units (a character past the BMP two).
+fn name_ok(s : String) -> Bool {
+  let b = trim_text(s).to_bytes()
+  let n = b.length()
+  let mut units = 0
+  let mut i = 0
+  let mut spaced = false
+  while i < n {
+    let w = ws_width(b, i)
+    if w > 0 {
+      if !spaced { units += 1; spaced = true }
+      i += w
+      continue
+    }
+    spaced = false
+    let c = b[i].to_int()
+    let len = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+    units += if len == 4 { 2 } else { 1 }
+    i += len
+  }
+  units >= 1 && units <= 80
+}
+
+// An address lowered as JavaScript's `toLowerCase` lowers it, as far as its length and the cloud's comparison go: ASCII,
+// and U+0130 (İ), the one character whose lowering always grows it (to `i` and U+0307).
+fn lower_email(s : String) -> String { ascii_lower(s).replace("\u{0130}", "i\u{0307}") }
+
+// A string's length as JavaScript counts it: UTF-16 units, a character past the BMP (four UTF-8 bytes) two.
+fn utf16_len(s : String) -> Int {
+  let b = s.to_bytes()
+  let mut units = 0
+  let mut i = 0
+  while i < b.length() {
+    let c = b[i].to_int()
+    let len = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+    units += if len == 4 { 2 } else { 1 }
+    i += len
+  }
+  units
+}
+
+// An email as the cloud takes it (directory/types.ts `emailsOf`, lowered): 1-64 UTF-16 units of no space or `@`,
+// `@`, then 1-190 more.
+fn email_ok(e : String) -> Bool {
+  let parts = lower_email(e).split("@")
+  if parts.length() != 2 { return false }
+  let local = utf16_len(parts[0])
+  let host = utf16_len(parts[1])
+  if local < 1 || local > 64 || host < 1 || host > 190 { return false }
+  let bytes = e.to_bytes()
+  let mut j = 0
+  while j < bytes.length() {
+    if ws_width(bytes, j) > 0 { return false }
+    j += 1
+  }
+  true
+}
+
+// (what a request's body may hold: the cloud reads 64 KiB of it)
+let body_most : Int = 65536
 
 // Byte width of an ECMAScript whitespace/BOM code point at UTF-8 index `i` (0 if none), so frontend trim matches JS
 // `String.prototype.trim()` (including NBSP U+00A0, fullwidth space U+3000, BOM U+FEFF, and line/paragraph separators).
@@ -181,6 +250,28 @@ fn ws_binding(kind : String, id : String, ws : String, role : String, expires~ :
   let pairs = [("principal_type", q(kind)), ("principal_id", q(id)), ("role_id", q(if role == "admin" { "ws_admin" } else { "ws_member" })), ("scope_type", q("workspace")), ("scope_id", q(ws)), ("expires_at", expires)]
   if reason != "" { pairs.push(("reason", q(reason))) }
   obj(pairs)
+}
+
+// The dialogs whose first field is a name the cloud keeps.
+let named_dialogs : Array[String] = ["create", "teamNew", "teamEdit", "poolNew", "roleNew", "roleEdit", "enroll", "newKey"]
+
+// An invitation's body as it is sent.
+fn invite_body(a : App) -> String {
+  let list : Array[String] = []
+  for e in emails(a) { list.push(q(e)) }
+  let teams : Array[String] = []
+  for t in a.selected { teams.push(q(t)) }
+  obj([("emails", list_of(list)), ("teams", list_of(teams))])
+}
+
+fn all_emails_ok(a : App) -> Bool {
+  for e in emails(a) { if !email_ok(e) { return false } }
+  true
+}
+
+fn every_team_ok(a : App) -> Bool {
+  for t in a.selected { if !team_can_add(a, t) { return false } }
+  true
 }
 
 fn emails(a : App) -> Array[String] {
@@ -284,23 +375,28 @@ fn allowed(a : App) -> Bool {
   let named = a.fields[0].text().trim() != ""
   match a.dialog {
     // (who holds a dialog's permission over teams alone puts what it makes under one of them, never under none)
-    "create" | "teamNew" | "poolNew" => named && (has_org_perm(a, dialog_perm(a.dialog)) || a.option != "")
+    "create" | "teamNew" | "poolNew" => named && (if a.option == "" { has_org_perm(a, dialog_perm(a.dialog)) } else { can_team(a, dialog_perm(a.dialog), a.option) })
     "teamEdit" => named
     "adopt" => (a.option != "" || named) && (has_org_perm(a, "workspaces.manage") || a.reach != "")
-    "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0)
-    "teamMove" => a.option != str(a.item, "parent_id") && (has_org_perm(a, "people.manage") || a.option != "" && a.option != "root")
-    "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
+    // (into departments the caller may put people in, each of them: never one chosen before it was given away)
+    "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0) && every_team_ok(a) && !join_breaks_self(a)
+    "teamMove" => has(team_destinations(a, a.item), if a.option == "root" { "" } else { a.option })
+    "teamJoin" => a.option != "" && !join_breaks_self(a)
+    "agentPick" | "bind" => a.option != ""
+    "stationMove" => a.option != "" && a.option != str(a.item, "pool_id")
+    "adoptConfirm" => a.checked && !adopt_blocked(a)
+    "roleEdit" => named && a.selected.length() > 0 && role_edit_refusal(a) == ""
     "accessAdd" => a.option != "" && has(dialog_spans(a), a.span)
     "bindingAdd" => a.option != "" && a.role != "" && a.reach != "" && (a.role == "owner" || has(dialog_spans(a), a.span))
-    "roleNew" | "roleEdit" => named && a.selected.length() > 0
+    "roleNew" => named && a.selected.length() > 0
     "stationWorkspace" => a.option != str(a.item, "workspace_id") && (inventory(a) || a.option != "")
     "spaceTeam" => a.option != str(a.item, "team_id") && (has_org_perm(a, "workspaces.manage") || a.option != "")
     "intervene" => intervene_ok(a)
-    "teamAddMembers" => a.selected.length() > 0
+    "teamAddMembers" => a.selected.length() > 0 && !join_breaks_self(a)
     "enroll" => named && (a.mode == "agent" && inventory(a) || a.option != "")
     "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && inventory(a) || a.option != "")
     "roleDelete" => a.checked && bound_count(a, str(a.item, "id")) == 0
-    "adoptConfirm" | "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "bindingRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
+    "delete" | "offboard" | "release" | "revoke" | "withdraw" | "suspend" | "restore" | "teamDelete" | "accessRemove" | "bindingRemove" | "unbind" | "agentRelease" | "poolDelete" | "teamLeave" => a.checked
     _ => named
   }
 }
@@ -313,9 +409,20 @@ fn submit(a : App) -> Unit {
   let reason_text = trim_text(a.fields[0].text())
   let desc_text = trim_text(a.fields[1].text())
   // (a reason or description past what the cloud keeps refused here, what was typed left as it is)
-  let long = if a.dialog == "intervene" { points(reason_text) > text_most } else if a.dialog == "roleNew" || a.dialog == "roleEdit" { points(desc_text) > text_most } else { false }
+  let long = if a.dialog == "intervene" { points(reason_text) > text_most } else if a.dialog == "roleNew" || a.dialog == "roleEdit" || a.dialog == "poolNew" { points(desc_text) > text_most } else { false }
   if long {
     a.error = tr(a, "tooLong").replace("{n}", text_most.to_string())
+    draw(a)
+    return
+  }
+  // (a name the cloud would refuse, or an address, said here, what was typed left as it is)
+  let bad = if has(named_dialogs, a.dialog) && !name_ok(a.fields[0].text()) { "err.invalid_name" }
+  else if a.dialog == "add" && !all_emails_ok(a) { "err.invalid_email" }
+  // (the request as it is sent, past what the cloud reads: a smaller batch asked for, never a bad address said)
+  else if a.dialog == "add" && invite_body(a).to_bytes().length() > body_most { "inviteTooLarge" }
+  else { "" }
+  if bad != "" {
+    a.error = tr(a, bad)
     draw(a)
     return
   }
@@ -334,29 +441,23 @@ fn submit(a : App) -> Unit {
     }
     "adoptConfirm" => write(a, "POST", "/workspaces/adopt", obj([("workspace", q(str(a.item, "workspace"))), ("team_id", team_or_null(a.reach))]))
     "delete" => write(a, "DELETE", "/workspaces/" + id, "")
-    "add" => {
-      let list : Array[String] = []
-      for e in emails(a) { list.push(q(e)) }
-      let teams : Array[String] = []
-      for t in a.selected { teams.push(q(t)) }
-      write(a, "POST", "/members", obj([("emails", list_of(list)), ("teams", list_of(teams))]))
-    }
-    "offboard" => write(a, "POST", "/members/" + sub + "/offboard", obj([("mode", q(a.mode))]))
-    "suspend" => write(a, "PATCH", "/members/" + sub, obj([("status", q("suspended"))]))
-    "restore" => write(a, "PATCH", "/members/" + sub, obj([("status", q("active"))]))
+    "add" => write(a, "POST", "/members", invite_body(a))
+    "offboard" => write(a, "POST", "/members/" + codec::encode_uri_component(sub) + "/offboard", obj([("mode", q(a.mode))]))
+    "suspend" => write(a, "PATCH", "/members/" + codec::encode_uri_component(sub), obj([("status", q("suspended"))]))
+    "restore" => write(a, "PATCH", "/members/" + codec::encode_uri_component(sub), obj([("status", q("active"))]))
     "withdraw" => write(a, "DELETE", "/invited/" + codec::encode_uri_component(str(a.item, "email")), "")
     "teamNew" => write(a, "POST", "/teams", obj([("name", q(value)), ("parent_id", if a.option == "" { "null" } else { q(a.option) })]))
     "teamEdit" => write(a, "PATCH", "/teams/" + id, named)
     "teamMove" => write(a, "PATCH", "/teams/" + id, obj([("parent_id", if a.option == "" || a.option == "root" { "null" } else { q(a.option) })]))
     "teamDelete" => write(a, "DELETE", "/teams/" + id, "")
-    "teamJoin" => write(a, "PUT", "/teams/" + a.option + "/members/" + sub, "")
+    "teamJoin" => write(a, "PUT", "/teams/" + a.option + "/members/" + codec::encode_uri_component(sub), "")
     // (each one chosen put into the department in turn; a refusal part way leaves the page to read what stands)
     "teamAddMembers" => {
       let steps : Array[(String, String, String)] = []
-      for s in a.selected { steps.push(("PUT", "/teams/" + id + "/members/" + s, "")) }
+      for s in a.selected { steps.push(("PUT", "/teams/" + id + "/members/" + codec::encode_uri_component(s), "")) }
       write_chain(a, steps)
     }
-    "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
+    "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + codec::encode_uri_component(sub), "")
     // (a workspace's access is a binding of one of its two roles over it, as every other: RFD v4.1 §1.2)
     "accessAdd" => write(a, "POST", "/bindings", ws_binding(a.mode, a.option, id, a.role, expires=expiry(a)))
     "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=reason_text))
@@ -387,7 +488,7 @@ fn submit(a : App) -> Unit {
       write(a, "PUT", "/pools/" + p + "/workspaces/" + w, obj([("allow_vault_inject", vault.to_string())]))
     }
     "unbind" => write(a, "DELETE", "/pools/" + str(a.item, "pool") + "/workspaces/" + ws, "")
-    "poolNew" => write(a, "POST", "/pools", obj([("name", q(value)), ("description", q(a.fields[1].text().trim())), ("isolation_mode", q(a.mode)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
+    "poolNew" => write(a, "POST", "/pools", obj([("name", q(value)), ("description", q(desc_text)), ("isolation_mode", q(a.mode)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
     "poolDelete" => write(a, "DELETE", "/pools/" + id, "")
     "spaceTeam" => write(a, "PATCH", "/workspaces/" + id, obj([("team_id", if a.option == "" { "null" } else { q(a.option) })]))
     "stationMove" => write(a, "PATCH", "/stations/" + id, obj([("pool", q(a.option))]))
@@ -415,7 +516,7 @@ fn target_pairs(a : App, pairs : Array[(String, String)]) -> Array[(String, Stri
 
 // Inline writes, each the server's to say: a guardrail, a team's member, a pool's vault for a workspace.
 fn set_policy(a : App, key : String, value : String) -> Unit {
-  if a.busy || !has_org_perm(a, "org.settings.write") || str(a.info, key) == value { return }
+  if a.busy || !writer(a) || !has_org_perm(a, "org.settings.write") || str(a.info, key) == value { return }
   write(a, "PATCH", "", obj([(key, if value == "true" || value == "false" { value } else { q(value) })]))
 }
 

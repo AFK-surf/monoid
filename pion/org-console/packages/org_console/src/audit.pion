@@ -21,7 +21,7 @@ fn audit_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     } else {
       table(col,a,layer,data)
       if a.cursor!="" {
-        compact(col,fn(links){command(links,a,tr(a,"more"),fn(){audit(a,true,"")},enabled=!a.busy)})
+        compact(col,fn(links){command(links,a,tr(a,"more"),fn(){ if !a.busy {audit(a,true,"")} },while_busy=true)})
       }
     }
     let _ = c

@@ -69,6 +69,10 @@ export async function autoSignIn(page = globalThis) {
   }
 }
 
+// A path of the API, never one leaving it: no query or fragment of its own and no dot segment, as is or encoded
+// (an email's `a..b@` is a segment's middle, not one).
+const safePath = path => !/[\\?#]/.test(path) && !path.split("/").some(s => /^(\.|%2e){1,2}$/i.test(s));
+
 export function bridge(page = globalThis) {
   const {sessionStorage: tab, localStorage: prefs, location, history} = page;
   const brand = /(^|\.)monoid\.(build|zone)$/i.test(location.hostname) ? "monoid" : "still.fail";
@@ -77,11 +81,13 @@ export function bridge(page = globalThis) {
     catch { tab.removeItem(key); return null; }
   }
   let current = read(account), refreshing, generation = 0;
-  let socket, retry, delay=1000, selected="";
+  // (`noneTab`: the page for one with no organization yet, which listens too, to be taken into one it is given)
+  let socket, retry, delay=1000, selected="", noneTab=false;
   function stopEvents() {
     const old=socket;
     socket=undefined;
     selected="";
+    noneTab=false;
     page.clearTimeout?.(retry);
     retry=undefined;
     delay=1000;
@@ -91,7 +97,7 @@ export function bridge(page = globalThis) {
     page.__mbhost?.post?.("org",JSON.stringify({op:"orgEvent",org,lists}));
   }
   function subscribe(reconnecting=false) {
-    if (!page.WebSocket || !current || !selected || socket || retry!==undefined) return;
+    if (!page.WebSocket || !current || !(selected || noneTab) || socket || retry!==undefined) return;
     const url=new URL("/v1/events",location.origin);
     url.protocol=url.protocol==="https:" ? "wss:" : "ws:";
     const ws=socket=new page.WebSocket(url.href,["stillfail-events","stillfail-token."+current.access_token]);
@@ -113,9 +119,15 @@ export function bridge(page = globalThis) {
       // A browser hides the HTTP status of a failed upgrade. Reuse the API
       // refresh path before retrying an expired access token.
       retry=page.setTimeout(async()=>{
-        try { await dispatch({op:"api",path:"/v1/me"}); } catch {}
+        let probe;
+        try { probe=await dispatch({op:"api",path:"/v1/me"}); } catch {}
         if (epoch!==generation) return;
         retry=undefined;
+        // (a session that ended while the console sat idle signs it out now, not at its next read)
+        if (probe?.status===401 && !current) {
+          page.__mbhost?.post?.("org",JSON.stringify({op:"sessionEnded",data:probe.data ?? {}}));
+          return;
+        }
         subscribe(true);
       },delay);
       delay=Math.min(delay*2,30000);
@@ -216,8 +228,11 @@ export function bridge(page = globalThis) {
       return {status:200,data:{auth:await loadMethods(page)}};
     }
     if (op==="route") {
-      if (body.org) { selected=body.org; subscribe(); }
-      else stopEvents();
+      if (body.org) { selected=body.org; noneTab=false; subscribe(); }
+      else {
+        stopEvents();
+        if (body.tab==="none") { noneTab=true; subscribe(); }
+      }
       if (body.org) history.replaceState(null,"","/?"+new URLSearchParams({org:body.org,tab:body.tab}));
       prefs.setItem("org.lang",body.lang);
       prefs.setItem("org.dark",String(body.dark));
@@ -228,7 +243,7 @@ export function bridge(page = globalThis) {
       await page.navigator.clipboard.writeText(body);
       return {status:200,data:{}};
     }
-    if (op!=="api" || !/^\/v1\/(me$|orgs(\/|$))/.test(path) || /[\\?#]|\.\./.test(path)) throw Error("invalid_path");
+    if (op!=="api" || !/^\/v1\/(me$|orgs(\/|$))/.test(path) || !safePath(path)) throw Error("invalid_path");
     const url=path+(query?"?"+new URLSearchParams(Object.entries(query).filter(([,v])=>v!=="")):"");
     const old=current, epoch=generation;
     // A session that ended brings the ways to sign in again with it, as a start does.

@@ -107,7 +107,7 @@ function OrgDialog({ account, org, close }: { account: Account; org: Org | null;
                   <button type="button" tabIndex={-1} aria-label={t("web-pages.admin.orgs.less", { name: words[key] })}
                     disabled={valid(key, values[key]) === 1} onClick={() => step(key, false)}><Minus {...ICON} /></button>
                   <input id={id} inputMode="numeric" autoComplete="off" value={values[key]} aria-invalid={wrong || undefined}
-                    onChange={(e) => set(key, e.currentTarget.value.replace(/[^\d]/g, ""))}
+                    onChange={(e) => set(key, e.currentTarget.value)}
                     onKeyDown={(e) => {
                       if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(key, e.key === "ArrowUp"); }
                     }} />

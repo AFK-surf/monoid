@@ -23,7 +23,7 @@ fn spaces_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       else if searched(a)!="" || a.team_filter!="" {empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";draw(a)})})}
       else {
         empty_state(col,a,comma_icons::outlined_folder_1,tr(a,"noSpaces"),tr(a,"noSpacesHint"),fn(r){
-          if can_any(a,"workspaces.manage") {
+          if writer(a) && can_any(a,"workspaces.manage") {
             command(r,a,tr(a,"adopt"),fn(){ if !a.busy {open_dialog(a,"adopt",a.info)} })
             command(r,a,tr(a,"create"),fn(){ if !a.busy {open_dialog(a,"create",a.info)} },primary=true)
           }
@@ -103,6 +103,8 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       meta(r,tr(a,"col.members"),fn(v){text(v,str(ws,"members"),page_colors().text_primary)})
       meta(r,tr(a,"guests"),fn(v){text(v,str(ws,"guests"),page_colors().text_primary)})
     })
+    // (its settings are its managers': one no longer managing it is shown its access instead)
+    if a.sub_tab=="settings" && !manages_space(a,ws) {a.sub_tab="access"}
     let keys=if manages_space(a,ws) {["access","infra","settings"]} else {["access","infra"]}
     let labels : Array[String]=[]
     for k in keys {labels.push(tr(a,"wsTab."+k))}
@@ -150,25 +152,75 @@ fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
 }
 
 // Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
-// rule asks before it goes (its people's credentials go with it).
+// rule asks before it goes (its people's credentials go with it). What it gives ends no later than the caller's own
+// hold on the workspace; one letting the caller in longer than it is is an intervention's, never a department's
+// lasting rule (directory/orgs.ts `#guardSelf`), said before anything is asked.
 fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
-  if a.busy {return}
+  if a.busy || !writer(a) {return}
   let id=str(t,"id")
   match direct_rule(a,id) {
     Some(r) => open_dialog(a,"accessRemove",r)
     None => {
       let role=if inherited_from(a,id) is Some(_) {"admin"} else {"member"}
-      write(a,"POST","/bindings",ws_binding("team",id,ws,role))
+      let ends=binding_cap(a,"ws_member","workspace",ws)
+      if self_glass(a,"team",id,role,ends) {return}
+      write(a,"POST","/bindings",ws_binding("team",id,ws,role,expires=match ends {Some(cap) => cap.to_string(),None => "null"}))
     }
+  }
+}
+
+// (a rule that would let the caller in for longer than it is: refused before it is asked, with the way that works)
+fn self_glass(a : App,kind : String,who : String,role : String,ends : Option[Int64]) -> Bool {
+  if !rule_lets_self_longer(a,kind,who,role,ends) {return false}
+  a.error=tr(a,"err.break_glass_required")
+  draw(a)
+  true
+}
+
+// The open workspace's rule already giving the same principal `role`, if one does (not `r` itself).
+fn rule_of(a : App,r : codec::Json,role : String) -> Option[codec::Json] {
+  for x in a.rules {
+    if str(x,"id")!=str(r,"id") && str(x,"principal_type")==str(r,"principal_type") && str(x,"principal_id")==str(r,"principal_id") && str(x,"role")==role {return Some(x)}
+  }
+  None
+}
+
+// Whether switching rule `r` to `role` is only taking it away: another rule gives the principal that role for as long.
+fn switch_drops(a : App,r : codec::Json,role : String) -> Bool {
+  match rule_of(a,r,role) {
+    Some(x) => stay_covers((true,secs(get(x,"expires_at"))),secs(get(r,"expires_at")))
+    None => false
+  }
+}
+
+// Whether the caller may switch a rule to `role`: who manages the workspace, and, holding it for a while, only a rule
+// ending no later than its own hold (a change never cuts short what a department was given); one another rule
+// already covers is only taken away, which cuts nothing short.
+fn can_switch_rule(a : App,ws : String,r : codec::Json,role : String) -> Bool {
+  if !writer(a) || !manages_space(a,space(a,ws)) {return false}
+  if switch_drops(a,r,role) {return true}
+  match binding_cap(a,"ws_member","workspace",ws) {
+    Some(cap) => match secs(get(r,"expires_at")) {
+      Some(t) => t<=cap
+      None => false
+    }
+    None => true
   }
 }
 
 // A rule's role changed in the order that never leaves its people out: the new rule first, then the old one taken away.
 // The new rule ends when the old one did: a rule for a while never becomes one for always.
+// Where another rule already gives that role for as long, the switch is that rule left as it is (its end and reason
+// never written over) and this one taken away.
 fn switch_role(a : App,ws : String,r : codec::Json,role : String) -> Unit {
-  if a.busy || str(r,"role")==role {return}
-  let ends=str(r,"expires_at")
-  write_chain(a,[("POST","/bindings",ws_binding(str(r,"principal_type"),str(r,"principal_id"),ws,role,expires=if ends=="" {"null"} else {ends})),("DELETE","/bindings/"+str(r,"id"),"")])
+  if a.busy || str(r,"role")==role || !can_switch_rule(a,ws,r,role) {return}
+  if switch_drops(a,r,role) {
+    write(a,"DELETE","/bindings/"+str(r,"id"),"")
+    return
+  }
+  let ends=secs(get(r,"expires_at"))
+  if self_glass(a,str(r,"principal_type"),str(r,"principal_id"),role,ends) {return}
+  write_chain(a,[("POST","/bindings",ws_binding(str(r,"principal_type"),str(r,"principal_id"),ws,role,expires=match ends {Some(t) => t.to_string(),None => "null"})),("DELETE","/bindings/"+str(r,"id"),"")])
 }
 
 fn space_access(n : view::View,a : App,layer : comma_ui::Layer,ws : codec::Json) -> Unit {
@@ -276,8 +328,10 @@ fn role_control(n : view::View,a : App,layer : comma_ui::Layer,ws : String,x : c
     hierarchy=comma_ui::Hierarchy::TertiaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},disabled=fn(){let _=a.redraw.get();a.busy})
   b.pad_xy(8.0,0.0)
   comma_ui::menu_node(layer,b,open,fn(){
-    [comma_ui::menu_item(tr(a,"ws.member"),fn(){switch_role(a,ws,x,"member")},checked=str(x,"role")=="member"),
-      comma_ui::menu_item(tr(a,"ws.admin"),fn(){switch_role(a,ws,x,"admin")},checked=str(x,"role")=="admin"),
+    // (a rule lasting past the caller's own hold keeps its role: switching it would cut it short; still taken away here)
+    let mine=str(x,"role")
+    [comma_ui::menu_item(tr(a,"ws.member"),fn(){switch_role(a,ws,x,"member")},checked=mine=="member",disabled=mine!="member" && !can_switch_rule(a,ws,x,"member")),
+      comma_ui::menu_item(tr(a,"ws.admin"),fn(){switch_role(a,ws,x,"admin")},checked=mine=="admin",disabled=mine!="admin" && !can_switch_rule(a,ws,x,"admin")),
       comma_ui::menu_item(tr(a,"unGrant"),fn(){open_dialog(a,"accessRemove",x)},danger=true,divided=true)]
   },along=view::Along::End,width=180.0)
 }
@@ -522,8 +576,14 @@ fn setting_row(n : view::View,a : App,title : String,hint : String,control : (vi
 // (the save beside a name tracks the field as it is typed)
 fn live_save(n : view::View,a : App,current : () -> String,save : (String) -> Unit) -> Unit {
   n.box(fn(f){f.width(if a.narrow {180.0} else {240.0});toolbar_field(comma_ui::input_node(f,a.edit,label=tr(a,"name"),placeholder=tr(a,"name"),size=comma_ui::ControlSize::ControlSm,edited=fn(_){draw(a)},disabled=fn(){let _=a.redraw.get();a.writing}),a.narrow)})
-  comma_ui::button_node(n,fn(){tr(a,"save")},fn(){ let v=a.edit.text().trim(); if v!="" && v!=current() && !a.busy {save(v)} },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
-    disabled=fn(){ let _=a.redraw.get(); let v=a.edit.text().trim(); a.busy || v=="" || v==current() }) |> ignore
+  comma_ui::button_node(n,fn(){tr(a,"save")},fn(){
+    let v=a.edit.text().trim()
+    if v=="" || v==current() || a.busy {return}
+    // (a name the cloud keeps: 80 at most, its spaces one)
+    if !name_ok(v) {a.error=tr(a,"err.invalid_name");draw(a);return}
+    save(v)
+  },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,height=if a.narrow {44.0} else {32.0},
+  disabled=fn(){ let _=a.redraw.get(); let v=a.edit.text().trim(); a.busy || v=="" || v==current() }) |> ignore
 }
 
 // The danger zone at a settings page's foot: a thin red edge, one irreversible action.
