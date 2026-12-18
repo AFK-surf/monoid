@@ -64,11 +64,16 @@ fn hand_over_genesis_person(entries : Array[form::Json]) -> Option[String] {
 }
 
 /// Whether `sub`'s device is the one to hand `entries` over by itself (`mayHandOver`).
-fn hand_over_may(entries : Array[form::Json], sub : String, from : Double, now : Double) -> Bool {
+fn hand_over_may(
+  entries : Array[form::Json],
+  sub : String,
+  from : Double,
+  now : Double,
+  c : lock::Crypto = native_lock_crypto(),
+) -> Bool {
   if entries.length() == 0 {
     return false
   }
-  let c = native_lock_crypto()
   let f = match lock::fold(entries, None, c) {
     Ok(s) => s
     Err(_) => return false

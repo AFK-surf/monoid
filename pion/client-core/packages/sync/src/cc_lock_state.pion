@@ -308,7 +308,7 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
   for i in 0..<kept_aside.length() {
     all.push(kept_aside[i])
   }
-  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None) {
+  match verify_workspace_lock(all, root, votes=lock::Votes::Roles, now=None, c=self.verified_lock_crypto()) {
     Ok(v) => {
       if v.state.ws != target_ws || v.state.genesis != root {
         mark_corrupt("persisted chain workspace/genesis mismatch")
