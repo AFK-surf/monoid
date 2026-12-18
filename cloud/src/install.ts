@@ -684,7 +684,27 @@ case "\${STILLFAIL_ARCHIVE:-}" in
     mv "$STILLFAIL_ARCHIVE" "$tmp/stillfail.tar.gz"
     rm -rf "$(dirname "$STILLFAIL_ARCHIVE")" ;;
   *)
-    if [ -n "$can_xz" ]; then
+    # A station updating itself names its build too (STILLFAIL_RELEASE_BUILD): that build's own archive, kept under a
+    # name no later release takes (station/archive/…, scripts/release-deltas.ts), not the channel's name, which a
+    # release put out meanwhile holds by then. Not kept (404: pruned, a cloud from before): the channel's name, as before.
+    # (each class named whole, never a range: a range follows the locale's collation, which may let A-F or more in)
+    own=""
+    case "\${STILLFAIL_RELEASE_BUILD:-}" in
+      ''|*[!0123456789]*) ;;
+      *) case "\${STILLFAIL_RELEASE_SHA256:-}" in
+           *[!0123456789abcdef]*) ;;
+           ????????????????????????????????????????????????????????????????) own="station/archive/$channel/$STILLFAIL_RELEASE_BUILD-$STILLFAIL_RELEASE_SHA256-$platform.tar.gz" ;;
+         esac ;;
+    esac
+    if [ -n "$own" ]; then
+      if ! download "$origin/releases/$own" "$tmp/stillfail.tar.gz" -fL --progress-bar; then
+        if [ "\${dl_last_code:-}" = 404 ]; then
+          download "$origin/releases/$release" "$tmp/stillfail.tar.gz" -fL --progress-bar
+        else
+          exit 1
+        fi
+      fi
+    elif [ -n "$can_xz" ]; then
       if ! download "$origin/releases/\${release%.tar.gz}.tar.xz" "$tmp/stillfail.tar.gz" -fL --progress-bar; then
         if [ "\${dl_last_code:-}" = 404 ]; then
           download "$origin/releases/$release" "$tmp/stillfail.tar.gz" -fL --progress-bar

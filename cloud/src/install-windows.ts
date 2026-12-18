@@ -491,6 +491,20 @@ $zip = Join-Path $tmp 'stillfail.zip'
 if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-handed-[0-9a-f]+[\\\\/]stillfail\\.zip$') {
   Move-Item -LiteralPath $env:STILLFAIL_ARCHIVE $zip
   Remove-Item -Recurse -Force (Split-Path -Parent $env:STILLFAIL_ARCHIVE) -ErrorAction SilentlyContinue
+} elseif ($env:STILLFAIL_RELEASE_BUILD -match '\\A[0-9]+\\z' -and $env:STILLFAIL_RELEASE_SHA256 -match '\\A[0-9a-fA-F]{64}\\z') {
+  # A station updating itself names its build too: that build's own archive, kept under a name no later release takes
+  # (station/archive/…, scripts/release-deltas.ts), not the channel's name, which a release put out meanwhile holds by
+  # then. Not kept (404: pruned, a cloud from before): the channel's name, as before. (\\z, not $: $ also matches
+  # before a final newline, which would end up in the path.)
+  $own = "station/archive/$channel/$($env:STILLFAIL_RELEASE_BUILD)-$($env:STILLFAIL_RELEASE_SHA256.ToLowerInvariant())-$platform.zip"
+  try {
+    Download "$origin/releases/$own" $zip
+  } catch {
+    $status = $null
+    try { $status = [int]$_.Exception.Response.StatusCode } catch {}
+    if ($status -ne 404) { throw }
+    Download "$origin/releases/$release" $zip
+  }
 } else {
   try {
     Download "$origin/releases/$release" $zip

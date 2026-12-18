@@ -1882,9 +1882,10 @@ export class Updates {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(this.env)) if (v !== undefined) env[k] = v;
     // Never what an installer gave the station it started (one run without a service passes its own environment on):
-    // an archive long taken, a handing that is not this one's.
+    // an archive long taken, a handing that is not this one's, the build it installed (not the one a plan names).
     delete env.STILLFAIL_ARCHIVE;
     delete env.STILLFAIL_INSTALLER_HANDED;
+    delete env.STILLFAIL_RELEASE_BUILD;
     Object.assign(env, { STILLFAIL_DATA: this.data }, plan.env, handed);
     // What it updates from, and run/update.started, before the installer runs: a quick one puts the next release's BUILD
     // in place (and may hand over) before anything after its start is read or written.
