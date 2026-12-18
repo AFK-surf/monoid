@@ -87,7 +87,7 @@ test "handover: a keeper off the local network ranking above this station is lef
   let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
     base_ask(w2, p2, r, b)
   }
@@ -137,7 +137,7 @@ test "handover: a keeper refusing copies as it is handed one is noted so and lef
   let base_ask = rsc_mesh_ask(roots, online, asks)
   // (R says it takes copies, but its disk is low by the time it is sent one)
   let ask = fn(w2 : String, p2 : String, req : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-    if p2 == r && jstr(req, "method") == "replica.put" { return Err(Failed::{ why: "disk is low", unreached: false }) }
+    if p2 == r && jstr(req, "method") == "replica.put" { return Err(Failed::{ refused: false, why: "disk is low", unreached: false }) }
     base_ask(w2, p2, req, b)
   }
   debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { 100000L }), "handed over in the one pass")
@@ -173,7 +173,7 @@ test "handover: a backoff stays while the same stations should keep the copy and
   let asked : Map[String, Int] = Map::new()
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     asked.set(p2, asked.get(p2).unwrap_or(0) + 1)
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let key = ws + "\n" + a
   let t0 = 100000L
@@ -216,9 +216,9 @@ test "handover: with acceptOthers off and every other station off the local netw
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
-    Err(Failed::{ why: "not asked", unreached: false })
+    Err(Failed::{ refused: false, why: "not asked", unreached: false })
   }
   let t0 = 100000L
   debug_assert(cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "kept to hand over later")
@@ -252,10 +252,10 @@ test "handover: a keeper once off the local network let back in is asked first, 
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
       to_x[0] = to_x[0] + 1
-      return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true })
+      return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true })
     }
     if p2 == p { to_p[0] = to_p[0] + 1 }
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let t0 = 100000L
   debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "nothing left to hand over: with X out, C is one of its keepers")
@@ -299,11 +299,11 @@ test "handover: a backoff is kept per set of keepers, one flipping off and on th
   let to_p : Array[Int] = [0]
   let ask = fn(_w2 : String, p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     if p2 == x {
-      if x_off[0] { return Err(Failed::{ why: host_mesh::NOT_LAN_WHY, unreached: true }) }
-      return Err(Failed::{ why: "stream reset", unreached: false })
+      if x_off[0] { return Err(Failed::{ refused: false, why: host_mesh::NOT_LAN_WHY, unreached: true }) }
+      return Err(Failed::{ refused: false, why: "stream reset", unreached: false })
     }
     if p2 == p { to_p[0] = to_p[0] + 1 }
-    Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+    Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
   }
   let key = ws + "\n" + a
   let t0 = 100000L

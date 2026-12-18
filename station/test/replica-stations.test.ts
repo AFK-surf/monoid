@@ -77,7 +77,7 @@ class Mesh {
   /// Stations that answer, but whose `replica.put` gets no answer in time, as over a saturated uplink.
   readonly slow = new Set<string>();
   /// Every request, in the order asked: to which station, and what.
-  readonly log: { to: string; what: string }[] = [];
+  readonly log: { to: string; what: string; probe?: boolean }[] = [];
   /// Stations asked through the station transport itself (mesh/peer.ts `peerCall`), as the test sets it up.
   readonly through = new Map<string, (ws: string | null, request: Json) => Promise<Json>>();
 
@@ -99,7 +99,7 @@ class Mesh {
       const kind = typeof request?.kind === "string" && request.kind.startsWith("head") ? "head" : request?.kind;
       const what = request?.method === "replica.put" ? `put:${kind}` : String(request?.method);
       m.set(what, (m.get(what) ?? 0) + 1);
-      this.log.push({ to, what });
+      this.log.push({ to, what, ...(request?.probe === true && { probe: true }) });
       if (this.gone.has(to)) throw new NoLink("peer unavailable or does not support station RPC: timed out");
       const through = this.through.get(to);
       if (through !== undefined) return await through(ws, request);
@@ -1009,6 +1009,16 @@ test("a keeper failing is waited for across restarts as it was, and tried at onc
   await mesh.settle();
   assert.ok(puts() > before, "tried again once it ended");
   assert.equal(gate().tries, 4);
+  assert.ok(mesh.log.some((r) => r.to === first && r.what === "replica.hello" && r.probe), "put timeout probes the keeper");
+  const saved = gate();
+  const held = mesh.asked.get(first!)!.get("replica.held");
+  const prior = puts();
+  const reply = await a.bus.handle(HOME, first!, { method: "replica.hello", workspace: HOME, probe: true, acceptCopies: true });
+  assert.equal(reply.acceptCopies, true);
+  await mesh.settle();
+  assert.deepEqual(gate(), saved, "a reverse probe keeps the retry deadline");
+  assert.equal(mesh.asked.get(first!)!.get("replica.held"), held, "a probe requests no fresh holdings");
+  assert.equal(puts(), prior, "a probe does not restart the transfer");
   // (it says it is up: tried at once, its backoff begun again)
   const tried = puts();
   mesh.nodes.get(first!)!.copies.configChanged();

@@ -35,7 +35,7 @@ test "copies hello race: heard(accept=false) and out-of-order hello(false) block
     ws,
     false,
     fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      Err(Failed::{ why: "unused", unreached: true })
+      Err(Failed::{ refused: false, why: "unused", unreached: true })
     },
     fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
     fn() -> Int64 { 1000L },
@@ -81,7 +81,7 @@ test "copies hello race: heard(accept=false) and out-of-order hello(false) block
     ws,
     true,
     fn(_w2 : String, _p2 : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      Err(Failed::{ why: "unused", unreached: true })
+      Err(Failed::{ refused: false, why: "unused", unreached: true })
     },
     fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
     fn() -> Int64 { 2000L },

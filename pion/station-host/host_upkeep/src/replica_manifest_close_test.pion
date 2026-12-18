@@ -273,14 +273,14 @@ test "replica-manifest(:677): Known manifest cache hit skips loadTranscriptFiles
     if m == "replica.drop" {
       if fail_second_drop_page && dropped_pages.length() == 1 {
         fail_second_drop_page = false
-        return Err(Failed::{ why: "simulated drop page failure", unreached: false })
+        return Err(Failed::{ refused: false, why: "simulated drop page failure", unreached: false })
       }
       let fs = json_strings(jget(request, "files"))
       dropped_pages.push(fs)
       for f in fs { let _ = stored_files.remove(f) }
       return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None))
     }
-    Err(Failed::{ why: "unexpected method " + m, unreached: false })
+    Err(Failed::{ refused: false, why: "unexpected method " + m, unreached: false })
   }
 
   let mut load_calls = 0

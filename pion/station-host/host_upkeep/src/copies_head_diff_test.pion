@@ -51,7 +51,7 @@ fn hdt_keeper(root : String, kinds : Array[String], digest~ : Bool = true) -> (b
         if digest { fields.push(("digest", base_codec::json_str(d))) }
         Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None))
       }
-      Err(e) => Err(Failed::{ why: e, unreached: false })
+      Err(e) => Err(Failed::{ refused: true, why: e, unreached: false })
     }
   }
 }
@@ -104,7 +104,7 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   debug_assert(station_sys::write_file_atomic(root + "/ws1/" + CP_ORIGIN + "/" + other.gen + "/head.json", station_replica::head_to_bytes(other)), "other run")
   hdt_batch(root, hdt_head(4L, "11111111"))
   match put_head_known(ask, "ws1", hdt_head(4L, "11111111"), k, patch_ok, fn(p : Bool) -> Unit { patch_ok = p }) {
-    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Err(f) => debug_assert(f.refused && f.why.starts_with("head moved"), f.why)
     Ok(_) => panic("put over another run")
   }
   debug_assert(k.head is None, "base gone")
@@ -129,7 +129,7 @@ test "a whole head given a base goes only onto that head, and a place taking pat
   k.head_digest = crypto::sha256_hex(junk)
   k.head = Some(junk)
   match put_head_known(ask, "ws1", hdt_head(12L, "11111111"), k, true, fn(_) { () }) {
-    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Err(f) => debug_assert(f.refused && f.why.starts_with("head moved"), f.why)
     Ok(_) => panic("put over another run")
   }
   debug_assert(kinds.length() == 1 && kinds[0] == "head-on", "one whole put onto the base")

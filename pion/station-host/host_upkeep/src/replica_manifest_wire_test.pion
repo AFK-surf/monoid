@@ -70,7 +70,7 @@ fn rmw_ask(root : String, heads : Array[String], put : Array[String], sent : Arr
     let method = jstr(request, "method")
     let origin = jstr(request, "origin")
     let ok = fn(r : Result[Unit, String]) -> Result[host_mesh::PeerAnswer, Failed] {
-      match r { Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)); Err(e) => Err(Failed::{ why: e, unreached: false }) }
+      match r { Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)); Err(e) => Err(Failed::{ refused: false, why: e, unreached: false }) }
     }
     if method == "replica.held" {
       let hs : Array[base_codec::Json] = []
@@ -82,8 +82,8 @@ fn rmw_ask(root : String, heads : Array[String], put : Array[String], sent : Arr
       let gen = match base_codec::json_get(request, "gen") { Some(Str(g)) => g; _ => "" }
       return match kept_read(root, RMW_WS, origin, gen, jstr(request, "name")) {
         Ok(Some(b)) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(b)))
-        Ok(None) => Err(Failed::{ why: jstr(request, "name") + " is not kept here", unreached: false })
-        Err(e) => Err(Failed::{ why: e, unreached: false })
+        Ok(None) => Err(Failed::{ refused: false, why: jstr(request, "name") + " is not kept here", unreached: false })
+        Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
       }
     }
     let bytes = match body { Some(b) => b; None => "".to_bytes() }
@@ -100,7 +100,7 @@ fn rmw_ask(root : String, heads : Array[String], put : Array[String], sent : Arr
     if method == "replica.drop" {
       return ok(kept_drop(root, RMW_WS, origin, jstr(request, "gen"), json_strings(jget(request, "batches")), json_strings(jget(request, "files")), allow_current_gen_transcripts=jtrue(request, "allowCurrentGenTranscripts")))
     }
-    Err(Failed::{ why: "unsupported method " + method, unreached: false })
+    Err(Failed::{ refused: false, why: "unsupported method " + method, unreached: false })
   }
 }
 

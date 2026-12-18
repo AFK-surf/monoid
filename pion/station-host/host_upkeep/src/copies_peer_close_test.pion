@@ -128,7 +128,7 @@ fn peer_close_case(scenario : String) -> Unit {
           if scenario == "s3" { debug_assert(s3_close_pending(c).length() == 2, "the urgent S3 head was offered first") }
           if scenario == "silent" {
             clock[0] = deadline
-            return Err(Failed::{ why:"peer request timed out", unreached:false })
+            return Err(Failed::{ refused: false, why:"peer request timed out", unreached:false })
           }
           live_ask(w,p,r,b)
         }, sources)

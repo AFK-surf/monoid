@@ -43,7 +43,7 @@ fn ct_level_failed(why : String, unreached : Bool, probe : (String, Bool)) -> Ar
   c.level_on(
     ws, CT_PEER, true, true,
     fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      Err(Failed::{ why: why, unreached: unreached })
+      Err(Failed::{ refused: false, why: why, unreached: unreached })
     },
     fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
     fn() -> Int64 { 1700000000000L },

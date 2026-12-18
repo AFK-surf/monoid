@@ -480,7 +480,7 @@ fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs 
   }
   match station_common::json_str_field(head, "error") {
     Some(e) => {
-      self.end_exchange(q, Err(e), now)
+      self.end_exchange(q, Err(e), now, refused=true)
       return
     }
     None => ()
@@ -668,7 +668,7 @@ pub fn PlaneInbox::ask_file_to(
 }
 
 fn Reply::tell_no_bytes_checked(self : Reply, why : String) -> Bool {
-  let r = PeerReply::{ token: self.token, result: Err(why), unreached: false, stopped: false, stopping: false, no_bytes: true }
+  let r = PeerReply::{ token: self.token, result: Err(why), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: true }
   let ok = self.queue.try_send(move r)
   if ok && self.wake != 0L { sth_push_sys(self.wake, ptr_null(), 0L) }
   ok
