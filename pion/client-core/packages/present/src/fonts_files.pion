@@ -122,7 +122,9 @@ pub fn share_looks_want(file : String) -> Option[(Int64, String)] {
     "1/h2-group-sweets.webp" => Some((206224L, "7cd6f461c750eb19ab3a0311bdfc4f4abd5641e561db8db3575164dcbdf44e3b"))
     "1/h3-group-classroom.small.webp" => Some((11746L, "fe92b68fa43ef9d98332ff91fe6cc5ab0195fa9832d365d61581d4ea9f713ca4"))
     "1/h3-group-classroom.webp" => Some((148052L, "2b8f427b3e209fdf468e1e622348ec9d080df4bc23af6cc09e6e0318017a4eed"))
+    // (the recap as the apps before its v2 ask it: kept beside the one they ask now)
     "2026/christmas-recap.html.gz" => Some((2036504L, "4ab21ed806ff3bfe5cba06ee2dd7ad3b271774a78c606cbc9f00097e1d1c18dc"))
+    "2026/christmas-recap-v2.html.gz" => Some((2047278L, "50b5d5f42a95373b9bddc60db2f8175068226ee498bef93d15bdfaa21ddc88ee"))
     _ => None
   }
 }
@@ -195,5 +197,6 @@ pub fn share_looks_files() -> Array[String] {
     "1/h3-group-classroom.small.webp",
     "1/h3-group-classroom.webp",
     "2026/christmas-recap.html.gz",
+    "2026/christmas-recap-v2.html.gz",
   ]
 }

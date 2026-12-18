@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../..");
 const defaultOutGz = path.join(
   repoRoot,
-  "web/public/share-looks/2026/christmas-recap.html.gz",
+  "web/public/share-looks/2026/christmas-recap-v2.html.gz",
 );
 
 const args = process.argv.slice(2);
