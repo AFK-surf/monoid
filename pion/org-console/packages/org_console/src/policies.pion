@@ -1,6 +1,7 @@
 // Roles and permissions (RFD v4.1 §1, §2): the roles there are (the built-in ones, the organization's own made of the
 // control plane's seven permissions), who holds which over the organization or a team's subtree, and the
 // organization's four guardrails. None of these roles lets anyone into a workspace: each workspace's own page does.
+import "comma_tokens"
 import "comma_ui"
 import "comma_icons"
 import "codec"
@@ -187,23 +188,39 @@ fn role_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
   })
 }
 
-// One binding in a drawer: who or what (a person's avatar or a team's glyph beside it where `mark`), the lines of
-// where it holds and how, its end apart as a quiet tag when it has one, and its taking back where the caller may.
-fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[String],revokes : Bool,mark~ : Bool=false) -> Unit {
+// One binding in a drawer: who or what (a person's avatar or a team's glyph beside it where `mark`), a quiet
+// `whole organization` tag beside it where `org`, the lines of where it holds and how, its end beneath them (amber once
+// near, red once past), and on its right its taking back where the caller may, or a quiet read-only where it came through
+// a team and is changed there. (`inset`: inside a panel, the take-back's ground at its inset, clear of its round corner)
+fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[String],revokes : Bool,mark~ : Bool=false,org~ : Bool=false,read_only~ : Bool=false,inset~ : Double=0.0) -> Unit {
   let c=page_colors()
   compact(s,fn(r){
-    r.min_height(if a.narrow {52.0} else {44.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(0.0,8.0)
+    r.min_height(if a.narrow {52.0} else {44.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(inset,8.0)
     if mark {principal_mark(r,a,b)}
     r.box(fn(t){
       t.fill().min_width(0.0).gap(2.0)
-      single(t,title,c.text_primary)
+      if org {
+        compact(t,fn(h){
+          h.gap(6.0).min_width(0.0).shrink(1.0)
+          h.box(fn(l){l.shrink(1.0).min_width(0.0);single(l,title,c.text_primary)})
+          comma_ui::badge_node(h,fn(){tr(a,"wholeOrg")},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+        })
+      } else {single(t,title,c.text_primary)}
       for l in lines {single(t,l,c.text_tertiary,small=true)}
+      match expiry_info(a,b) {
+        Some((label,ink,glyph)) => compact(t,fn(e){
+          e.gap(4.0).min_width(0.0).shrink(1.0)
+          comma_ui::icon_node(e,comma_icons::outlined_clock,12.0,fn(){glyph}) |> ignore
+          e.box(fn(l){l.shrink(1.0).min_width(0.0);single(l,label,ink,small=true)})
+        })
+        None => ()
+      }
     })
-    if str(b,"expires_at")!="" {
-      r.box(fn(k){k.rigid().margin((0.0,0.0,0.0,0.0));comma_ui::badge_node(k,fn(){tr(a,"until").replace("{t}",timestamp(b,"expires_at"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
-    }
     if revokes {
-      r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"revokeRole"),fn(){ if !a.busy {open_dialog(a,"bindingRemove",b)} },quiet=true,trailing=true)})
+      r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"revokeRole"),fn(){ if !a.busy {open_dialog(a,"bindingRemove",b)} },quiet=true,trailing=inset==0.0)})
+    } else if read_only {
+      // (12/16 words 2pt down: their middle on the 14/20 name's; their end where a take-back's words end above them)
+      r.box(fn(k){k.rigid().margin((0.0,2.0,if inset==0.0 {0.0} else {8.0},0.0));single(k,tr(a,"readOnly"),c.text_quaternary,small=true)})
     }
   })
 }
@@ -222,29 +239,48 @@ fn binding_where(a : App,b : codec::Json) -> String {
   tr(a,"roleOver").replace("{r}",role_name(a,str(b,"role_id"))).replace("{s}",place)
 }
 
-// A member's roles in their drawer: each binding that holds for them, given to them or to a team they are of, where
-// and until when; their own taken back here by who may.
+// A member's roles in their drawer: those given them directly (the organization's first), then those their teams
+// hold for them, apart under a quiet strip of their own and changed on the team; each where it holds, how and until when.
 fn member_roles(p : view::View,a : App,x : codec::Json) -> Unit {
-  let c=page_colors()
   let sub=str(x,"sub")
-  p.box(fn(s){
-    s.rigid().gap(4.0)
-    compact(s,fn(h){
-      h.min_height(32.0)
-      h.box(fn(l){l.fill();text(l,tr(a,"memberRoles"),c.text_tertiary,role=small_type)})
-      if sub!="" && member_status(x)=="active" && can_any(a,"bindings.manage") {
-        command(h,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json(obj([("sub",q(sub))])))} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
-      }
-    })
-    let held=roles_held(a,x)
-    if held.length()==0 {text(s,tr(a,"noMemberRoles"),c.text_tertiary)}
-    for i in 0..<held.length() {
-      let b=held[i]
-      if i>0 {comma_ui::divider_node(s)}
-      // (where it holds, then how where it came through a team: each a line of its own)
-      let lines=[if str(b,"scope_type")=="team" {lineage_of(a,str(b,"scope_id"))} else {tr(a,"wholeOrg")}]
-      if str(b,"principal_type")=="team" {lines.push(tr(a,"viaTeam").replace("{t}",team_name(a,str(b,"principal_id"))))}
-      held_row(s,a,b,role_name(a,str(b,"role_id")),lines,str(b,"principal_type")=="user" && may_unbind(a,b))
+  let held=roles_held(a,x)
+  let direct : Array[codec::Json]=[]
+  let inherited : Array[codec::Json]=[]
+  for b in held { if str(b,"principal_type")=="user" && str(b,"scope_type")=="org" {direct.push(b)} }
+  for b in held { if str(b,"principal_type")=="user" && str(b,"scope_type")!="org" {direct.push(b)} }
+  for b in held { if str(b,"principal_type")!="user" {inherited.push(b)} }
+  drawer_section(p,a,tr(a,"memberRoles"),held.length(),fn(h){
+    if sub!="" && member_status(x)=="active" && can_any(a,"bindings.manage") {
+      command(h,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json(obj([("sub",q(sub))])))} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
     }
+  },fn(box){
+    if held.length()==0 {quiet_empty(box,tr(a,"noMemberRoles"));return}
+    let both=direct.length()>0 && inherited.length()>0
+    if both {role_strip(box,a,tr(a,"directRoles"))}
+    for i in 0..<direct.length() {
+      let b=direct[i]
+      if i>0 || both {comma_ui::divider_node(box)}
+      let lines=if str(b,"scope_type")=="team" {[lineage_of(a,str(b,"scope_id"))]} else {[]}
+      held_row(box,a,b,role_name(a,str(b,"role_id")),lines,may_unbind(a,b),org=str(b,"scope_type")=="org",inset=12.0)
+    }
+    if inherited.length()==0 {return}
+    if direct.length()>0 {comma_ui::divider_node(box)}
+    role_strip(box,a,tr(a,"inheritedRoles"))
+    for b in inherited {
+      comma_ui::divider_node(box)
+      // (through which team; where it holds only where that is not the team itself)
+      let lines=[tr(a,"viaTeam").replace("{t}",team_name(a,str(b,"principal_id")))]
+      if str(b,"scope_type")=="team" && str(b,"scope_id")!=str(b,"principal_id") {lines.push(scope_words(a,b))}
+      held_row(box,a,b,role_name(a,str(b,"role_id")),lines,false,org=str(b,"scope_type")=="org",read_only=true,inset=12.0)
+    }
+  })
+}
+
+// (a quiet strip naming the rows beneath it, inside their panel)
+fn role_strip(box : view::View,a : App,label : String) -> Unit {
+  let c=page_colors()
+  box.box(fn(h){
+    h.rigid().pad_xy(12.0,6.0).ground(c.bg_secondary)
+    h.words(label,ink=c.text_tertiary,look=comma_ui::words_in(comma_tokens::type_micro,max_lines=1)).min_width(0.0)
   })
 }

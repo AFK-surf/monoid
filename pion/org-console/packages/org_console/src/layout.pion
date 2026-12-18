@@ -226,6 +226,28 @@ fn timestamp(v : codec::Json, key : String) -> String {
   }
 }
 
+// A binding's end in words and its inks (words, clock): how long it has left beside when it ends (`12-17 11:36`),
+// amber within a day, red once past, quiet beyond. (the demo's clock its fixed now, so pictures and tests hold still)
+fn expiry_info(a : App, v : codec::Json) -> Option[(String, Int64, Int64)] {
+  let c = page_colors()
+  let x = match get(v, "expires_at") {
+    codec::Json::Number(x, _) => x
+    _ => return None
+  }
+  let now = if a.demo_mode { demo_now.to_int64() } else { (ui::wall_ms() / 1000.0).to_int64() }
+  let full = timestamp(v, "expires_at")
+  let short = if full.length() >= 16 { full.slice(5, 16) } else { full }
+  let rem = x.to_int64() - now
+  if rem <= 0L { return Some((tr(a, "expiredAt").replace("{t}", short), c.text_error_primary, c.fg_error_primary)) }
+  if rem < 3600L { return Some((tr(a, "expiresSoon").replace("{t}", short), c.fg_warning_primary, c.fg_warning_primary)) }
+  if rem <= 86400L {
+    let hrs = (rem + 3599L) / 3600L
+    return Some((tr(a, "expiresInHours").replace("{n}", hrs.to_string()).replace("{t}", short), c.fg_warning_primary, c.fg_warning_primary))
+  }
+  let days = rem / 86400L
+  Some((tr(a, "expiresInDays").replace("{n}", days.to_string()).replace("{t}", short), c.text_tertiary, c.fg_quaternary))
+}
+
 // The shell is keyed by the theme. Comma controls track their own live colors.
 fn page_colors() -> comma_tokens::Colors {
   signals::untracked(fn(){comma_ui::colors()})

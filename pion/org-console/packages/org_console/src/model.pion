@@ -14,6 +14,9 @@ fn json(raw : String) -> codec::Json {
   }
 }
 
+// (the pictures' and tests' fixed now: what the demo organization is dated by and its ends are counted from)
+let demo_now : Int = 1797421000
+
 fn get(v : codec::Json, k : String) -> codec::Json {
   match v {
     codec::Json::Object(m) => match collections::ordered_map_get_mapkey(m, k) {

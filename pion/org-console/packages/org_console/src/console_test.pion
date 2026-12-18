@@ -653,6 +653,48 @@ test "a member's drawer names the roles they hold, their own and their teams', a
   t.dispose()
 }
 
+// (where words are drawn in the drawer, right of the roster: their left and top)
+fn in_drawer(t : ui::Tester, words : String) -> (Double, Double) {
+  for r in t.text_runs() { if r.text == words && r.x0 >= 1000.0 { return (r.x0, r.top) } }
+  panic("missing in the drawer: " + words)
+}
+
+test "a member's drawer: name and state on one line, roles given them before their teams', the organization's first" {
+  let a = sample("members_drawer", false)
+  a.lang = "zh"
+  stage(a, "members_drawer")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let name = in_drawer(t, "Chen Wei")
+  let state = in_drawer(t, tr(a, "active"))
+  if (name.1 - state.1).abs() > 4.0 || state.0 <= name.0 { panic("name and state apart") }
+  let org = in_drawer(t, "安全合规官")
+  let team = in_drawer(t, "部门管理员")
+  let via = in_drawer(t, "研发总监")
+  if !(org.1 < team.1 && team.1 < via.1) { panic("role order") }
+  let direct = in_drawer(t, tr(a, "directRoles"))
+  let inherited = in_drawer(t, tr(a, "inheritedRoles"))
+  if !(direct.1 < org.1 && team.1 < inherited.1 && inherited.1 < via.1) { panic("role groups") }
+  let _ = in_drawer(t, tr(a, "readOnly"))
+  // (the demo's clock fixed: the compliance role a day off, the director's through 客户端 a week)
+  let ends : Array[String] = []
+  for b in roles_held(a, a.members[1]) { match expiry_info(a, b) { Some(e) => ends.push(e.0), None => () } }
+  if ends.length() != 2 || !ends[0].starts_with("24 小时后到期") || !ends[1].starts_with("7 天后到期") { panic(ends.join("|")) }
+  for e in ends { let _ = in_drawer(t, e) }
+  let suspend = t.get(view::Role::Button, label=tr(a, action_label("suspend"))).rect
+  let offboard = t.get(view::Role::Button, label=tr(a, action_label("offboard"))).rect
+  if suspend.0 >= offboard.0 { panic("suspend right of offboard") }
+  t.dispose()
+  for narrow in [false, true] {
+    for dark in [false, true] {
+      let u = ui::Tester::tree(fn(root) { demo(root, "members_drawer", dark, lang="zh") }, w=if narrow { 390.0 } else { 1440.0 }, h=if narrow { 844.0 } else { 900.0 }, dark=dark)
+      u.frame(ms=250.0)
+      u.assert_ui_craft(label="member drawer" + (if narrow { " narrow" } else { "" }) + (if dark { " dark" } else { "" }))
+      u.dispose()
+    }
+  }
+}
+
 test "the guardrails: owners alone change them, three-way modes say deny, per workspace or allow" {
   let sent : Array[String] = []
   let a = owner_app(sent)

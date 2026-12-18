@@ -265,35 +265,34 @@ fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
   let name=str(x,"name")
   let sub=str(x,"sub")
   comma_ui::scroll_area_node(content,fn(p){
-    p.pad(20.0).gap(24.0)
+    p.pad(20.0).gap(20.0)
+    // (who on two lines beside their avatar: their name and state, then their address)
     compact(p,fn(h){
-      h.gap(12.0).lines_up(view::Along::Start)
+      h.gap(12.0)
       comma_ui::avatar_node(h,fn(){ if name=="" {str(x,"email")} else {name} },size=comma_ui::AvatarSize::AvatarSm) |> ignore
       h.box(fn(t){
-        t.fill().min_width(0.0).gap(4.0)
-        single(t,if name=="" {str(x,"email")} else {name},c.text_primary,strong=true)
+        t.fill().min_width(0.0).gap(2.0)
+        compact(t,fn(r){
+          r.box(fn(l){l.fill().min_width(0.0);single(l,if name=="" {str(x,"email")} else {name},c.text_primary,strong=true)})
+          compact(r,fn(s){s.gap(6.0).shrink(0.0);dot(s,status_ink(a,state));single(s,tr(a,state),c.text_secondary,small=true)})
+        })
         if name!="" {single(t,str(x,"email"),c.text_tertiary,small=true)}
-        compact(t,fn(s){s.gap(6.0).margin((0.0,4.0,0.0,0.0));dot(s,status_ink(a,state));text(s,tr(a,state),c.text_secondary,role=small_type)})
       })
     })
     // The teams they are of: what lets them in, changed here.
-    p.box(fn(s){
-      s.rigid().gap(4.0)
-      compact(s,fn(h){
-        h.min_height(32.0)
-        h.box(fn(l){l.fill();text(l,tr(a,"memberTeams"),c.text_tertiary,role=small_type)})
-        if sub!="" && state=="active" && joinable(a,x) {
-          command(h,a,tr(a,"teamJoin"),fn(){ if !a.busy {open_dialog(a,"teamJoin",x)} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
-        }
-      })
-      let ids=words_of(x,"teams")
-      if ids.length()==0 {text(s,tr(a,"noMemberTeams"),c.text_tertiary)}
+    let ids=words_of(x,"teams")
+    drawer_section(p,a,tr(a,"memberTeams"),ids.length(),fn(h){
+      if sub!="" && state=="active" && joinable(a,x) {
+        command(h,a,tr(a,"teamJoin"),fn(){ if !a.busy {open_dialog(a,"teamJoin",x)} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
+      }
+    },fn(box){
+      if ids.length()==0 {quiet_empty(box,tr(a,"noMemberTeams"));return}
       for i in 0..<ids.length() {
         let t=ids[i]
-        if i>0 {comma_ui::divider_node(s)}
-        compact(s,fn(r){
+        if i>0 {comma_ui::divider_node(box)}
+        compact(box,fn(r){
           // (its remove on the name's line, the chain beneath it)
-          r.min_height(if a.narrow {52.0} else {40.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(0.0,8.0)
+          r.min_height(if a.narrow {48.0} else {40.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(12.0,8.0)
           r.box(fn(l){
             l.fill().min_width(0.0).gap(2.0)
             single(l,team_name(a,t),c.text_primary)
@@ -302,7 +301,8 @@ fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
           })
           if sub!="" && can_team(a,"people.manage",t) {
             let item=json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))
-            r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"teamLeave",item)} },quiet=true,trailing=true)})
+            // (its ground at the panel's 12pt inset, clear of the panel's round corner)
+            r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"teamLeave",item)} },quiet=true)})
           }
         })
       }
@@ -310,28 +310,58 @@ fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
     // The control-plane roles they hold, given to them or to a team of theirs.
     member_roles(p,a,x)
     // The workspaces their teams and rules let them into now.
-    p.box(fn(s){
-      s.rigid().gap(4.0)
-      s.box(fn(h){h.rigid().min_height(32.0).lines_up(view::Along::Middle).row(true);text(h,tr(a,"membership"),c.text_tertiary,role=small_type)})
-      let spaces=rows(x,"workspaces")
-      if spaces.length()==0 {text(s,tr(a,"noMembership"),c.text_tertiary)}
+    let spaces=rows(x,"workspaces")
+    drawer_section(p,a,tr(a,"membership"),spaces.length(),fn(_){()},fn(box){
+      if spaces.length()==0 {quiet_empty(box,tr(a,"noMembership"));return}
       for i in 0..<spaces.length() {
         let w=spaces[i]
-        if i>0 {comma_ui::divider_node(s)}
-        compact(s,fn(r){
-          r.min_height(if a.narrow {52.0} else {40.0}).gap(8.0)
+        if i>0 {comma_ui::divider_node(box)}
+        compact(box,fn(r){
+          r.min_height(if a.narrow {48.0} else {40.0}).gap(8.0).pad_xy(12.0,8.0)
           r.box(fn(l){l.fill().min_width(0.0);single(l,space_name(a,str(w,"id")),c.text_primary)})
           comma_ui::badge_node(r,fn(){tr(a,"ws."+str(w,"role"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
         })
       }
     })
   })
-  if actions_for(a,"members",x).length()==0 {return}
+  let keys=actions_for(a,"members",x)
+  if keys.length()==0 {return}
   comma_ui::divider_node(content)
   content.box(fn(foot){
     foot.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).pad_xy(20.0,12.0).wrap_on(line_gap=8.0)
-    for key in actions_for(a,"members",x) {action(foot,a,key,x)}
+    // (the state's own changes on the left, a pause in neutral ink; leaving the organization alone on the right, in red)
+    for key in keys { if key!="offboard" {action(foot,a,key,x,neutral=key=="suspend")} }
+    if has(keys,"offboard") {
+      if keys.length()>1 {gap(foot)}
+      action(foot,a,"offboard",x)
+    }
   })
+}
+
+// A drawer's block: its title and count over a 0.5pt panel of its rows, its one action on the title's line.
+fn drawer_section(p : view::View,a : App,title : String,count : Int,act : (view::View) -> Unit,body : (view::View) -> Unit) -> Unit {
+  let c=page_colors()
+  p.box(fn(s){
+    s.rigid().gap(6.0)
+    compact(s,fn(h){
+      h.min_height(28.0)
+      h.box(fn(l){
+        l.fill().min_width(0.0)
+        compact(l,fn(t){
+          t.gap(6.0)
+          single(t,title,c.text_secondary,small=true,strong=true)
+          single(t,count.to_string(),c.text_tertiary,small=true)
+        })
+      })
+      act(h)
+    })
+    panel(s,a,body) |> ignore
+  })
+}
+
+// (what a block lacks, quiet inside its panel)
+fn quiet_empty(box : view::View,s : String) -> Unit {
+  box.box(fn(e){e.rigid().pad_xy(12.0,12.0);text(e,s,page_colors().text_tertiary)})
 }
 
 // Whether the caller can put a member into a team they are not of yet: one it manages.
