@@ -65,7 +65,7 @@ export const routes = ({ config, changed }: ContextDeps): Route[] => [
           else delete raw.resumeAfterCrash;
         }
         if (afterCompactions !== undefined) {
-          // the default is not written; 0 is, as turning it off
+          // the default (0: off) is not written; a positive count is, as turning it on
           if (afterCompactions === DEFAULT_AFRESH_AFTER_COMPACTIONS) delete raw.afreshAfterCompactions;
           else raw.afreshAfterCompactions = afterCompactions;
         }

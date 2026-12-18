@@ -204,7 +204,7 @@ export type HubConfig = {
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
   /// routes/context.ts). Off unless set.
   resumeAfterCrash: boolean;
-  /// Automatically start afresh on the next idle turn once compactions reach this count (8 by default); 0 turns it off (routes/context.ts).
+  /// Automatically start afresh on the next idle turn once compactions reach this count (0 by default: off); a positive count turns it on (routes/context.ts).
   afreshAfterCompactions: number;
   /// Console-managed profile isolation mode ("console_only": only pool-borrowed profiles are selectable).
   profileMode?: "standard" | "console_only";
