@@ -179,6 +179,14 @@ fn hist_sig(conn : sql_db::Db, viewer : Option[Viewer], tail_q0 : Int64) -> Resu
   Ok(sig)
 }
 
+/// Every workspace's calls and tokens of the quarters before `tail_q0`, and `usage_15m_meta`'s `since` (of the store
+/// as `conn` reads it): what moves as any call of those quarters is added, grown, taken away or moved, whichever
+/// process wrote it.
+pub fn usage_before_sig(conn : sql_db::Db, tail_q0 : Int64) -> Result[(Int64, Int64, Option[Int64]), sql_db::SqlError] {
+  let sig = hist_sig(conn, None, tail_q0)?
+  Ok((sig.calls, sig.tokens, sig.since))
+}
+
 fn kept_of(t : UsageTotal) -> KeptGroup {
   KeptGroup::{
     day: kept_str(t.day),

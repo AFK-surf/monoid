@@ -60,6 +60,8 @@ test("the readers read profile quota hours, spend hours, speed quarters and the 
     { spendFromHour: H - 1, speedFromQuarter: fromSpeedQuarter },
     { cacheFromHour: fromHour, cacheFromQuarter: fromSpeedQuarter },
     { cacheFromHour: H - 1 },
+    // (a minute's read: every part from the last two hours on, each of usage_15m and the cache statistic read once)
+    { spendFromHour: H - 1, speedFromQuarter: (H - 1) * 4, cacheFromHour: H - 1, cacheFromQuarter: (H - 1) * 4 },
   ];
   const expected = asks.map((req) => {
     const out: Record<string, unknown> = {};

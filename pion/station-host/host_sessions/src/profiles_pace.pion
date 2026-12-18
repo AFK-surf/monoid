@@ -469,14 +469,18 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
       acc.quota(r.0, r.1, r.2, pace_windows_of(r.3))
     }
 
-    // 2. Batch spend hours + speed hours (1 SQL: prefer `usage_15m`, fallback to `usage`).
+    // 2 & 3. Spend hours and the last 8 hours' quarter speed buckets: one read of `usage_15m` where its totals are kept,
+    // else two (`usage_15m` alone, or `usage`).
     let (has_15m, has_scope_totals) = pace_spend_schema(db)
     if has_15m && has_scope_totals {
-      match readops_core::read_spend_hours(db, from_hour) {
-        Ok(rows) => {
+      match readops_core::read_spend_and_speed(db, from_hour, speed_qtr_from) {
+        Ok((rows, speed)) => {
           for r in rows {
             if !allowed.contains(r.profile) { continue }
             acc.spend(models, allowed, r.profile, r.hour, r.runtime, r.model, r.fast, r.sums[1], r.sums[2], r.sums[3], r.sums[4], r.sums[5], r.sums[6], r.sums[7])
+          }
+          for r in speed {
+            if allowed.contains(r.profile) { acc.speed_quarter(r.quarter, r.model, r.gen_ms, r.gen_output) }
           }
         }
         Err(_) => ()
@@ -488,31 +492,22 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
         if !allowed.contains(pid) { return }
         acc.spend(models, allowed, pid, cur.i64(0, 0L), cur.str(2), cur.str(3), cur.i64(4, 0L), cur.i64(6, 0L), cur.i64(7, 0L), cur.i64(8, 0L), cur.i64(9, 0L), cur.i64(10, 0L), cur.i64(11, 0L), cur.i64(12, 0L))
       })
+      let speed_qtr_arg = if has_15m { speed_qtr_from } else { speed_qtr_from * PACE_QUARTER_MS }
+      let _ = db.each_row(pace_speed_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(speed_qtr_arg)], fn(cur : sql_db::RowCursor) -> Unit {
+        let pid = cur.str(1)
+        if !allowed.contains(pid) { return }
+        acc.speed_quarter(cur.i64(0, 0L), cur.str(2), cur.i64(3, 0L), cur.i64(4, 0L))
+      })
     }
 
-    // 3. Batch 15-minute quarter speed buckets (1 SQL: last 8 hours from `usage_15m`, fallback to `usage`).
-    let speed_qtr_arg = if has_15m { speed_qtr_from } else { speed_qtr_from * PACE_QUARTER_MS }
-    let _ = db.each_row(pace_speed_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(speed_qtr_arg)], fn(cur : sql_db::RowCursor) -> Unit {
-      let pid = cur.str(1)
-      if !allowed.contains(pid) { return }
-      acc.speed_quarter(cur.i64(0, 0L), cur.str(2), cur.i64(3, 0L), cur.i64(4, 0L))
-    })
-
-    // 4 & 5. Batch cache statistic (2 SQLs, only when `usage_cache_15m` exists).
-    let has_cache = match builders_usage::has_usage_cache(db) { Ok(true) => true; _ => false }
-    if has_cache {
-      let (cache_noted, cache_made) = match builders_usage::usage_cache_dirty(db, from_qtr) { Ok(d) => d; Err(_) => ([], []) }
-      let cache_ws_text = if viewer.workspace != "" { viewer.workspace } else { seen.home }
-      for hours in [true, false] {
-        let from = if hours { from_qtr } else { speed_qtr_from }
-        match builders_usage::usage_cache_with_dirty(db, hours, from, cache_noted, cache_made) {
-          Ok(rows) => {
-            let visible = pace_cached_cache_rows(pace_cache_rows_of(rows), allowed, cache_ws_text, viewer.home, if hours { from_hour } else { from })
-            pace_cache_add(models, if hours { acc.cache_hours } else { acc.cache_quarters }, visible)
-          }
-          Err(_) => ()
-        }
+    // 4 & 5. The cache statistic by hour and by quarter (one read, only where `usage_cache_15m` exists).
+    match builders_usage::usage_cache_read_buckets_both(db, from_qtr, speed_qtr_from) {
+      Ok((by_hour, by_quarter)) => {
+        let cache_ws_text = if viewer.workspace != "" { viewer.workspace } else { seen.home }
+        pace_cache_add(models, acc.cache_hours, pace_cached_cache_rows(pace_cache_rows_of(by_hour), allowed, cache_ws_text, viewer.home, from_hour))
+        pace_cache_add(models, acc.cache_quarters, pace_cached_cache_rows(pace_cache_rows_of(by_quarter), allowed, cache_ws_text, viewer.home, speed_qtr_from))
       }
+      Err(_) => ()
     }
   }
   pace_v1_out(acc, seen.ids, now, from_hour)
