@@ -73,6 +73,23 @@ test "making 11 is rebuilt once and every overview is dirty" {
   s.dispose()
 }
 
+test "making 11 alone is rebuilt though every table and index already stands" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pc-making-only")
+  pcc_put(db)
+  for name in ["pc_profile_station", "pc_profile_share", "pc_profile_host"] {
+    pcc_must(pcc_index_sql(db, name) != "", name)
+  }
+  pcc_must(spr_int(db, "SELECT count(*) FROM pc_profile") == 48, "profiles put")
+  pcc_run(db, "UPDATE meta SET value = '11' WHERE key = 'kept pc_accounts'")
+  db.close()
+  let next = pcc_open(s, "pc-making-only")
+  pcc_must(spr_int(next, "SELECT count(*) FROM pc_profile") == 0, "profiles made again")
+  pcc_must(pcc_texts(next, "SELECT value FROM meta WHERE key = 'kept pc_accounts'").join("") == "12", "making")
+  next.close()
+  s.dispose()
+}
+
 test "account puts and batches skip identical rows and update nullable fields in both directions" {
   let s = SqliteShell::new(effect::Runtime::new())
   let db = pcc_open(s, "pc-puts")

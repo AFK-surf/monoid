@@ -51,16 +51,17 @@ fn phys_test_num(j : base_codec::Json, path : Array[String]) -> Int64 {
 
 test "a cold read of every overflow chain is far past the ceilings the hot reads keep to" {
   let dir = phys_test_dir()
-  let r = perf_cold_read_gate(dir + "/cold.db", "ws-phys-test", "ws-phys-test/st-cold", ["chats", "profiles", "chatJsonScan", "profileRawScan"])
+  let r = perf_cold_read_gate(dir + "/cold.db", "ws-phys-test", "ws-phys-test/st-cold", ["chats", "profiles", "stationBrief", "workspaceMarks", "chatJsonScan", "profileRawScan"])
   phys_test_gone(dir)
   let cold = match r {
     Ok(j) => j
     Err(e) => panic("cold read gate: " + e)
   }
   let said = base_codec::json_stringify(cold)
-  for read in ["chats", "profiles", "chatJsonScan", "profileRawScan"] {
-    if phys_test_num(cold, [read, "rows"]) != 40L {
-      panic(read + " must answer 40 rows: " + said)
+  for want in [("chats", 40L), ("profiles", 40L), ("stationBrief", 1L), ("workspaceMarks", 1L), ("chatJsonScan", 40L), ("profileRawScan", 40L)] {
+    let read = want.0
+    if phys_test_num(cold, [read, "rows"]) != want.1 {
+      panic(read + " must answer " + want.1.to_string() + " rows: " + said)
     }
     let measured = [phys_test_num(cold, [read, "readOps"]), phys_test_num(cold, [read, "readBytes"]), phys_test_num(cold, [read, "openReadOps"]), phys_test_num(cold, [read, "openReadBytes"])]
     for n in measured {
@@ -70,7 +71,7 @@ test "a cold read of every overflow chain is far past the ceilings the hot reads
       panic("opening the account cold must read the file <= " + PHYS_COLD_OPEN_MOST.to_string() + " times before " + read + ": " + said)
     }
   }
-  for good in ["chats", "profiles"] {
+  for good in ["chats", "profiles", "stationBrief", "workspaceMarks"] {
     let ops = phys_cold_ceiling(good).to_int64()
     let bytes = phys_cold_bytes_ceiling(good).to_int64()
     if phys_test_num(cold, [good, "readOps"]) > ops || phys_test_num(cold, [good, "readBytes"]) > bytes {
@@ -79,8 +80,9 @@ test "a cold read of every overflow chain is far past the ceilings the hot reads
   }
   // (the reads the database file is asked, never the cache's misses alone: a SQLite reading overflow pages past its
   // cache, `SQLITE_DIRECT_OVERFLOW_READ`, misses no more for a scan of every record than for a read of its keys. The 40
-  // chats' 24 KB records are 240 pages and more however SQLite reads them, ten times the list's ceiling; `profiles`,
-  // which reads `raw`'s chain itself, has no such gap to its scan to hold here)
+  // chats' 24 KB records are 240 pages and more however SQLite reads them, ten times the list's ceiling; the 40
+  // profiles' 16 KB `raw` are 160 pages and more, twenty times theirs, so a `profiles` walking `raw`'s chains again
+  // fails here)
   let g_ops = phys_test_num(cold, ["chats", "readOps"])
   let g_bytes = phys_test_num(cold, ["chats", "readBytes"])
   let b_ops = phys_test_num(cold, ["chatJsonScan", "readOps"])
@@ -90,6 +92,16 @@ test "a cold read of every overflow chain is far past the ceilings the hot reads
   }
   if b_ops < g_ops * 3L || b_bytes < g_bytes * 3L {
     panic("the chats' records read whole must read at least 3x what the list reads: " + said)
+  }
+  let p_ops = phys_test_num(cold, ["profiles", "readOps"])
+  let p_bytes = phys_test_num(cold, ["profiles", "readBytes"])
+  let r_ops = phys_test_num(cold, ["profileRawScan", "readOps"])
+  let r_bytes = phys_test_num(cold, ["profileRawScan", "readBytes"])
+  if r_ops <= phys_cold_ceiling("profiles").to_int64() || r_bytes <= phys_cold_bytes_ceiling("profiles").to_int64() {
+    panic("the profiles' raw read whole must be past the profiles' ceilings: " + said)
+  }
+  if r_ops < p_ops * 10L || r_bytes < p_bytes * 10L {
+    panic("the profiles' raw read whole must read at least 10x what the profiles read: " + said)
   }
 }
 
