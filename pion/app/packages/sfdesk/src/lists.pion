@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -373,7 +374,7 @@ fn open_jobs_pop_node(chip : view::View, src : sfbase::Source, workspace : () ->
 
 ///|
 /// An archived chat's page beside the list: over the archive, in place of another's.
-fn archive_open(it : sfbase::ArchiveItem) -> Unit {
+fn archive_open(it : core_bus::TypedArchiveItem) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{
     station: it.station,
     session: it.session,
@@ -391,7 +392,7 @@ fn archive_open(it : sfbase::ArchiveItem) -> Unit {
 ///|
 /// Deleted for good, once said so (its 删除, under the pointer or in its menu): with the sub-chats it leads where the
 /// person chose so (`sfbase::archive_delete_confirm_item`).
-fn archive_delete(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit {
+fn archive_delete(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
   sfbase::archive_delete_confirm_item(it, sf::t("web-pages.archive.deleteConfirm"), sf::t("web-pages.archive.deleteText"), src.call, fn(params) {
     sfbase::act(src, sf::t("common.delete"), "", "session.delete", params, done=sf::t("web-pages.archive.deleted"))
   })
@@ -399,7 +400,7 @@ fn archive_delete(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit {
 
 ///|
 /// Put back in the list (`chat.archive` with archived false), said done as it is asked: the core shows it back at once.
-fn archive_restore(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit {
+fn archive_restore(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(it.station)), ("session", codec::Json::String(it.session)), ("archived", codec::Json::False)])
   if it.thread is Some(n) { p.set("thread", codec::Json::Number(n, Option::None)) }
   sfbase::act(src, sf::t("web-pages.archive.restore"), "", "chat.archive", codec::Json::Object(p), done=sf::t("web-pages.archive.restored"), at_once=true)

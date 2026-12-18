@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -203,8 +204,8 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
     _ => return
   }
   if side_place() == "archive" {
-    let rows : Array[sfbase::ArchiveItem] = []
-    for day in archive_side.last_days.1 { rows.extend(day.items) }
+    let rows : Array[core_bus::TypedArchiveItem] = []
+    for day in archive_side.last_days.1 { rows.extend(day.items.to_array()) }
     let mut at : Option[Int] = Option::None
     for i, item in rows {
       if item.station == open.station && (item.session == open.session || item.id == open.session) {

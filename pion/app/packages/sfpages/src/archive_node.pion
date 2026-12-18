@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -52,7 +53,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
   // (the core's value, a new JSON each time it changes: told by its object)
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
-  let last_days : signals::Ref[(Option[codec::Json], Array[sfbase::ArchiveDay])] = signals::ref_new((Option::None, []))
+  let last_days : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])] = signals::ref_new((Option::None, []))
   // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
   let seen_ws : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { here().workspace }))
   v.reacts(fn() { here().workspace }, fn(cur) {
@@ -129,7 +130,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
         was.v
       }, wide_in=0.0, loc="src/sfpages/archive_node.pion@stillfail")
     } else {
-      let was : signals::Ref[sfbase::ArchiveItem] = signals::ref_new(sfbase::archive_empty_item())
+      let was : signals::Ref[core_bus::TypedArchiveItem] = signals::ref_new(sfbase::archive_empty_item())
       let row = signals::computed(fn(_) {
         match listed.get(key()) {
           Option::Some((_, ArchiveRow(i))) => was.v = i
@@ -231,7 +232,7 @@ fn archive_entry_same(a : (String, ArchivePart), b : (String, ArchivePart)) -> B
 #derive(Eq)
 enum ArchivePart {
   ArchiveDay(String)
-  ArchiveRow(sfbase::ArchiveItem)
+  ArchiveRow(core_bus::TypedArchiveItem)
 }
 
 ///|
@@ -711,7 +712,7 @@ pub fn archive_active_filter_bar_node(
 /// rows' one column (read out as how it was archived, `how`, its tip in `tips` where there are tips), then 恢复 and 删除
 /// (one under way: turning; one that failed: why, by its mark); its last message the line under it. Pressed, its chat
 /// (read there, restored from its composer).
-fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core, it : () -> sfbase::ArchiveItem, tips? : sf::TipLayer) -> Unit {
+fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core, it : () -> core_bus::TypedArchiveItem, tips? : sf::TipLayer) -> Unit {
   let station = fn() { it().station }
   let session = fn() { it().session }
   let title = fn() { it().title }
@@ -840,7 +841,7 @@ fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
 ///|
 /// Put back in the list (`chat.archive` with archived false) as the archive toast's 撤销 does (`sfbase::archive_undo`):
 /// said as it is pressed, the core's list having it back at once; the station's answer said only when it is a no.
-fn archive_restore_from(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit {
+fn archive_restore_from(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Unit {
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(it.station)), ("session", codec::Json::String(it.session))])
   if it.thread is Some(n) { p.set("thread", codec::Json::Number(n, Option::None)) }
   (sfbase::archive_undo(src, p))()
@@ -849,7 +850,7 @@ fn archive_restore_from(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit 
 ///|
 /// Deleted for good, once said so: with the sub-chats it leads where the person chose so
 /// (`sfbase::archive_delete_confirm_item`).
-fn archive_delete_from(core : settings::Core, it : sfbase::ArchiveItem) -> Unit {
+fn archive_delete_from(core : settings::Core, it : core_bus::TypedArchiveItem) -> Unit {
   sfbase::archive_delete_confirm_item(it, sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), core.call, fn(params) {
     settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", params, done=sf::t("android-misc.archive.deleted"))
   })
@@ -862,7 +863,7 @@ fn archive_sample_node(s : view::View, src : sfbase::Source, core : settings::Co
   sf::day_heading_node(s, fn() { sf::sample_words(2) }, wide_in=0.0, loc="src/sfpages/archive_node.pion@stillfail")
   let rows = [(7, 4), (10, 5), (6, 4), (12, 6), (8, 4), (9, 5), (5, 4)]
   for i, n in rows {
-    let it = sfbase::ArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), place: sf::sample_words(n.1), clock: sf::sample_words(3) }
+    let it = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), place: sf::sample_words(n.1), clock: sf::sample_words(3) }
     archive_row_node(s, src, core.quiet(), fn() { it })
   }
 }

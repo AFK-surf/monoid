@@ -1,6 +1,7 @@
 import "base_codec"
 
 // A workload bucket carries just the measurements and labels that pages read.
+#derive(Eq)
 pub struct TypedWorkloadBucket {
   pub at : Double
   pub label : String

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -130,7 +131,7 @@ fn clear_vault_editors_for(ws : String, vault : String) -> Unit {
 /// given, where to, under which variable, its longest grant, and in a personal vault of the viewer's one approval shared
 /// by the chats they start on a station); `vault.putItem`, the dialog staying while it is saved
 /// (refused, why under it); 删除 for one there, asked first. `plain`: the library is not locked, said first.
-pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(sfbase::VaultItemRow, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
+pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, editing : Option[(core_bus::TypedVaultItem, codec::Json)], kind? : String, plain? : Bool, kinds? : Bool, targets? : Array[(String, String)], revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, can_pop? : () -> Bool, on_gone? : () -> Unit) -> Unit {
   let kind = match kind { Some(v2) => v2, None => "" }
   let plain = match plain { Some(v2) => v2, None => false }
   let kinds = match kinds { Some(v2) => v2, None => true }
@@ -164,7 +165,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
   let k = fn() { settings::vault_item_kinds[chosen_kind.get()] }
   let item = row.unwrap_or(sfbase::vault_empty_item())
   let agent : signals::Signal[Bool] = signals::signal(item.listed)
-  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(item.modes).find_first(fn(m) { m == "proxy" || m == "env" }) {
+  let mode : signals::Signal[String] = signals::signal(match collections::arr_iter(item.modes.to_array()).find_first(fn(m) { m == "proxy" || m == "env" }) {
     Some(m) => m
     None => "proxy"
   })
@@ -181,7 +182,7 @@ pub fn vault_editor_dialog(core : settings::Core, ws : String, vault : String, e
     let value = match part {
       "name" => settings::text(was, "name")
       "about" => settings::text(was, "notes")
-      "hosts" => settings::join(item.hosts, ", ")
+      "hosts" => settings::join(item.hosts.to_array(), ", ")
       "env" => item.env
       _ => settings::text(settings::field(was, "fields"), part)
     }
@@ -480,7 +481,7 @@ fn vd_input_node(b : view::View, field : ui::Field, part : String, label : () ->
 /// An item's about written on its own (说明, from its page): what it is for and how it is used, the rest of the item as
 /// it was (`plain`: what it holds, opened; `row`: how agents may ask for it), written as the editor's 保存 writes it
 /// (`vault.putItem`), the dialog staying while it is saved (refused, why under it).
-pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, row : sfbase::VaultItemRow, plain : codec::Json, revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, on_gone? : () -> Unit) -> Unit {
+pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, row : core_bus::TypedVaultItem, plain : codec::Json, revoked? : signals::Signal[Bool], on_clear_handle? : (() -> Unit) -> Unit, on_gone? : () -> Unit) -> Unit {
   let on_clear_handle = match on_clear_handle { Some(x) => x, None => fn(_) { } }
   let on_gone = match on_gone { Some(x) => x, None => fn() { } }
 
@@ -520,7 +521,7 @@ pub fn vault_about_dialog(core : settings::Core, ws : String, vault : String, ro
       }, None => break } } } }
       _ => ()
     }
-    words.set("hosts", settings::join(row.hosts, " "))
+    words.set("hosts", settings::join(row.hosts.to_array(), " "))
     words.set("env", row.env)
     words.set("about", typed.text())
     let mode = if row.modes.contains("env") { "env" } else { "proxy" }

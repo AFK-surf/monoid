@@ -72,6 +72,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
   let metric = if sent.length() > 0 { sent[0] } else { "" }
   let want = "\"open_id\":" + got_id.to_string()
   sfpages::reset()
+  core::time_topics(Option::None)
   core::serve_end()
   if sent.length() != 1 || !metric.contains("\"kind\":\"chat_open\"") || !metric.contains(want) {
     panic("expected chat_open metric carrying " + want + ", got: " + metric)
@@ -87,6 +88,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
 fn cor_must(ok : Bool, what : String) -> Unit {
   if !ok {
     sfpages::reset()
+    core::time_topics(Option::None)
     core::serve_end()
     panic(what)
   }
@@ -142,5 +144,6 @@ test "a chat open's stages are said: its lags rounded, its first value's wait an
   let m2 = cor_tell(sent, b.id, -1.0, -1.0)
   cor_must(m2.contains("\"sub_to_recv_ms\":") && m2.contains("\"via_frame\":true"), "framed: " + m2)
   sfpages::reset()
+  core::time_topics(Option::None)
   core::serve_end()
 }

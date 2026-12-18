@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -21,7 +22,7 @@ pub fn archive_delete_confirm(it : codec::Json, title : String, words : String, 
   archive_delete_confirm_item(archive_item_of_json(it), title, words, call, run)
 }
 
-pub fn archive_delete_confirm_item(item : ArchiveItem, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
+pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
   let station = item.station
   let key = item.session
   let facts = [(sf::t("common.confirmFact.chat"), item.title)]

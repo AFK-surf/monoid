@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "paint"
 import "settings"
 import "sf"
@@ -1149,7 +1150,7 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
   let wl_station : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let wl_last : signals::Ref[(String, Option[codec::Json])] = signals::ref_new(("", Option::None))
   // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
-  let wl_buckets : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])] = signals::ref_new((Option::None, []))
+  let wl_buckets : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
   let workload = signals::computed(fn(_) {
     if stations() is Option::None || !(sfbase::usage_workload_enabled.v)() {
       return Option::None
@@ -1828,7 +1829,7 @@ fn so_card_box_node(parent : view::View, body : (view::View) -> Unit, pad : Doub
 /// work; the machines' CPU; their memory) on the page's own span (`days`: 7 or 30, chosen at its title's end beside
 /// 用量, which opens that page), moment scrubbed to and station; no station's rows under it, the board below says
 /// every machine.
-fn so_workload_node(b : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
+fn so_workload_node(b : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], days : signals::Signal[Int], scrub : signals::Signal[Double], station : signals::Signal[String], open_usage : () -> Unit) -> Unit {
   so_card_node(b, pad=sf::card_pad_now(), foot=so_section_foot, fn(card) {
     card.by_room(fn(inner, room) {
       inner.width_share(.Is(1.0), loc="src/sfpages/stations_overview.pion@stillfail") |> ignore
