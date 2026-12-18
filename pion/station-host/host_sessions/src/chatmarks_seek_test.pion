@@ -91,7 +91,11 @@ fn cmk_seeks(db : sql_db::Db, sql : String, params : Array[base_codec::Json], pr
   debug_assert(!plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE"), "no list subquery or temp B-tree: " + plan)
   for line in plan.split(" | ") {
     if line.starts_with("SCAN ") {
-      let probed = probe != "" && (line == "SCAN " + probe || line.starts_with("SCAN " + probe + " USING COVERING INDEX ")) && plan.contains("SCALAR SUBQUERY")
+      let probed = probe != "" && (
+        ((line == "SCAN " + probe || line.starts_with("SCAN " + probe + " USING COVERING INDEX ")) && plan.contains("SCALAR SUBQUERY")) ||
+        line == "SCAN " + probe + " EXISTS" ||
+        line.starts_with("SCAN " + probe + " EXISTS USING COVERING INDEX ")
+      )
       debug_assert(line.starts_with("SCAN j VIRTUAL TABLE") || line == "SCAN g" || line == "SCAN CONSTANT ROW" || probed, "no table read whole: " + plan)
     }
   }

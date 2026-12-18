@@ -767,3 +767,40 @@ test "write samples keep whole UTF-8 characters at the 120 byte limit" {
   }
   r.done()
 }
+
+test "only a complete checkpoint clears the native byte count" {
+  let r = rig()
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (v TEXT)"))
+  db.close()
+  let path = r.dir + "/databases/acct.db"
+  let writer = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let reader = ok(sql::Sql::attach(r.sh, path, wait_ms=0))
+  let c = match conn_of(writer.id) { Ok(v) => v; Err(_) => panic("connection") }
+  // Attached handles share the file but do not meter bound bytes. Seed the count.
+  c.wal_written_bytes = 42L
+  let _ = ok(writer.run("INSERT INTO t VALUES ('first')"))
+  let _ = ok(reader.exec("BEGIN IMMEDIATE"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Busy(_, _), "writer busy")
+  must(c.wal_written_bytes == 42L, "busy keeps bytes")
+  let _ = ok(reader.exec("ROLLBACK"))
+  let _ = ok(reader.exec("BEGIN"))
+  let _ = ok(reader.all("SELECT * FROM t"))
+  let _ = ok(writer.run("INSERT INTO t VALUES ('next')"))
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Partial(_, _), "reader pins frames")
+  must(c.wal_written_bytes == 42L, "partial keeps bytes")
+  let _ = ok(reader.exec("COMMIT"))
+  reader.close()
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "released")
+  must(c.wal_written_bytes == 0L, "complete clears bytes")
+  let _ = ok(writer.all("PRAGMA journal_mode = DELETE"))
+  c.wal_written_bytes = 73L
+  must(writer.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::NonWal, "no WAL")
+  for stmt in ["SELECT 0, 1, 1 WHERE 0", "SELECT 0, 1, 1 UNION ALL SELECT 0, 1, 1", "SELECT 0, 1", "SELECT 0, 1.0, 1", "SELECT NULL, 1, 1", "SELECT 0, '1', 1", "SELECT 0, 1, 1.2"] {
+    must(writer.wal_checkpoint(stmt) is sql::WalCheckpoint::Invalid, stmt)
+  }
+  must(c.wal_written_bytes == 73L, "unavailable or invalid keeps bytes")
+  writer.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

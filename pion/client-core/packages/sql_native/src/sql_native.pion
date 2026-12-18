@@ -486,7 +486,7 @@ fn Conn::step_through(self : Conn, sql : String, params : Array[sql::SqlParam], 
       let rc = st.step()
       if rc == sqlite_ffi::SQLITE_ROW {
         rows += 1
-        if rows == 1 && sql.starts_with("PRAGMA wal_checkpoint(") && col_count(st.handle) == 3 && col_int64(st.handle, 0) == 0L {
+        if rows == 1 && sql.starts_with("PRAGMA wal_checkpoint(") && sql::SqlRow::standing(st.handle, COLS).wal_checkpoint() is sql::WalCheckpoint::Complete(_) {
           self.wal_written_bytes = 0L
           self.refresh_size()
         }

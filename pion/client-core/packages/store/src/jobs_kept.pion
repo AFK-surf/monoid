@@ -221,10 +221,8 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
 
 /// The pages given back written home (`PRAGMA wal_checkpoint(TRUNCATE)`), the WAL then owing no quiet checkpoint.
 fn room_checkpoint(db : sql::Sql) -> Unit {
-  let mut busy = 0L
-  match db.query_each("PRAGMA wal_checkpoint(TRUNCATE)", [], fn(r : sql::SqlRow) -> Bool { busy = r.col_int64(0); true }) {
-    sql::SqlResult::Ok(_) if busy == 0L => db.clear_wal_dirty_writes()
-    _ => ()
+  if db.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Complete(_) {
+    db.clear_wal_dirty_writes()
   }
 }
 

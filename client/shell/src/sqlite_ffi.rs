@@ -188,6 +188,16 @@ mod tests {
     }
 
     #[test]
+    fn bundled_sqlite_supports_concurrent_wal_checkpoints() {
+        // Earlier releases can lose writes when a checkpoint races a WAL reset.
+        unsafe {
+            assert!(ffi::sqlite3_libversion_number() >= 3051003);
+            #[cfg(unix)]
+            assert!(!ffi::sqlite3_vfs_find(c"unix-excl".as_ptr()).is_null());
+        }
+    }
+
+    #[test]
     fn sqlite_ffi_reads_and_writes_in_memory() {
         unsafe {
             let mut db: *mut sqlite3 = ptr::null_mut();
