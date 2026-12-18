@@ -45,6 +45,10 @@ test("a save sends all four for a new organization, only what changed for an edi
   const values = written(PRESETS.team);
   assert.equal(saveInput(null, { name: "Acme", owner: "", active: true, values }), null);
   assert.equal(saveInput(null, { name: " ", owner: "o@example.test", active: true, values }), null);
+  // (an owner the cloud would refuse, and a quota typed as no whole number, are never sent)
+  for (const owner of ["owner", "o@", "@example.test", "o p@example.test", "o@ex@ample.test"]) assert.equal(saveInput(null, { name: "Acme", owner, active: true, values }), null);
+  assert.equal(saveInput(null, { name: "Acme", owner: "o@example.test", active: true, values: { ...values, seats: "1.5" } }), null);
+  assert.equal(valid("seats", "1.5"), null);
   assert.deepEqual(saveInput(null, { name: " Acme ", owner: " o@example.test ", active: true, values }),
     { name: "Acme", owner_email: "o@example.test", max_seats: 50, max_workspaces: 20, max_stations: 20, max_rigs: 20 });
   assert.equal(saveInput(null, { name: "Acme", owner: "o@example.test", active: true, values: { ...values, rigs: "0" } }), null);

@@ -33,6 +33,10 @@ struct ThreadMsgState {
   title : String
   mut wants_messages : Bool
   mut has_edits : Option[Bool]
+  // Whether the thread holds a letter, as the window's snapshot read it (`read_thread_window`); None: not known.
+  mut has_letters : Option[Bool]
+  // Its lowest key as the window read it, where an integer (`thread_ends_sql`).
+  mut low_n : Option[Int64]
   mut prefetched : Option[Array[MatchedMessage]]
   wants_chat : Bool
   body : String
@@ -99,6 +103,8 @@ pub struct ReadingStepper {
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
   mut batch_messages : Bool
+  // The store has `entries_letters` (as a batched search began): each window asks whether it holds a letter at all.
+  mut letters_index : Bool
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
   mut phase : ReadingPhase
@@ -211,6 +217,7 @@ pub fn ReadingStepper::new(
     next_jobs: job_scan(job_words, false),
     window_revision: None,
     batch_messages: false,
+    letters_index: false,
     has_runtime_sessions_ordered: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
@@ -674,57 +681,39 @@ fn ReadingStepper::step_thread_batch(
     self.finish_thread(st)
     return Ok(false)
   }
-  if self.bounded {
-    return self.step_thread_batch_desc(db, st)
+  // What the window read holds only while the store is as it read it (`window_revision`, dropped by a change at P1).
+  let (edited, letters) = match self.window_revision {
+    Some(_) => (st.has_edits != Some(false), st.has_letters != Some(false))
+    None => (true, true)
   }
-  let after = !json_is_null(st.after)
-  let params = [st.id]
-  if after { params.push(st.after) }
-  params.push(st.end)
-  params.push(base_codec::json_int(SEARCH_BATCH))
   // Chat hits need the time of every message, including those the filter skips.
-  let candidate = if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy {
-    let edited = match (st.has_edits, self.window_revision) {
-      (Some(false), Some(_)) => false
-      _ => true
-    }
-    thread_message_scan(self.words, edited, after)
-  } else { SearchFilter::{ sql: "", args: [] } }
-  let filtered = candidate.sql != ""
-  let range = if after { "n > ?2 AND n <= ?3" } else { "n <= ?2" }
-  let limit = if after { "?4" } else { "?3" }
-  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
-  let sql = if filtered {
-    // Bound the source page before filtering. Even a page of misses advances and yields at P1.
-    let keys = "SELECT MAX(n), COUNT(*) FROM (" + message_keys_sql(range, limit, false) + ")"
-    match db.each_row(keys, params, fn(c : sql_db::RowCursor) -> Unit {
-      scan.last_n = c.json(0)
-      scan.count = c.double(1).to_int()
-    }) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
-    }
-    if scan.count == 0 {
-      self.finish_thread(st)
-      return Ok(false)
-    }
-    params[params.length() - 2] = scan.last_n
-    for arg in candidate.args { params.push(arg) }
-    candidate.sql
-  } else if st.wants_messages {
-    messages_sql(range, limit, self.legacy)
-  } else {
-    message_times_sql(range, limit, self.legacy)
+  if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy && search_filter(self.words, false, 0).sql != "" {
+    return self.step_thread_candidates(db, st, edited, letters)
   }
+  let first = json_is_null(st.after)
+  let desc = self.bounded
+  // Unbounded pages go up `(after, end]`; bounded ones down from `end`, then below the lowest key read (`after`).
+  let (range, limit, params) = if desc {
+    (if first { "n <= ?2" } else { "n < ?2" }, "?3", [st.id, if first { st.end } else { st.after }])
+  } else if first {
+    ("n <= ?2", "?3", [st.id, st.end])
+  } else {
+    ("n > ?2 AND n <= ?3", "?4", [st.id, st.after, st.end])
+  }
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  let sql = if st.wants_messages {
+    messages_sql(range, limit, self.legacy, desc~, letters~)
+  } else {
+    message_times_sql(range, limit, self.legacy, desc~, letters~)
+  }
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
   // Build hits after the cursor closes so runtime lookups can use the same connection.
   let wants_messages = st.wants_messages
   let wants_chat = st.wants_chat
   let words = self.words
-  let on_row = fn(c : sql_db::RowCursor) -> Unit {
-    if !filtered {
-      scan.count = scan.count + 1
-      scan.last_n = c.json(0)
-    }
+  match db.each_row(sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    scan.count = scan.count + 1
+    scan.last_n = c.json(0)
     if !wants_messages || wants_chat {
       // As `json_num_of` of the cell read whole: a non-finite float reads as null there, so 0 here.
       let d = c.double(if wants_messages { 6 } else { 1 })
@@ -734,12 +723,8 @@ fn ReadingStepper::step_thread_batch(
         None => at
       })
     }
-    if !wants_messages {
-      return
-    }
-    match_message(c, words, scan.matched)
-  }
-  match db.each_row(sql, params, on_row) {
+    if wants_messages { match_message(c, words, scan.matched) }
+  }) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
@@ -748,7 +733,9 @@ fn ReadingStepper::step_thread_batch(
     return Ok(false)
   }
   self.add_messages(db, st, scan.matched)?
-  if filtered && scan.count < SEARCH_BATCH {
+  // A short bounded page was the thread's oldest: it ends here, never paused at P1 (where a deadline would call it
+  // cut). Unbounded, one more (empty) page is read after P1, as before.
+  if desc && scan.count < SEARCH_BATCH {
     self.finish_thread(st)
     return Ok(false)
   }
@@ -757,85 +744,91 @@ fn ReadingStepper::step_thread_batch(
   Ok(true) // Yield at P1!
 }
 
-/// A bounded search's message batch of a thread, newest first: `n <= end` on its first page, then `n < after`, the
-/// lowest key read before (`after`). A thread stopped at the deadline keeps what its newest pages found.
-fn ReadingStepper::step_thread_batch_desc(
+/// The exact integer an `n` read is, where it is one (a REAL with no fraction counts: it keys as that integer).
+fn exact_key(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(d, repr) => {
+      if repr != "" {
+        base_codec::parse_int64_str(repr)
+      } else if d.floor() == d && d <= 9007199254740991.0 && d >= -9007199254740991.0 {
+        Some(d.to_int64())
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// Whether integer keys `lo..=hi` number at most `most + 1`, without overflow.
+fn keys_within(lo : Int64, hi : Int64, most : Int64) -> Bool {
+  lo >= 9223372036854775807L - most || hi <= lo + most
+}
+
+/// One page of a long thread's candidate messages (filtered in SQLite). The page is the next `SEARCH_BATCH` messages
+/// from the cursor, its last key found by one `OFFSET` seek (`search_message_boundary_sql`); where fewer are left
+/// (that seek finds none, or the window's keys say so), the page runs to the thread's end and ends it. Even a page
+/// of misses advances and yields at P1. Unbounded pages go up `(after, end]`; bounded ones (`desc`) down from `end`,
+/// then below the page's lowest key (`after`), the newest pages first.
+fn ReadingStepper::step_thread_candidates(
   self : ReadingStepper,
   db : sql_db::Db,
   st : ThreadMsgState,
+  edited : Bool,
+  letters : Bool,
 ) -> Result[Bool, String] {
+  let desc = self.bounded
   let first = json_is_null(st.after)
-  let hi = if first { st.end } else { st.after }
-  let range = if first { "n <= ?2" } else { "n < ?2" }
-  let candidate = if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy {
-    let edited = match (st.has_edits, self.window_revision) {
-      (Some(false), Some(_)) => false
-      _ => true
-    }
-    thread_message_scan(self.words, edited, !first, desc=true)
-  } else { SearchFilter::{ sql: "", args: [] } }
-  let filtered = candidate.sql != ""
-  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
-  let mut params = [st.id, hi, base_codec::json_int(SEARCH_BATCH)]
-  let sql = if filtered {
-    // Bound the source page before filtering: its lowest key is the next page's upper bound.
-    let keys = search_bounded_message_keys_sql(first)
-    match db.each_row(keys, params, fn(c : sql_db::RowCursor) -> Unit {
-      scan.last_n = c.json(0)
-      scan.count = c.double(1).to_int()
+  let top = if desc && !first { st.after } else { st.end }
+  // Integer keys bound how many messages are left. A count past that bound (keys with fractions) only takes more
+  // pages: a page read to its limit goes on from its last row.
+  let (lo, hi) = if desc || first { (st.low_n, exact_key(top)) } else { (exact_key(st.after), exact_key(st.end)) }
+  let most = (if first { SEARCH_BATCH - 2 } else { SEARCH_BATCH - 1 }).to_int64()
+  let short = match (self.window_revision, lo, hi) {
+    (Some(_), Some(l), Some(h)) => keys_within(l, h, most)
+    _ => false
+  }
+  let mut boundary : Option[base_codec::Json] = None
+  if !short {
+    let keys = if desc || first { [st.id, top] } else { [st.id, st.after, st.end] }
+    keys.push(base_codec::json_int(SEARCH_BATCH - 1))
+    match db.each_row(search_message_boundary_sql(!first, desc, letters), keys, fn(c : sql_db::RowCursor) -> Unit {
+      boundary = Some(c.json(0))
     }) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    if scan.count == 0 {
-      self.finish_thread(st)
-      return Ok(false)
-    }
-    params = [st.id, scan.last_n, hi, base_codec::json_int(SEARCH_BATCH)]
-    for arg in candidate.args { params.push(arg) }
-    candidate.sql
-  } else if st.wants_messages {
-    messages_sql(range, "?3", self.legacy, desc=true)
-  } else {
-    message_times_sql(range, "?3", self.legacy, desc=true)
   }
-  let wants_messages = st.wants_messages
-  let wants_chat = st.wants_chat
+  let candidate = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some())
+  let params = match boundary {
+    Some(b) => if desc { [st.id, b, top] } else if first { [st.id, b] } else { [st.id, st.after, b] }
+    None => if desc || first { [st.id, top] } else { [st.id, st.after, st.end] }
+  }
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  for arg in candidate.args { params.push(arg) }
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
   let words = self.words
-  let on_row = fn(c : sql_db::RowCursor) -> Unit {
-    if !filtered {
-      scan.count = scan.count + 1
-      scan.last_n = c.json(0)
-    }
-    if !wants_messages || wants_chat {
-      let d = c.double(if wants_messages { 6 } else { 1 })
-      let at = if d != d || d - d != 0.0 { 0.0 } else { d }
-      st.last_at = Some(match st.last_at {
-        Some(l) => if at > l { at } else { l }
-        None => at
-      })
-    }
-    if !wants_messages {
-      return
-    }
+  match db.each_row(candidate.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    scan.count = scan.count + 1
+    scan.last_n = c.json(0)
     match_message(c, words, scan.matched)
-  }
-  match db.each_row(sql, params, on_row) {
+  }) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  if scan.count == 0 {
-    self.finish_thread(st)
-    return Ok(false)
-  }
   self.add_messages(db, st, scan.matched)?
-  // A short page was the thread's oldest: it ends here, never paused at P1 (where a deadline would call it cut).
-  if scan.count < SEARCH_BATCH {
-    self.finish_thread(st)
-    return Ok(false)
+  let next = match boundary {
+    Some(b) => b
+    None => {
+      if scan.count < SEARCH_BATCH {
+        self.finish_thread(st)
+        return Ok(false)
+      }
+      scan.last_n
+    }
   }
-  st.after = scan.last_n
-  st.last_rows_len = scan.count
+  st.after = next
+  st.last_rows_len = SEARCH_BATCH
   Ok(true) // Yield at P1!
 }
 
@@ -914,6 +907,12 @@ pub fn ReadingStepper::step(
           self.batch_messages = match db.has_schema("index", "entries_edits") {
             Ok(v) => v
             Err(e) => return ReadStepResult::Failed(e.message)
+          }
+          if self.batch_messages {
+            self.letters_index = match db.has_schema("index", "entries_letters") {
+              Ok(v) => v
+              Err(e) => return ReadStepResult::Failed(e.message)
+            }
           }
         }
         if !self.bounded {

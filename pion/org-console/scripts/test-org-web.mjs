@@ -416,6 +416,74 @@ for (const end of ["logout","401","deselect"]) {
 }
 console.log("orgEvent delivery, reconnect, logout and 401 passed");
 
+// The page for one with no organization listens too: an organization given to it is heard there.
+{
+  const saved=new Map([["org.account",JSON.stringify({access_token:"fixture",refresh_token:"fixture"})]]);
+  const notices=[];
+  const dispatch=bridge({...page,
+    sessionStorage:{getItem:k=>saved.get(k),removeItem:k=>saved.delete(k)},
+    __mbhost:{post:(topic,data)=>notices.push([topic,JSON.parse(data)])},
+    setTimeout(){return 1},
+    clearTimeout(){},
+    fetch:async()=>Response.json({})
+  });
+  const count=sockets.length;
+  await dispatch({op:"route",body:{org:"",tab:"none"}});
+  assert.equal(sockets.length,count+1,"the page for none opened no socket");
+  const ws=sockets.at(-1);
+  ws.onopen();
+  ws.message({type:"org",id:"given",lists:["members"]});
+  assert.deepEqual(notices,[["org",{op:"orgEvent",org:"given",lists:["members"]}]]);
+  // (leaving it for no organization at all closes it, as deselecting does)
+  await dispatch({op:"route",body:{org:""}});
+  assert.ok(ws.closed);
+}
+console.log("the page for none hears organization events passed");
+
+// A session that ended while the console sat idle (its reconnect's probe refused, and the refresh too) signs it out
+// at once, with the ways to sign in again.
+{
+  const saved=new Map([["org.account",JSON.stringify({access_token:"fixture",refresh_token:"fixture"})]]);
+  let timer;
+  const notices=[];
+  const dispatch=bridge({...page,
+    sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    __mbhost:{post:(topic,data)=>notices.push([topic,JSON.parse(data)])},
+    setTimeout(fn,ms){timer={fn,ms};return 1},
+    clearTimeout(){},
+    fetch:async url=>url==="/v1/auth/methods" ? Response.json({afk:true,afk_name:"AFK"}) : Response.json({},{status:401})
+  });
+  await dispatch({op:"route",body:{org:"here",tab:"teams"}});
+  const count=sockets.length;
+  sockets.at(-1).close();
+  await timer.fn();
+  assert.equal(sockets.length,count,"no socket opened for an ended session");
+  assert.equal(saved.get("org.account"),undefined);
+  assert.equal(notices.length,1);
+  assert.equal(notices[0][0],"org");
+  assert.equal(notices[0][1].op,"sessionEnded");
+  assert.equal(notices[0][1].data.auth.afk,true);
+}
+console.log("reconnect probe 401 signs out passed");
+
+// The API's paths go by segment: an email's `a..b@` is let through, a dot segment (as is or encoded) never.
+{
+  const saved=new Map([["org.account",JSON.stringify({access_token:"fixture",refresh_token:"fixture"})]]);
+  const seen=[];
+  const dispatch=bridge({...page,
+    sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    fetch:async url=>{seen.push(url);return new Response(null,{status:204})}
+  });
+  for (const email of ["a..b@example.com","a+b@example.com"]) {
+    assert.equal((await dispatch({op:"api",method:"DELETE",path:"/v1/orgs/o/invited/"+encodeURIComponent(email)})).status,204);
+  }
+  for (const path of ["/v1/orgs/o/../x","/v1/orgs/..","/v1/orgs/o/%2e%2E/x","/v1/orgs/o/.%2e/x","/v1/orgs/o/%2E./x","/v1/orgs/o/./x","/v1/orgs/o/%2e","/v1/orgs/o/x?y=1","/v1/orgs/o/x#y","/v1/orgs/o\\..\\x"]) {
+    await assert.rejects(dispatch({op:"api",path}),/invalid_path/,path);
+  }
+  assert.deepEqual(seen,["/v1/orgs/o/invited/a..b%40example.com","/v1/orgs/o/invited/a%2Bb%40example.com"]);
+}
+console.log("path segments passed");
+
 // Opening the console signed out goes straight to sign in, once.
 {
   const {autoSignIn}=await import(pathToFileURL(join(assets,names.get("org_bridge.mjs"))));

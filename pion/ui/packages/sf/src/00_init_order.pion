@@ -1356,10 +1356,10 @@ let count_chip_words_fill : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6
 let count_chip_words_chosen : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weight=.Semibold, color=.AccentText, wrap=false, w=.Cut)
 
 // origin: filter_pill_node.mbt:435:1:44:44
-let count_chip_words_row : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+let count_chip_words_row : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut, tabular=true)
 
 // origin: filter_pill_node.mbt:439:1:46:46
-let count_chip_words_alarm : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Danger, wrap=false, w=.Cut)
+let count_chip_words_alarm : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Danger, wrap=false, w=.Cut, tabular=true)
 
 // origin: filter_pill_node.mbt:444:1:40:40
 let count_chip_count : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false, tabular=true)
@@ -8332,6 +8332,10 @@ let side_row_slot : ui::Style = ui::style(w=.Full, clip=true, radius=side_row_ra
 // origin: filter_pill_node.mbt:415:1:34:34
 fn count_chip_row() -> ui::Style {
   style_kept(431, fn() { ui::css("row w=Full min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
+}
+
+fn count_chip_row_hug() -> ui::Style {
+  style_kept(458, fn() { ui::css("row min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
 }
 
 // origin: tokens.mbt:2317:5:36:36

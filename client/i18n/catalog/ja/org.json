@@ -147,6 +147,9 @@
   "org.ui.err.too_many_keys": "有効なキーが上限です。使わないキーを失効させてください。",
   "org.ui.err.reason_required": "介入の理由を入力してください。",
   "org.ui.err.invalid_days": "有効日数は 1 から 3650 までの整数で入力してください。",
+  "org.ui.err.invalid_email": "メールアドレスの形式が正しくありません。確認してもう一度お試しください。",
+  "org.ui.err.invalid_limits": "各クォータに許容範囲内の整数を入力してください。",
+  "org.ui.err.invalid_status": "そのメンバー状態には設定できません。再読み込みしてもう一度お試しください。",
   "org.ui.err.afk_login_failed": "AFK でのログインが完了しませんでした。もう一度お試しください。",
   "org.ui.err.apple_login_failed": "Apple でのログインが完了しませんでした。もう一度お試しいただくか、別のログイン方法を使ってください。",
   "org.ui.err.google_login_failed": "ログインが完了しませんでした。もう一度お試しください。",
@@ -273,7 +276,7 @@
   "org.ui.err.grant_not_found": "その委任は取り消し済みです。再読み込みしてください。",
   "org.ui.err.invalid_expires": "期限が正しくありません。期限は未来の日時で、介入は最長 2 時間、期限付きの管理者は自分の権限の期限より後には設定できません。選び直してください。",
   "org.ui.err.invalid_mode": "接続の種類を選び直してください。",
-  "org.ui.err.invalid_name": "名前を入力してから保存してください。",
+  "org.ui.err.invalid_name": "名前（80 文字以内）を入力してから保存してください。",
   "org.ui.err.invalid_policy": "ポリシーの値が正しくありません。再読み込みしてやり直してください。",
   "org.ui.err.invalid_request": "内容が不足しています。確認してやり直してください。",
   "org.ui.err.invalid_role": "そのロールはここでは使えません。別のロールを選んでください。",
@@ -331,6 +334,8 @@
   "org.ui.noPools": "プールはまだありません",
   "org.ui.noPoolsHint": "プールを作ってノードを接続し、必要なワークスペースにつなぎます。",
   "org.ui.noPoolsYet": "先にプールを作成してください。",
+  "org.ui.noAccessCandidates": "追加できる有効なメンバーがほかにいません。先にメンバーを招待するか、組織ツリーで部署を選んでください。",
+  "org.ui.noAgentSpaces": "管理しているワークスペースにはすべて Agent ステーションがあります。先に 1 つ解放するか、ワークスペースを作成してください。",
   "org.ui.noServed": "まだどのワークスペースにも提供していません",
   "org.ui.noTeam": "部署なし",
   "org.ui.noTeams": "部署はまだありません",
@@ -583,5 +588,6 @@
   "org.ui.teamAddFailed": "{who} は追加できませんでした：{why}",
   "org.ui.teamAddLeft": "残り {n} 人は未送信です。対処後そのまま再試行できます。",
   "org.ui.truncatedNarrow": "件数が多いため最新分だけを書き出しました。残りは期間を絞って書き出してください。",
-  "org.ui.err.invalid_cursor": "エクスポート位置が無効になりました。最初からやり直してください。"
+  "org.ui.err.invalid_cursor": "エクスポート位置が無効になりました。最初からやり直してください。",
+  "org.ui.inviteTooLarge": "一度に招待するメールアドレスが多すぎます。分けて送信してください。"
 }

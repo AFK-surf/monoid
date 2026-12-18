@@ -24,6 +24,7 @@ fn teams_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       compact(col,fn(r){
         r.gap(8.0)
         team_picker(r,a,layer)
+        chosen_team_menu(r,a,layer)
         search_box(r,a,layer)
       })
       roster(col,a,layer)
@@ -46,7 +47,7 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   for k in keys {labels.push(tr(a,if k=="" {"all"} else {k})+" "+status_count(a,k).to_string())}
   // (a department's own way to take in people already in the organization, quiet beside the state filter: the page's
   // one primary action stays the invitation)
-  let adds=a.team_filter!="" && can_team(a,"people.manage",a.team_filter)
+  let adds=a.team_filter!="" && team_can_add(a,a.team_filter)
   let add_here=fn(){ if !a.busy {open_dialog(a,"teamAddMembers",team(a,a.team_filter))} }
   // (a department of no one offers its adding in its empty state alone, never twice)
   let empty_dept=!a.busy && a.team_filter!="" && status_count(a,"")==0 && searched(a)==""
@@ -62,6 +63,7 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         let unfold=comma_ui::icon_button_node(r,comma_icons::outlined_chevron_right_small,fn(){tr(a,"expand")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=false;draw(a)} },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,disabled=fn(){a.writing})
         unfold.width(32.0).height(32.0)
         team_picker(r,a,layer)
+        chosen_team_menu(r,a,layer)
       })
     }
     segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)
@@ -77,14 +79,14 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         if !adds {return}
         let some=team_candidates(a,a.team_filter).length()>0
         if some {command(r,a,tr(a,"addMembers"),add_here,primary=true)}
-        command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=!some)
+        if can_invite(a) {command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=!some)}
       })
     }
     else if a.members.length()>0 {
       empty_state(col,a,comma_icons::outlined_magnifying_glass,tr(a,"noMatch"),"",fn(r){command(r,a,tr(a,"clearFilters"),fn(){a.search.set("");a.team_filter="";a.status_filter="";draw(a)})})
     } else {
       empty_state(col,a,comma_icons::outlined_people_group_2,tr(a,"noMembers"),tr(a,"noMembersHint"),fn(r){
-        if can_any(a,"people.manage") {command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=true)}
+        if can_invite(a) {command(r,a,tr(a,"invite"),fn(){ if !a.busy {open_dialog(a,"add",a.info)} },primary=true)}
       })
     }
   } else {table(col,a,layer,data)}
@@ -128,7 +130,7 @@ fn team_tree(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       let fold=comma_ui::icon_button_node(k,comma_icons::outlined_chevron_left_small,fn(){tr(a,"collapse")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=true;draw(a)} },size=comma_ui::Size::Xs,disabled=fn(){a.writing})
       fold.width(24.0).height(24.0).radius(4.0)
       // (a top-level team is who manages the organization's people's: one of a team's makes its under that team)
-      if has_org_perm(a,"people.manage") {
+      if writer(a) && has_org_perm(a,"people.manage") {
         let add=comma_ui::icon_button_node(k,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },size=comma_ui::Size::Xs,disabled=fn(){let _=a.redraw.get();a.busy})
         add.width(24.0).height(24.0).radius(4.0)
       }
@@ -158,7 +160,7 @@ fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name 
   let id=str(t,"id")
   let chosen=a.team_filter==id
   let row_h=if a.narrow {44.0} else {32.0}
-  let can_menu=level>0 && (can_team(a,"people.manage",id) || binds_team(a,id))
+  let can_menu=level>0 && can_team_menu(a,id)
   let show_menu=chosen && can_menu
   n.box(fn(slot){
     slot.rigid().row(true).lines_up(view::Along::Middle).height(row_h).padding((8.0,0.0,4.0,0.0)).radius(comma_tokens::radius_md)
@@ -205,29 +207,47 @@ fn tree_row(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,name 
   })
 }
 
-// A team is moved or deleted only by one who manages its parent (the cloud's `updateTeam`, `deleteTeam`): a
+// Where team `t` may be moved (the cloud's `updateTeam`: model.pion `can_move_team_to`), "" the top level first: a
 // department's admin keeps the department itself where it is.
-fn team_movable(a : App,t : codec::Json) -> Bool { can_team(a,"people.manage",str(t,"parent_id")) }
+fn team_destinations(a : App,t : codec::Json) -> Array[String] {
+  let id=str(t,"id")
+  let out : Array[String]=[]
+  if can_move_team_to(a,id,"") {out.push("")}
+  for x in move_targets(a,id) { if can_move_team_to(a,id,str(x,"id")) {out.push(str(x,"id"))} }
+  out
+}
+
+// Whether a team's menu offers the caller anything: its people's or a role over it.
+fn can_team_menu(a : App,id : String) -> Bool { writer(a) && can_team(a,"people.manage",id) || binds_team(a,id) }
+
+// The chosen team's menu beside the picker that chose it, where the tree (whose chosen row carries it) is not shown:
+// a phone's 44pt, the picker's 32pt beside it otherwise.
+fn chosen_team_menu(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  if a.team_filter=="" || !can_team_menu(a,a.team_filter) {return}
+  team_menu(r,a,layer,team(a,a.team_filter),side=if a.narrow {44.0} else {32.0})
+}
 
 // Whether the caller may give some role over team `id`.
 fn binds_team(a : App,id : String) -> Bool {
-  if !can_any(a,"bindings.manage") {return false}
+  if !writer(a) || !can_any(a,"bindings.manage") {return false}
   for r in control_roles(a) { if may_bind(a,r,"team",id) {return true} }
   false
 }
 
-fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> Unit {
+fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json,side~ : Double=24.0) -> Unit {
   let open=signals::signal(false)
-  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},size=comma_ui::Size::Xs,disabled=fn(){a.busy})
-  // (concentric with the row it ends: 8pt round, 4pt in on every side)
-  button.width(24.0).height(24.0).radius(4.0)
+  let alone=side>24.0
+  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){tr(a,"actions")+" "+str(t,"name")},fn(){open.set(!open.get())},
+    hierarchy=if alone {comma_ui::Hierarchy::SecondaryGray} else {comma_ui::Hierarchy::TertiaryGray},size=if a.narrow && alone {comma_ui::Size::Lg} else {comma_ui::Size::Xs},disabled=fn(){a.busy})
+  // (in a row: concentric with it, 8pt round, 4pt in on every side; alone: the picker's own height and corners)
+  button.width(side).height(side).rigid()
+  if !alone {button.radius(4.0)}
   comma_ui::menu_node(layer,button,open,fn(){
     let id=str(t,"id")
     let manage=can_team(a,"people.manage",id)
-    let movable=team_movable(a,t)
     let items : Array[comma_ui::MenuRow]=[]
     if manage {
-      items.push(comma_ui::menu_item(tr(a,"addMembers"),fn(){open_dialog(a,"teamAddMembers",t)}))
+      items.push(comma_ui::menu_item(tr(a,"addMembers"),fn(){open_dialog(a,"teamAddMembers",t)},disabled=!team_can_add(a,id)))
     }
     // (a role given the whole department at once, over itself, where the caller may give one there)
     if binds_team(a,id) {
@@ -236,8 +256,8 @@ fn team_menu(n : view::View,a : App,layer : comma_ui::Layer,t : codec::Json) -> 
     if manage {
       items.push(comma_ui::menu_item(tr(a,"teamSub"),fn(){open_dialog(a,"teamNew",json(obj([("parent",q(id))])))},divided=items.length()>0,disabled=depth_of(t)>=10))
       items.push(comma_ui::menu_item(tr(a,"teamEdit"),fn(){open_dialog(a,"teamEdit",t)}))
-      items.push(comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)},disabled=!movable))
-      items.push(comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true,disabled=!movable))
+      items.push(comma_ui::menu_item(tr(a,"teamMove"),fn(){open_dialog(a,"teamMove",t)},disabled=team_destinations(a,t).length()==0))
+      items.push(comma_ui::menu_item(tr(a,"teamDelete"),fn(){open_dialog(a,"teamDelete",t)},danger=true,divided=true,disabled=!team_deletable(a,id)))
     }
     items
   },along=view::Along::End,width=200.0)
@@ -299,7 +319,7 @@ fn member_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
             let chain=lineage_of(a,t)
             if chain!=team_name(a,t) {single(l,chain,c.text_tertiary,small=true)}
           })
-          if sub!="" && can_team(a,"people.manage",t) {
+          if sub!="" && team_can_remove(a,t) {
             let item=json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))
             // (its ground at the panel's 12pt inset, clear of the panel's round corner)
             r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"remove"),fn(){ if !a.busy {open_dialog(a,"teamLeave",item)} },quiet=true)})
@@ -367,7 +387,7 @@ fn quiet_empty(box : view::View,s : String) -> Unit {
 // Whether the caller can put a member into a team they are not of yet: one it manages.
 fn joinable(a : App,x : codec::Json) -> Bool {
   let mine=words_of(x,"teams")
-  for t in managed_teams_for(a,"people.manage") { if !has(mine,str(t,"id")) {return true} }
+  for t in managed_teams_for(a,"people.manage") { if !has(mine,str(t,"id")) && team_can_add(a,str(t,"id")) {return true} }
   false
 }
 

@@ -13,7 +13,7 @@ for lang in ['zh','zh-TW','ja','ko','en']:
         out.append('      "'+k.removeprefix('org.ui.')+'" => '+json.dumps(table[k],ensure_ascii=False))
     out.extend(['      _ => key','    }'])
 # The action picker sends the exact codes that the event labels translate.
-actions = [key.removeprefix("org.ui.action.") for key in keys if key.startswith("org.ui.action.org.") or key.startswith("org.ui.action.access.")]
+actions = [key.removeprefix("org.ui.action.") for key in keys if key.startswith("org.ui.action.org.") or key.startswith("org.ui.action.access.") or key == "org.ui.action.binding.expired"]
 out.insert(1,"let audit_actions : Array[String] = " + json.dumps(actions))
 text='\n'.join(out+['  }','}'])+'\n'
 if '--check' in sys.argv:

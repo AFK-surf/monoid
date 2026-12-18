@@ -69,7 +69,7 @@ fn bindings_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 }
 
 fn guardrails_tab(col : view::View,a : App) -> Unit {
-  let writes=has_org_perm(a,"org.settings.write")
+  let writes=writer(a) && has_org_perm(a,"org.settings.write")
   col.box(fn(sec){
     sec.rigid().gap(12.0)
     section_head(sec,a,tr(a,"guardrails"),tr(a,if writes {"guardrailsHint"} else {"readPolicy"}),fn(_){()})
@@ -171,11 +171,11 @@ fn role_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
         let b=held[i]
         if i>0 {comma_ui::divider_node(s)}
         let place=if str(b,"scope_type")=="workspace" {space_name(a,str(b,"scope_id"))} else {scope_words(a,b)}
-        held_row(s,a,b,principal_words(a,b),[place],str(b,"scope_type")!="workspace" && may_unbind(a,b),mark=true)
+        held_row(s,a,b,principal_words(a,b),[place],str(b,"scope_type")!="workspace" && may_take_back(a,b),mark=true)
       }
     })
   })
-  let copies=has_org_perm(a,"roles.manage") && str(x,"kind")!="workspace"
+  let copies=writer(a) && has_org_perm(a,"roles.manage") && str(x,"kind")!="workspace"
   if !copies {return}
   comma_ui::divider_node(content)
   content.box(fn(foot){
@@ -267,7 +267,7 @@ fn member_roles(p : view::View,a : App,x : codec::Json) -> Unit {
   for b in held { if str(b,"principal_type")=="user" && str(b,"scope_type")!="org" {direct.push(b)} }
   for b in held { if str(b,"principal_type")!="user" {inherited.push(b)} }
   drawer_section(p,a,tr(a,"memberRoles"),held.length(),fn(h){
-    if sub!="" && member_status(x)=="active" && can_any(a,"bindings.manage") {
+    if sub!="" && member_status(x)=="active" && writer(a) && can_any(a,"bindings.manage") {
       command(h,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json(obj([("sub",q(sub))])))} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
     }
   },fn(box){
@@ -278,7 +278,7 @@ fn member_roles(p : view::View,a : App,x : codec::Json) -> Unit {
       let b=direct[i]
       if i>0 || both {comma_ui::divider_node(box)}
       let lines=if str(b,"scope_type")=="team" {[lineage_of(a,str(b,"scope_id"))]} else {[]}
-      held_row(box,a,b,role_name(a,str(b,"role_id")),lines,may_unbind(a,b),org=str(b,"scope_type")=="org",inset=12.0)
+      held_row(box,a,b,role_name(a,str(b,"role_id")),lines,may_take_back(a,b),org=str(b,"scope_type")=="org",inset=12.0)
     }
     if inherited.length()==0 {return}
     if direct.length()>0 {comma_ui::divider_node(box)}

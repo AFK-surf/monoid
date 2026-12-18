@@ -265,7 +265,12 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
         }
       } else {
         text(p,tr(a,a.page),c.text_secondary)
-        if a.page=="none" {text(p,tr(a,"noOrgHint"),c.text_tertiary);command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)}
+        if a.page=="none" {
+          text(p,tr(a,"noOrgHint"),c.text_tertiary)
+          // (an organization given since: read again by hand too, as its event would)
+          command(p,a,tr(a,"reload"),fn(){ if !a.busy && !a.writing {enter_first_org(a)} },primary=true)
+          command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)
+        }
       }
       if a.error!="" {caution(p,a.error); if a.page=="loading" {command(p,a,tr(a,"retry"),fn(){start(a)})}}
     })
@@ -325,7 +330,7 @@ fn render(root : view::View, a : App) -> Unit {
   root.reacts(fn(){let _=a.redraw.get();a.feedback},fn(msg){if msg!="" {toast.show(msg,key="feedback")}})
   root.pick(fn() {
     let _ = a.redraw.get()
-    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + get(a.info, "roles").stringify() }
+    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + get(a.info, "roles").stringify() + perm_key(a) }
     (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
   }, fn(n, state) {
     a.narrow = state.1
@@ -410,16 +415,17 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 
 fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   // (each action offered to who holds its permission somewhere: the organization's, or a team's within it)
-  let people = can_any(a,"people.manage")
-  let spaces = can_any(a,"workspaces.manage")
+  // (a suspended organization offers no write: its pages read, its audit exported)
+  let w = writer(a)
+  let spaces = w && can_any(a,"workspaces.manage")
   match (a.page, a.subview) {
     ("overview", _) => if !a.narrow {
-      if people { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=!spaces,leading?=if spaces {None} else {plus(a)}) }
+      if can_invite(a) { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=!spaces,leading?=if spaces {None} else {plus(a)}) }
       if spaces { command(r,a,tr(a,"create"),fn(){ if !a.busy { open_dialog(a,"create",a.info) } },primary=true,leading=comma_icons::outlined_plus_small) }
     }
     ("teams", _) => {
       if !a.tight { search_box(r,a,layer) }
-      if people { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
+      if can_invite(a) { command(r,a,tr(a,"invite"),fn(){ if !a.busy { open_dialog(a,"add",a.info) } },primary=true,leading?=plus(a)) }
     }
     ("workspaces", "ws") => ()
     ("workspaces", _) => {
@@ -437,17 +443,17 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     }
     ("infra", _) => {
       if infra_tab(a) == "pools" {
-        if can_any(a,"infra.manage") { command(r,a,tr(a,"poolNew"),fn(){ if !a.busy { open_dialog(a,"poolNew",a.info) } },primary=true,leading?=plus(a)) }
+        if w && can_any(a,"infra.manage") { command(r,a,tr(a,"poolNew"),fn(){ if !a.busy { open_dialog(a,"poolNew",a.info) } },primary=true,leading?=plus(a)) }
       } else if enrolls_agents(a) {
         command(r,a,tr(a,"enrollAgent"),fn(){ if !a.busy { open_dialog(a,"enroll",json(obj([("mode",q("agent"))]))) } },primary=true,leading?=plus(a))
       }
     }
     // (a role made by who holds `roles.manage`; given by who holds `bindings.manage` somewhere: `#mayBind` says what)
     ("policies", _) => match policy_tab(a) {
-      "roles" => if has_org_perm(a,"roles.manage") {
+      "roles" => if w && has_org_perm(a,"roles.manage") {
         command(r,a,tr(a,"roleNew"),fn(){ if !a.busy { open_dialog(a,"roleNew",json("{}")) } },primary=true,leading?=plus(a))
       }
-      "bindings" => if can_any(a,"bindings.manage") {
+      "bindings" => if w && can_any(a,"bindings.manage") {
         command(r,a,tr(a,"bindingAdd"),fn(){ if !a.busy { open_dialog(a,"bindingAdd",json("{}")) } },primary=true,leading?=plus(a))
       }
       _ => ()
@@ -483,10 +489,10 @@ fn page_actions(r : view::View, a : App, layer : comma_ui::Layer) -> Unit {
 }
 
 // (an agent station enrolled into a workspace managed, or into the inventory by who keeps it)
-fn enrolls_agents(a : App) -> Bool { can_any(a,"workspaces.manage") || inventory(a) }
+fn enrolls_agents(a : App) -> Bool { writer(a) && (can_any(a,"workspaces.manage") || inventory(a)) }
 
 // (a key puts machines into a workspace, a pool or the inventory: who manages one of them)
-fn makes_keys(a : App) -> Bool { enrolls_agents(a) || can_any(a,"infra.manage") }
+fn makes_keys(a : App) -> Bool { writer(a) && (enrolls_agents(a) || can_any(a,"infra.manage")) }
 
 // (no glyph where the window is narrow: the words alone fit)
 fn plus(a : App) -> Option[comma_icons::Icon] { if a.narrow { None } else { Some(comma_icons::outlined_plus_small) } }

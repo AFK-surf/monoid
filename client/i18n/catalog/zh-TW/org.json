@@ -147,6 +147,9 @@
   "org.ui.err.too_many_keys": "有效接入密鑰已達上限，請先撤銷不再使用的密鑰。",
   "org.ui.err.reason_required": "請填寫介入原因後再送出。",
   "org.ui.err.invalid_days": "請輸入 1 至 3650 之間的整數作為有效天數。",
+  "org.ui.err.invalid_email": "電子郵件地址格式不正確，請檢查後重試。",
+  "org.ui.err.invalid_limits": "請為每項配額填寫允許範圍內的整數。",
+  "org.ui.err.invalid_status": "無法設定為該成員狀態，請重新整理後重試。",
   "org.ui.err.afk_login_failed": "AFK 登入未完成，請重試。",
   "org.ui.err.apple_login_failed": "Apple 登入未完成，請重試或改用其他登入方式。",
   "org.ui.err.google_login_failed": "登入未完成，請重試。",
@@ -273,7 +276,7 @@
   "org.ui.err.grant_not_found": "該委派已被撤銷，請重新整理後查看。",
   "org.ui.err.invalid_expires": "有效期不正確：到期時間須在未來，臨時介入最長 2 小時，限時管理員所授期限不可晚於自身授權到期。請重新選擇。",
   "org.ui.err.invalid_mode": "接入方式不正確，請重新選擇。",
-  "org.ui.err.invalid_name": "請輸入名稱後再儲存。",
+  "org.ui.err.invalid_name": "請輸入名稱（不超過 80 個字元）後再儲存。",
   "org.ui.err.invalid_policy": "策略取值不正確，請重新整理後再試。",
   "org.ui.err.invalid_request": "送出的內容不完整，請檢查後再試。",
   "org.ui.err.invalid_role": "該角色不能用於此處，請換一個角色。",
@@ -331,6 +334,8 @@
   "org.ui.noPools": "還沒有算力池",
   "org.ui.noPoolsHint": "新增算力池並接入算力節點，再接入需要它的工作區。",
   "org.ui.noPoolsYet": "請先新增一個算力池。",
+  "org.ui.noAccessCandidates": "暫無其他可新增的已啟用成員。請先邀請成員，或在左側組織架構中勾選部門。",
+  "org.ui.noAgentSpaces": "你管理的工作區都已有 Agent 工作站。請先釋放一個，或新增工作區。",
   "org.ui.noServed": "尚未服務任何工作區",
   "org.ui.noTeam": "不歸屬部門",
   "org.ui.noTeams": "還沒有部門",
@@ -583,5 +588,6 @@
   "org.ui.teamAddFailed": "{who} 未能加入：{why}",
   "org.ui.teamAddLeft": "其餘 {n} 人尚未提交，處理後可直接重試。",
   "org.ui.truncatedNarrow": "記錄較多，只匯出了最新部分。縮小時間範圍可匯出其餘記錄。",
-  "org.ui.err.invalid_cursor": "匯出游標已失效，請重新匯出。"
+  "org.ui.err.invalid_cursor": "匯出游標已失效，請重新匯出。",
+  "org.ui.inviteTooLarge": "單次邀請的電子郵件過多，請分批提交。"
 }

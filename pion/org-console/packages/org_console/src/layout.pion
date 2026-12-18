@@ -86,8 +86,9 @@ fn ink_button(n : view::View, a : App, label : () -> String, press : () -> Unit,
   out[0]
 }
 
-fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, tertiary~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false, leading? : comma_icons::Icon) -> Unit {
-  let off = fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) }
+fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, tertiary~ : Bool = false, trailing~ : Bool = false, always~ : Bool = false, while_busy~ : Bool = false, leading? : comma_icons::Icon) -> Unit {
+  // (`while_busy`: off while any read is in flight too, as it is now, never as it was when the page was made)
+  let off = fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) || while_busy && a.busy }
   if primary {
     let b = ink_button(n,a,fn(){ label },press,disabled=off,height=if a.narrow { 44.0 } else { 32.0 },leading?=leading)
     if trailing { b.margin((0.0, 0.0, -8.0, 0.0)) }
