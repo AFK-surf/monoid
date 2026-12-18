@@ -236,7 +236,7 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let in_use = fn() { in_use_id() == id }
     let pick = fn() {
       if signals::untracked(in_use) {
-        close()
+        switch_workspace(src, id, closes=close)
       } else {
         hold()
         switch_workspace(src, id, closes=close)

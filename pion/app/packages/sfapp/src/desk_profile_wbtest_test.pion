@@ -1179,3 +1179,59 @@ test "first station gate follows the roster without reading details for a popula
   n.set(1)
   if gate.get() != .None { panic("first station added") }
 }
+
+///|
+test "first station gate stays reachable from global inbox via workspace switch, active workspace pick, and rail entry" {
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester([], mode="settings-first-station", before=fn(src) {
+    src_ref.v = Some(src)
+    settings::fixture_page("settings-first-station") |> ignore
+    (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("inbox", codec::Json::True)]))]), sfbase::answer_unread)
+  })
+  let src = collections::opt_unwrap(src_ref.v)
+  t.draw()
+  if t.find("添加第一台 station") is None { panic("initial onboarding missing") }
+  // Open global inbox from the first-station top bar bell: places inbox at root so inbox navigation works.
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  let inbox_pages = sfbase::app.nav.pages()
+  if inbox_pages.is_empty() || inbox_pages[0] != .Place("attention") { panic("top bar bell did not root inbox") }
+  if t.find("添加第一台 station") is Some(_) { panic("onboarding still covered inbox") }
+  // The rail retains a workspace entry while in inbox on a 0-station workspace, returning to onboarding on click.
+  let station_btn = sf::t("android-chat.home.stations", args=[("said", sfdesk::rail_stations_label(src, "ws1"))])
+  if t.query(.Button, label=station_btn) is None { panic("rail lost Station entry for 0-station workspace in inbox: " + station_btn) }
+  t.click(.Button, label=station_btn)
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is None { panic("clicking rail Station entry did not return to onboarding") }
+  // Return to inbox, then pick the already-active 0-station workspace from the workspace switcher to re-enter it.
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("inbox did not open a second time") }
+  t.click(.Button, label="星火工作室")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is None { panic("picking active 0-station workspace in inbox did not enter onboarding") }
+  // Switch from a populated workspace while in global inbox to a 0-station workspace: exits inbox into onboarding.
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("个人")
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  let w2 = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  if w2.id != "ws2" { panic("did not switch to ws2: " + w2.id) }
+  if sfbase::workspace_gate(src, w2) != .None || t.query(.Button, label="对话") is None { panic("populated workspace ws2 did not show its normal rail") }
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages()[0] != .Place("attention") { panic("ws2 rail bell did not open inbox") }
+  t.click(.Button, label="个人")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("星火工作室")
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  let w1 = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  if w1.id != "ws1" { panic("did not switch back to ws1: " + w1.id) }
+  if sfbase::app.nav.pages()[0] == .Place("attention") { panic("switching workspace from global inbox stayed in inbox") }
+  if t.find("添加第一台 station") is None || t.query(.Button, label="对话") is Some(_) { panic("switching from inbox to 0-station workspace did not show full-window onboarding") }
+  let (ox, _) = collections::opt_unwrap(t.find("添加第一台 station"))
+  if (ox - 640.0).abs() > 2.0 { panic("onboarding off center after inbox switch: \{ox}") }
+  if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout faults after inbox round-trip") }
+}

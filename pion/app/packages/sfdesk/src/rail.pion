@@ -229,7 +229,9 @@ fn rail_shown(src : sfbase::Source, w : sfbase::Workspace) -> Array[String] {
 /// place taken out of the rail while it is in view is another entry at their foot, not the same moved there (Rail.tsx's
 /// `added-` key: not moved or taken out, it is not kept), so the rail closes its room where it was and opens it there.
 fn rail_shown_entries(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Bool, String)] {
-  if sfbase::workspace_gate(src, w) == .NoStation { return [] }
+  if sfbase::workspace_gate(src, w) == .NoStation {
+    return [(true, if rail_place_allowed(w.id, "stations") { "stations" } else { "chats" })]
+  }
   // (待处理 over them all while 收件箱 is on: rail_global_attention_node, never one of the workspace's places)
   let places = if sfbase::inbox_on(src) {
     collections::arr_filter(rail_items(src, w.id), fn(p) { p != "attention" })

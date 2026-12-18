@@ -1062,9 +1062,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
         if waiting == "" { name } else { name + " · " + waiting }
       }
       let key = rail_key_node(row, tips, at, here, kept_label, fn() {
-        if !signals::untracked(here) {
-          sfpages::switch_workspace(src, id)
-        }
+        sfpages::switch_workspace(src, id)
       }, square=true, lit=false, fn(k) {
         // its mark, else its letter (sfpages' workspace_mark), as the list's rows have it
         k.sq.pick(fn() { if marked() { 1 } else { 0 } }, fn(m, which) {
