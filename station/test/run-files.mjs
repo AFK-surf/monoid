@@ -90,9 +90,9 @@ if (process.argv[2] === "--batch") {
     /node:child_process|spawnSync|execFileSync|execSync|\bspawn\(|\bexecFile\(/,
     /node:worker_threads|LOCK_FORK_WORKERS/,
     /left-running|STILLFAIL_TEST_FILE|store-template|setup-env/,
-    /\b(setStationLang|stationLang\s*\(|learn\s*\(|hearLines|setLog|globalThis\b|console\.)/,
-    /mock\.module|Module\.registerHooks/,
-    /createServer|node:net|node:http|node:dgram/,
+    /\b(setStationLang|stationLang\s*\(|learn\s*\(|learnCatalog\s*\(|hearLines|setLog|globalThis\b|console\.|ConfigFile\b)/,
+    /mock\.module|mock\.timers|mock\.method\(\s*(?:wall|Date)\b|Module\.registerHooks|Date\.now\s*=|wall\.\w+\s*=/,
+    /createServer|node:net|node:http|node:dgram|memoryMesh/,
     /from\s+["']\.\/(_[\w-]+|move-world|accounts-fakes)\.ts["']/,
     /read\/pool\.ts|read\/mb-reader\.ts|readersOf|pionBinary|readerSkip|\bnew\s+Readers\b|\bnew\s+Jobs\b/,
   ];
