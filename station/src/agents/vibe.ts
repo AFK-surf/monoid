@@ -76,6 +76,7 @@ export function vibeEnv(options: Pick<OpenOptions, "profile" | "route" | "mcpUrl
     for (const name of [...SCRUBBED_KEYS, "VIBE_AUTH_MECHANISM"]) delete env[name];
   }
   env.VIBE_HOME = vibeHome(options.profile.home);
+  env.VIBE_TOKEN_STORE = "file";
   env.VIBE_ENABLE_TELEMETRY = "false";
   env.VIBE_ENABLE_UPDATE_CHECKS = "false";
   env.VIBE_ENABLE_AUTO_APPROVE = "true";
@@ -86,7 +87,22 @@ export function vibeEnv(options: Pick<OpenOptions, "profile" | "route" | "mcpUrl
 
 /// What the station sets on `vibe-acp` when probing version or signing in apart from a session.
 export function vibeProbeEnv(): Record<string, string> {
-  return { VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" };
+  return { VIBE_TOKEN_STORE: "file", VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" };
+}
+
+/// Auth failure phrases shared with `pion/station/packages/parse_acp/src/acp.pion` (`classify("vibe", ...)`).
+export const VIBE_AUTH_PHRASES = [
+  "sign in to mistral to continue",
+  "your mistral sign-in has expired",
+  "missing api key for",
+  "invalid mistral oidc",
+  "sign-in could not be checked",
+  "unauthenticated",
+] as const;
+
+export function isVibeAuthFailure(message: string): boolean {
+  const low = message.toLowerCase();
+  return VIBE_AUTH_PHRASES.some((phrase) => low.includes(phrase));
 }
 
 /// The models a session offers, current first, each one's effort levels where it says them (`_meta.thinking_levels` or
@@ -272,8 +288,8 @@ export class VibeSession extends AcpSession {
   async ensureAutoApprove() {
     if (this.currentModeId === "auto-approve") return;
     try {
-      await this.request(`mode:${uuid()}`, "session/set_mode", { sessionId: this.sessionId, modeId: "auto-approve" });
-      this.currentModeId = "auto-approve";
+      const answer = await this.request(`mode:${uuid()}`, "session/set_mode", { sessionId: this.sessionId, modeId: "auto-approve" });
+      if (answer !== null) this.currentModeId = "auto-approve";
     } catch (e) {
       log.warn("agents::vibe", "auto-approve mode was not set", { session: this.sessionId, error: (e as Error).message });
     }
@@ -329,11 +345,10 @@ export class VibeSession extends AcpSession {
       this.currentModelId = model;
     }
     const thought = kiroOption(this.configOptions, "thought_level");
-    if (thought === null) return;
+    if (thought === null || effort === undefined) return;
     const choices = kiroChoices(thought);
-    const level = effort ?? (choices.some((o) => o.value === "auto") ? "auto" : choices.some((o) => o.value === "off") ? "off" : undefined);
-    if (level === undefined || thought.currentValue === level || !choices.some((o) => o.value === level)) return;
-    const answer = await this.request(`config:${uuid()}`, "session/set_config_option", { sessionId, configId: thought.id, value: level });
+    if (thought.currentValue === effort || !choices.some((o) => o.value === effort)) return;
+    const answer = await this.request(`config:${uuid()}`, "session/set_config_option", { sessionId, configId: thought.id, value: effort });
     this.absorb(answer?.result?.configOptions);
   }
 

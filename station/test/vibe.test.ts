@@ -101,7 +101,7 @@ test("vibe helpers: catalog, usage (cachedReadTokens), version, scrubbed env, Mi
   assert.equal(vibeVersionOk("3.2.3"), false);
   assert.equal(vibeVersionOk(undefined), false);
   assert.deepEqual(vibeScrubbed({ PATH: "/bin", VIBE_HOME: "/x", VIBE_MODEL: "a", MISTRAL_API_KEY: "secret" }), { PATH: "/bin" });
-  assert.deepEqual(vibeProbeEnv(), { VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" });
+  assert.deepEqual(vibeProbeEnv(), { VIBE_TOKEN_STORE: "file", VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_APPROVE: "true" });
   assert.equal(isAbsolute(vibeHome(join("homes", "v1"))), true);
   assert.deepEqual(accessKinds("vibe"), ["subscription", "api-provider", "env"]);
   const mistralKeyProfile: Profile = { id: "m1", home: "/h", access: { kind: "api-provider", provider: "mistral", key: "mk-test" } };
@@ -121,6 +121,7 @@ test("vibe session: VIBE_HOME, scrubbed env, auto-approve mode, <stillfail-conte
   assert.deepEqual(first.args, []);
   assert.deepEqual(first.env, {
     VIBE_HOME: vibeHome(options.profile.home),
+    VIBE_TOKEN_STORE: "file",
     VIBE_ENABLE_TELEMETRY: "false",
     VIBE_ENABLE_UPDATE_CHECKS: "false",
     VIBE_ENABLE_AUTO_APPROVE: "true",
@@ -187,8 +188,9 @@ test("vibe model/thinking retune, catalog, version check, and auth failure class
   await s2.dispose();
 });
 
-test("vibe delegated OIDC login flow via LoginManager writes credentials to VIBE_HOME", async () => {
+test("vibe delegated OIDC login flow via LoginManager sends _meta fields, requires completed status, and writes VIBE_HOME", async () => {
   const home = join(data, "vibe-login-home");
+  const loginDump = join(data, "vibe-login-dump");
   const states: string[] = [];
   let seenUrl: string | null = null;
   const logins = new LoginManager(
@@ -202,17 +204,40 @@ test("vibe delegated OIDC login flow via LoginManager writes credentials to VIBE
     if (job) {
       states.push(job.state);
       if (job.url) seenUrl = job.url;
-      if (id === "vibe-sub" && job.state === "done") resolveDone();
+      if (id === "vibe-sub" && (job.state === "done" || job.state === "failed")) resolveDone();
     }
   });
+  const savedEnv = { FAKE_DUMP: process.env.FAKE_DUMP, FAKE_VIBE_AUTH_FAIL: process.env.FAKE_VIBE_AUTH_FAIL };
   try {
+    process.env.FAKE_DUMP = loginDump;
+    delete process.env.FAKE_VIBE_AUTH_FAIL;
     await logins.start({ id: "vibe-sub", runtime: "vibe", home }, "en");
-    if (logins.get("vibe-sub")?.state !== "done") await loginDone;
+    if (logins.get("vibe-sub")?.state !== "done" && logins.get("vibe-sub")?.state !== "failed") await loginDone;
+    assert.equal(logins.get("vibe-sub")?.state, "done");
     assert.equal(seenUrl, "https://console.mistral.ai/auth/vibe?attempt=attempt-vibe-1");
     assert.equal(states.includes("needs_approval"), true);
     assert.equal(existsSync(join(vibeHome(home), "oidc_tokens.json")), true);
     assert.equal(existsSync(join(vibeHome(home), "auth_mechanism.json")), true);
+    assert.equal(started(loginDump)[0]?.env?.VIBE_TOKEN_STORE, "file");
+    assert.deepEqual(sent(loginDump, "authenticate"), [
+      { methodId: "browser-auth-delegated", _meta: { action: "start", signInTarget: "mistral" } },
+      { methodId: "browser-auth-delegated", _meta: { action: "complete", attemptId: "attempt-vibe-1" } },
+    ]);
+
+    // Non-"completed" status on complete response must fail instead of falsely succeeding.
+    let resolveFail!: () => void;
+    const failDone = new Promise<void>((r) => { resolveFail = r; });
+    logins.changes((id) => {
+      const job = logins.get(id);
+      if (id === "vibe-incomplete" && (job?.state === "done" || job?.state === "failed")) resolveFail();
+    });
+    delete process.env.FAKE_DUMP;
+    process.env.FAKE_VIBE_AUTH_FAIL = "incomplete";
+    await logins.start({ id: "vibe-incomplete", runtime: "vibe", home: join(data, "vibe-login-incomplete") }, "en");
+    if (logins.get("vibe-incomplete")?.state !== "done" && logins.get("vibe-incomplete")?.state !== "failed") await failDone;
+    assert.equal(logins.get("vibe-incomplete")?.state, "failed");
   } finally {
+    for (const [k, v] of Object.entries(savedEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     await logins.close();
   }
 });

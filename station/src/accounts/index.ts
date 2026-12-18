@@ -24,7 +24,7 @@ import { AgyNoCatalog, agyAccountFile, agyCompany, agyEmailIn, agyToken, classif
 import { agyVerify } from "./agy-quota.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
 import { type KiroMethod, kiroAccountFile, kiroMacSessionHome, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
-import { vibeHome } from "../agents/vibe.ts";
+import { isVibeAuthFailure, vibeHome } from "../agents/vibe.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel, type Profile as RuntimeProfile } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { acpEnvValid, acpSpec } from "../agents/generic-acp-profile.ts";
@@ -2942,15 +2942,8 @@ export class Accounts {
         });
       } catch (e) {
         const msg = (e as Error).message || String(e);
-        const low = msg.toLowerCase();
-        const isAuth =
-          low.includes("sign in to mistral") ||
-          low.includes("sign-in has expired") ||
-          low.includes("missing api key") ||
-          low.includes("unauthenticated") ||
-          low.includes("invalid mistral oidc");
         Object.assign(check, {
-          state: isAuth && accessKind(profile) === "subscription" ? "needs_login" : "failed",
+          state: isVibeAuthFailure(msg) && accessKind(profile) === "subscription" ? "needs_login" : "failed",
           detail: msg,
           models: null,
           checkedAt: wall.now(),

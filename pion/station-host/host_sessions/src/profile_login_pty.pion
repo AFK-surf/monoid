@@ -104,8 +104,10 @@ fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String
         ("method", base_codec::json_str("authenticate")),
         ("params", base_codec::json_obj([
           ("methodId", base_codec::json_str("browser-auth-delegated")),
-          ("action", base_codec::json_str("start")),
-          ("signInTarget", base_codec::json_str("mistral")),
+          ("_meta", base_codec::json_obj([
+            ("action", base_codec::json_str("start")),
+            ("signInTarget", base_codec::json_str("mistral")),
+          ])),
         ])),
       ])) + "\n"
       match p.child { Some(ch) => { let _ = ch.write_stdin(ask.to_bytes()) }; None => () }
@@ -136,13 +138,19 @@ fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String
         ("method", base_codec::json_str("authenticate")),
         ("params", base_codec::json_obj([
           ("methodId", base_codec::json_str("browser-auth-delegated")),
-          ("action", base_codec::json_str("complete")),
-          ("attemptId", base_codec::json_str(attempt_id)),
+          ("_meta", base_codec::json_obj([
+            ("action", base_codec::json_str("complete")),
+            ("attemptId", base_codec::json_str(attempt_id)),
+          ])),
         ])),
       ])) + "\n"
       match p.child { Some(ch) => { let _ = ch.write_stdin(ask.to_bytes()) }; None => () }
     } else if id_num == 3 && st.step == 2 {
       if err_msg != "" { return (changed, Some(err_msg), false) }
+      let status = field(prop(prop(prop(msg, "result"), "_meta"), "browser-auth-delegated"), "status")
+      if status != "completed" {
+        return (changed, Some("Mistral Vibe sign-in did not complete"), false)
+      }
       return (true, None, true)
     }
   }

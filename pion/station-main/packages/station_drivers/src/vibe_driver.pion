@@ -54,6 +54,7 @@ pub fn vibe_env(opts : OpenOptions) -> Array[(String, String)] {
     env = env_delete(env, "VIBE_AUTH_MECHANISM")
   }
   env = env_set(env, "VIBE_HOME", vibe_home(opts.profile.home, opts.sep))
+  env = env_set(env, "VIBE_TOKEN_STORE", "file")
   env = env_set(env, "VIBE_ENABLE_TELEMETRY", "false")
   env = env_set(env, "VIBE_ENABLE_UPDATE_CHECKS", "false")
   env = env_set(env, "VIBE_ENABLE_AUTO_APPROVE", "true")
@@ -127,7 +128,7 @@ pub fn vibe_turn_usage(answer : base_codec::Json) -> Option[base_codec::Json] {
 
 /// What the station sets on `vibe-acp` when probing version or signing in apart from a session (vibe.ts `vibeProbeEnv`).
 pub fn vibe_probe_env() -> Array[(String, String)] {
-  [("VIBE_ENABLE_TELEMETRY", "false"), ("VIBE_ENABLE_UPDATE_CHECKS", "false"), ("VIBE_ENABLE_AUTO_APPROVE", "true")]
+  [("VIBE_TOKEN_STORE", "file"), ("VIBE_ENABLE_TELEMETRY", "false"), ("VIBE_ENABLE_UPDATE_CHECKS", "false"), ("VIBE_ENABLE_AUTO_APPROVE", "true")]
 }
 
 /// The models Vibe's `model` option offers (current first), and each model's thinking levels (from

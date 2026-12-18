@@ -29,6 +29,7 @@ if (dump) {
       args,
       env: {
         VIBE_HOME: home,
+        VIBE_TOKEN_STORE: process.env.VIBE_TOKEN_STORE ?? null,
         VIBE_ENABLE_TELEMETRY: process.env.VIBE_ENABLE_TELEMETRY ?? null,
         VIBE_ENABLE_UPDATE_CHECKS: process.env.VIBE_ENABLE_UPDATE_CHECKS ?? null,
         VIBE_ENABLE_AUTO_APPROVE: process.env.VIBE_ENABLE_AUTO_APPROVE ?? null,
@@ -118,7 +119,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       out({ id: m.id, error: { code: -32602, message: `Unsupported auth method: ${p.methodId}` } });
       continue;
     }
-    if (p.action === "start") {
+    // ACP SDK 1.0.0 AuthenticateRequest only passes `methodId` and `_meta`; top-level fields are dropped and
+    // missing `_meta.action` defaults to "start".
+    const metaIn = p._meta && typeof p._meta === "object" ? p._meta : {};
+    const action = typeof metaIn.action === "string" ? metaIn.action : "start";
+    if (action === "start") {
       if (process.env.FAKE_VIBE_AUTH_FAIL === "start") {
         out({ id: m.id, error: { code: -32603, message: "OIDC sign-in failed to start." } });
         continue;
@@ -131,17 +136,21 @@ for await (const line of createInterface({ input: process.stdin })) {
         ...(process.env.FAKE_VIBE_DEVICE_FLOW === "1" ? { userCode: "VIBE-1234" } : {}),
       };
       out({ id: m.id, result: { _meta: { "browser-auth-delegated": meta } } });
-    } else if (p.action === "complete") {
+    } else if (action === "complete") {
       if (process.env.FAKE_VIBE_AUTH_FAIL === "complete") {
         out({ id: m.id, error: { code: -32602, message: "OIDC sign-in was cancelled." } });
+        continue;
+      }
+      if (process.env.FAKE_VIBE_AUTH_FAIL === "incomplete") {
+        out({ id: m.id, result: { _meta: { "browser-auth-delegated": { attemptId: metaIn.attemptId, status: "pending" } } } });
         continue;
       }
       mkdirSync(home, { recursive: true });
       writeFileSync(join(home, "oidc_tokens.json"), JSON.stringify({ access_token: "tok" }) + "\n");
       writeFileSync(join(home, "auth_mechanism.json"), JSON.stringify({ mechanism: "oidc" }) + "\n");
-      out({ id: m.id, result: { _meta: { "browser-auth-delegated": { attemptId: p.attemptId, status: "completed" } } } });
+      out({ id: m.id, result: { _meta: { "browser-auth-delegated": { attemptId: metaIn.attemptId, status: "completed" } } } });
     } else {
-      out({ id: m.id, error: { code: -32602, message: `Unsupported action: ${p.action}` } });
+      out({ id: m.id, error: { code: -32602, message: `Unsupported action: ${action}` } });
     }
   } else if (m.method === "session/new") {
     if (auth === "missing") {

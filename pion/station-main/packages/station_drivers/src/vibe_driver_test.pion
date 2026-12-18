@@ -15,7 +15,7 @@ test "vibe: launch env, VIBE_HOME, scrubbed vars, Mistral API key provider, vers
   let s = make(sub)
   expect(s.program == "vibe-acp" && s.args.length() == 0, "vibe-acp program")
   expect(s.env_var("VIBE_HOME") == Some("/data/homes/v1/vibe/home"), "VIBE_HOME")
-  expect(s.env_var("VIBE_ENABLE_TELEMETRY") == Some("false") && s.env_var("VIBE_ENABLE_UPDATE_CHECKS") == Some("false") && s.env_var("VIBE_ENABLE_AUTO_APPROVE") == Some("true"), "vibe switches")
+  expect(s.env_var("VIBE_TOKEN_STORE") == Some("file") && s.env_var("VIBE_ENABLE_TELEMETRY") == Some("false") && s.env_var("VIBE_ENABLE_UPDATE_CHECKS") == Some("false") && s.env_var("VIBE_ENABLE_AUTO_APPROVE") == Some("true"), "vibe switches")
   expect(s.env_var("MISTRAL_API_KEY") is None && s.env_var("VIBE_ACTIVE_MODEL") is None, "scrubbed on subscription")
   expect(profile_supports_runtime(api, RuntimeKind::Vibe), "mistral api-provider supports vibe")
   let a = make(api)

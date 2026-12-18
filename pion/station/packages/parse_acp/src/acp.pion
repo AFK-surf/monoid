@@ -607,7 +607,7 @@ pub fn classify(flavor : String, text : String) -> String {
     if low.contains("out of vibe allowance") || low.contains("vibe allowance") {
       "rate_limit"
     } else {
-      parse_claude::failure_of(text, auth=["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked"])
+      parse_claude::failure_of(text, auth=["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked", "unauthenticated"])
     }
   } else if flavor == "agy" {
     parse_claude::failure_of(

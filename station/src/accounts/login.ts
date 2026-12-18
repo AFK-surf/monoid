@@ -1278,7 +1278,7 @@ export class LoginManager {
             jsonrpc: "2.0",
             id: 2,
             method: "authenticate",
-            params: { methodId: "browser-auth-delegated", action: "start", signInTarget: "mistral" },
+            params: { methodId: "browser-auth-delegated", _meta: { action: "start", signInTarget: "mistral" } },
           })}\n`,
         );
       } else if (msg?.id === 2 && running.vibe.step === "start") {
@@ -1304,11 +1304,15 @@ export class LoginManager {
             jsonrpc: "2.0",
             id: 3,
             method: "authenticate",
-            params: { methodId: "browser-auth-delegated", action: "complete", attemptId },
+            params: { methodId: "browser-auth-delegated", _meta: { action: "complete", attemptId } },
           })}\n`,
         );
       } else if (msg?.id === 3 && running.vibe.step === "complete") {
         if (errMsg !== null) return this.finish(profile, "failed", errMsg);
+        const status = msg?.result?._meta?.["browser-auth-delegated"]?.status;
+        if (status !== "completed") {
+          return this.finish(profile, "failed", "Mistral Vibe sign-in did not complete");
+        }
         running.child?.stdin?.end();
         return this.finish(profile, "done", null);
       }
