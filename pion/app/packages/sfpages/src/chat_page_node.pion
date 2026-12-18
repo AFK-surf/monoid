@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -184,7 +185,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
   // is told it, as under a Tester)
   let opening : Option[ChatOpening] = match chat_open_timing.v {
-    Some(_) => Some(ChatOpening::{ from: v.cause_at(), core_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false })
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), mount_at: hostapi::now(), core_at: -1.0, recv_at: -1.0, ws_at: -1.0, open_id: 0, bones: false, told: false })
     Option::None => Option::None
   }
   match opening {
@@ -230,6 +231,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       match opening {
         Some(o) if o.core_at < 0.0 => {
           o.core_at = v.cause_at()
+          o.recv_at = hostapi::now()
           o.capture_open_id(r)
         }
         _ => ()
@@ -335,6 +337,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           // (shown here before the reactions above ran: both had come by now)
           if op.core_at < 0.0 {
             op.core_at = o.cause_at()
+            op.recv_at = hostapi::now()
             op.capture_open_id(r)
           }
           if op.ws_at < 0.0 {
@@ -463,6 +466,8 @@ pub struct ChatOpenTiming {
   cancelled : Bool
   first : Bool
   open_id : Int
+  mount_lag_ms : Double
+  recv_lag_ms : Double
 }
 
 ///|
@@ -470,7 +475,9 @@ pub struct ChatOpenTiming {
 /// workspaces' list took it in (-1.0 not yet), whether its bones showed, whether it was told.
 struct ChatOpening {
   from : Double
+  mount_at : Double
   mut core_at : Double
+  mut recv_at : Double
   mut ws_at : Double
   mut open_id : Int
   mut bones : Bool
@@ -505,6 +512,7 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
   let since = fn(t : Double) { if t >= 0.0 { t - self.from } else { -1.0 } }
   let current_id = read_chat_open_sub_id(r)
   let open_id = if current_id > 0 { current_id } else { self.open_id }
+  let lag = fn(a : Double, b : Double) -> Double { if a >= 0.0 && b >= a && b - a < 60000.0 { b - a } else { -1.0 } }
   match chat_open_timing.v {
     Some(tell) =>
     tell(ChatOpenTiming::{
@@ -515,6 +523,8 @@ fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool, r : sfba
       cancelled: cancelled,
       first: first,
       open_id: open_id,
+      mount_lag_ms: lag(self.from, self.mount_at),
+      recv_lag_ms: lag(self.core_at, self.recv_at),
     })
     Option::None => ()
   }
