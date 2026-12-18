@@ -56,6 +56,11 @@ pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
 let JOB_RUNS_UNBOUND_INDEX : String = "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL"
 let JOB_RUNS_UNBOUND_INLINE_CAP : Int = 512
 
+/// Per-session schedules newest-first (`schedule_jobs_of`, `schedule_carried_of`, `schedules_stop_of_session_in_tx`).
+/// Built inline at open only through 512 jobs; larger existing DBs build it once in background via ReadIndexBuilder.
+pub let JOBS_SCHEDULE_BY_SESSION_INDEX : String = "CREATE INDEX IF NOT EXISTS jobs_schedule_by_session ON jobs (session_key, started_at DESC) WHERE kind = 'schedule'"
+let JOBS_SCHEDULE_BY_SESSION_INLINE_CAP : Int = 512
+
 /// An existing index or a history too large to index at open needs no write lock.
 pub fn unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   if db.has_schema("index", "job_runs_unbound")? { return Ok(true) }
@@ -65,6 +70,35 @@ pub fn unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 fn install_unbound(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if unbound_ready(db)? { return Ok(()) }
   db.exec(JOB_RUNS_UNBOUND_INDEX)
+}
+
+/// An existing `jobs_schedule_by_session` index or a jobs table too large to index at open needs no write lock.
+pub fn schedule_by_session_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if db.has_schema("index", "jobs_schedule_by_session")? { return Ok(true) }
+  if db.first("SELECT 1 AS x FROM pragma_table_info('jobs') WHERE name = 'started_at' LIMIT 1", [])?.is_none() {
+    return Ok(true)
+  }
+  Ok(db.first("SELECT 1 FROM jobs LIMIT 1 OFFSET ?1", [base_codec::json_int(JOBS_SCHEDULE_BY_SESSION_INLINE_CAP)])?.is_some())
+}
+
+fn install_schedule_by_session_inline(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if schedule_by_session_ready(db)? { return Ok(()) }
+  db.exec(JOBS_SCHEDULE_BY_SESSION_INDEX)
+}
+
+/// Builds `jobs_schedule_by_session` once in background (`ReadIndexBuilder`) for large existing DBs.
+pub fn install_schedule_by_session_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "jobs_schedule_by_session")? || !db.has_schema("table", "jobs")? {
+    return Ok(())
+  }
+  let cols = match db.first("SELECT COUNT(*) AS n FROM pragma_table_info('jobs') WHERE name IN ('session_key', 'started_at', 'kind')", [])? {
+    Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  if cols < 3 {
+    return Ok(())
+  }
+  db.exec(JOBS_SCHEDULE_BY_SESSION_INDEX)
 }
 
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
@@ -87,9 +121,15 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
   db.exec(JOBS_DUE_INDEX)?
   db.exec(JOBS_PAUSED_INDEX)?
-  if !db.autocommit() { return install_unbound(db) }
-  if unbound_ready(db)? { return Ok(()) }
-  db.tx(install_unbound)
+  if !db.autocommit() {
+    install_unbound(db)?
+    return install_schedule_by_session_inline(db)
+  }
+  if unbound_ready(db)? && schedule_by_session_ready(db)? { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    install_unbound(t)?
+    install_schedule_by_session_inline(t)
+  })
 }
 
 fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_type : String) -> Result[Unit, sql_db::SqlError] {
