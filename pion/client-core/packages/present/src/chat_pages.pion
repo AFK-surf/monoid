@@ -691,20 +691,6 @@ pub fn chat_letters_value(
   base_codec::json_obj([("title", title), ("chats", base_codec::json_arr(chats)), ("whole", base_codec::json_bool(whole))])
 }
 
-/// A chat's messages that say something besides words, as its page draws them (`#thingsMade`): not letters, not
-/// still.fail's, those with files or a web address.
-pub fn things_messages(
-  thread : base_codec::Json,
-  agents : Array[base_codec::Json],
-  entries : Array[(Int, base_codec::Json)],
-  p : PagePeople,
-  md_of : (String) -> base_codec::Json,
-  lang : String,
-  brand : String,
-) -> Array[base_codec::Json] {
-  things_shown(things_merged(thread, entries, lang), agents, p, md_of, lang, brand)
-}
-
 /// The messages of `entries` merged with their edits (`merge`) that say something besides words: not letters, not
 /// still.fail's, those with files or a web address; not yet drawn. Of the same entries, or of only those that may
 /// (`entry_things_rows` and the messages their edits change), it comes out the same.
@@ -880,31 +866,6 @@ pub fn chat_outline_value_meta(
     ("of", base_codec::json_int(of)),
     ("whole", base_codec::json_bool(whole)),
   ])
-}
-
-/// A chat's outline (`#chatOutline`): which messages people said, by the local day oldest first, `count` of them,
-/// whether anyone but the viewer said any (`others`), and how much of the chat is held (`held`, `of`, `whole`).
-pub fn chat_outline_value(
-  people : Array[base_codec::Json],
-  viewer : base_codec::Json,
-  slack_users : Array[String],
-  held : Int,
-  of : Int,
-  whole : Bool,
-  now_ms : Int64,
-  offset_min : Int,
-  lang : String,
-) -> base_codec::Json {
-  let metas : Array[PersonMeta] = []
-  for m in people {
-    if cj_text(m, "authorKind") != Some("person") {
-      continue
-    }
-    let seq = match cj_num(m, "seq") { Some(s) => s.to_int(); None => continue }
-    let author = match cj_text(m, "author") { Some(a) => a; None => "" }
-    metas.push(PersonMeta::{ seq, at: cj_num(m, "createdAt"), author })
-  }
-  chat_outline_value_meta(metas, viewer, slack_users, held, of, whole, now_ms, offset_min, lang)
 }
 
 fn cp_two(n : Int) -> String {

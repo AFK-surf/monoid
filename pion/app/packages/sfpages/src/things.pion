@@ -531,19 +531,13 @@ fn things_list_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, t
         rows.set(name, row)
       }
       put("head", .RowHead)
-      let data = sfbase::chat_things_of(v)
-      let shown = match k {
-        "media" => data.media
-        "files" => data.files
-        "links" => data.links
-        "pulls" => data.pulls
-        _ => []
-      }
+      // (the kind shown alone read out: a width or kind changing copies none of the others)
+      let (shown, media_days) = if k == "media" { sfbase::chat_things_media_of(v) } else { (sfbase::chat_things_list_of(v, k), []) }
       if shown.length() == 0 {
         put("none", .RowNoneFound)
       } else if k == "media" {
         let across = room()
-        for di, d in data.media_days {
+        for di, d in media_days {
           if d.day != "" {
             put("day/\{di}/" + d.day, ThingsRow::RowDay(d.day))
           }

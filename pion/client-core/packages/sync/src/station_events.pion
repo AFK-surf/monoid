@@ -59,12 +59,6 @@ pub fn core_event_scope(ev : CoreEvent) -> (String, String) {
   }
 }
 
-/// Extract the owning station address carried by station-scoped `sync::CoreEvent` variants
-/// (returns `""` for workspace-scoped `LockUpdated`/`LockRejected`).
-pub fn core_event_station(ev : CoreEvent) -> String {
-  core_event_scope(ev).1
-}
-
 pub struct HttpReply {
   pub status : Int
   pub headers : Array[(String, String)]
@@ -544,11 +538,6 @@ fn take_utf8_chars(s : String, max_chars : Int) -> String {
 /// Base reconnect delay in ms (matches `client/core-ts/src/station/link.ts RECONNECT_MS`).
 pub fn reconnect_ms() -> Int {
   2000
-}
-
-/// Maximum reconnect backoff in ms (matches `client/core-ts/src/station/link.ts RECONNECT_MAX_MS`).
-pub fn reconnect_max_ms() -> Int {
-  60000
 }
 
 /// Base read retry delay in ms (matches `client/core-ts/src/station/sync.ts READ_RETRY_MS`).
@@ -1360,10 +1349,6 @@ fn StationEvents::cancel_active_stream(self : StationEvents) -> Unit {
   self.stop_idle_watch()
 }
 
-pub fn StationEvents::resync_count(self : StationEvents) -> Int {
-  self.resync_needed
-}
-
 pub fn StationEvents::marks_dirty_count(self : StationEvents) -> Int {
   self.marks_dirty_count
 }
@@ -1373,10 +1358,6 @@ pub fn StationEvents::is_thread_dirty(self : StationEvents, id : Int) -> Bool {
     Some(true) => true
     _ => false
   }
-}
-
-pub fn StationEvents::dirty_thread_ids(self : StationEvents) -> Array[Int] {
-  self.dirty_threads.keys()
 }
 
 pub fn StationEvents::set_viewer_email(self : StationEvents, email : String) -> Unit {

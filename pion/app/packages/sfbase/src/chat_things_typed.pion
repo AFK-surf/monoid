@@ -93,33 +93,72 @@ fn things_json(root : Option[codec::Json], key : String) -> Array[ChatThing] {
   out
 }
 
+fn things_view(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
+  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatThings(x)) {
+    return Some(x)
+  }
+  Option::None
+}
+
+fn things_kind(x : Option[core_bus::TypedChatThingsView], v : Option[codec::Json], kind : String) -> Array[ChatThing] {
+  match x {
+    Some(t) => match kind {
+      "media" => things_typed(t.media)
+      "files" => things_typed(t.files)
+      "links" => things_typed(t.links)
+      "pulls" => things_typed(t.pulls)
+      _ => []
+    }
+    Option::None => if kind == "media" || kind == "files" || kind == "links" || kind == "pulls" { things_json(v, kind) } else { [] }
+  }
+}
+
+fn things_days(x : Option[core_bus::TypedChatThingsView], v : Option[codec::Json]) -> Array[ThingDay] {
+  let days : Array[ThingDay] = []
+  match x {
+    Some(t) => {
+      for d in t.media_days {
+        let groups : Array[ThingGroup] = []
+        for g in d.groups {
+          groups.push(ThingGroup::{ clock: g.clock, by: g.by, words: g.words, items: things_typed(g.items) })
+        }
+        days.push(ThingDay::{ day: d.day, groups })
+      }
+    }
+    Option::None => {
+      for d in settings::items(v, "mediaDays") {
+        let groups : Array[ThingGroup] = []
+        for row in settings::items(Some(d), "groups") {
+          let g = Some(row)
+          groups.push(ThingGroup::{ clock: settings::text(g, "clock"), by: settings::text(g, "by"), words: settings::text(g, "words"), items: things_json(g, "items") })
+        }
+        days.push(ThingDay::{ day: settings::text(Some(d), "day"), groups })
+      }
+    }
+  }
+  days
+}
+
 /// Chat info needs the pull requests alone.
 pub fn chat_things_pulls_of(v : Option[codec::Json]) -> Array[ChatThing] {
-  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatThings(x)) {
-    return things_typed(x.pulls)
-  }
-  things_json(v, "pulls")
+  things_kind(things_view(v), v, "pulls")
+}
+
+/// One kind's things alone (`media`, `files`, `links` or `pulls`; none for another), the other kinds never read.
+pub fn chat_things_list_of(v : Option[codec::Json], kind : String) -> Array[ChatThing] {
+  things_kind(things_view(v), v, kind)
+}
+
+/// The media and their days alone, as the media grid shows them.
+pub fn chat_things_media_of(v : Option[codec::Json]) -> (Array[ChatThing], Array[ThingDay]) {
+  let x = things_view(v)
+  (things_kind(x, v, "media"), things_days(x, v))
 }
 
 pub fn chat_things_of(v : Option[codec::Json]) -> ChatThingsRows {
-  let days : Array[ThingDay] = []
-  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::ChatThings(x)) {
-    for d in x.media_days {
-      let groups : Array[ThingGroup] = []
-      for g in d.groups {
-        groups.push(ThingGroup::{ clock: g.clock, by: g.by, words: g.words, items: things_typed(g.items) })
-      }
-      days.push(ThingDay::{ day: d.day, groups })
-    }
-    return ChatThingsRows::{ media: things_typed(x.media), files: things_typed(x.files), links: things_typed(x.links), pulls: things_typed(x.pulls), media_days: days }
+  let x = things_view(v)
+  ChatThingsRows::{
+    media: things_kind(x, v, "media"), files: things_kind(x, v, "files"), links: things_kind(x, v, "links"),
+    pulls: things_kind(x, v, "pulls"), media_days: things_days(x, v),
   }
-  for d in settings::items(v, "mediaDays") {
-    let groups : Array[ThingGroup] = []
-    for row in settings::items(Some(d), "groups") {
-      let g = Some(row)
-      groups.push(ThingGroup::{ clock: settings::text(g, "clock"), by: settings::text(g, "by"), words: settings::text(g, "words"), items: things_json(g, "items") })
-    }
-    days.push(ThingDay::{ day: settings::text(Some(d), "day"), groups })
-  }
-  ChatThingsRows::{ media: things_json(v, "media"), files: things_json(v, "files"), links: things_json(v, "links"), pulls: things_json(v, "pulls"), media_days: days }
 }

@@ -283,11 +283,6 @@ pub fn transcript_put(
   result
 }
 
-/// A transcript known no more (`forgetLog`).
-pub fn transcript_forget(db : sql::Sql, st : String, key : String) -> Unit {
-  let _ = db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=tr_params_typed(st, key))
-}
-
 /// A session's summary as its station's list said it (`summary`).
 pub fn session_summary(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
   match first_opt_text(db, "SELECT summary FROM session WHERE station = ? AND key = ?", tr_params_typed(st, key)) {

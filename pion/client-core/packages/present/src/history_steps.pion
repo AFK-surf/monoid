@@ -184,11 +184,6 @@ fn hs_path_key(k : String) -> Bool {
   k == "SearchDirectory" || k == "SearchPath"
 }
 
-/// `history.ts` `hint`: the words beside a step's name (its command, its file, what it searched for).
-pub fn hist_hint(text : String, tool : String) -> String {
-  hs_hint(text, unwrap_mcp_call(tool, act_args(text)))
-}
-
 fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
   let (unwrapped_tool, parsed) = pair
   let name = tool_name(unwrapped_tool)
@@ -281,11 +276,6 @@ fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
   ""
 }
 
-/// `history.ts` `describe`: what a call says it does (its `description`, `toolSummary` or `summary`).
-pub fn hist_describe(text : String) -> Option[String] {
-  hs_description(act_args(text))
-}
-
 fn hs_description(a : Option[base_codec::Json]) -> Option[String] {
   let d = match hs_arg_str(a, "description") {
     Some(v) => v
@@ -299,11 +289,6 @@ fn hs_description(a : Option[base_codec::Json]) -> Option[String] {
     return None
   }
   Some(hw_line(js_trim(d), 160))
-}
-
-/// `history.ts` `fileOf`: the file a call reads or writes.
-pub fn hist_file_of(text : String, tool : String) -> Option[String] {
-  hs_file(act_args(text), tool)
 }
 
 fn hs_file(a : Option[base_codec::Json], tool : String) -> Option[String] {
@@ -320,11 +305,6 @@ fn hs_file(a : Option[base_codec::Json], tool : String) -> Option[String] {
     }
   }
   None
-}
-
-/// `history.ts` `lineRangeOf`: the lines a read reads.
-pub fn hist_line_range(text : String) -> Option[(Double, Double)] {
-  hs_range(act_args(text))
 }
 
 fn hs_range(a : Option[base_codec::Json]) -> Option[(Double, Double)] {
@@ -353,11 +333,6 @@ fn hs_range(a : Option[base_codec::Json]) -> Option[(Double, Double)] {
 }
 
 let g_hs_bash_name : regex::Regex = ts_re("^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)(?-u:\\b)")
-
-/// `history.ts` `stepName`: a step's name as the history shows it.
-pub fn hist_step_name(tool : String, text : String) -> String {
-  hs_step_name(unwrap_mcp_call(tool, act_args(text)))
-}
 
 fn hs_step_name(pair : (String, Option[base_codec::Json])) -> String {
   let (unwrapped_tool, a) = pair
@@ -719,19 +694,6 @@ fn hs_entries(xs : Array[Int]) -> base_codec::Json {
     out.push(base_codec::json_int(x))
   }
   base_codec::json_arr(out)
-}
-
-/// `history.ts` `group`: a group of the history; `base`: the transcript entry its timeline starts at.
-pub fn hist_group(
-  timeline : Array[base_codec::Json],
-  steps : Array[HistStep],
-  rows : Array[HistRow],
-  base : Int,
-  known : ActKnown,
-  md_of : (String) -> (base_codec::Json, String),
-  lang : String,
-) -> base_codec::Json {
-  group_read(timeline, steps, rows, base, known, md_of, lang, HistoryRead::new(timeline))
 }
 
 fn group_read(

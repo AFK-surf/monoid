@@ -866,29 +866,6 @@ pub fn attend_is(c : AttendChat, station : String, thread : Option[Int64], sessi
   by_thread || by_session
 }
 
-/// `attend.ts` `noticed`'s choice: of the notices new since the last look, those to be shown now (none while
-/// notifications are off or no page takes them; not of a workspace not heard of, a kind not wanted with a page in front
-/// or not, nor a chat the page in front shows). `visible` / `focused` / `chat`: where the page is. Not here: `#pushing`
-/// (no push registration is held by this core).
-pub fn attend_noticed(
-  added : Array[views::NoticeItemInput],
-  on : Bool,
-  listened : Bool,
-  muted : Array[String],
-  kinds : views::NotifyKindsInput,
-  visible : Bool,
-  focused : Bool,
-  chat : Option[AttendChat],
-) -> Array[views::NoticeItemInput] {
-  let in_front = visible && focused
-  let fronts : Array[AttendChat] = []
-  match chat {
-    Some(c) => if in_front { fronts.push(c) }
-    None => ()
-  }
-  attend_noticed_in(added, on, listened, muted, kinds, in_front, fronts)
-}
-
 /// `noticed`'s choice where the page has many windows (`attend.ts` `#focus` by window): `in_front`, any window in view
 /// and in front (`#inFront`); `fronts`, the chats such windows show (`looking`).
 pub fn attend_noticed_in(

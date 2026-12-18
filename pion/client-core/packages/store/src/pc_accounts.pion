@@ -257,15 +257,6 @@ pub fn pc_members_sums_page(db : sql::Sql, ws : String, key : String, after : Op
   }
 }
 
-/// Whether account `a` is kept as it is already, every field of its row: none need be written.
-pub fn pc_account_same(db : sql::Sql, ws : String, a : PcAccount) -> sql::SqlResult[Bool] {
-  match row_typed(db, "SELECT " + PC_ACCOUNT_KEPT_COLS + " FROM pc_account WHERE ws = ? AND key = ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(a.key)], pc_account_kept_of) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(false)
-    sql::SqlResult::Ok(Some(k)) => sql::SqlResult::Ok(pc_account_matches_row(a, k))
-  }
-}
-
 /// An account's row as kept, each column as `col_*` reads it (`PC_ACCOUNT_KEPT_COLS`, in that order).
 pub struct PcAccountKept {
   members : Int
