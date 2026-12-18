@@ -86,6 +86,14 @@ pub fn DbGuard::advance(self : DbGuard, db : sql::Sql, before : Array[Int64], af
   true
 }
 
+// A notification with no handle can move only the expected generation.
+// The next is_current still checks the original handle and rollback count.
+pub fn DbGuard::expect_span(self : DbGuard, first : Int64, last : Int64) -> Bool {
+  if !self.valid || self.gens.length() != 1 || self.gens[0] != first || last < first { return false }
+  self.gens[0] = last
+  true
+}
+
 pub struct DbKeyedCache[V] {
   guard_ : DbGuard
   max_entries : Int
@@ -120,6 +128,15 @@ pub fn DbKeyedCache::settle[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
 
 pub fn DbKeyedCache::is_current[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {
   self.guard_.is_current(db)
+}
+
+pub fn DbKeyedCache::length[V](self : DbKeyedCache[V]) -> Int {
+  self.entries.length()
+}
+
+pub fn DbKeyedCache::hit[V](self : DbKeyedCache[V], db : sql::Sql, key : String) -> Option[V] {
+  if !self.settle(db) { return None }
+  self.get(key)
 }
 
 pub fn DbKeyedCache::get[V](self : DbKeyedCache[V], key : String) -> Option[V] {

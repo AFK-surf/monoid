@@ -127,3 +127,18 @@ test "keyed cache: refuse stale loads and require both ends of every generation 
   db.close()
   s.dispose()
 }
+
+test "keyed_cache hit checks the handle and watched writes before returning a value" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(store::open_account_db(s.sh, "kc-hit")).db
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  kc_must(c.hit(db, "k").is_none(), "cold")
+  c.put("k", 1)
+  kc_must(c.hit(db, "k") == Some(1), "warm")
+  let _ = window_ok(db.run("DELETE FROM meta WHERE key='k'"))
+  kc_must(c.hit(db, "k").is_none(), "write")
+  c.put("k", 2)
+  db.close()
+  kc_must(c.hit(db, "k").is_none(), "closed")
+  s.dispose()
+}

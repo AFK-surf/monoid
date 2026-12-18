@@ -13,9 +13,8 @@ struct Running {
 }
 
 struct FleetRuns {
-  mut db_id : Int
+  guard_ : store::DbGuard
   mut auth : Int
-  mut gen : Int64
   mut size : Int
   mut active_from : Int64
   mut today_to : Int64
@@ -27,7 +26,7 @@ struct FleetRuns {
 }
 
 fn FleetRuns::new() -> FleetRuns {
-  FleetRuns::{ db_id: -1, auth: -1, gen: -1L, size: 0,
+  FleetRuns::{ guard_: store::DbGuard::new(["chat"]), auth: -1, size: 0,
     active_from: 0L, today_to: 0L, off_ms: 0L, arch_from: 0L,
     active_today: Map::new(), archived_days: Map::new(), by_station: Map::new() }
 }
@@ -49,11 +48,15 @@ fn FleetRuns::drop_running(self : FleetRuns, station : String) -> Unit {
 }
 
 fn FleetRuns::clear(self : FleetRuns) -> Unit {
+  self.guard_.clear()
+  self.drop_entries()
+}
+
+fn FleetRuns::drop_entries(self : FleetRuns) -> Unit {
   self.active_today.clear()
   self.archived_days.clear()
   self.by_station.clear()
   self.size = 0
-  self.gen = -1L
 }
 
 pub fn RowsMemo::forget_fleet(self : RowsMemo) -> Unit {
@@ -62,7 +65,7 @@ pub fn RowsMemo::forget_fleet(self : RowsMemo) -> Unit {
 
 fn FleetRuns::commit(self : FleetRuns, span : Option[(Int64, Int64)]) -> Unit {
   match span {
-    Some((first, last)) if first == self.gen && last >= first => self.gen = last
+    Some((first, last)) if self.guard_.expect_span(first, last) => ()
     _ => self.clear()
   }
 }
@@ -123,16 +126,9 @@ fn FleetRuns::told(self : FleetRuns, station : String, id : String, before : Opt
 /// stations, but no result may survive the loss of read access.
 pub fn RowsMemo::begin_fleet(self : RowsMemo, db : sql::Sql, allowed : Map[String, Bool], auth : Int) -> Unit {
   let cache = self.fleet
-  let gen = db.table_generation("chat")
-  if !db.verified_tables.contains("station_fit") || db.is_read_only() {
-    cache.clear()
-    return
-  }
-  if cache.db_id != db.id || cache.auth != auth || cache.gen != gen {
-    cache.clear()
-    cache.db_id = db.id
+  if !(cache.guard_.settle(db) is store::DbSettle::Kept) || cache.auth != auth {
+    cache.drop_entries()
     cache.auth = auth
-    cache.gen = gen
   } else {
     let gone : Array[String] = []
     for st in cache.by_station.keys() {
@@ -150,10 +146,6 @@ pub fn RowsMemo::begin_fleet(self : RowsMemo, db : sql::Sql, allowed : Map[Strin
   }
 }
 
-fn FleetRuns::trusted(self : FleetRuns, db : sql::Sql, gen : Int64) -> Bool {
-  self.db_id == db.id && self.gen == gen && db.verified_tables.contains("station_fit") && !db.is_read_only()
-}
-
 pub fn sql_fleet_count() -> String {
   "SELECT n FROM chat_running_counts WHERE station = ?1"
 }
@@ -164,8 +156,7 @@ pub fn sql_fleet_member() -> String {
 
 pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String) -> Int {
   let cache = self.fleet
-  let gen = db.table_generation("chat")
-  let trusted = cache.trusted(db, gen)
+  let trusted = cache.guard_.is_current(db)
   if trusted {
     match cache.by_station.get(station) { Some(hit) => return hit.count; None => () }
   }
@@ -182,7 +173,7 @@ pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String)
       sql::SqlResult::Ok(rows) => { for id in rows { if id != "" { count += 1 } } }
     }
   }
-  if trusted && db.table_generation("chat") == gen && cache.by_station.length() < fleet_max_stations {
+  if trusted && cache.guard_.is_current(db) && cache.by_station.length() < fleet_max_stations {
     cache.by_station.set(station, Running::{ count, members: Map::new() })
   }
   count
@@ -193,8 +184,7 @@ pub fn RowsMemo::fleet_running(self : RowsMemo, db : sql::Sql, station : String)
 pub fn RowsMemo::fleet_member(self : RowsMemo, db : sql::Sql, station : String, id : String) -> Bool {
   if id == "" { return false }
   let cache = self.fleet
-  let gen = db.table_generation("chat")
-  let kept = if cache.trusted(db, gen) { cache.by_station.get(station) } else { None }
+  let kept = if cache.guard_.is_current(db) { cache.by_station.get(station) } else { None }
   match kept {
     Some(run) => match run.members.get(id) { Some(hit) => return hit; None => () }
     None => ()
@@ -204,7 +194,7 @@ pub fn RowsMemo::fleet_member(self : RowsMemo, db : sql::Sql, station : String, 
     sql::SqlResult::Ok(rows) => rows.length() > 0
   }
   match kept {
-    Some(run) if db.table_generation("chat") == gen && cache.size < fleet_max_ids => {
+    Some(run) if cache.guard_.is_current(db) && cache.size < fleet_max_ids => {
       run.members.set(id, hit)
       cache.size += 1
     }
@@ -220,8 +210,7 @@ pub fn RowsMemo::fleet_active_today(self : RowsMemo, db : sql::Sql, station : St
     cache.active_from = active_from
     cache.today_to = today_to
   }
-  let gen = db.table_generation("chat")
-  let trusted = cache.trusted(db, gen)
+  let trusted = cache.guard_.is_current(db)
   if trusted {
     match cache.active_today.get(station) { Some(hit) => return hit; None => () }
   }
@@ -229,7 +218,7 @@ pub fn RowsMemo::fleet_active_today(self : RowsMemo, db : sql::Sql, station : St
     sql::SqlResult::Err(_) => return false
     sql::SqlResult::Ok(rows) => rows.length() > 0
   }
-  if trusted && db.table_generation("chat") == gen && cache.active_today.length() < fleet_max_stations {
+  if trusted && cache.guard_.is_current(db) && cache.active_today.length() < fleet_max_stations {
     cache.active_today.set(station, hit)
   }
   hit
@@ -248,8 +237,7 @@ pub fn RowsMemo::fleet_archived_days(self : RowsMemo, db : sql::Sql, station : S
     cache.off_ms = off_ms
     cache.arch_from = arch_from
   }
-  let gen = db.table_generation("chat")
-  let trusted = cache.trusted(db, gen)
+  let trusted = cache.guard_.is_current(db)
   if trusted {
     match cache.archived_days.get(station) { Some(days) => return days; None => () }
   }
@@ -268,7 +256,7 @@ pub fn RowsMemo::fleet_archived_days(self : RowsMemo, db : sql::Sql, station : S
   }
   // The usual range is today and eight prior days. Return longer ranges
   // (synthetic clocks or future dates) in full without retaining them.
-  if trusted && db.table_generation("chat") == gen && cache.archived_days.length() < fleet_max_stations && days.length() <= 9 {
+  if trusted && cache.guard_.is_current(db) && cache.archived_days.length() < fleet_max_stations && days.length() <= 9 {
     cache.archived_days.set(station, days)
   }
   days
