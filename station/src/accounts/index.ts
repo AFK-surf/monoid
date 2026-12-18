@@ -4609,7 +4609,10 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
   if (runtime === "vibe") {
     const email = (text: string) => {
-      const token = JSON.parse(text)?.id_token;
+      const parsed = JSON.parse(text);
+      const rawEntry = parsed?.entries?.["cli-oidc:v1:tokens"];
+      const entry = typeof rawEntry === "string" ? JSON.parse(rawEntry) : (rawEntry ?? parsed);
+      const token = entry?.id_token;
       if (typeof token !== "string") return null;
       const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
       return typeof claims?.email === "string" && claims.email !== "" ? claims.email : null;
