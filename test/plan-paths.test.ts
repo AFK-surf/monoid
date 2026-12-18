@@ -62,6 +62,10 @@ test("the core's end to end runs run on a branch", () => {
   assert.equal(plan("e2e/pion-core-driver.ts").side_core, "true");
   assert.equal(plan("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c").side_core, "true");
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");
+  // (the builds the runs' devices say are held to these floors: a raise alone must run them, #13686 did not)
+  assert.equal(plan("station/src/api/oldest.ts").side_core, "true");
+  assert.equal(plan("pion/station-host/host_mesh/src/member_builds.pion").side_core, "true");
+  assert.equal(plan("shared/moved-from.ts").side_core, "true");
 });
 
 test("station host inputs select the matching Mac shards and Linux session tests on a branch", () => {
