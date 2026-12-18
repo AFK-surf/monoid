@@ -14,23 +14,23 @@ wire = { workspace = true }
 # (`-DSTQ_USE_SF_SQLITE3`: a shell `cdylib` exports no `sqlite3_*`): no app links the system's SQLite, only this
 # package's own tests, through `native/sql_native_test_sqlite_bridge.c`.
 [link.macos]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.ios]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.linux]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.windows]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.android]
-c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c"]
+c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c", "native/sql_native_os.c", "native/sql_native_wal_worker.c"]
 cc_flags = ["-DSTQ_USE_SF_SQLITE3"]
 
 [link.test.linux]

@@ -1074,14 +1074,14 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[codec::Json], chart
 /// Synchronized 3-row concurrency (`Agent` / `后台任务` / `跨站任务`) + whole-machine CPU + whole-machine memory card
 /// (`usageWorkload`, views/usage-workload.ts): shown on `7 天`, `30 天`, and single-day `15m` drilldown (hidden on `累计`).
 /// Hovering or dragging horizontally across the plot scrubs all three rows in lockstep with zero vertical layout shift.
-fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   parent.show(fn() {
     let v = wl()
     !hidden() && v is Some(codec::Json::Object(_)) && !settings::flag(v, "empty")
   }, fn(at) {
     at.padding(.Is((0.0, ug_body_gap, 0.0, 0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     ug_card_node(at, fn(k) {
-      workload_charts_body(k, wl, page_w, usage_pick.scrub, usage_pick.station, true, tips?=tips)
+      workload_charts_body(k, wl, page_w, usage_pick.scrub, usage_pick.station, true, buckets_last~, tips?=tips)
       usage_notes_node(k, wl)
     })
   }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1101,14 +1101,14 @@ fn wl_head_trailing_below(page_w : Double) -> Bool {
 /// `scrub` and `station`: the page's own, so another page's choice is never this one's. `head_trailing` makes what
 /// stands at the title's line's end (the overview's span and its way to 用量), onto a line of its own where they do not
 /// fit beside it.
-fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, buckets_last~ : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])], head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
   let title_c = signals::computed(fn(_) { settings::text(wl(), "title") }, loc="src/sfpages/usage_node.pion@stillfail")
   let station_sel_c = signals::computed(fn(_) { (settings::text(wl(), "station"), settings::text(wl(), "stationName")) }, loc="src/sfpages/usage_node.pion@stillfail")
   let series_c = signals::computed(fn(_) { settings::strings(wl(), "series") }, loc="src/sfpages/usage_node.pion@stillfail")
   let conc_c = signals::computed(fn(_) { settings::field(wl(), "concurrent") }, loc="src/sfpages/usage_node.pion@stillfail")
   let cpu_c = signals::computed(fn(_) { settings::field(wl(), "cpu") }, loc="src/sfpages/usage_node.pion@stillfail")
   let mem_c = signals::computed(fn(_) { settings::field(wl(), "memory") }, loc="src/sfpages/usage_node.pion@stillfail")
-  let buckets_c = signals::computed(fn(_) { settings::items(wl(), "buckets") }, loc="src/sfpages/usage_node.pion@stillfail")
+  let buckets_c = signals::computed(fn(_) { sfbase::workload_buckets_held(buckets_last, wl()) }, loc="src/sfpages/usage_node.pion@stillfail")
   let stations_c = signals::computed(fn(_) { settings::items(wl(), "stations") }, loc="src/sfpages/usage_node.pion@stillfail")
   let chart_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let scale_col_w = fn() { wl_scale_w_of(page_w()) }
@@ -1145,12 +1145,12 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     if s_at < 0.0 {
       return -1
     }
-    match collections::arr_search_by(bs, fn(b) { (settings::number(Some(b), "at") - s_at).abs() < 1.0 }) {
+    match collections::arr_search_by(bs, fn(b) { (b.at - s_at).abs() < 1.0 }) {
       Some(idx) => idx
       None => -1
     }
   }
-  let active_bucket_c = signals::computed(fn(_) -> Option[codec::Json] {
+  let active_bucket_c = signals::computed(fn(_) -> Option[sfbase::WorkloadBucket] {
     let idx = active_idx()
     if idx < 0 {
       return Option::None
@@ -1158,7 +1158,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     let bs = buckets_c.get()
     if idx < bs.length() { Some(bs[idx]) } else { Option::None }
   }, loc="src/sfpages/usage_node.pion@stillfail")
-  let active_bucket = fn() -> Option[codec::Json] { active_bucket_c.get() }
+  let active_bucket = fn() -> Option[sfbase::WorkloadBucket] { active_bucket_c.get() }
   k.owns(fn() {
     chart_ref.v = Option::None
     active_bucket_c.dispose()
@@ -1183,7 +1183,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       ug_grow_words(line, fn() { title_c.get() }, ug_named_title) |> ignore
       sf::words_node(line, fn() {
         match active_bucket() {
-          Some(b) => settings::text(Some(b), "label")
+          Some(b) => b.label
           Option::None => ""
         }
       }, fn() { ug_wl_scrub_time }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1247,7 +1247,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       let (ax, _, aw, _) = chart_area.rect()
       let bs = signals::untracked(fn() { buckets_c.get() })
       let idx = wl_bucket_at_x(wx - ax, signals::untracked(lead_w), aw, bs.length())
-      if idx >= 0 && idx < bs.length() { settings::number(Some(bs[idx]), "at") } else { -1.0 }
+      if idx >= 0 && idx < bs.length() { bs[idx].at } else { -1.0 }
     }
     chart_area
     .gap(.Is(14.0), loc="src/sfpages/usage_node.pion@stillfail")
@@ -1265,7 +1265,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       }
     })
     |> ignore
-    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (codec::Json) -> String, scrub_short : (codec::Json) -> String) {
+    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (sfbase::WorkloadBucket) -> String, scrub_short : (sfbase::WorkloadBucket) -> String) {
       row_box.box(fn(hdr) {
         hdr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1370,11 +1370,11 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
         let s0 = collections::arr_get(sers, 0).unwrap_or("Agent")
         let s1 = collections::arr_get(sers, 1).unwrap_or("Job")
         let s2 = collections::arr_get(sers, 2).unwrap_or("Task")
-        let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
-        let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
-        let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
+        let a = wl_one_dec(b.agent / 1000.0)
+        let j = wl_one_dec(b.job / 1000.0)
+        let t = wl_one_dec(b.task / 1000.0)
         let base = s0 + " " + a + "   " + s1 + " " + j + "   " + s2 + " " + t
-        match wl_opt_number(Some(b), "peak") {
+        match b.peak {
           Some(pk) => sf::t("core-views.usage.workload.peak") + " " + dmath::round_half_up(pk).to_int().to_string() + "   " + base
           Option::None => base
         }
@@ -1382,9 +1382,9 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
         if settings::flag(conc_sum(), "empty") {
           return "—"
         }
-        let a = wl_one_dec(settings::number(Some(b), "agent") / 1000.0)
-        let j = wl_one_dec(settings::number(Some(b), "job") / 1000.0)
-        let t = wl_one_dec(settings::number(Some(b), "task") / 1000.0)
+        let a = wl_one_dec(b.agent / 1000.0)
+        let j = wl_one_dec(b.job / 1000.0)
+        let t = wl_one_dec(b.task / 1000.0)
         a + " / " + j + " / " + t
       })
       make_scale_and_plot(r1, wl_conc_h, conc_sum, fn(w) {
@@ -1397,10 +1397,10 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     chart_area.box(fn(r2) {
       r2.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       make_row_head(r2, cpu_sum, fn(b) {
-        match wl_opt_number(Some(b), "cpu") {
+        match b.cpu {
           Some(v) => {
             let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_cores(v)
-            match wl_opt_number(Some(b), "cpuPeak") {
+            match b.cpu_peak {
               Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_cores(pk) + "   " + avg_s
               Option::None => wl_fmt_cores(v)
             }
@@ -1408,13 +1408,13 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           Option::None => "—"
         }
       }, fn(b) {
-        match wl_opt_number(Some(b), "cpu") {
+        match b.cpu {
           Some(v) => wl_fmt_cores(v)
           Option::None => "—"
         }
       })
       make_scale_and_plot(r2, wl_metric_h, cpu_sum, fn(w) {
-        wl_metric_shapes(buckets_c.get(), "cpu", "cpuPeak", settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
+        wl_metric_shapes(buckets_c.get(), fn(b) { (b.cpu, b.cpu_peak) }, settings::number(cpu_sum(), "top"), wl_opt_number(cpu_sum(), "cap"), w, wl_metric_h, sf::theme().p.accent, active_idx())
       })
     }, loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
@@ -1423,10 +1423,10 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     chart_area.box(fn(r3) {
       r3.gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       make_row_head(r3, mem_sum, fn(b) {
-        match wl_opt_number(Some(b), "mem") {
+        match b.mem {
           Some(v) => {
             let avg_s = sf::t("core-views.usage.workload.avg") + " " + wl_fmt_mem(v)
-            match wl_opt_number(Some(b), "memPeak") {
+            match b.mem_peak {
               Some(pk) => sf::t("core-views.usage.workload.peak") + " " + wl_fmt_mem(pk) + "   " + avg_s
               Option::None => wl_fmt_mem(v)
             }
@@ -1434,13 +1434,13 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
           Option::None => "—"
         }
       }, fn(b) {
-        match wl_opt_number(Some(b), "mem") {
+        match b.mem {
           Some(v) => wl_fmt_mem(v)
           Option::None => "—"
         }
       })
       make_scale_and_plot(r3, wl_metric_h, mem_sum, fn(w) {
-        wl_metric_shapes(buckets_c.get(), "mem", "memPeak", settings::number(mem_sum(), "top"), wl_opt_number(mem_sum(), "cap"), w, wl_metric_h, sf::theme().p.blue, active_idx())
+        wl_metric_shapes(buckets_c.get(), fn(b) { (b.mem, b.mem_peak) }, settings::number(mem_sum(), "top"), wl_opt_number(mem_sum(), "cap"), w, wl_metric_h, sf::theme().p.blue, active_idx())
       })
       // Shared X-axis ticks aligned directly under the plot column
       r3.box(fn(axis_row) {
@@ -1986,6 +1986,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     }
   }
   let last_workload : signals::Ref[((String, Int, String, String), Option[codec::Json])] = signals::ref_new((("", 0, "", ""), Option::None))
+  // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
+  let wl_buckets : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])] = signals::ref_new((Option::None, []))
   let workload = fn() {
     if !(sfbase::usage_workload_enabled.v)() {
       return None
@@ -1999,6 +2001,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     { let subject = (st.value); match subject {
       Option::Some(_) => { let cur = subject; {
         last_workload.v = (key, cur)
+        sfbase::workload_buckets_held(wl_buckets, cur) |> ignore
         cur
       } }
       None =>
@@ -2308,7 +2311,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if key == "workload" {
       workload_mounted.set(true)
       b.owns(fn() { workload_mounted.set(false) }) |> ignore
-      usage_workload_node(b, workload, fn() { settings::flag(value(), "detailsPreparing") || settings::flag(chart(), "detailsPreparing") }, page_w, tips=tips)
+      usage_workload_node(b, workload, wl_buckets, fn() { settings::flag(value(), "detailsPreparing") || settings::flag(chart(), "detailsPreparing") }, page_w, tips=tips)
       return
     }
     if key == "rates" {

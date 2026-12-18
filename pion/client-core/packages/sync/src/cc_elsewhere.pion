@@ -389,29 +389,6 @@ fn ClientCore::heard_elsewhere(
   }
 }
 
-/// The details of sessions `keys` of `st` (`store::session_detail`), and where `heard` the listed summaries of those
-/// whose detail says none (what `heard_elsewhere` reads of each), read together: a constant number of statements
-/// however many there are.
-fn ClientCore::elsewhere_details(
-  self : ClientCore,
-  st : String,
-  keys : Array[String],
-  heard : Bool,
-) -> (Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) {
-  let details = store::session_details_many(self.db, st, keys)
-  if !heard {
-    return (details, None)
-  }
-  let bare : Array[String] = []
-  for k in keys {
-    match details.get(k) {
-      Some(d) => if base_codec::json_get(d, "session").is_none() { bare.push(k) }
-      None => bare.push(k)
-    }
-  }
-  (details, Some(store::session_listed_summaries_many(self.db, st, bare)))
-}
-
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, for mentions.
 pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(String, String)] {
   if st == "" || !self.can_read_station(st) || !store::has_slack_said(self.db) {

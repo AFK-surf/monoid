@@ -1243,6 +1243,9 @@ test "unified schedule: the foot swaps cadence for keys in place and keeps them 
   t.run_for(ui::move_most_ms)
   let (sx, sy, sw, sh) = collections::opt_unwrap(foot_pop_rect(t, pop, "停止"))
   if (sx + sw - ax - aw).abs() > 0.5 || (sy + sh / 2.0 - y - h / 2.0).abs() > 2.0 { panic("stop moved") }
+  let pause_r = collections::opt_unwrap(button("暂停")).rect
+  let stop_r = collections::opt_unwrap(button(stop)).rect
+  if stop_r.0 - (pause_r.0 + pause_r.2) < 7.5 { panic("schedule keys touch stop") }
   if (row().3 - before.3).abs() > 0.5 || (collections::opt_unwrap(t.rect_of("编译安装包")).1 - below).abs() > 0.5 { panic("row moved") }
   let obj = fn(a : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(a)) }
   let params = obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("j-sched"))])

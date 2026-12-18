@@ -401,7 +401,7 @@ fn ClientCore::wire_station_hooks(
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
   events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
-  events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
+  events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit { self.overview_readings_changed(st, counts_moved=counts, running_moved=running) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
     self.rows_memo.count_commit(Some(span), rows_complete=!archived.touched)

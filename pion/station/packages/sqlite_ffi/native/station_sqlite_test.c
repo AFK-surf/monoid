@@ -243,6 +243,27 @@ int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLo
     return 0;
 }
 
+int sqlite3_libversion_number(void) {
+    return 3051003;
+}
+
+void *sqlite3_vfs_find(const char *name) {
+    static int vfs;
+    return name != NULL && strcmp(name, "unix-excl") == 0 ? &vfs : NULL;
+}
+
+// (the hook a connection was last given, and its argument)
+typedef int (*wal_hook_fn)(void *, sqlite3 *, const char *, int);
+static wal_hook_fn g_wal_hook_cb;
+static void *g_wal_hook_arg;
+void *sqlite3_wal_hook(sqlite3 *db, wal_hook_fn cb, void *arg) {
+    (void)db;
+    void *was = g_wal_hook_arg;
+    g_wal_hook_cb = cb;
+    g_wal_hook_arg = arg;
+    return was;
+}
+
 int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) {
     (void)tail;
     if (sql != NULL && bytes < 0) {
@@ -952,8 +973,31 @@ static void test_file_id(void) {
     REQUIRE(stq_file_id(".", &dev, &ino) == 0);
 }
 
+// The WAL hook set and let go of on a connection held, never on one closed; the version and VFS as SQLite says them.
+static int test_hook_cb(void *arg, sqlite3 *db, const char *name, int frames) {
+    (void)arg, (void)db, (void)name, (void)frames;
+    return 0;
+}
+
+static void test_wal_hook(void) {
+    REQUIRE(stq_libversion_number() == 3051003);
+    REQUIRE(stq_has_vfs("unix-excl") == 1 && stq_has_vfs("nope") == 0 && stq_has_vfs(NULL) == 0);
+    int64_t db = stq_open("ok.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    int arg = 7;
+    REQUIRE(stq_wal_hook_set(db, test_hook_cb, &arg) == 0);
+    REQUIRE(g_wal_hook_cb == test_hook_cb && g_wal_hook_arg == &arg);
+    REQUIRE(stq_wal_hook_set(db, NULL, &arg) == 0);
+    REQUIRE(g_wal_hook_cb == NULL && g_wal_hook_arg == NULL);
+    REQUIRE(stq_close(db) == 0);
+    g_wal_hook_cb = NULL;
+    REQUIRE(stq_wal_hook_set(db, test_hook_cb, &arg) == 21);
+    REQUIRE(g_wal_hook_cb == NULL);
+}
+
 int main(void) {
     test_file_id();
+    test_wal_hook();
     REQUIRE(stq_disable_memstatus() == 0);
     test_borrowed_columns();
     test_db_memory();

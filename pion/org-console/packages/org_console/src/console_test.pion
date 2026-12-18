@@ -256,7 +256,8 @@ test "each role sees exactly what it may change: the people's admin, the machine
   hr.lang = "zh"
   if !can_team(hr, "people.manage", "t_client") || !has_org_perm(hr, "people.manage") || reader(hr) || visible(hr, "audit") { panic("hr people") }
   if manages_space(hr, space(hr, "ws1")) || manages_pool(hr, pool(hr, "p_build")) || can_any(hr, "bindings.manage") || inventory(hr) { panic("hr reaches past people") }
-  if actions_for(hr, "members", hr.members[1]).join(",") != "suspend,offboard" { panic("hr offboards") }
+  // (Chen holds roles HR could not have given: model.pion `may_handle_member`)
+  if actions_for(hr, "members", hr.members[1]).length() != 0 || actions_for(hr, "members", hr.members[8]).join(",") != "restore,offboard" { panic("hr offboards") }
   if actions_for(hr, "workspaces", space(hr, "ws1")).join(",") != "open" || actions_for(hr, "pools", pool(hr, "p_build")).join(",") != "open" { panic("hr writes elsewhere") }
   if role_words(hr) != "人事与组织管理员" { panic(role_words(hr)) }
   stage(hr, "hrView")
@@ -454,9 +455,20 @@ test "a workspace's one agent station is handed over, never shared" {
   open_dialog(a, "agentPick", a.spaces[0])
   a.option = "st_a5"
   submit(a)
-  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a1" || get(get(last(sent), "body"), "workspace") != codec::Json::Null { panic("old one first") }
+  // (one write: the new one in, the old one as the caller saw it swapped out with it)
+  let swap = get(last(sent), "body")
+  if str(last(sent), "method") != "PATCH" || str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" || str(swap, "workspace") != "ws1" || str(swap, "replace") != "st_a1" { panic(swap.stringify()) }
+  let n = sent.length()
   ok(a, "{}")
-  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" || str(get(last(sent), "body"), "workspace") != "ws1" { panic("new one") }
+  if str(last(sent), "path") == "/v1/orgs/org_demo/stations/st_a1" || sent.length() - n > 3 { panic("a second write") }
+  // (a workspace with no agent station yet names `replace: null`, so a concurrent first pick also stops with 409)
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "agentPick", json("{\"id\":\"ws2\",\"name\":\"Empty\",\"agent_station\":null}"))
+  a.option = "st_a5"
+  submit(a)
+  let first = get(last(sent), "body")
+  if str(first, "workspace") != "ws2" || get(first, "replace") != codec::Json::Null { panic(first.stringify()) }
 }
 
 test "a shared OS pool never takes a workspace's secrets, a sandboxed one only when asked" {
@@ -675,7 +687,7 @@ test "a member's drawer: name and state on one line, roles given them before the
   let direct = in_drawer(t, tr(a, "directRoles"))
   let inherited = in_drawer(t, tr(a, "inheritedRoles"))
   if !(direct.1 < org.1 && team.1 < inherited.1 && inherited.1 < via.1) { panic("role groups") }
-  let _ = in_drawer(t, tr(a, "readOnly"))
+  let _ = in_drawer(t, tr(a, "manageRole"))
   // (the demo's clock fixed: the compliance role a day off, the director's through 客户端 a week)
   let ends : Array[String] = []
   for b in roles_held(a, a.members[1]) { match expiry_info(a, b) { Some(e) => ends.push(e.0), None => () } }
@@ -693,6 +705,103 @@ test "a member's drawer: name and state on one line, roles given them before the
       u.dispose()
     }
   }
+}
+
+test "an inherited role leads to its role's drawer, where taking it back from the team is offered" {
+  let a = sample("members_drawer", false)
+  a.lang = "zh"
+  stage(a, "members_drawer")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(a, "viewRole")).is_some() { panic("viewing what the caller may change") }
+  let _ = in_drawer(t, tr(a, "inheritedRoles"))
+  t.click(view::Role::Button, label=tr(a, "manageRole"))
+  t.frame(ms=250.0)
+  if a.page != "policies" || policy_tab(a) != "roles" || a.detail != "roles" || str(a.record, "id") != "r_rd_director" { panic(a.page + "|" + a.detail + "|" + str(a.record, "id")) }
+  if !t.find(tr(a, "roleHolders")).is_some() { panic("no role drawer") }
+  if !t.query(view::Role::Button, label=tr(a, "revokeRole")).is_some() { panic("no take back in the role's drawer") }
+  // (the roles read again keep the drawer on the role)
+  refresh_record(a, "roles")
+  if a.detail != "roles" || str(a.record, "id") != "r_rd_director" { panic("the drawer let go") }
+  t.dispose()
+  // One who may not take it back is offered a look at it.
+  let b = sample("members_drawer", false)
+  b.lang = "zh"
+  stage(b, "members_drawer")
+  b.info = sample("hrView", false).info
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if u.query(view::Role::Button, label=tr(b, "manageRole")).is_some() { panic("changing what the caller may not") }
+  u.click(view::Role::Button, label=tr(b, "viewRole"))
+  u.frame(ms=250.0)
+  if b.page != "policies" || b.detail != "roles" || str(b.record, "id") != "r_rd_director" { panic("view the role") }
+  u.dispose()
+  // A role the console does not have stays read-only.
+  let c = sample("members_drawer", false)
+  c.lang = "zh"
+  stage(c, "members_drawer")
+  c.roles = []
+  let v = ui::Tester::tree(fn(root) { render(root, c) }, w=1440.0, h=900.0)
+  v.frame(ms=250.0)
+  let _ = in_drawer(v, tr(c, "readOnly"))
+  v.dispose()
+}
+
+fn times(s : String, n : Int) -> String {
+  let b = StringBuilder::new()
+  for _ in 0..<n { b.write_string(s) }
+  b.to_string()
+}
+
+test "a reason or a description past 500 characters is refused before it is sent, what was typed kept" {
+  if points("😀中a") != 3 || points("") != 0 { panic("code points: " + points("😀中a").to_string()) }
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("workspace_detail", false)
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  a.lang = "zh"
+  let at_most = times("😀", 250) + times("中", 250)
+  let past = at_most + "😀"
+  open_dialog(a, "intervene", a.spaces[0])
+  a.span = "7190"
+  a.fields[0].set(past)
+  let n = sent.length()
+  submit(a)
+  if sent.length() != n || a.error != tr(a, "tooLong").replace("{n}", "500") || a.fields[0].text() != past || a.dialog != "intervene" { panic("a long reason sent: " + a.error) }
+  a.fields[0].set(at_most)
+  submit(a)
+  if sent.length() != n + 1 || str(get(last(sent), "body"), "reason") != at_most { panic("500 refused") }
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  // (ECMAScript whitespace — fullwidth space U+3000, NBSP U+00A0, BOM U+FEFF — trimmed alike on frontend and cloud)
+  let padded = "\u{feff}\u{3000}\u{00a0}" + at_most + "\u{3000}\u{00a0}"
+  if trim_text(padded) != at_most || points(trim_text(padded)) != 500 { panic("unicode trim") }
+  open_dialog(a, "intervene", a.spaces[0])
+  a.span = "7190"
+  a.fields[0].set(padded)
+  let k = sent.length()
+  submit(a)
+  if sent.length() != k + 1 || str(get(last(sent), "body"), "reason") != at_most { panic("padded 500 refused") }
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "roleNew", json("{}"))
+  a.fields[0].set("值班负责人")
+  a.fields[1].set(past)
+  a.selected = ["people.manage"]
+  a.reach = "team"
+  let m = sent.length()
+  submit(a)
+  if sent.length() != m || a.error != tr(a, "tooLong").replace("{n}", "500") || a.fields[1].text() != past { panic("a long description sent") }
+  a.fields[1].set(at_most)
+  submit(a)
+  if sent.length() != m + 1 || str(get(last(sent), "body"), "description") != at_most { panic("500 refused") }
+  // (the cloud's own refusals told in words)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{\"error\":\"description_too_long\"}")]))
+  if a.error != tr(a, "err.description_too_long") { panic(a.error) }
 }
 
 test "the guardrails: owners alone change them, three-way modes say deny, per workspace or allow" {
@@ -742,21 +851,64 @@ test "keys and enrollments point at one workspace or one pool" {
   if a.dialog != "once" || str(a.item, "key") != "sfopk_x" { panic("key shown once") }
 }
 
-test "an export cut short says so" {
+test "an export cut short says so, and goes on from where it stopped in the same format" {
   let sent : Array[String] = []
   let a = owner_app(sent)
   a.events = [json("{}")]
+  a.page = "audit"
+  // Mount the live tree BEFORE exporting so the reactive pick proves `exportMore` appears and disappears while
+  // `events.length()` stays unchanged, and clicking twice while busy sends only one request.
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore before truncation") }
   audit(a, false, "csv")
-  ok(a, "{\"truncated\":\"true\"}")
-  if a.feedback != tr(a, "truncated") { panic("truncation unsaid") }
-  audit(a, false, "jsonl")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"123.id\"}")
+  if a.feedback != tr(a, "truncated") || a.export_cursor != "123.id" || a.export_format != "csv" { panic("truncation unsaid") }
+  t.frame(ms=16.0)
+  let before_click = sent.length()
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  // (a second click while the batch is in flight never fires a duplicate request)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  if sent.length() != before_click + 1 { panic("duplicate click") }
+  let query = get(last(sent), "query")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/audit/export" || str(query, "cursor") != "123.id" || str(query, "format") != "csv" { panic(query.stringify()) }
+  // (a transient network failure keeps the cursor so the user can retry)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "0"), ("data", "{}")]))
+  if a.export_cursor != "123.id" || a.export_format != "csv" { panic("network error dropped cursor") }
+  t.frame(ms=16.0)
+  // (an invalid_cursor refusal clears the stale cursor and explains in words)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{\"error\":\"invalid_cursor\"}")]))
+  if a.export_cursor != "" || a.export_format != "" || a.error != tr(a, "err.invalid_cursor") { panic("invalid_cursor kept stale state") }
+  t.frame(ms=16.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after invalid_cursor") }
+  // (full batch-to-finish flow: exportMore appears then vanishes on the last batch)
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"124.id\"}")
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
   ok(a, "{}")
-  if a.feedback != tr(a, "exported") { panic("export unsaid") }
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "exported") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after final batch") }
+  // (an older server that sends x-truncated without x-next-cursor tells the user to narrow the range, with no button)
+  audit(a, false, "jsonl")
+  ok(a, "{\"truncated\":\"true\"}")
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "truncatedNarrow") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("legacy truncation wording") }
+  // (a new query starts over: no batch of the last one goes on)
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"9.z\"}")
+  audit(a, false, "")
+  if a.export_cursor != "" { panic("a stale batch") }
+  t.dispose()
 }
 
 test "new refusals are told in every language, never as their code" {
   for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
-    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org"] {
+    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long", "invalid_cursor"] {
       let w = word(lang, "err." + code)
       if w == "err." + code || w.contains("_") { panic(lang + " " + code) }
     }
@@ -916,7 +1068,7 @@ test "deleting the team the roster is narrowed to lets the narrowing go" {
   if a.team_filter != "" { panic("narrowed to a team that is gone") }
 }
 
-test "a handover refused part way says the old station is let go and asks only for the new one" {
+test "a handover another manager got to first changes nothing and says so" {
   let sent : Array[String] = []
   let a = owner_app(sent)
   let s = sample("workspace_infra", false)
@@ -926,12 +1078,9 @@ test "a handover refused part way says the old station is let go and asks only f
   open_dialog(a, "agentPick", a.spaces[0])
   a.option = "st_a5"
   submit(a)
-  ok(a, "{}")
-  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"agent_station_single_workspace\"}")]))
-  if a.dialog != "agentPick" || str(a.item, "agent_station") != "" || !a.error.contains(tr(a, "agentPickPartial")) || a.changed != "workspaces" { panic(a.error) }
   let n = sent.length()
-  submit(a)
-  if sent.length() != n + 1 || str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" { panic("the old station let go again") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"station_changed\"}")]))
+  if a.dialog != "agentPick" || str(a.item, "agent_station") != "st_a1" || a.error != tr(a, "err.station_changed") || sent.length() != n { panic(a.error) }
 }
 
 test "every page's column begins at the top bar's left edge" {
@@ -1099,16 +1248,26 @@ test "adding members to a department: the active not of it yet, searched without
   if sent.length() != before + 2 { panic("one write each") }
   let first = json(sent[before])
   if str(first, "method") != "PUT" || str(first, "path") != "/v1/orgs/org_demo/teams/t_client/members/lin" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_client/members/ivy" { panic(last(sent).stringify()) }
-  // A refusal part way leaves the page to read what stands.
+  // A refusal part way says who went in, who was refused and why, and how many were not sent, and leaves only those
+  // not in yet chosen.
   ok(a, "{}")
   for _ in 0..<2 { ok(a, "{}") }
+  a.lang = "zh"
   open_dialog(a, "teamAddMembers", team(a, "t_client"))
   a.page = "teams"
-  a.selected = ["maya", "sam"]
+  a.selected = ["maya", "sam", "kai"]
   submit(a)
   ok(a, "{}")
   receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
-  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.error == "" { panic("a refusal part way") }
+  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.selected.join(",") != "sam,kai" || a.team_added.join(",") != "maya" { panic("a refusal part way: " + a.selected.join(",") + "|" + a.team_added.join(",")) }
+  for w in [tr(a, "teamAddDone").replace("{n}", "1"), person_name(a, "sam"), tr(a, "forbidden"), tr(a, "teamAddLeft").replace("{n}", "1")] {
+    if !a.error.contains(w) { panic(a.error + " lacks " + w) }
+  }
+  // (refused at the first: who, and nothing to read again)
+  a.changed = ""
+  submit(a)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{}")]))
+  if a.selected.join(",") != "sam,kai" || !a.error.contains(person_name(a, "sam")) || a.error.contains(tr(a, "teamAddDone").replace("{n}", "0")) || a.changed != "" { panic(a.error) }
   // Every active member already in it: said so, nothing to add.
   let only = owner_app(sent)
   only.members = [s.members[0]]
@@ -1237,7 +1396,7 @@ test "the directory reads the roles its drawer names, and an admin of teams lets
 }
 
 test "a stretched segmented track's choices share it equally, the last one at its end, on both widths" {
-  let sets : Array[Array[String]] = [binding_spans, ["user", "team"], role_scopes, ["remove", "suspend"], ["sandboxed", "shared_os"], ["agent", "compute"], intervene_spans]
+  let sets : Array[Array[String]] = [binding_spans, ["user", "team"], role_scopes, ["remove", "suspend"], ["sandboxed", "shared_os"], ["agent", "compute"], intervene_spans, ["604800", "cap"]]
   for narrow in [false, true] {
     for keys in sets {
       let a = sample("overview", false)
@@ -1448,9 +1607,9 @@ test "offboard suspend mode shows dedicated warning and impact counts, and teamD
   b.lang = "zh"
   stage(b, "teams")
   // t_vendor has b_4 (both principal and scope, deduped to 1), ws4 (1 workspace), 0 pools.
-  if team_delete_impact(b, "t_vendor") != (1, 1, 0) { panic("t_vendor impact") }
+  if team_delete_impact(b, "t_vendor") != (Some(1), 1, 0) { panic("t_vendor impact") }
   // t_infra has 0 bindings, ws2 (1 workspace), p_build (1 pool).
-  if team_delete_impact(b, "t_infra") != (0, 1, 1) { panic("t_infra impact") }
+  if team_delete_impact(b, "t_infra") != (Some(0), 1, 1) { panic("t_infra impact") }
   open_dialog(b, "teamDelete", team(b, "t_infra"))
   let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
   u.frame(ms=250.0)
@@ -1458,4 +1617,157 @@ test "offboard suspend mode shows dedicated warning and impact counts, and teamD
     panic("missing teamDelete impact summary")
   }
   u.dispose()
+}
+
+// `my_permissions` with each permission of `perms` held over `over` ("org", or a team's id) until `ends`.
+fn perms_until(perms : Array[String], over : String, ends : Int64) -> String {
+  let held : Array[String] = []
+  let timed : Array[String] = []
+  for p in perms {
+    held.push(q(p))
+    timed.push(q(p) + ":" + ends.to_string())
+  }
+  let names = list_of(held)
+  let ends_json = "{" + timed.join(",") + "}"
+  if over == "org" {
+    "{\"owner\":false,\"org\":" + names + ",\"teams\":{},\"expiries\":{\"org\":" + ends_json + ",\"teams\":{}}}"
+  } else {
+    "{\"owner\":false,\"org\":[],\"teams\":{" + q(over) + ":" + names + "},\"expiries\":{\"org\":{},\"teams\":{" + q(over) + ":" + ends_json + "}}}"
+  }
+}
+
+// (the demo's `info` with the caller's permissions replaced)
+fn with_perms(a : App, page : String, perms : String) -> Unit {
+  let before = a.info.stringify()
+  let after = before.replace(demo_perms(page), perms)
+  if after == before { panic("no permissions replaced in " + before) }
+  a.info = json(after)
+}
+
+test "an admin whose own access ends within a day gives up to its end and no later, in a choice that says so" {
+  let sent : Array[String] = []
+  let a = sample("teamAdmin", false, send=fn(x) { sent.push(x) })
+  a.lang = "zh"
+  stage(a, "teamAdmin")
+  let cap = (ui::wall_ms() / 1000.0).to_int64() + 23L * 3600L
+  with_perms(a, "teamAdmin", perms_until(["bindings.manage", "people.manage", "workspaces.manage", "infra.manage"], "t_rd", cap))
+  if perm_cap(a, "people.manage", "team", "t_client") != Some(cap) || binding_cap(a, "people_admin", "team", "t_client") != Some(cap) { panic("its end") }
+  if perm_cap(sample("teams", false), "people.manage", "org", "") != None || binding_cap(sample("teamAdmin", false), "people_admin", "team", "t_client") != None { panic("an end where none is said") }
+  open_dialog(a, "bindingAdd", json(obj([("sub", q("jun")), ("role", q("people_admin"))])))
+  // (the scope picked, as its picker does)
+  a.reach = "t_client"
+  fit_span(a)
+  if dialog_spans(a).join(",") != "cap" || a.span != "cap" { panic(dialog_spans(a).join(",") + " " + a.span) }
+  if !binding_preview(a).contains(short_time(cap)) { panic(binding_preview(a)) }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.find(tr(a, "span.cap")).is_some() || t.find(tr(a, "span.none")).is_some() || t.find(tr(a, "span.86400")).is_some() { panic("its spans") }
+  t.dispose()
+  if !allowed(a) { panic("refused") }
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(last(sent), "path") != "/v1/orgs/" + a.org + "/bindings" || str(body, "role_id") != "people_admin" || str(body, "scope_id") != "t_client" || secs(get(body, "expires_at")) != Some(cap) { panic(body.stringify()) }
+  ok(a, "{}")
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  // A workspace of its subtree: each span a week or more, so the one ending with its access alone.
+  open_dialog(a, "accessAdd", space(a, "ws1"))
+  if dialog_spans(a).join(",") != "cap" || a.span != "cap" { panic("access spans " + dialog_spans(a).join(",")) }
+  a.option = "jun"
+  if !allowed(a) { panic("access refused") }
+  submit(a)
+  let rule = get(last(sent), "body")
+  if str(rule, "scope_id") != "ws1" || secs(get(rule, "expires_at")) != Some(cap) { panic(rule.stringify()) }
+  // A week left: the day and the week offered, the month and for always not.
+  let b = sample("teamAdmin", false)
+  with_perms(b, "teamAdmin", perms_until(["bindings.manage", "people.manage", "workspaces.manage", "infra.manage"], "t_rd", (ui::wall_ms() / 1000.0).to_int64() + 8L * 86400L))
+  open_dialog(b, "bindingAdd", json(obj([("sub", q("jun")), ("role", q("people_admin"))])))
+  b.reach = "t_client"
+  fit_span(b)
+  if dialog_spans(b).join(",") != "86400,604800,cap" || b.span != "cap" { panic(dialog_spans(b).join(",")) }
+  // Break-glass interventions also respect the caller's remaining workspace access: 20m, 55m, >2h, and unlimited.
+  let now = (ui::wall_ms() / 1000.0).to_int64()
+  let short_sent : Array[String] = []
+  let c20 = sample("teamAdmin", false, send=fn(x) { short_sent.push(x) })
+  c20.me = json("{\"sub\":\"u_adm\"}")
+  let cap20 = now + 20L * 60L
+  with_perms(c20, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", cap20))
+  open_dialog(c20, "intervene", space(c20, "ws1"))
+  if dialog_spans(c20).join(",") != "cap" || c20.span != "cap" || allowed(c20) { panic("intervene 20m: " + dialog_spans(c20).join(",")) }
+  c20.fields[0].set("紧急排障")
+  if !allowed(c20) { panic("intervene 20m refused") }
+  submit(c20)
+  if secs(get(get(last(short_sent), "body"), "expires_at")) != Some(cap20) { panic("intervene 20m expires") }
+  let c55 = sample("teamAdmin", false, send=fn(x) { short_sent.push(x) })
+  c55.me = json("{\"sub\":\"u_adm\"}")
+  let cap55 = now + 55L * 60L
+  with_perms(c55, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", cap55))
+  open_dialog(c55, "intervene", space(c55, "ws1"))
+  if dialog_spans(c55).join(",") != "1800,cap" || c55.span != "cap" { panic("intervene 55m: " + dialog_spans(c55).join(",") + " " + c55.span) }
+  c55.fields[0].set("紧急排障")
+  submit(c55)
+  if secs(get(get(last(short_sent), "body"), "expires_at")) != Some(cap55) { panic("intervene 55m expires") }
+  let c3h = sample("teamAdmin", false)
+  with_perms(c3h, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", now + 3L * 3600L))
+  open_dialog(c3h, "intervene", space(c3h, "ws1"))
+  if dialog_spans(c3h).join(",") != "1800,3600,7190" || c3h.span != "3600" { panic("intervene 3h: " + dialog_spans(c3h).join(",")) }
+  let c_unlim = sample("teamAdmin", false)
+  open_dialog(c_unlim, "intervene", space(c_unlim, "ws1"))
+  if dialog_spans(c_unlim).join(",") != "1800,3600,7190" || c_unlim.span != "3600" { panic("intervene unlimited") }
+}
+
+test "what offboarding or deleting a department takes is the cloud's count for HR, never a 0 it cannot see past" {
+  let hr = sample("hrView", false)
+  hr.lang = "zh"
+  stage(hr, "hrView")
+  // (HR is shown the control plane's bindings alone: directory/orgs.ts `orgBindings`)
+  hr.bindings = control_bindings(hr)
+  let chen = hr.members[1]
+  let shows = fn(words : String, absent : String) {
+    let t = ui::Tester::tree(fn(root) { render(root, hr) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    if !t.find(words).is_some() || t.find(absent).is_some() { panic("said " + words + " beside " + absent) }
+    t.dispose()
+  }
+  // A cloud from before names no count: the whole of it said, never a number.
+  if member_direct_bindings(hr, chen) != None || team_delete_impact(hr, "t_client").0 != None { panic("a count it cannot see") }
+  open_dialog(hr, "offboard", chen)
+  shows(tr(hr, "offboardClearRolesAll"), tr(hr, "offboardClearRoles").replace("{n}", "0"))
+  open_dialog(hr, "teamDelete", team(hr, "t_client"))
+  shows(tr(hr, "teamDeleteBindingsAll"), tr(hr, "teamDeleteBindings").replace("{n}", "0"))
+  // The cloud's own count, the workspaces' bindings HR does not see in it.
+  let counted = json(chen.stringify().replace("\"sub\":\"chen\"", "\"sub\":\"chen\",\"direct_bindings\":3"))
+  if member_direct_bindings(hr, counted) != Some(3) { panic("the cloud's member count") }
+  for i in 0..<hr.teams.length() {
+    if str(hr.teams[i], "id") == "t_client" { hr.teams[i] = json(hr.teams[i].stringify().replace("\"members\":0", "\"members\":0,\"bindings\":2")) }
+  }
+  if team_delete_impact(hr, "t_client").0 != Some(2) { panic("the cloud's team count") }
+  open_dialog(hr, "offboard", counted)
+  shows(tr(hr, "offboardClearRoles").replace("{n}", "3"), tr(hr, "offboardClearRolesAll"))
+  open_dialog(hr, "teamDelete", team(hr, "t_client"))
+  shows(tr(hr, "teamDeleteBindings").replace("{n}", "2"), tr(hr, "teamDeleteBindingsAll"))
+}
+
+test "HR is offered suspending, letting back and offboarding only those whose roles it could have given" {
+  let hr = sample("hrView", false)
+  let plain = json("{\"sub\":\"zoe\",\"email\":\"zoe@example.com\",\"name\":\"Zoe\",\"status\":\"active\",\"teams\":[],\"workspaces\":[]}")
+  // (an owner, the org's admin, a team's admin: theirs are roles HR never gives)
+  for i in [0, 1, 2] { if actions_for(hr, "members", hr.members[i]).length() != 0 { panic("offered over " + str(hr.members[i], "sub")) } }
+  if actions_for(hr, "members", plain).join(",") != "suspend,offboard" { panic("a member") }
+  if actions_for(hr, "members", hr.members[8]).join(",") != "restore,offboard" { panic("one suspended") }
+  // (an owner's invitation is an owner's to take back)
+  let owner_invited = json("{\"sub\":null,\"email\":\"own@example.com\",\"status\":\"pending\",\"teams\":[],\"initial_role_id\":\"owner\"}")
+  if actions_for(hr, "members", owner_invited).length() != 0 || actions_for(hr, "members", hr.members[9]).join(",") != "withdraw" { panic("invitations") }
+  // HR for a day, giving people's roles: lets back nobody holding one past its day, but takes it from them.
+  let h = sample("hrView", false)
+  let cap = (ui::wall_ms() / 1000.0).to_int64() + 86400L
+  with_perms(h, "hrView", perms_until(["bindings.manage", "people.manage"], "org", cap))
+  let held = fn(who : String, ends : String) { h.bindings.push(json("{\"id\":\"b_" + who + "\",\"principal_type\":\"user\",\"principal_id\":\"" + who + "\",\"role_id\":\"people_admin\",\"scope_type\":\"org\",\"scope_id\":\"" + h.org + "\",\"expires_at\":" + ends + "}")) }
+  held("zed", "null")
+  held("zia", (cap - 60L).to_string())
+  let zed = json("{\"sub\":\"zed\",\"email\":\"zed@example.com\",\"status\":\"suspended\",\"teams\":[]}")
+  let zia = json("{\"sub\":\"zia\",\"email\":\"zia@example.com\",\"status\":\"suspended\",\"teams\":[]}")
+  if actions_for(h, "members", zed).join(",") != "offboard" { panic("let back one holding a role for good") }
+  if actions_for(h, "members", zia).join(",") != "restore,offboard" { panic("one whose role ends first") }
 }

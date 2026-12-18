@@ -21,22 +21,21 @@ fn segments(n : view::View, a : App, title : String, keys : Array[String], label
   n.box(fn(group) {
     // (locked, as a guardrail is to all but an owner: no pointer, no keyboard focus, read at a glance)
     group.rigid().points(fn() { !locked && !busy.get() }).alpha(fn() { if busy.get() { 0.5 } else if locked { 0.6 } else { 1.0 } })
+    // A stretched track's choices share it equally (Comma's own `stretch`), but a page's track on a phone, beside its
+    // row's title, shares out what its words leave: equal shares would cut them.
+    let by_words = stretch && a.narrow && !in_dialog
     let build = fn(row : view::View) -> Unit {
-      let track = comma_ui::segmented_button_group_node(row, labels, selected, label=title)
+      let track = comma_ui::segmented_button_group_node(row, labels, selected, label=title, stretch=stretch && !by_words)
       // Comma's default dark track and popup use the same secondary color.
       match track.items[0].1.parent() {
         Some(rail) => {
           if a.dark && in_dialog { rail.ground(page_colors().bg_tertiary) }
-          if stretch { rail.fill() }
+          if by_words { rail.fill() }
         }
         None => ()
       }
       if locked { for item in track.items { item.1.focusable(false) |> ignore } }
-      // A stretched track's choices share it equally on every width, its indicator following each one's place: Comma's
-      // group sizes them to their words alone, which left the rest of a stretched rail an empty grey.
-      // INFRA-WORKAROUND(invar-comma): drop when org-console bumps invar-comma past segmented_button_group_node stretch~ PR
-      // (a page's track on a phone, beside its row's title, shares out what its words leave: equal shares would cut them)
-      if stretch { for item in track.items { item.1.grow(1.0).basis(if a.narrow && !in_dialog { None } else { Some(0.0) }) |> ignore } }
+      if by_words { for item in track.items { item.1.grow(1.0).basis(None) |> ignore } }
       if a.narrow { for item in track.items {
         item.1.min_height(44.0)
         if stretch { item.1.pad_xy(4.0,4.0) }
@@ -191,18 +190,39 @@ fn dialog_segments(n : view::View, a : App, title : String, keys : Array[String]
   segments(n, a, tr(a, title), keys, labels, current, fn(k) { choose(k); draw(a) }, in_dialog=true, stretch=true)
 }
 
-// Direct role bindings held by a member (cleared on offboard, whether removed or suspended).
-fn member_direct_bindings(a : App, sub : String) -> Int {
-  if sub == "" { return 0 }
+// (who reads every binding, workspaces' too: the others are shown the control plane's alone, directory/orgs.ts
+// `orgBindings`, so a count of theirs would leave out what deleting takes)
+fn sees_all_bindings(a : App) -> Bool { has_org_perm(a, "audit.read") || has_org_perm(a, "workspaces.manage") }
+
+// Direct role bindings held by member `m` (cleared on offboard, whether removed or suspended): as the cloud counts them
+// (`direct_bindings`), else counted where the caller sees them all, else unknown (a cloud from before, a narrower view).
+fn member_direct_bindings(a : App, m : codec::Json) -> Option[Int] {
+  match secs(get(m, "direct_bindings")) {
+    Some(n) => return Some(n.to_int())
+    None => ()
+  }
+  let sub = str(m, "sub")
+  if sub == "" { return Some(0) }
+  if !sees_all_bindings(a) { return None }
   let mut n = 0
   for b in a.bindings {
     if str(b, "principal_type") == "user" && str(b, "principal_id") == sub { n += 1 }
   }
-  n
+  Some(n)
 }
 
-// Impact of deleting team `id`: bindings deleted (deduped by id), workspaces and pools reverted to org-level.
-fn team_delete_impact(a : App, id : String) -> (Int, Int, Int) {
+// Impact of deleting team `id`: bindings deleted (deduped by id; as the cloud counts them, else where the caller sees
+// them all, else unknown), workspaces and pools reverted to org-level.
+fn team_delete_impact(a : App, id : String) -> (Option[Int], Int, Int) {
+  let mut spaces = 0
+  for w in a.spaces { if str(w, "team_id") == id { spaces += 1 } }
+  let mut pools = 0
+  for p in a.pools { if str(p, "team_id") == id { pools += 1 } }
+  match secs(get(team(a, id), "bindings")) {
+    Some(n) => return (Some(n.to_int()), spaces, pools)
+    None => ()
+  }
+  if !sees_all_bindings(a) { return (None, spaces, pools) }
   let seen : Array[String] = []
   let mut bindings = 0
   for b in a.bindings {
@@ -215,11 +235,7 @@ fn team_delete_impact(a : App, id : String) -> (Int, Int, Int) {
     }
     bindings += 1
   }
-  let mut spaces = 0
-  for w in a.spaces { if str(w, "team_id") == id { spaces += 1 } }
-  let mut pools = 0
-  for p in a.pools { if str(p, "team_id") == id { pools += 1 } }
-  (bindings, spaces, pools)
+  (Some(bindings), spaces, pools)
 }
 
 // What each confirmation says will happen.
@@ -304,11 +320,11 @@ fn form(n : view::View, a : App) -> Unit {
       dialog_segments(n, a, "mode", ["remove", "suspend"], "offboard.", fn() { a.mode }, fn(m) { a.mode = m; a.checked = false })
       n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, mode) { box.gap(comma_tokens::space_lg); caution(box, tr(a, if mode == "suspend" { "offboardSuspendNote" } else { "retain" })) })
       let team_count = words_of(it, "teams").length()
-      let direct_roles = member_direct_bindings(a, str(it, "sub"))
+      let direct_roles = member_direct_bindings(a, it)
       n.box(fn(summary) {
         summary.rigid().gap(4.0)
         text(summary, tr(a, "offboardClearTeams").replace("{n}", team_count.to_string()), c.text_secondary)
-        text(summary, tr(a, "offboardClearRoles").replace("{n}", direct_roles.to_string()), c.text_secondary)
+        text(summary, match direct_roles { Some(k) => tr(a, "offboardClearRoles").replace("{n}", k.to_string()), None => tr(a, "offboardClearRolesAll") }, c.text_secondary)
       })
       let spaces = rows(it, "workspaces")
       if spaces.length() > 0 {
@@ -350,10 +366,11 @@ fn form(n : view::View, a : App) -> Unit {
       } else {
         // (a search once the list is longer than a glance; what is checked stays checked while it hides)
         if pool.length() > 6 { entry(n, a, a.fields[0], tr(a, "searchMembers")) }
-        n.pick(fn() { ascii_lower(a.fields[0].text().trim()) }, fn(box, query) {
+        n.pick(fn() { let _ = a.redraw.get(); (ascii_lower(a.fields[0].text().trim()), a.team_added.length()) }, fn(box, state) {
+          let (query, _) = state
           box.gap(comma_tokens::space_lg)
           let hits : Array[codec::Json] = []
-          for m in pool { if query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query) { hits.push(m) } }
+          for m in pool { if !has(a.team_added, str(m, "sub")) && (query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query)) { hits.push(m) } }
           if hits.length() == 0 { text(box, tr(a, "noMatch"), c.text_tertiary); return }
           box.box(fn(list) {
             list.rigid()
@@ -377,7 +394,7 @@ fn form(n : view::View, a : App) -> Unit {
       label_head(n, a, "workspaceRole")
       dialog_segments(n, a, "workspaceRole", ["member", "admin"], "ws.", fn() { a.role }, fn(r) { a.role = r })
       label_head(n, a, "lasts")
-      dialog_segments(n, a, "lasts", rule_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
+      span_segments(n, a)
     }
     "intervene" => {
       subject(n, a, str(it, "name"), "")
@@ -385,7 +402,7 @@ fn form(n : view::View, a : App) -> Unit {
       label_head(n, a, "workspaceRole")
       dialog_segments(n, a, "workspaceRole", ["member", "admin"], "ws.", fn() { a.role }, fn(r) { a.role = r })
       label_head(n, a, "lasts")
-      dialog_segments(n, a, "lasts", intervene_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
+      span_segments(n, a)
       entry(n, a, a.fields[0], tr(a, "reason"))
     }
     "bindingAdd" => binding_form(n, a)
@@ -485,7 +502,7 @@ fn form(n : view::View, a : App) -> Unit {
         let (bindings, spaces, pools) = team_delete_impact(a, str(it, "id"))
         n.box(fn(summary) {
           summary.rigid().gap(4.0)
-          text(summary, tr(a, "teamDeleteBindings").replace("{n}", bindings.to_string()), c.text_secondary)
+          text(summary, match bindings { Some(k) => tr(a, "teamDeleteBindings").replace("{n}", k.to_string()), None => tr(a, "teamDeleteBindingsAll") }, c.text_secondary)
           text(summary, tr(a, "teamDeleteSpaces").replace("{n}", spaces.to_string()), c.text_secondary)
           text(summary, tr(a, "teamDeletePools").replace("{n}", pools.to_string()), c.text_secondary)
         })
@@ -588,6 +605,21 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
 
 // How long a role given lasts: for always, or a day, a week or a month.
 let binding_spans : Array[String] = ["", "86400", "604800", "2592000"]
+
+// How long what the open dialog gives lasts: its choices within the caller's own end (`dialog_spans`), the segments
+// made again as those change with the role and scope chosen.
+fn span_segments(n : view::View, a : App) -> Unit {
+  n.pick(fn() { let _ = a.form_tick.get(); dialog_spans(a).join(",") }, fn(box, _) {
+    box.gap(comma_tokens::space_lg)
+    dialog_segments(box, a, "lasts", dialog_spans(a), "span.", fn() { a.span }, fn(s) { a.span = s })
+  })
+}
+
+// A moment as the reader's clock says it, briefly (`12-17 11:36`).
+fn short_time(t : Int64) -> String {
+  let full = timestamp(json(obj([("t", t.to_string())])), "t")
+  if full.length() >= 16 { full.slice(5, 16) } else { full }
+}
 // A role's scopes: the organization alone, it and its teams, or teams alone.
 let role_scopes : Array[String] = ["org", "both", "team"]
 
@@ -666,6 +698,7 @@ fn binding_form(n : view::View, a : App) -> Unit {
     let scopes = bind_scopes(a, role_of(a, v))
     a.reach = if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
     if v == "owner" { a.span = "" }
+    fit_span(a)
   })
   n.pick(fn() { let _ = a.form_tick.get(); a.role }, fn(box, role) {
     box.gap(comma_tokens::space_lg)
@@ -682,11 +715,11 @@ fn binding_form(n : view::View, a : App) -> Unit {
         }
       }
       out
-    }, fn(v) { a.reach = v })
+    }, fn(v) { a.reach = v; fit_span(a) })
     // (an owner's role is for always: the cloud refuses one that ends)
     if role != "owner" {
       label_head(box, a, "lasts")
-      dialog_segments(box, a, "lasts", binding_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
+      span_segments(box, a)
     }
   })
   // What it will do, said as one sentence as the choices change (or what is left to choose).
@@ -704,7 +737,9 @@ fn binding_preview(a : App) -> String {
   if a.option == "" || a.role == "" || a.reach == "" { return tr(a, "preview.pending") }
   let who = if a.mode == "team" { team_name(a, a.option) } else { person_name(a, a.option) }
   let place = if a.reach == "org" { tr(a, "preview.org") } else { tr(a, "preview.subtree").replace("{t}", team_name(a, a.reach)) }
-  let ends = if a.span == "" || a.role == "owner" { tr(a, "preview.never") } else { tr(a, "preview.lasts").replace("{d}", tr(a, "span." + a.span)) }
+  let ends = if a.span == "" || a.role == "owner" { tr(a, "preview.never") }
+  else if a.span == "cap" { tr(a, "preview.until").replace("{t}", match dialog_cap(a) { Some(t) => short_time(t), None => "—" }) }
+  else { tr(a, "preview.lasts").replace("{d}", tr(a, "span." + a.span)) }
   tr(a, if a.mode == "team" { "preview.team" } else { "preview.user" }).replace("{p}", who).replace("{s}", place).replace("{r}", role_name(a, a.role)).replace("{e}", ends)
 }
 

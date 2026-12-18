@@ -3675,9 +3675,7 @@ let init_drawable_data : Unit = {
 }
 
 // origin: drive.mbt:84:1:49:49
-let dv_entries_read : Derived[Array[DvEntry]] = Derived::new("drive", fn(v, _) {
-  collections::arr_map(settings::items(Some(v), "entries"), dv_entry)
-})
+let dv_entries_read : Derived[Array[DvEntry]] = Derived::new("drive", fn(v, _) { dv_entries_of(v) })
 
 // origin: drive_keep.mbt:14:5:28:28
 pub let drive_part : Int = 4 * 1024 * 1024
@@ -13857,8 +13855,8 @@ let en_packed : String =
 "Open\u{1e}" +
 "Switch tab\u{1e}" +
 "Tasks\u{1e}" +
-"Results reordered · Refresh\u{1e}" +
-"{n} new results · Refresh\u{1e}" +
+"Order updated\u{1e}" +
+"{n} new results\u{1e}" +
 "Messages\u{1e}" +
 "Show more\u{1e}" +
 "{n} more\u{1e}" +
@@ -19488,8 +19486,8 @@ let ja_packed : String =
 "開く\u{1e}" +
 "タブ切替\u{1e}" +
 "タスク\u{1e}" +
-"並び順が更新されました · 更新\u{1e}" +
-"新着 {n} 件 · 更新\u{1e}" +
+"並び順を更新\u{1e}" +
+"新着 {n} 件\u{1e}" +
 "メッセージ\u{1e}" +
 "さらに表示\u{1e}" +
 "他 {n} 件\u{1e}" +
@@ -25119,8 +25117,8 @@ let ko_packed : String =
 "열기\u{1e}" +
 "탭 전환\u{1e}" +
 "태스크\u{1e}" +
-"결과 순서가 업데이트됨 · 새로고침\u{1e}" +
-"새 결과 {n}건 · 새로고침\u{1e}" +
+"정렬 업데이트됨\u{1e}" +
+"새 결과 {n}건\u{1e}" +
 "메시지\u{1e}" +
 "더 보기\u{1e}" +
 "{n}건 더\u{1e}" +
@@ -30750,8 +30748,8 @@ let zh_packed : String =
 "打开\u{1e}" +
 "切换分类\u{1e}" +
 "任务\u{1e}" +
-"结果排序已更新 · 更新\u{1e}" +
-"有 {n} 条新结果 · 更新\u{1e}" +
+"排序已更新\u{1e}" +
+"{n} 条新结果\u{1e}" +
 "消息\u{1e}" +
 "查看更多\u{1e}" +
 "另有 {n} 条\u{1e}" +
@@ -36381,8 +36379,8 @@ let zh_tw_packed : String =
 "開啟\u{1e}" +
 "切換分類\u{1e}" +
 "任務\u{1e}" +
-"結果排序已更新 · 更新\u{1e}" +
-"有 {n} 筆新結果 · 更新\u{1e}" +
+"排序已更新\u{1e}" +
+"{n} 筆新結果\u{1e}" +
 "訊息\u{1e}" +
 "查看更多\u{1e}" +
 "另有 {n} 則\u{1e}" +

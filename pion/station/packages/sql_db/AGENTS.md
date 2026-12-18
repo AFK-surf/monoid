@@ -27,6 +27,9 @@
   Only `mesh_announcements`, outflow chat answers, live projects, the opened-chats view and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
   only its named target.
+- Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
+  quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
+  grown, a call's timing) goes through `Db::run_usage_monotonic`; every other write to `usage` goes through `Db::run`.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

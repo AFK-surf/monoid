@@ -13,7 +13,12 @@ import "view"
 
 ///|
 fn mo_workspaces(on : Bool) -> codec::Json {
-  let ws : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Fleet")), ("role", codec::Json::String("member")), ("stations", codec::Json::Number(1.0, Option::None))])
+  mo_workspaces_as("member", on)
+}
+
+///|
+fn mo_workspaces_as(role : String, on : Bool) -> codec::Json {
+  let ws : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Fleet")), ("role", codec::Json::String(role)), ("stations", codec::Json::Number(1.0, Option::None))])
   if on {
     ws.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("chats_mine_only", codec::Json::True)])))
   }
@@ -157,4 +162,40 @@ test "a workspace's lists the person's own alone: no 全部会话 in the filter'
   }
   mo_set(false)
   sidebar_reset()
+}
+
+///|
+test "a workspace's lists the person's own alone hold members alone: an owner or admin it is said to keeps 全部会话, a role turning follows at once" {
+  sf::set_words(sfbase::fill)
+  sfbase::projects_reset()
+  sidebar_reset()
+  let src = mo_source(false)
+  let seen = signals::computed(fn(_) { sfbase::workspace_chats_mine_only("ws1") })
+  for role in ["owner", "admin"] {
+    sfbase::workspaces_of(Some(mo_workspaces_as(role, true))) |> ignore
+    mo_must(!sfbase::workspace_chats_mine_only("ws1") && !seen.get(), role + ": not held to their own")
+    mo_must(sfbase::filter_of(src, "ws1") == "all" && sfbase::board_filter_of(src, "ws1") == "all", role + ": all as ever")
+    mo_must(filter_narrowed(src, "ws1", "mine"), role + ": mine still narrows")
+    // made a member while it stays on: their own at once
+    sfbase::workspaces_of(Some(mo_workspaces_as("member", true))) |> ignore
+    mo_must(seen.get() && sfbase::filter_of(src, "ws1") == "mine", role + " to member: their own at once")
+    // and back
+    sfbase::workspaces_of(Some(mo_workspaces_as(role, true))) |> ignore
+    mo_must(!seen.get() && sfbase::filter_of(src, "ws1") == "all", "member to " + role + ": all again at once")
+  }
+  // 全部会话 is offered to them in the filter's menu
+  sfbase::workspaces_of(Some(mo_workspaces_as("admin", true))) |> ignore
+  let all = sf::t("web-main.filter.chats.all")
+  let t = ui::Tester::new(fn(_) { }, tree=mo_tree(fn(root) {
+    sf::action_box_node(root, fn() { "open-list" }, fn(btn) {
+      filter_menu(.Node(btn), sfbase::filter_of(src, "ws1"), fn(k) { sfbase::set_filter_of(src, "ws1", k) }, src=Some(src), ws="ws1")
+    }, fn(b) { b.width(.Is(Some(44.0)), loc="src/sfpages/workspace_mine_only_wbtest_test.pion:1@stillfail").height(.Is(Some(44.0)), loc="src/sfpages/workspace_mine_only_wbtest_test.pion:1@stillfail") |> ignore }, loc="src/sfpages/workspace_mine_only_wbtest_test.pion:1@stillfail")
+    |> ignore
+  }), w=800.0, h=700.0, loc="src/sfpages/workspace_mine_only_wbtest_test.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="open-list")
+  t.run_for(ui::move_most_ms)
+  mo_must(mo_has(t, all), "an admin is offered 全部会话")
+  mo_must(t.audit() == [], "admin menu: audit " + t.audit().join("; "))
+  sfbase::workspaces_of(Some(mo_workspaces_as("member", false))) |> ignore
 }

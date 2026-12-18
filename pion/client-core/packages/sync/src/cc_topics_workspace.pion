@@ -1313,12 +1313,28 @@ fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, top
   }
 }
 
+/// `PrefsView` of the prefs view `j`, each of its fields walked again only where it is not the very value it was in the
+/// view shaped last (`present::as_shaped_struct_reuse`); `j` itself where it does not fit.
+fn ClientCore::prefs_shaped(self : ClientCore, j : base_codec::Json) -> base_codec::Json {
+  let x = match self.device_pages.prefs_shaped {
+    Some((raw, shaped)) => present::as_shaped_struct_reuse("PrefsView", j, raw, shaped, tolerant=true)
+    None => present::as_shaped("PrefsView", j, tolerant=true)
+  }
+  match x {
+    base_codec::Json::Null => j
+    _ => {
+      self.device_pages.prefs_shaped = Some((j, x))
+      x
+    }
+  }
+}
+
 /// The `prefs` topic.
 /// (through its declared shape, as every topic value the TypeScript core sends is, `TOPIC_SHAPES` `prefs`: what the
 /// device keeps beside it, its device's name and where it was sent from, is the core's alone)
 fn ClientCore::evaluate_prefs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match self.prefs_view() {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, match present::as_shaped("PrefsView", j, tolerant=true) { base_codec::Json::Null => j; x => x }, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.prefs_shaped(j), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

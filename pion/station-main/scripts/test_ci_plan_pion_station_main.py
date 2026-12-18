@@ -999,7 +999,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
         self.assertIn(
-            "pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            "pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
             sh_block,
         )
 
@@ -1008,17 +1008,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         upkeep_block = m_upkeep.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
         self.assertIn(
-            "pionc test --json --package host_upkeep pion/station-host",
+            "pionc test --json --timings --package host_upkeep pion/station-host",
             upkeep_block,
         )
-        self.assertIn("pionc test --json --package host_connects pion/station-host", upkeep_block)
+        self.assertIn("pionc test --json --timings --package host_connects pion/station-host", upkeep_block)
         self.assertNotIn("--package host_mesh", upkeep_block)
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
-        self.assertIn("pionc test --json --package host_mesh pion/station-host", sched_block)
+        self.assertIn("pionc test --json --timings --package host_mesh pion/station-host", sched_block)
         self.assertNotIn("--package host_connects", sched_block)
         self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertNotIn("--package host_sessions", sched_block)
@@ -1030,7 +1030,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIsNotNone(m_sess, "pipeline.yml must define gate-blocking station-host-sessions")
         sess_block = m_sess.group(1)
         self.assertIn("needs.plan.outputs.station_host_sessions == 'true'", sess_block)
-        self.assertIn("pionc test --json --package host_sessions pion/station-host", sess_block)
+        self.assertIn("pionc test --json --timings --package host_sessions pion/station-host", sess_block)
 
         m_gate = re.search(r"^  gate:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)
         self.assertIsNotNone(m_gate, "pipeline.yml must define gate")

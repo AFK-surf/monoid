@@ -355,27 +355,27 @@ fn wide_bar_title_row(inner : view::View, src : sfbase::Source, r : sfbase::Chat
         Option::None => []
       }
     }
-    let folders_on = fn() {
+    let tags_on = fn() {
       match view() {
-        Some(cv) => cv.folders
+        Some(cv) => cv.projects
         Option::None => false
       }
     }
-    row.show(fn() { people().length() > 0 || folders_on() }, along_row=true, fn(p) {
+    row.show(fn() { people().length() > 0 || tags_on() }, along_row=true, fn(p) {
       p.drops(.Is(chat_bar_drop_people), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
       p.pick(fn() {
         let ps = collections::arr_map(people(), fn(p) { "\{p.id}\u{1}\{p.display}\u{1}\{p.picture}" }).join("\u{2}")
-        if folders_on() { ps + "\u{3}1" } else { ps }
+        if tags_on() { ps + "\u{3}1" } else { ps }
       }, fn(q, _) {
         let ps = signals::untracked(people)
-        if !signals::untracked(folders_on) {
+        if !signals::untracked(tags_on) {
           wide_people(q, src, ps, 5, tips, stint)
         } else {
           q.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(10.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
           if ps.length() > 0 {
             q.box(fn(pb) { wide_people(pb, src, ps, 5, tips, stint) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
           }
-          sfpages::chat_pin_bar_node(q, src, r, view, tips)
+          sfpages::chat_bar_tags_node(q, src, r, view, tips)
         }
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

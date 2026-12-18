@@ -357,7 +357,7 @@ jobs:
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
-          env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
+          env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
@@ -624,7 +624,7 @@ jobs:
             bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_m=1
             at "mesh contract ended"
             rc_um=0
-            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_mesh pion/station-host --jobs 8 \
+            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_mesh pion/station-host --jobs 8 \
               > "$RUNNER_TEMP/sessions-mesh-unit.out" 2>&1 || rc_um=$?
             python3 - "$RUNNER_TEMP/sessions-mesh-unit.out" "$rc_um" <<'PY'
           import json, sys
@@ -640,7 +640,7 @@ jobs:
                       pass
           if parsed is not None:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
-              print(f"[unit-mesh] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              print(f"[unit-mesh] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
                   print(f"[unit-mesh] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
           if rc != 0:
@@ -1587,7 +1587,7 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_upkeep pion/station-host --jobs 8 \
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1603,7 +1603,7 @@ jobs:
                       pass
           if parsed is not None:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
-              print(f"[unit] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              print(f"[unit] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
                   print(f"[unit] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
           if rc != 0:
@@ -1640,7 +1640,7 @@ jobs:
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
+                  nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
@@ -1656,7 +1656,7 @@ jobs:
                       pass
           if parsed is not None:
               fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
-              print(f"[unit-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              print(f"[unit-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')} build_ms={(parsed.get('timings') or {}).get('build_ms')} run_ms={(parsed.get('timings') or {}).get('run_ms')}")
               for t in fails[:20]:
                   print(f"[unit-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
           if rc != 0:

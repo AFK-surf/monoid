@@ -177,14 +177,6 @@ fn read_storage_json_state(sh : shell::Shell, key : String) -> StorageRead {
   }
 }
 
-/// Read one JSON document from host storage (`storage.get`) synchronously during startup.
-fn read_storage_json(sh : shell::Shell, key : String) -> Option[base_codec::Json] {
-  match read_storage_json_state(sh, key) {
-    StorageRead::Found(j) => Some(j)
-    _ => None
-  }
-}
-
 /// Write one JSON document to host storage (`storage.set`) synchronously, propagating errors.
 fn write_storage_json(sh : shell::Shell, key : String, doc : base_codec::Json) -> Result[Unit, String] {
   let done_flag : Array[Bool] = [false]
@@ -531,15 +523,6 @@ fn runtime_switch_to_unauth_memory_db(
       sess.core.membership.mark_session_invalidated()
       let _ = sess.core.auth.bump_all()
     }
-  }
-}
-
-/// Convert runtime `StorageRead` to `sync::HostStorageRead` preserving strict `Absent` vs `ReadError`.
-fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
-  match sr {
-    StorageRead::Found(j) => sync::HostStorageRead::Found(j)
-    StorageRead::Absent => sync::HostStorageRead::Absent
-    StorageRead::ReadError(m) => sync::HostStorageRead::ReadError(m)
   }
 }
 

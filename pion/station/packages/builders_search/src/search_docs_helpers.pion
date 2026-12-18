@@ -894,7 +894,7 @@ fn window_broken(win : Map[String, ThreadPrep], keys : Array[String], msg : Stri
   Ok(())
 }
 
-/// Read threads `ids[start..end]` (one P2 window, at most 128) with four metadata statements: their rows, their
+/// Read threads `ids[start..end]` (one P2 window, at most `win_size`) with four metadata statements: their rows, their
 /// members' sessions, and only for those the asker sees, the first person message where the title needs it, and only
 /// for those searched further, their last entry. Each thread comes out as reading it alone would have made it.
 fn ReadingStepper::read_thread_window(
@@ -1329,9 +1329,14 @@ fn sqlite_thread_lt(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
 }
 
-/// Keep at most one batch per scan. Rows come in thread order, so where a scan stops past one batch every thread
-/// before the first row left over was read whole and keeps what it found; that thread and those after it take the
-/// ordinary P1 path instead of buffering more.
+/// Whether thread id `a` sorts strictly after `b`, as `sqlite_thread_lt` with the two swapped.
+fn sqlite_thread_gt(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  sqlite_thread_lt(b, a)
+}
+
+/// Keep at most one batch per scan. Rows come in thread order (descending while bounded, newest first), so where a
+/// scan stops past one batch every thread before the first row left over was read whole and keeps what it found; that
+/// thread and those after it take the ordinary P1 path instead of buffering more.
 fn ReadingStepper::read_candidates(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -1342,7 +1347,7 @@ fn ReadingStepper::read_candidates(
 ) -> Result[Unit, String] {
   if ids.length() == 0 { return Ok(()) }
   let (marks, params) = in_list(ids)
-  let scan = message_scan(self.words, marks, params.length(), edited)
+  let scan = message_scan(self.words, marks, params.length(), edited, desc=self.bounded)
   params.push(sql_db::int64_to_json(end))
   for arg in scan.args { params.push(arg) }
   let hits : Map[String, Array[MatchedMessage]] = Map::new()
@@ -1375,7 +1380,7 @@ fn ReadingStepper::read_candidates(
   for id in ids {
     let whole = match overflow {
       None => true
-      Some(ov) => sqlite_thread_lt(id, ov)
+      Some(ov) => if self.bounded { sqlite_thread_gt(id, ov) } else { sqlite_thread_lt(id, ov) }
     }
     if !whole { continue }
     let k = thread_key(id)

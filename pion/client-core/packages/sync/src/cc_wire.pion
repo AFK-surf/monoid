@@ -163,10 +163,11 @@ pub fn ClientCore::set_sub_event_sink(self : ClientCore, sink : (protocol::Topic
   self.sub_event_sink = Some(sink)
 }
 
-/// Whether the host's sink by topic took frame `ev` of `topic` (`set_sub_event_sink`).
-pub fn ClientCore::try_sub_event_sink(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Bool {
+/// Whether the host's sink by topic (`set_sub_event_sink`) took frame `ev` of `topic`, said under `gen` (the topic's
+/// `wire_out_gen`, taken once by the caller for this frame and any other way it is then said).
+pub fn ClientCore::try_sub_event_sink_with_gen(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
   match self.sub_event_sink {
-    Some(sink) => sink(topic, ev, self.auth.wire_out_gen(topic))
+    Some(sink) => sink(topic, ev, gen)
     None => false
   }
 }
@@ -190,11 +191,12 @@ pub fn ClientCore::call_wire_gen_out(self : ClientCore, ev : protocol::CoreEvent
 /// Subscription frame `ev` of `topic` sent the app: to the host's event sink where it takes it, else encoded
 /// (`encode_sub_event`) and sent as JSON (`emit_wire_out`).
 pub fn ClientCore::emit_sub_out(self : ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
-  if self.try_sub_event_sink(topic, ev) {
+  let gen = self.auth.wire_out_gen(topic)
+  if self.try_sub_event_sink_with_gen(topic, ev, gen) {
     return
   }
   match self.event_sink {
-    Some(sink) => if sink(ev, Some(self.auth.wire_out_gen(topic))) { return }
+    Some(sink) => if sink(ev, Some(gen)) { return }
     None => ()
   }
   let (json, bytes) = self.encode_sub_event(topic, ev)

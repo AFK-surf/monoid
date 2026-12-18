@@ -66,9 +66,15 @@ fn empty_item() -> Item {
 /// What the included manifest of a release says (override.ts `ReleaseIncluded`): the PRs, fixes and commits in it.
 struct Included { prs : ImmArray[Int64]; fixes : ImmArray[Int64]; commits : ImmArray[String] }
 
+enum StationFeed {
+  Unjoined
+  Failed
+  Text(String)
+}
+
 /// What a worker read of the station's release: what runs, why it is not updated from here, the channel and the feed
 /// as it came (verified by the actor), the included manifest where wait conditions need it.
-struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : Option[String]; included : Option[Included] }
+struct StationSeen { version : Option[String]; note : Option[host_upkeep::Said]; channel : String; feed : StationFeed; included : Option[Included] }
 
 /// What a worker read of a runtime (updates.ts `readRuntime`'s item).
 struct Seen {

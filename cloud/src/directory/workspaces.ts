@@ -10,7 +10,7 @@ import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { orgAdmits, orgCapsOf, orgOfWorkspace, orgWritable } from "./orgs";
 import { referralSteps } from "./referrals";
-import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps, uiConfigOf } from "./types";
+import { DirectoryError, LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type WorkspaceCaps, uiConfigForRole, uiConfigOf } from "./types";
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
 
@@ -161,12 +161,16 @@ export class DirectoryWorkspaces {
     if (moved) this.#db.run("INSERT INTO told (workspace, rev, view) VALUES (?, ?, ?) ON CONFLICT (workspace) DO UPDATE SET rev = excluded.rev, view = excluded.view", workspace, rev[1], text);
     const { members, stations, ...rest } = now;
     const hubUrl = this.#host.hubUrlFor(alike.hubEnabled);
+    const entryUi = (role: Role) => {
+      const ui = uiConfigForRole(now.ui_config, MANAGERS.includes(role));
+      return ui ? { ui_config: ui } : {};
+    };
     return {
       before,
       now,
       rev,
       change: (manager) => (before === null ? {} : viewTold(before, now, manager)),
-      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(now.ui_config ? { ui_config: now.ui_config } : {}) }) as WorkspaceSummary,
+      entry: (role) => ({ id: now.id, ...(alike.org ? { org: alike.org } : {}), name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}), ...entryUi(role) }) as WorkspaceSummary,
     };
   }
 
@@ -437,7 +441,7 @@ export class DirectoryWorkspaces {
       .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ui_config, org_id, org_name, ...w }) => {
         const hubUrl = this.#host.hubUrlFor(hub_enabled);
         // (`org` only for a workspace of one: clients from before orgs know no such field)
-        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}), ...uiConfigOf(ui_config) };
+        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org_id ? { org: { id: org_id as string, name: org_name as string } } : {}), ...uiConfigOf(ui_config, MANAGERS.includes(w.role as Role)) };
       }) as unknown as WorkspaceSummary[];
     return { user: user ?? null, workspaces, ...relays(this.#db.relays(this.#host.meshRelays()), true) };
   }
@@ -559,11 +563,13 @@ export class DirectoryWorkspaces {
     const role = this.#db.role(sub, id);
     const manager = MANAGERS.includes(role);
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
-    const { rigs, invitations, added, l4es, provision_keys, ...alike } = kept?.now ?? this.#alike(id, manager)!;
+    const { rigs, invitations, added, l4es, provision_keys, ui_config, ...alike } = kept?.now ?? this.#alike(id, manager)!;
+    const ui = uiConfigForRole(ui_config, manager);
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
       ...(rev !== undefined ? { rev } : {}),
       ...alike,
+      ...(ui ? { ui_config: ui } : {}),
       ...(manager && l4es ? { l4es } : {}),
       ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
       role,

@@ -41,7 +41,8 @@ export type ControlPlaneShape = {
   /// Which member credentials the station takes now.
   readonly credential: () => Accepted;
   /// What the provider tells the station on its presence socket besides its state, as it does: a release is out
-  /// (`release`), the models' catalog changed (`models`, with its ETag). Each is read again then, never on a timer.
+  /// (`release`), the models' catalog changed (`models`, with its ETag). Both trigger an immediate read.
+  /// The station also checks the release feed every six hours. The models catalog has no timer.
   readonly told: (what: CloudSaid["type"], f: (said: CloudSaid) => void) => void;
   /// Retires the presence socket at once (closing it and preventing further reconnects) without changing `Up`;
   /// when `handover` is true, presence.json is the next process's from now on and never written here again.

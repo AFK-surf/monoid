@@ -117,6 +117,7 @@ fn popover_morph_heading(v : view::View) -> Unit {
   guard pill_morph_of(v) is Some(pm) && pm.comma && pm.source_rect is Some(_) else { return }
   v.alpha(.By(fn() {
     let f = label_frame(pm, v)
+    if !pm.is_closing.get() && f.raw_value >= 0.999 { return 1.0 }
     guard anchor_geometry(pm, f.raw_value) is Some(a) else { return 1.0 }
     let (_, heading_y, _, _) = v.placed_window_now()
     let clearance = heading_y + a.to_dy - (pm.eval_py + f.my)
@@ -279,6 +280,9 @@ fn comma_platter_drawn(pm : PillMorphState, closing : Bool, f : glass::LiquidMor
   if closing { return f.platter_active }
   match pm.shell_ref.v {
     Some(shell) if shell.alive() => {
+      // Settled on frame 0 (reduced motion or a frame landing past open duration): bindings run before
+      // layout and t_way no longer ticks, so waiting on placed_window_now() would lock group_alpha at 0.
+      if f.raw_value >= 0.999 { return true }
       let (_, _, w, h) = shell.placed_window_now()
       w > 0.0 && h > 0.0 && f.raw_value > 0.001
     }
@@ -356,9 +360,11 @@ fn popover_content_alpha(p : view::View, node : view::View, fallback : () -> Dou
 fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Double) -> Unit {
   if pill_morph_of(p) is Some(pm) && pm.comma {
     node.alpha(.By(fn() {
+      let closing = pm.is_closing.get()
       let f = label_frame(pm, node)
-      let drawn = comma_platter_drawn(pm, pm.is_closing.get(), f)
+      let drawn = comma_platter_drawn(pm, closing, f)
       if !drawn { return 0.0 }
+      if !closing && f.raw_value >= 0.999 { return 1.0 }
       if anchor_geometry(pm, f.raw_value) is Some(_) { return 1.0 }
       if (pm.source_rect is Some(_) && pm.target_label is Some(_)) || f.content_opacity <= 0.01 { 0.0 } else { f.content_opacity }
     })) |> ignore
@@ -694,7 +700,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       if title is Some(v) && v.alive() {
         v.alpha(.By(fn() {
           let (_, closing, f) = eval_trig()
-          if comma_platter_drawn(pm, closing, f) && anchor_geometry(pm, f.raw_value) is Some(_) && f.raw_value >= 0.68 { 0.0 } else { 1.0 }
+          if comma_platter_drawn(pm, closing, f) && ((!closing && f.raw_value >= 0.999) || (anchor_geometry(pm, f.raw_value) is Some(_) && f.raw_value >= 0.68)) { 0.0 } else { 1.0 }
         })) |> ignore
         v.scale(.By(fn() {
           match anchor_geometry(pm, label_frame(pm, v).raw_value) { Some(a) => a.from_scale, None => 1.0 }

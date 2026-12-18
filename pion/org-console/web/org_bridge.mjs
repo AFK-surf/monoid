@@ -129,7 +129,7 @@ export function bridge(page = globalThis) {
   }
   const send = (path,method,body,token) => page.fetch(path,{
     method, credentials:"include", redirect:"error", cache:"no-store",
-    headers: {"content-type":"application/json", ...(token ? {authorization:"Bearer "+token} : {})},
+    headers: {...(body === undefined ? {} : {"content-type":"application/json"}), ...(token ? {authorization:"Bearer "+token} : {})},
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   async function login(path,body) {
@@ -257,8 +257,8 @@ export function bridge(page = globalThis) {
       a.download="audit."+format;
       a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-      // (an export cut to the newest events says so: the console tells the reader to narrow the range)
-      return {status:r.status,data:r.headers?.get?.("x-truncated")==="true" ? {truncated:"true"} : {}};
+      // (an export cut to a batch says so, and where the next batch begins: the console offers to export it)
+      return {status:r.status,data:r.headers?.get?.("x-truncated")==="true" ? {truncated:"true",next_cursor:r.headers?.get?.("x-next-cursor") ?? ""} : {}};
     }
     const raw=await r.text();
     let data = {};

@@ -250,9 +250,11 @@ struct FileSearchAsker {
   again : Bool
 }
 
+/// still.fail Helper's folders granted and its Spotlight there, each given the ms it may take (what is left of the
+/// search's deadline; its own limit where the search has none).
 pub struct FileSearchHelper {
-  pub granted : (Array[String]) -> Array[String]
-  pub search : (String, String, Int, Array[String]) -> Array[String]
+  pub granted : (Array[String], Int) -> Array[String]
+  pub search : (String, String, Int, Array[String], Int) -> Array[String]
 }
 
 // A search's answer kept as JSON text (a `Json` is never kept under a lock other threads take).
@@ -578,6 +580,7 @@ fn file_search_query(
   spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
   helper : Option[FileSearchHelper] = None,
   walk_ms : Int64 = FILE_SEARCH_MS,
+  until_ms : Option[Int64] = None,
 ) -> Option[base_codec::Json] {
   if words.length() == 0 { return None }
   let writer = asker.scopes.contains("write")
@@ -644,10 +647,24 @@ fn file_search_query(
   let (turn_id, turn_tok) = state.begin_typing(effective_typist, words.join(" "))
   let combined_cancelled = fn() -> Bool { host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) }
 
-  let slot_deadline = t_now + (if walk_ms > 0L { walk_ms } else { 0L })
+  let own_end = t_now + (if walk_ms > 0L { walk_ms } else { 0L })
+  // A search's own deadline (`until_ms`) bounds its wait for a turn and what the walk has after it.
+  let slot_deadline = match until_ms { Some(d) if d < own_end => d; _ => own_end }
+  let walk_left = fn() -> Int64 {
+    match until_ms {
+      Some(d) => {
+        let rest = d - now()
+        if rest <= 0L { 0L } else if rest < walk_ms { rest } else { walk_ms }
+      }
+      None => walk_ms
+    }
+  }
   let res = if !writer && pinned.length() == 0 {
     None
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
+    None
+  } else if until_ms.is_some() && walk_left() <= 0L {
+    state.release_slot()
     None
   } else {
     let inner = fn() -> Option[base_codec::Json] {
@@ -681,25 +698,33 @@ fn file_search_query(
               if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) }
             }
           }
-          let via_helper = match helper { Some(h) => (h.granted)(guarded); None => [] }
+          // With a deadline, each ask is taken only while time is left, given what is left; what is not asked is more.
+          let in_time = fn() -> Bool {
+            if until_ms.is_none() || walk_left() > 0L { true } else {
+              left = true
+              false
+            }
+          }
+          let ask_ms = fn() -> Int { if until_ms.is_some() { walk_left().to_int() } else { 5000 } }
+          let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
           let name_q = spotlight_query(words, content=false).unwrap_or("")
           let said_q = spotlight_query(words, content=true)
           if writer {
-            for p in run_spot(name_q, [home], 1000, turn_tok) { raw_paths.push(p) }
+            if in_time() { for p in run_spot(name_q, [home], 1000, turn_tok) { raw_paths.push(p) } }
             match said_q {
-              Some(sq) => { for p in run_spot(sq, [home], 100, turn_tok) { raw_paths.push(p) } }
+              Some(sq) => if in_time() { for p in run_spot(sq, [home], 100, turn_tok) { raw_paths.push(p) } }
               None => ()
             }
-            for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, turn_tok) { raw_paths.push(p) }
+            if in_time() { for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, turn_tok) { raw_paths.push(p) } }
           } else if open_pinned.length() > 0 {
-            for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, turn_tok) { raw_paths.push(p) }
+            if in_time() { for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, turn_tok) { raw_paths.push(p) } }
           }
           match helper {
             Some(h) => {
               let hq = said_q.unwrap_or(name_q)
               for top in via_helper {
-                if !combined_cancelled() {
-                  for p in (h.search)(top, hq, 100, protect) { raw_paths.push(p) }
+                if !combined_cancelled() && in_time() {
+                  for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
                 }
               }
             }
@@ -713,7 +738,7 @@ fn file_search_query(
             words,
             protect,
             1000,
-            walk_ms,
+            walk_left(),
             now,
             turn_tok,
             enough_named=if tops.length() == 1 { Some(limit + 1) } else { None },
@@ -731,6 +756,11 @@ fn file_search_query(
         let first_word = station_common::ascii_lower(words[0])
         let ranked : Array[FileRanked] = []
         for p in raw_paths {
+          // Past the deadline: the paths not yet looked at are more.
+          if until_ms.is_some() && walk_left() <= 0L {
+            left = true
+            break
+          }
           if seen.contains(p) || !listable(p) { continue }
           seen.set(p, true)
           let raw_stat = match station_sys::stat_raw_err(p) {

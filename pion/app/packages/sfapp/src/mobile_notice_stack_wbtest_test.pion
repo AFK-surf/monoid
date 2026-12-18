@@ -1518,7 +1518,7 @@ test "mobile: only a chat's drawers take the page's ground and the compact head:
 }
 
 ///|
-test "mobile: the notice drawer's head stands on a progressive blur at the sheet's top, its chat scrolling on under it, in either look" {
+test "mobile: the notice drawer's head stands on a progressive blur from the sheet's top, its chat scrolling on up to it under the grabber, its top dragging the drawer, in either look" {
   for look in [(false, false), (false, true), (true, false), (true, true)] {
     let (comma, dark) = look
     new_run()
@@ -1534,13 +1534,16 @@ test "mobile: the notice drawer's head stands on a progressive blur at the sheet
       Some((y, _)) => y
       Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber")
     }
-    // (a progressive blur from under the grabber down past the head (its ↗ 47pt under the sheet's top), as wide as
-    // the sheet)
+    // (a progressive blur from the sheet's very top, under the grabber, down past the head (its ↗ 47pt under the
+    // sheet's top), as wide as the sheet: none starting under the grabber, where it would end in a line across)
     let blur = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 >= top - 0.5 && g.1 <= top + 20.0 && g.2 >= 350.0 })
     if blur.length() == 0 {
       panic("comma=\{comma} dark=\{dark}: no progressive blur at the drawer's top (\{top})")
     }
     let (bx, by, bw, bh, _, _) = blur[0]
+    if (by - top).abs() >= 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the blur starts \{by - top}pt under the sheet's top, not at it")
+    }
     // (that glass is the progressive blur, not plain frost: its instance marks progressive (a[22] < -0.5) and fades out
     // over a smooth band at its foot (a[55] its length, negative for a smoothstep ramp; a[54] where it ends))
     let progressive = fn(x : Double, y : Double, w : Double) -> Array[Array[Double]] {
@@ -1557,9 +1560,15 @@ test "mobile: the notice drawer's head stands on a progressive blur at the sheet
     if ends.length() != 1 {
       panic("comma=\{comma} dark=\{dark}: one ↗ in the head")
     }
-    let (_, ey, _, eh) = ends[0].rect
+    let (ex, ey, ew, eh) = ends[0].rect
     if by + bh < ey + eh + 8.0 || by + bh > ey + eh + 30.0 {
       panic("comma=\{comma} dark=\{dark}: the blur \{by}..\{by + bh} reaches a little past the head's ↗ ending \{ey + eh}")
+    }
+    // (the head where it stood: its title's line 21pt under the sheet's top, the ↗ ending 47pt under it)
+    // (the title: the one on the ↗'s line, the page under the sheet saying the same words)
+    let titles = collections::arr_filter(t.words(), fn(w) { w.0 == "整理发布清单" && (w.2 + w.4 / 2.0 - (ey + eh / 2.0)).abs() <= 0.5 })
+    if titles.length() != 1 || (titles[0].2 - top - 21.0).abs() > 0.5 || (ey + eh - top - 47.0).abs() > 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the head moved: its title \{if titles.length() == 1 { titles[0].2 - top } else { -1.0 }}pt and the ↗'s foot \{ey + eh - top}pt under the sheet's top")
     }
     if mns_large_live_glass(t, 390.0, 844.0) != 0 {
       panic("comma=\{comma} dark=\{dark}: no live glass over 40% of the window")
@@ -1579,6 +1588,62 @@ test "mobile: the notice drawer's head stands on a progressive blur at the sheet
     if before.length() == 0 || collections::arr_iter(before).all(fn(w) { collections::arr_iter(after).any(fn(v) { v.0 == w.0 && v.1 == w.1 && v.2 == w.2 }) }) {
       panic("comma=\{comma} dark=\{dark}: the drawer's chat did not scroll under the wheel")
     }
+    // (what scrolls goes on up to the sheet's top under the blur and the grabber, cut there by the sheet alone: its
+    // words drawn under the grabber, before the blur, never cut off 14 or 25pt under the sheet's top; the grabber drawn
+    // over the blur)
+    let insts = t.drawn_instances()
+    let at_of = fn(f : (Array[Double]) -> Bool) -> Int {
+      let mut i = 0
+      while i < insts.length() {
+        if f(insts[i]) {
+          return i
+        }
+        i += 1
+      }
+      -1
+    }
+    let ground_at = at_of(fn(a) { a[5] == 0.0 && (a[1] - top).abs() < 0.5 && a[2] >= 390.0 })
+    let blur_at = at_of(fn(a) { a[5] == 5.0 && (a[1] - by).abs() < 0.5 && (a[2] - bw).abs() < 0.5 })
+    let grab_at = at_of(fn(a) { a[5] == 0.0 && (a[2] - 58.0).abs() <= 0.5 && (a[3] - 4.0).abs() <= 0.5 && (a[1] - top - 6.0).abs() < 0.5 })
+    if ground_at < 0 || blur_at <= ground_at || grab_at <= blur_at {
+      panic("comma=\{comma} dark=\{dark}: the sheet's ground (\{ground_at}), its head's blur (\{blur_at}) and its grabber (\{grab_at}) drawn in that order")
+    }
+    let mut cut_top = 1.0e9
+    let mut i = ground_at + 1
+    while i < blur_at {
+      let a = insts[i]
+      if a[5] == 1.0 && a[1] < top + 14.0 && a[1] + a[3] > top {
+        cut_top = if a[17] < cut_top { a[17] } else { cut_top }
+      }
+      i += 1
+    }
+    if cut_top > top + 0.5 {
+      panic("comma=\{comma} dark=\{dark}: the chat's words cut off \{cut_top - top}pt under the sheet's top, not drawn on up under the grabber")
+    }
+    // (a press on the head's room, the grabber's to its foot, is the sheet's top's to drag, never what scrolls under
+    // the blur; its ↗ its own)
+    let grip = match t.press_target_at(250.0, top + 8.0) {
+      ui::PressTarget::TreeDragged(id) => id
+      _ => panic("comma=\{comma} dark=\{dark}: a press on the grabber's line is not the sheet's top's to drag")
+    }
+    for dy in [28.0, 44.0, 60.0] {
+      if !(t.press_target_at(250.0, top + dy) is ui::PressTarget::TreeDragged(id) && id == grip) {
+        panic("comma=\{comma} dark=\{dark}: a press \{dy}pt under the sheet's top lands on what scrolls under the blur, not the sheet's top")
+      }
+    }
+    match t.press_target_at(ex + ew / 2.0, ey + eh / 2.0) {
+      ui::PressTarget::TreePressed(id) | ui::PressTarget::TreeDragged(id) if id != grip => ()
+      _ => panic("comma=\{comma} dark=\{dark}: the ↗ takes its own press, not the sheet's top")
+    }
+    t.tap(250.0, top + 28.0)
+    t.run_for(ui::move_most_ms)
+    let stays = match mns_sheet_grounds(t) {
+      Some((y, _)) => (y - top).abs() < 0.5
+      Option::None => false
+    }
+    if !(notice_drawer_open.v is Some(_)) || !stays {
+      panic("comma=\{comma} dark=\{dark}: a tap on the head's room left the drawer where it was")
+    }
     let kept = progressive(bx, by, bw)
     if kept.length() == 0 || !(kept[0][22] < -0.5) || !(-kept[0][55] > 0.0) {
       panic("comma=\{comma} dark=\{dark}: the progressive blur left the drawer's head as its chat scrolled")
@@ -1588,6 +1653,37 @@ test "mobile: the notice drawer's head stands on a progressive blur at the sheet
     }
     if !(t.audit() == []) {
       panic("comma=\{comma} dark=\{dark}: audit faults after scrolling: " + t.audit().join("; "))
+    }
+    // (dragged down from its grabber, or from its title's line under the blur, the drawer goes down with the finger
+    // and, let go past sheet_drag_close, closes)
+    for from in [8.0, 28.0] {
+      if !(notice_drawer_open.v is Some(_)) {
+        mns_tap_notice(t, "mns-blur-\{from}", "模糊通知 \{from}", "/o/ws1/st1/s-c1\n2")
+      }
+      let t0 = match mns_sheet_grounds(t) {
+        Some((y, _)) => y
+        Option::None => panic("comma=\{comma} dark=\{dark}: the drawer drawn with its grabber again")
+      }
+      t.press_at(250.0, t0 + from)
+      t.draw()
+      let mut y = t0 + from
+      for _ in 0..<10 {
+        y = y + 24.0
+        t.hold_move(250.0, y)
+        t.draw()
+      }
+      let mid = match mns_sheet_grounds(t) {
+        Some((y, _)) => y
+        Option::None => t0
+      }
+      if mid - t0 < 200.0 {
+        panic("comma=\{comma} dark=\{dark}: dragged 240pt down from \{from}pt under its top, the drawer went \{mid - t0}pt")
+      }
+      t.release(250.0, y)
+      t.run_for(ui::move_most_ms)
+      if notice_drawer_open.v is Some(_) {
+        panic("comma=\{comma} dark=\{dark}: let go 240pt down from \{from}pt under its top, the drawer stayed open")
+      }
     }
     sf::set_comma_look(false)
   }

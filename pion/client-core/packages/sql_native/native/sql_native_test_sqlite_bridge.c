@@ -42,3 +42,6 @@ double sf_sqlite3_column_double(sqlite3_stmt *stmt, int i) { return sqlite3_colu
 const unsigned char *sf_sqlite3_column_text(sqlite3_stmt *stmt, int i) { return sqlite3_column_text(stmt, i); }
 const void *sf_sqlite3_column_blob(sqlite3_stmt *stmt, int i) { return sqlite3_column_blob(stmt, i); }
 int sf_sqlite3_column_bytes(sqlite3_stmt *stmt, int i) { return sqlite3_column_bytes(stmt, i); }
+int sf_sqlite3_libversion_number(void) { return sqlite3_libversion_number(); }
+void *sf_sqlite3_vfs_find(const char *name) { return sqlite3_vfs_find(name); }
+void *sf_sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const char *, int), void *arg) { return sqlite3_wal_hook(db, cb, arg); }

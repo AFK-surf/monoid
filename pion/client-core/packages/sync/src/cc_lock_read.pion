@@ -41,10 +41,6 @@ fn lock_head_said_of(h : base_codec::Json) -> Option[LockHeadSaid] {
   }
 }
 
-fn said_head_json(h : LockHeadSaid) -> base_codec::Json {
-  base_codec::json_obj([("seq", base_codec::json_int(h.seq)), ("hash", base_codec::json_str(h.hash)), ("genesis", base_codec::json_str(h.genesis))])
-}
-
 /// What one read of a workspace's lock came to: whether a station answered (`got`), and why holding what they said
 /// could not be written (the sync reads again for that).
 struct LockReadOut {

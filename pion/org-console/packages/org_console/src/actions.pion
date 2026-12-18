@@ -19,7 +19,7 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
   write_chain(a, [(method, path, body)])
 }
 
-// Several writes in order (a station handed from one to another), the first refusal ending the chain where it stands.
+// Several writes in order (people put into a department one by one), the first refusal ending the chain where it stands.
 fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0) -> Unit {
   if a.busy || !writer(a) || steps.length() == 0 { return }
   let step = steps[0]
@@ -47,18 +47,79 @@ fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0
       reload_current(a)
     }
   })
-  // A chain refused after its first writes stood says what stands now (`partly`).
-  if done > 0 { a.on_refusal = fn() { partly(a) } }
+  // A chain refused after its first writes stood says what stands now (`partly`), as does a batch into a department
+  // refused at any of its people.
+  if done > 0 || a.dialog == "teamAddMembers" { a.on_refusal = fn() { partly(a, done) } }
 }
 
-// After a refusal part way: a workspace's agent station handed over lost its old one before the new one was refused,
-// so the dialog no longer names it (a retry asks only for the new) and the page offers to read again.
-fn partly(a : App) -> Unit {
-  if a.dialog == "agentPick" {
-    a.item = json(obj([("id", q(str(a.item, "id"))), ("name", q(str(a.item, "name"))), ("agent_station", "null")]))
-    a.error = a.error + " " + tr(a, "agentPickPartial")
+// After a refusal at step `done`: people put into a department one by one leave the dialog choosing only those not in
+// yet (a retry never sends one twice), and say who went in, who was refused and why, and how many were not sent; the
+// page offers to read again where something stood.
+fn partly(a : App, done : Int) -> Unit {
+  if a.dialog == "teamAddMembers" && done < a.selected.length() {
+    for i in 0..<done { if !has(a.team_added, a.selected[i]) { a.team_added.push(a.selected[i]) } }
+    let refused = person_name(a, a.selected[done])
+    let left = a.selected.length() - done - 1
+    let rest : Array[String] = []
+    for i in done..<a.selected.length() { rest.push(a.selected[i]) }
+    a.selected = rest
+    let parts : Array[String] = []
+    if done > 0 { parts.push(tr(a, "teamAddDone").replace("{n}", done.to_string())) }
+    parts.push(tr(a, "teamAddFailed").replace("{who}", refused).replace("{why}", a.error))
+    if left > 0 { parts.push(tr(a, "teamAddLeft").replace("{n}", left.to_string())) }
+    a.error = parts.join(" ")
   }
-  a.changed = a.page
+  if done > 0 { a.changed = a.page }
+}
+
+// The most an intervention's reason or a role's description holds, in code points (directory/orgs.ts REASON_MAX).
+let text_most : Int = 500
+
+// A text's length in code points (an emoji one, not two halves), as the cloud counts it (directory/orgs.ts `bounded`).
+fn points(s : String) -> Int {
+  let bytes = s.to_bytes()
+  let mut n = 0
+  // (every UTF-8 byte but a continuation byte, 10xxxxxx, begins a code point)
+  for i in 0..<bytes.length() { if bytes[i].to_int() / 64 != 2 { n += 1 } }
+  n
+}
+
+// Byte width of an ECMAScript whitespace/BOM code point at UTF-8 index `i` (0 if none), so frontend trim matches JS
+// `String.prototype.trim()` (including NBSP U+00A0, fullwidth space U+3000, BOM U+FEFF, and line/paragraph separators).
+fn ws_width(b : Bytes, i : Int) -> Int {
+  let n = b.length()
+  let c0 = b[i].to_int()
+  if c0 == 0x20 || (c0 >= 0x09 && c0 <= 0x0d) { return 1 }
+  if i + 1 < n && c0 == 0xc2 && b[i + 1].to_int() == 0xa0 { return 2 }
+  if i + 2 < n {
+    let c1 = b[i + 1].to_int()
+    let c2 = b[i + 2].to_int()
+    if c0 == 0xe1 && c1 == 0x9a && c2 == 0x80 { return 3 }
+    if c0 == 0xe2 && c1 == 0x80 && ((c2 >= 0x80 && c2 <= 0x8a) || c2 == 0xa8 || c2 == 0xa9 || c2 == 0xaf) { return 3 }
+    if c0 == 0xe2 && c1 == 0x81 && c2 == 0x9f { return 3 }
+    if c0 == 0xe3 && c1 == 0x80 && c2 == 0x80 { return 3 }
+    if c0 == 0xef && c1 == 0xbb && c2 == 0xbf { return 3 }
+  }
+  0
+}
+
+fn trim_text(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut lo = 0
+  while lo < n {
+    let w = ws_width(b, lo)
+    if w == 0 { break }
+    lo += w
+  }
+  let mut hi = n
+  while hi > lo {
+    // Walk back to the start of the previous UTF-8 code point (non-continuation byte).
+    let mut prev = hi - 1
+    while prev > lo && b[prev].to_int() / 64 == 2 { prev -= 1 }
+    if ws_width(b, prev) == hi - prev { hi = prev } else { break }
+  }
+  if lo == 0 && hi == n { s } else { s.slice(lo, hi) }
 }
 
 fn current_space(a : App) -> codec::Json {
@@ -131,9 +192,11 @@ fn emails(a : App) -> Array[String] {
   out
 }
 
-// How long an access rule lasts, from now: `span` seconds (an intervention: at most two hours), none for always.
+// How long an access rule lasts, from now: `span` seconds (an intervention: at most two hours), none for always, or
+// until the caller's own access ends (`cap`).
 fn expiry(a : App) -> String {
   if a.span == "" { return "null" }
+  if a.span == "cap" { return match dialog_cap(a) { Some(t) => t.to_string(), None => "null" } }
   match json(a.span) {
     codec::Json::Number(n, _) => ((ui::wall_ms() / 1000.0).to_int64() + n.to_int64()).to_string()
     _ => "null"
@@ -145,8 +208,59 @@ fn expiry(a : App) -> String {
 let intervene_spans : Array[String] = ["1800", "3600", "7190"]
 let rule_spans : Array[String] = ["", "604800", "2592000", "7776000"]
 
+// The spans `base` offers within the caller's own end `cap` where it has one (directory/orgs.ts `#mayBind`: what is
+// given ends no later): no "for always", none past it, and one ending with it (`cap`).
+fn spans_within(base : Array[String], cap : Option[Int64]) -> Array[String] {
+  match cap {
+    None => base
+    Some(limit) => {
+      let now = (ui::wall_ms() / 1000.0).to_int64()
+      let out : Array[String] = []
+      for s in base {
+        match json(s) {
+          codec::Json::Number(n, _) => { if now + n.to_int64() <= limit { out.push(s) } }
+          _ => ()
+        }
+      }
+      out.push("cap")
+      out
+    }
+  }
+}
+
+// The latest what the open dialog gives may end (none: for always): a role over its scope, or a workspace's access.
+fn dialog_cap(a : App) -> Option[Int64] {
+  match a.dialog {
+    "bindingAdd" => if a.role == "" || a.role == "owner" || a.reach == "" { None } else { binding_cap(a, a.role, if a.reach == "org" { "org" } else { "team" }, a.reach) }
+    "accessAdd" | "intervene" => binding_cap(a, "ws_member", "workspace", str(a.item, "id"))
+    _ => None
+  }
+}
+
+fn dialog_spans(a : App) -> Array[String] {
+  match a.dialog {
+    "bindingAdd" => spans_within(binding_spans, dialog_cap(a))
+    "accessAdd" => spans_within(rule_spans, dialog_cap(a))
+    "intervene" => match dialog_cap(a) {
+      Some(limit) => {
+        let now = (ui::wall_ms() / 1000.0).to_int64()
+        // (an intervention lasts two hours at most: cap only when the caller's own access ends sooner)
+        if limit < now + 7190L { spans_within(intervene_spans, Some(limit)) } else { intervene_spans }
+      }
+      None => intervene_spans
+    }
+    _ => []
+  }
+}
+
+// (a span the caller's own end rules out moves to the latest it may give)
+fn fit_span(a : App) -> Unit {
+  let keys = dialog_spans(a)
+  if keys.length() > 0 && !has(keys, a.span) { a.span = if has(keys, "cap") { "cap" } else { keys[0] } }
+}
+
 fn intervene_ok(a : App) -> Bool {
-  has(intervene_spans, a.span) && a.fields[0].text().trim() != "" && str(a.me, "sub") != ""
+  has(dialog_spans(a), a.span) && trim_text(a.fields[0].text()) != "" && str(a.me, "sub") != ""
 }
 
 // (the teams a team may move under: not itself nor what is under it, nor deeper than ten)
@@ -175,8 +289,9 @@ fn allowed(a : App) -> Bool {
     "adopt" => (a.option != "" || named) && (has_org_perm(a, "workspaces.manage") || a.reach != "")
     "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0)
     "teamMove" => a.option != str(a.item, "parent_id") && (has_org_perm(a, "people.manage") || a.option != "" && a.option != "root")
-    "accessAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
-    "bindingAdd" => a.option != "" && a.role != "" && a.reach != ""
+    "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
+    "accessAdd" => a.option != "" && has(dialog_spans(a), a.span)
+    "bindingAdd" => a.option != "" && a.role != "" && a.reach != "" && (a.role == "owner" || has(dialog_spans(a), a.span))
     "roleNew" | "roleEdit" => named && a.selected.length() > 0
     "stationWorkspace" => a.option != str(a.item, "workspace_id") && (inventory(a) || a.option != "")
     "spaceTeam" => a.option != str(a.item, "team_id") && (has_org_perm(a, "workspaces.manage") || a.option != "")
@@ -195,6 +310,15 @@ fn submit(a : App) -> Unit {
   let id = str(a.item, "id")
   let sub = str(a.item, "sub")
   let value = a.fields[0].text().trim()
+  let reason_text = trim_text(a.fields[0].text())
+  let desc_text = trim_text(a.fields[1].text())
+  // (a reason or description past what the cloud keeps refused here, what was typed left as it is)
+  let long = if a.dialog == "intervene" { points(reason_text) > text_most } else if a.dialog == "roleNew" || a.dialog == "roleEdit" { points(desc_text) > text_most } else { false }
+  if long {
+    a.error = tr(a, "tooLong").replace("{n}", text_most.to_string())
+    draw(a)
+    return
+  }
   let named = obj([("name", q(value))])
   let ws = str(a.item, "workspace")
   match a.dialog {
@@ -235,7 +359,7 @@ fn submit(a : App) -> Unit {
     "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
     // (a workspace's access is a binding of one of its two roles over it, as every other: RFD v4.1 §1.2)
     "accessAdd" => write(a, "POST", "/bindings", ws_binding(a.mode, a.option, id, a.role, expires=expiry(a)))
-    "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=value))
+    "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=reason_text))
     "accessRemove" | "bindingRemove" => write(a, "DELETE", "/bindings/" + id, "")
     "bindingAdd" => {
       let org = a.reach == "org"
@@ -244,17 +368,17 @@ fn submit(a : App) -> Unit {
     "roleNew" | "roleEdit" => {
       let perms : Array[String] = []
       for p in org_perms { if has(a.selected, p) { perms.push(q(p)) } }
-      let body = obj([("name", q(value)), ("description", q(a.fields[1].text().trim())), ("permissions", list_of(perms)), ("scope_kinds", scope_kinds_of(if org_scoped(a.selected) { "org" } else { a.reach }))])
+      let body = obj([("name", q(value)), ("description", q(desc_text)), ("permissions", list_of(perms)), ("scope_kinds", scope_kinds_of(if org_scoped(a.selected) { "org" } else { a.reach }))])
       if a.dialog == "roleNew" { write(a, "POST", "/roles", body) } else { write(a, "PATCH", "/roles/" + id, body) }
     }
     "roleDelete" => write(a, "DELETE", "/roles/" + id, "")
-    // (a workspace's one agent station handed over: the one it had let go first)
+    // (a workspace's one agent station handed over in one write: the one it had, as the caller saw it, swapped out with
+    // it, or nothing changed where another manager got there first)
     "agentPick" => {
-      let steps : Array[(String, String, String)] = []
       let before = str(a.item, "agent_station")
-      if before != "" && before != a.option { steps.push(("PATCH", "/stations/" + before, obj([("workspace", "null")]))) }
-      steps.push(("PATCH", "/stations/" + a.option, obj([("workspace", q(id))])))
-      write_chain(a, steps)
+      let pairs = [("workspace", q(id))]
+      if before != a.option { pairs.push(("replace", if before == "" { "null" } else { q(before) })) }
+      write(a, "PATCH", "/stations/" + a.option, obj(pairs))
     }
     "agentRelease" => write(a, "PATCH", "/stations/" + id, obj([("workspace", "null")]))
     "bind" => {

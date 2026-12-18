@@ -122,6 +122,9 @@ struct App {
   mut recent : Array[codec::Json]
   mut events : Array[codec::Json]
   mut cursor : String
+  // Where an export cut to a batch goes on (`x-next-cursor`), and in which format; empty once all of it is out.
+  mut export_cursor : String
+  mut export_format : String
   mut applied_filters : Array[(String, String)]
   mut audit_action : String
   mut filter : Array[ui::Field]
@@ -131,6 +134,8 @@ struct App {
   mut role : String
   mut fields : Array[ui::Field]
   mut selected : Array[String]
+  // Members already confirmed added in an open `teamAddMembers` dialog after a partial refusal (hidden from retry).
+  mut team_added : Array[String]
   // A dialog's other choices: how long a rule lasts, and the scope of a delegation.
   mut span : String
   mut reach : String
@@ -162,7 +167,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -371,6 +376,84 @@ fn bindable_roles(a : App, principal : String) -> Array[codec::Json] {
   out
 }
 
+// A JSON number as whole seconds (none where it is no number).
+fn secs(v : codec::Json) -> Option[Int64] {
+  match v {
+    codec::Json::Number(n, _) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+// The latest the caller holds `perm` over a scope until (directory/org-iam.ts `maxExpiry`, over `my_permissions`'
+// `expiries`): none where it holds it for good (an owner, any binding over the scope that never ends, a cloud from before
+// that names no ends) or holds it nowhere there.
+fn perm_cap(a : App, perm : String, scope_type : String, scope_id : String) -> Option[Int64] {
+  if is_owner(a) { return None }
+  let ends = get(my_perms(a), "expiries")
+  let mut out : Option[Int64] = None
+  if has(words_of(my_perms(a), "org"), perm) {
+    match secs(get(get(ends, "org"), perm)) {
+      Some(t) => { out = Some(t) }
+      None => { return None }
+    }
+  }
+  let path = if scope_type == "team" { team_path(a, scope_id) } else { "" }
+  if path == "" { return out }
+  for pair in team_perms(a) {
+    if !has(pair.1, perm) { continue }
+    let from = team_path(a, pair.0)
+    if from == "" || !path.starts_with(from) { continue }
+    match secs(get(get(get(ends, "teams"), pair.0), perm)) {
+      Some(t) => { out = match out { Some(x) => Some(if t > x { t } else { x }), None => Some(t) } }
+      None => { return None }
+    }
+  }
+  out
+}
+
+// The latest a binding of `role` the caller gives over a scope may end (directory/orgs.ts `#mayBind`): the least end
+// of the permissions giving it asks (a workspace's: `workspaces.manage` over the team owning it, or the organization);
+// none where the caller holds each of them for good.
+fn binding_cap(a : App, role : String, scope_type : String, scope_id : String) -> Option[Int64] {
+  let need : Array[(String, String, String)] = []
+  if scope_type == "workspace" || role == "ws_admin" || role == "ws_member" {
+    let team_id = str(space(a, scope_id), "team_id")
+    need.push(("workspaces.manage", if team_id == "" { "org" } else { "team" }, team_id))
+  } else {
+    need.push(("bindings.manage", scope_type, scope_id))
+    for p in words_of(role_of(a, role), "permissions") { need.push((p, scope_type, scope_id)) }
+  }
+  let mut out : Option[Int64] = None
+  for x in need {
+    match perm_cap(a, x.0, x.1, x.2) {
+      Some(t) => { out = match out { Some(o) => Some(if t < o { t } else { o }), None => Some(t) } }
+      None => ()
+    }
+  }
+  out
+}
+
+// Whether the caller may suspend, let back (`giving`) or offboard member `m` (directory/orgs.ts `#mayHandle`): who holds
+// `people.manage` over the organization and could take back (letting back: give, ending no later than it holds them)
+// each control-plane binding holding for them, their own or their teams'; an owner's by an owner alone.
+fn may_handle_member(a : App, m : codec::Json, giving : Bool) -> Bool {
+  if !has_org_perm(a, "people.manage") { return false }
+  for b in control_bindings(a) {
+    if !binds(a, b, m) { continue }
+    if str(b, "role_id") == "owner" && !is_owner(a) { return false }
+    if !may_unbind(a, b) { return false }
+    if !giving { continue }
+    match binding_cap(a, str(b, "role_id"), str(b, "scope_type"), str(b, "scope_id")) {
+      Some(cap) => match secs(get(b, "expires_at")) {
+        Some(t) => { if t > cap { return false } }
+        None => { return false }
+      }
+      None => ()
+    }
+  }
+  true
+}
+
 // Whether a binding holds for a member: theirs, or a team's they are of or under.
 fn binds(a : App, b : codec::Json, m : codec::Json) -> Bool {
   if str(b, "principal_type") == "user" { return str(b, "principal_id") == str(m, "sub") && str(m, "sub") != "" }
@@ -497,6 +580,7 @@ fn close(a : App) -> Unit {
   a.fields = inputs()
   a.checked = false
   a.selected = []
+  a.team_added = []
   a.error = ""
   a.role = "member"
   a.span = ""
@@ -515,8 +599,8 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "once" => a.option = "install"
     "offboard" => a.mode = "remove"
     // (a member added by name alone: departments are checked in the org tree beside it)
-    "accessAdd" => { a.mode = "user"; a.span = "" }
-    "intervene" => { a.role = "admin"; a.span = "3600" }
+    "accessAdd" => { a.mode = "user"; a.span = ""; fit_span(a) }
+    "intervene" => { a.role = "admin"; a.span = "3600"; fit_span(a) }
     // (an admin of teams delegates within the teams it manages, none chosen for it)
     // (a role given to a person or a team: the person chosen beforehand where the drawer of one asks)
     // (each way in chooses what it is about: a member's drawer the member, a team's menu the team and where, a role's
@@ -528,10 +612,12 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
       a.role = str(item, "role")
       let scopes = if a.role == "" { [] } else { bind_scopes(a, role_of(a, a.role)) }
       a.reach = if a.mode == "team" && has(scopes, a.option) { a.option } else if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
+      fit_span(a)
     }
     "roleNew" => {
       a.reach = "both"
       a.selected = []
+      a.team_added = []
       if str(item, "id") != "" {
         a.fields[0].set(tr(a, "copyOf").replace("{n}", role_name(a, str(item, "id"))))
         a.fields[1].set(role_hint(a, item))
@@ -668,7 +754,9 @@ fn receive(a : App, raw : String) -> Unit {
     let message = tr(a, key)
     a.error = if key != "err." && message != key { message } else { tr(a, "failed") }
   } else if status != "200" && status != "201" && status != "204" {
-    a.error = refusal(a, status, str(data, "error"))
+    let err_code = str(data, "error")
+    if err_code == "invalid_cursor" { a.export_cursor = ""; a.export_format = "" }
+    a.error = refusal(a, status, err_code)
     let tidy = a.on_refusal
     a.on_refusal = fn() { () }
     tidy()
@@ -777,7 +865,8 @@ fn local_day(wall : Int64) -> Int64 {
   wall - ui::utc_offset_min(first.to_double() * 1000.0).to_int64() * 60L
 }
 
-fn audit(a : App, more : Bool, format : String) -> Unit {
+// A page of the log (`more`: the next), or the log as a file in `format` (`next`: the batch after the last one cut).
+fn audit(a : App, more : Bool, format : String, next~ : Bool = false) -> Unit {
   let filters = if more || format != "" {
     if a.events.length() == 0 || more && a.cursor == "" { return }
     a.applied_filters.copy()
@@ -798,8 +887,9 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
     filters
   }
   if more { filters.push(("cursor", q(a.cursor))) }
+  if format != "" && next && a.export_cursor != "" { filters.push(("cursor", q(a.export_cursor))) }
   if format != "" { filters.push(("format", q(format))) }
-  if !more && format == "" { a.changed = "" }
+  if !more && format == "" { a.changed = ""; a.export_cursor = ""; a.export_format = "" }
   let suffix = if format == "" { "/audit" } else { "/audit/export" }
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix)), ("query", obj(filters)), ("format", q(format))], fn(data) {
     if format == "" {
@@ -812,8 +902,13 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
       else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
     } else {
-      // (an export of more than the cloud gives at once says so: `x-truncated`, the newest kept)
-      a.feedback = tr(a, if str(data, "truncated") == "true" { "truncated" } else { "exported" })
+      // (an export of more than the cloud gives at once says so, `x-truncated`, and where the next batch begins;
+      // an older server without `x-next-cursor` keeps telling the reader to narrow the range instead)
+      let truncated = str(data, "truncated") == "true"
+      let cut = truncated && str(data, "next_cursor") != ""
+      a.export_cursor = if cut { str(data, "next_cursor") } else { "" }
+      a.export_format = if cut { format } else { "" }
+      a.feedback = tr(a, if cut { "truncated" } else if truncated { "truncatedNarrow" } else { "exported" })
     }
   })
 }

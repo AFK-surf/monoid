@@ -136,7 +136,12 @@ const policyOf = (v: unknown): OrgPolicyMode => (POLICY_MODES.includes(v as OrgP
 const principalType = (v: unknown): "user" | "team" => (v === "user" || v === "team" ? v : fail(400, "invalid_request"));
 const idOf = (v: unknown): string => (typeof v === "string" && v.length > 0 && v.length <= 200 ? v : fail(400, "invalid_request"));
 const nullableFlag = (v: unknown): 0 | 1 | null => (v === null ? null : asFlag(v));
-const reasonOf = (v: unknown): string => (typeof v === "string" ? v.trim().slice(0, REASON_MAX) : v === undefined ? "" : fail(400, "invalid_request"));
+/** Text of at most `REASON_MAX` code points (an emoji one, not two halves), refused with `code` past it: never cut. */
+const bounded = (v: string, code: string): string => {
+  const t = v.trim();
+  return Array.from(t).length > REASON_MAX ? fail(400, code) : t;
+};
+const reasonOf = (v: unknown): string => (typeof v === "string" ? bounded(v, "reason_too_long") : v === undefined ? "" : fail(400, "invalid_request"));
 const json = (values: Iterable<string>) => JSON.stringify([...values]);
 
 /** Where a binding holds: the org, a team's subtree or a workspace; `path` the team's whose managers manage it (null:
@@ -606,11 +611,17 @@ export class DirectoryOrgs {
     return this.#teams(org).find((t) => t.id === team)!;
   }
 
-  /** The org's teams, root first along each branch (by path), in two reads whatever their number. */
+  /** The org's teams, root first along each branch (by path), in three reads whatever their number. */
   #teams(org: string): OrgTeamView[] {
     const counts = new Map(this.#db.rows("SELECT team_id, COUNT(*) AS n FROM org_team_members WHERE org = ? GROUP BY team_id", org).map((r) => [r.team_id as string, r.n as number]));
+    const now = nowSeconds();
+    // (what deleting each takes, as `deleteTeam` counts it, to whoever reads: the count alone, never which they are)
+    const bound = new Map(this.#db.rows(`SELECT x.team, COUNT(DISTINCT x.id) AS n FROM (
+        SELECT principal_id AS team, id FROM org_role_bindings WHERE org = ? AND principal_type = 'team' AND (expires_at IS NULL OR expires_at > ?)
+        UNION ALL SELECT scope_id AS team, id FROM org_role_bindings WHERE org = ? AND scope_type = 'team' AND (expires_at IS NULL OR expires_at > ?)
+      ) x GROUP BY x.team`, org, now, org, now).map((r) => [r.team as string, r.n as number]));
     return this.#db.rows("SELECT id, parent_id, path, depth, name, manager_sub, created_at FROM org_teams WHERE org = ? ORDER BY path", org)
-      .map((r) => ({ id: r.id as string, parent_id: (r.parent_id as string | null) ?? null, path: r.path as string, depth: r.depth as number, name: r.name as string, manager_sub: (r.manager_sub as string | null) ?? null, created_at: r.created_at as number, members: counts.get(r.id as string) ?? 0 }));
+      .map((r) => ({ id: r.id as string, parent_id: (r.parent_id as string | null) ?? null, path: r.path as string, depth: r.depth as number, name: r.name as string, manager_sub: (r.manager_sub as string | null) ?? null, created_at: r.created_at as number, members: counts.get(r.id as string) ?? 0, bindings: bound.get(r.id as string) ?? 0 }));
   }
 
   #managerOf(org: string, value: unknown): string | null {
@@ -733,6 +744,13 @@ export class DirectoryOrgs {
     let moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       const touched = workspacesNaming(this.#db, id, line);
+      // (what it took with it, counted before it goes: the audit says what deleting it did)
+      const impact = {
+        removed_members: this.#db.one("SELECT COUNT(*) AS n FROM org_team_members WHERE org = ? AND team_id = ?", id, team)!.n as number,
+        removed_bindings: this.#db.one("SELECT COUNT(DISTINCT id) AS n FROM org_role_bindings WHERE org = ? AND ((principal_type = 'team' AND principal_id = ?) OR (scope_type = 'team' AND scope_id = ?))", id, team, team)!.n as number,
+        unassigned_workspaces: this.#db.rows("SELECT id FROM workspaces WHERE org = ? AND team_id = ? ORDER BY id", id, team).map((r) => r.id as string),
+        unassigned_pools: this.#db.rows("SELECT id FROM org_pools WHERE org = ? AND team_id = ? ORDER BY id", id, team).map((r) => r.id as string),
+      };
       this.#db.run("DELETE FROM org_team_members WHERE org = ? AND team_id = ?", id, team);
       this.#db.run("DELETE FROM org_role_bindings WHERE org = ? AND ((principal_type = 'team' AND principal_id = ?) OR (scope_type = 'team' AND scope_id = ?))", id, team, team);
       this.#db.run("UPDATE workspaces SET team_id = NULL WHERE org = ? AND team_id = ?", id, team);
@@ -741,7 +759,7 @@ export class DirectoryOrgs {
       // (its owners may have been owners by it alone)
       this.#keepAnOwner(id);
       moved = this.#projectAll(id, touched);
-      this.#audit(id, sub, "org.team.delete", { kind: "team", id: team, label: t.name as string });
+      this.#audit(id, sub, "org.team.delete", { kind: "team", id: team, label: t.name as string }, impact);
     });
     this.#announce(moved);
     this.#told(id, "teams", "grants", "bindings", "workspaces", "pools", "access", "members");
@@ -792,11 +810,14 @@ export class DirectoryOrgs {
     for (const r of this.#db.rows("SELECT m.sub, w.id, m.role FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ? AND m.source = 'iam' ORDER BY w.created_at, w.id", id)) {
       inWorkspaces.set(r.sub as string, [...(inWorkspaces.get(r.sub as string) ?? []), { id: r.id as string, role: r.role as Role }]);
     }
+    // (what offboarding each takes, to whoever reads: the count alone, never which workspaces or roles)
+    const bound = new Map(this.#db.rows("SELECT principal_id, COUNT(*) AS n FROM org_role_bindings WHERE org = ? AND principal_type = 'user' AND (expires_at IS NULL OR expires_at > ?) GROUP BY principal_id", id, nowSeconds())
+      .map((r) => [r.principal_id as string, r.n as number]));
     const members = this.#db.rows(`SELECT om.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name, om.status, om.added_by, om.added_at
       FROM org_members om LEFT JOIN users u ON u.sub = om.sub WHERE om.org = ? ORDER BY om.added_at, om.sub`, id)
-      .map((r): OrgMemberView => ({ sub: r.sub as string, email: r.email as string, name: r.name as string, status: r.status as OrgStatus, added_by: r.added_by as string, added_at: r.added_at as number, teams: teams.get(r.sub as string) ?? [], workspaces: inWorkspaces.get(r.sub as string) ?? [] }));
+      .map((r): OrgMemberView => ({ sub: r.sub as string, email: r.email as string, name: r.name as string, status: r.status as OrgStatus, added_by: r.added_by as string, added_at: r.added_at as number, teams: teams.get(r.sub as string) ?? [], workspaces: inWorkspaces.get(r.sub as string) ?? [], direct_bindings: bound.get(r.sub as string) ?? 0 }));
     const pending = this.#db.rows("SELECT email, initial_teams_json, initial_role_id, added_by, added_at FROM org_invited WHERE org = ? ORDER BY added_at, email", id)
-      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.initial_role_id === "owner" ? { control_role: "owner" as const, initial_role_id: "owner" as const } : {}), workspaces: [] }));
+      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.initial_role_id === "owner" ? { control_role: "owner" as const, initial_role_id: "owner" as const } : {}), workspaces: [], direct_bindings: 0 }));
     return [...members, ...pending];
   }
 
@@ -1065,7 +1086,7 @@ export class DirectoryOrgs {
     const c = this.#writer(sub, id);
     this.#need(c, "roles.manage", null);
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
-    const description = input.description === undefined ? "" : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
+    const description = input.description === undefined ? "" : typeof input.description === "string" ? bounded(input.description, "description_too_long") : fail(400, "invalid_request");
     const permissions = permsOf(input.permissions);
     const scopes = this.#scopeKinds(input.scope_kinds, permissions);
     for (const p of permissions) this.#need(c, p, null);
@@ -1092,7 +1113,7 @@ export class DirectoryOrgs {
     const row = this.#db.one("SELECT * FROM org_roles WHERE org = ? AND id = ?", id, roleId) ?? fail(404, "role_not_found");
     const was = customRole(row) ?? fail(409, "role_unreadable");
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
-    const description = input.description === undefined ? undefined : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
+    const description = input.description === undefined ? undefined : typeof input.description === "string" ? bounded(input.description, "description_too_long") : fail(400, "invalid_request");
     const permissions = input.permissions === undefined ? [...was.permissions] : permsOf(input.permissions);
     const scopes = input.scope_kinds === undefined && input.permissions === undefined ? [...was.scopes] as ("org" | "team")[] : this.#scopeKinds(input.scope_kinds ?? was.scopes, permissions);
     if (name === undefined && description === undefined && input.permissions === undefined && input.scope_kinds === undefined) fail(400, "invalid_request");
@@ -1306,17 +1327,25 @@ export class DirectoryOrgs {
       stations.set(r.workspace as string, { stations: r.stations as number, rigs: r.rigs as number });
     }
     const agents = new Map<string, string>();
+    const agentSet = new Map<string, Set<string>>();
     for (const r of this.#db.rows(`SELECT s.workspace_id, s.station FROM org_stations s JOIN workspaces w ON w.id = s.workspace_id WHERE s.org = ? AND s.mode = 'agent'${pick} ORDER BY s.enrolled_at, s.station`, ...args)) {
-      if (!agents.has(r.workspace_id as string)) agents.set(r.workspace_id as string, r.station as string);
+      const w = r.workspace_id as string;
+      const st = r.station as string;
+      if (!agents.has(w)) agents.set(w, st);
+      let set = agentSet.get(w);
+      if (!set) { set = new Set(); agentSet.set(w, set); }
+      set.add(st);
     }
     const pools = new Map<string, { id: string; allow_vault_inject: boolean }[]>();
     for (const r of this.#db.rows(`SELECT pw.workspace, pw.pool_id, pw.allow_vault_inject FROM org_pool_workspaces pw JOIN workspaces w ON w.id = pw.workspace WHERE pw.org = ?${pick} ORDER BY pw.created_at, pw.pool_id`, ...args)) {
       pools.set(r.workspace as string, [...(pools.get(r.workspace as string) ?? []), { id: r.pool_id as string, allow_vault_inject: r.allow_vault_inject === 1 }]);
     }
     const nullable = (v: unknown) => (v === null || v === undefined ? null : v === 1);
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.allow_guests_override, w.allow_external_xshare_override
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.allow_guests_override, w.allow_external_xshare_override, w.agent_station
       FROM workspaces w WHERE w.org = ?${pick} ORDER BY w.created_at, w.id`, ...args).map((w) => {
       const ws = w.id as string;
+      const chosen = (w.agent_station as string | null) ?? null;
+      const primary = chosen && agentSet.get(ws)?.has(chosen) ? chosen : agents.get(ws) ?? null;
       return {
         id: ws, name: w.name as string, created_at: w.created_at as number, team_id: (w.team_id as string | null) ?? null,
         members: people.get(ws)?.members ?? 0, guests: people.get(ws)?.guests ?? 0,
@@ -1324,7 +1353,7 @@ export class DirectoryOrgs {
         max_members: (w.max_members as number | null) ?? null, max_stations: (w.max_stations as number | null) ?? null,
         hub_enabled: w.hub_enabled === 1,
         allow_guests_override: nullable(w.allow_guests_override), allow_external_xshare_override: nullable(w.allow_external_xshare_override),
-        agent_station: agents.get(ws) ?? null, pools: pools.get(ws) ?? [],
+        agent_station: primary, pools: pools.get(ws) ?? [],
       };
     });
   }
@@ -1878,6 +1907,14 @@ export class DirectoryOrgs {
     this.#mayPlace(c, s.mode === "compute" ? { workspace: null, pool: s.pool_id as string } : { workspace: (s.workspace_id as string | null) ?? null, pool: null });
   }
 
+  /** The agent station the workspace shows as its primary: its explicit `agent_station` when still serving it, else the
+   * oldest by `(enrolled_at, station)` — shared by `orgWorkspaces` and `updateOrgStation` CAS. */
+  #primaryAgent(id: string, ws: string): string | null {
+    const chosen = (this.#db.one("SELECT agent_station FROM workspaces WHERE id = ? AND org = ?", ws, id)?.agent_station as string | null | undefined) ?? null;
+    if (chosen && this.#db.one("SELECT 1 AS x FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' AND station = ?", id, ws, chosen)) return chosen;
+    return (this.#db.one("SELECT station FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' ORDER BY enrolled_at, station LIMIT 1", id, ws)?.station as string | undefined) ?? null;
+  }
+
   /**
    * A station of the org renamed, an agent station given the one workspace it serves (`workspace`: null, none) in place
    * of the one before, a compute node moved to another pool: by one who manages where it serves now and where it would.
@@ -1894,22 +1931,55 @@ export class DirectoryOrgs {
     const pool = input.pool === undefined ? undefined : this.#pool(id, input.pool);
     if (pool) this.#mayPlace(c, { workspace: null, pool: pool.id as string });
     if (name === undefined && ws === undefined && pool === undefined) fail(400, "invalid_request");
+    // `replace`: the agent station the caller saw serving `workspace` (null: none), swapped out in this one transaction,
+    // or nothing changed (409 `station_changed`) when another manager got there first.
+    const replace = input.replace === undefined ? undefined : input.replace === null ? null : idOf(input.replace);
+    if (replace !== undefined && (ws === undefined || ws === null)) fail(400, "invalid_request");
+    if (replace !== undefined && replace !== null && replace !== station) {
+      const old = this.#db.one("SELECT * FROM org_stations WHERE station = ? AND org = ?", replace, id) ?? fail(409, "station_changed");
+      if (old.mode !== "agent" || old.workspace_id !== ws) fail(409, "station_changed");
+      this.#managesStation(c, old);
+    }
+    const swapped = replace !== undefined && replace !== null && replace !== station ? replace : null;
     const before = (s.workspace_id as string | null) ?? null;
-    if (ws && ws !== before && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) >= this.#host.stationCap(ws))) fail(429, "too_many_stations");
     let touched = { stations: new Set<string>(), workspaces: new Set<string>() };
     const label = name ?? (s.name as string);
     this.#db.ctx.storage.transactionSync(() => {
+      if (replace !== undefined) {
+        // (a CAS pick/swap expects the candidate station to still be idle — or already serving this workspace — so two
+        // workspaces racing for the same free station never steal it from the winner)
+        const fresh = this.#db.one("SELECT workspace_id FROM org_stations WHERE station = ? AND org = ?", station, id);
+        const nowAt = (fresh?.workspace_id as string | null | undefined) ?? null;
+        if (nowAt !== null && nowAt !== ws) fail(409, "station_changed");
+        // (same primary-station rule as `orgWorkspaces` so CAS always compares against the station the console shows)
+        if (this.#primaryAgent(id, ws!) !== replace) fail(409, "station_changed");
+      }
+      // (the one swapped out leaves first, so a workspace at its cap can still swap)
+      if (ws && ws !== before && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) - (swapped !== null ? 1 : 0) >= this.#host.stationCap(ws))) fail(429, "too_many_stations");
+      if (swapped !== null) {
+        this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", ws!, swapped);
+        this.#db.run("UPDATE org_stations SET workspace_id = NULL WHERE station = ?", swapped);
+        this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE id = ? AND agent_station = ?", ws!, swapped);
+        touched.stations.add(swapped);
+        touched.workspaces.add(ws!);
+      }
       if (name !== undefined) {
         this.#db.run("UPDATE org_stations SET name = ? WHERE station = ?", name, station);
         this.#db.run("UPDATE station_members SET name = ? WHERE station = ?", name, station);
       }
       if (ws !== undefined && ws !== before) {
-        if (before !== null) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", before, station);
+        if (before !== null) {
+          this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", before, station);
+          this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE id = ? AND agent_station = ?", before, station);
+        }
         if (ws !== null) this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access) VALUES (?, ?, ?, ?, ?, NULL, NULL)
           ON CONFLICT (workspace, station) DO UPDATE SET rig = NULL, access = NULL, enrolled_by = excluded.enrolled_by`, ws, station, label, nowSeconds(), orgActor(id));
         this.#db.run("UPDATE org_stations SET workspace_id = ? WHERE station = ?", ws, station);
         for (const w of [before, ws]) if (w !== null) touched.workspaces.add(w);
         touched.stations.add(station);
+      }
+      if (replace !== undefined && ws) {
+        this.#db.run("UPDATE workspaces SET agent_station = ? WHERE id = ?", station, ws);
       }
       if (pool !== undefined && pool.id !== s.pool_id) {
         this.#db.run("UPDATE org_stations SET pool_id = ? WHERE station = ?", pool.id, station);
@@ -1917,7 +1987,7 @@ export class DirectoryOrgs {
         touched.stations.add(station);
       }
       if (name !== undefined) for (const w of this.#db.memberships(station)) touched.workspaces.add(w);
-      this.#audit(id, sub, "org.station.update", { kind: "station", id: station, label }, { ...(name !== undefined ? { name } : {}), ...(ws !== undefined ? { workspace: ws, was: before } : {}), ...(pool ? { pool: pool.id, was: s.pool_id } : {}) });
+      this.#audit(id, sub, "org.station.update", { kind: "station", id: station, label }, { ...(name !== undefined ? { name } : {}), ...(ws !== undefined ? { workspace: ws, was: before } : {}), ...(replace !== undefined ? { replaced: replace } : {}), ...(pool ? { pool: pool.id, was: s.pool_id } : {}) });
     });
     if (name !== undefined) touched.stations.add(station);
     await this.#pushOneway(touched);
@@ -1933,6 +2003,7 @@ export class DirectoryOrgs {
     const touched = this.#db.rows("SELECT m.workspace FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE m.station = ? AND w.org = ?", station, id).map((r) => r.workspace as string);
     this.#db.ctx.storage.transactionSync(() => {
       for (const ws of touched) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", ws, station);
+      this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE org = ? AND agent_station = ?", id, station);
       this.#db.run("DELETE FROM org_stations WHERE station = ?", station);
       if (this.#db.memberships(station).length === 0) this.#db.run("DELETE FROM stations WHERE id = ?", station);
       this.#audit(id, sub, "org.station.remove", { kind: "station", id: station, label: s.name as string }, { workspaces: touched });

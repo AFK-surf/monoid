@@ -116,5 +116,48 @@ class CargoCacheTest(unittest.TestCase):
                 self.assertLess(text.index('find "$d"', text.index(call)), text.index("actions/cache/save", text.index(call)))
 
 
+    def test_launcher_windows_cache_warming_stays_in_sync(self):
+        # pipeline.yml's launcher-windows restores in the queue what native-cargo-cache.yml's warm-launcher-windows
+        # saves on main: any drift in key, paths, line endings or test profile makes every queue run a cold build.
+        root = Path(__file__).parent
+        workflows = root / "workflows"
+
+        def job(filename, name):
+            text = (workflows / filename).read_text()
+            start = text.index("\n  " + name + ":\n")
+            rest = text[start + 1:]
+            ends = [i for i in (rest.find("\n  " + c) for c in "abcdefghijklmnopqrstuvwxyz#") if i > 0]
+            return text, rest[:min(ends)] if ends else rest
+
+        key = ('k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml '
+               'station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; }'
+               ' | sha256sum | cut -c1-32)"')
+        paths = ("          path: |\n            ~/.cargo/registry\n            ~/.cargo/git\n"
+                 "            station/native/launcher/target\n            station/native/screen/target\n"
+                 "          key: ${{ steps.cargo-key.outputs.key }}\n")
+        _, test = job("pipeline.yml", "launcher-windows")
+        cache, warm = job("native-cargo-cache.yml", "warm-launcher-windows")
+        for name, body in [("launcher-windows", test), ("warm-launcher-windows", warm)]:
+            with self.subTest(job=name):
+                self.assertEqual(body.count(key), 1)
+                self.assertIn('echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"', body)
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", body)
+                self.assertLess(body.index("git config --global core.autocrlf false"), body.index("actions/checkout@v7"))
+                self.assertGreaterEqual(body.count(paths), 2)
+                for manifest in ["launcher", "screen"]:
+                    self.assertLess(body.index(f"cargo fetch --locked --manifest-path station/native/{manifest}/Cargo.toml"),
+                                    body.index(f"--manifest-path station/native/{manifest}/Cargo.toml --locked"))
+        for sparse in ["station/native/launcher", "station/native/screen", "station/src/ops"]:
+            self.assertIn("            " + sparse + "\n", warm)
+        self.assertIn("actions/cache/save@v6", warm)
+        self.assertNotIn("STILLFAIL_CARGO_REPORT", warm)
+        push = cache[cache.index("  push:\n"):cache.index("  schedule:\n")]
+        for part in ["launcher", "screen"]:
+            for name in ["Cargo.toml", "Cargo.lock"]:
+                self.assertIn(f"'station/native/{part}/{name}'", push)
+        screen = (root.parent / "station/native/screen/Cargo.toml").read_text()
+        profile = screen[screen.index("[profile.dev.package.opus-rs]\n"):].split("\n\n")[0]
+        self.assertIn("\nopt-level = 3", profile)
+
 if __name__ == "__main__":
     unittest.main()

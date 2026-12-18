@@ -37,7 +37,7 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   let ts = host_shim::wall_ms().to_string()
 
   // Case 1: open_schema_db while lock1 holds BEGIN IMMEDIATE -> unlock -> update_job_state succeeds.
-  let path1 = "/tmp/sf-r4-v13-upd-" + ts + ".sqlite"
+  let path1 = station_sys::tmpdir() + "/sf-r4-v13-upd-" + ts + ".sqlite"
   v13_seed_legacy_db(path1)
   let lock1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock1.exec("BEGIN IMMEDIATE").is_ok(), "lock1 BEGIN IMMEDIATE")
@@ -54,7 +54,7 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   v13_cleanup_db(path1)
 
   // Case 2: open_schema_db while lock2 holds BEGIN IMMEDIATE -> unlock -> insert_job FIRST succeeds.
-  let path2 = "/tmp/sf-r4-v13-ins-" + ts + ".sqlite"
+  let path2 = station_sys::tmpdir() + "/sf-r4-v13-ins-" + ts + ".sqlite"
   v13_seed_legacy_db(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
@@ -203,7 +203,7 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
 
   // Case 1: Unlocked Node/older-Pion v13 DB without state_seq/progress_seq -> open_schema_db adds both columns.
-  let path1 = "/tmp/sf-v13-tseq-open-" + ts + ".sqlite"
+  let path1 = station_sys::tmpdir() + "/sf-v13-tseq-open-" + ts + ".sqlite"
   v13_seed_legacy_turns_db(path1)
   debug_assert(open_schema_db(path1, 1000L).is_ok(), "open_schema_db migrates unlocked v13 turns")
   let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -215,7 +215,7 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
 
   // Case 2: Locked legacy v13 DB under BEGIN IMMEDIATE -> open_schema_db succeeds non-blockingly,
   // and ensure_turn_seq_columns adds both columns cleanly once the lock releases.
-  let path2 = "/tmp/sf-v13-tseq-lock-" + ts + ".sqlite"
+  let path2 = station_sys::tmpdir() + "/sf-v13-tseq-lock-" + ts + ".sqlite"
   v13_seed_legacy_turns_db(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
@@ -384,9 +384,9 @@ fn v13_find_schema_drift(legacy_db : sql_db::Db, fresh_db : sql_db::Db, tables :
 test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches fresh DB across all non-derived tables and catches drift" (w : World) {
   station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
-  let legacy_path = "/tmp/sf-v13-parity-legacy-" + ts + ".sqlite"
-  let fresh_path = "/tmp/sf-v13-parity-fresh-" + ts + ".sqlite"
-  let drifted_path = "/tmp/sf-v13-parity-drifted-" + ts + ".sqlite"
+  let legacy_path = station_sys::tmpdir() + "/sf-v13-parity-legacy-" + ts + ".sqlite"
+  let fresh_path = station_sys::tmpdir() + "/sf-v13-parity-fresh-" + ts + ".sqlite"
+  let drifted_path = station_sys::tmpdir() + "/sf-v13-parity-drifted-" + ts + ".sqlite"
   v13_cleanup_db(legacy_path)
   v13_cleanup_db(fresh_path)
   v13_cleanup_db(drifted_path)
@@ -598,7 +598,7 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
 test "parity(v13-archive-review-tables): open_schema_db keeps a v13 store's archive review tables, rows and lookups" (w : World) {
   station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
-  let path = "/tmp/sf-v13-archive-review-" + ts + ".sqlite"
+  let path = station_sys::tmpdir() + "/sf-v13-archive-review-" + ts + ".sqlite"
   v13_cleanup_db(path)
   let seed = match sql_db::Db::create(path, wait_ms=0) {
     Ok(d) => d

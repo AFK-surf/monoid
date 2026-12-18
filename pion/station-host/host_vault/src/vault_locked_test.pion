@@ -9,6 +9,7 @@ import "station_common"
 import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
+import "station_sys"
 
 // Shared Ed25519 lock & vault-record signing helpers for security-mode unit & E2E tests.
 
@@ -268,8 +269,8 @@ fn test_mem_cloud_fs(files : Map[String, String]) -> station_cloud::CloudFs {
 
 test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vault/described, /vault/removed end-to-end" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "e2e" }
-  let dir = "/tmp/stillfail-vault-locked-e2e-" + suffix
-  let db_path = "/tmp/stillfail-vault-locked-e2e-" + suffix + ".db"
+  let dir = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix + ".db"
   let station_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let owner_seed = test_seed32(33)
   let (_, genesis_raw, dev_id, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, owner_seed)
@@ -504,8 +505,8 @@ fn assert_client_card_contract(card_json : String, expected_req : String, expect
 
 test "R4 P1-1 & P1-2: client cardShown contract on save/describe/remove cards and POST /vault/denials end-to-end" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "deny" }
-  let dir = "/tmp/stillfail-vault-deny-e2e-" + suffix
-  let db_path = "/tmp/stillfail-vault-deny-e2e-" + suffix + ".db"
+  let dir = station_sys::tmpdir() + "/stillfail-vault-deny-e2e-" + suffix
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-deny-e2e-" + suffix + ".db"
   let station_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let owner_seed = test_seed32(41)
   let stranger_seed = test_seed32(88)
@@ -742,7 +743,7 @@ test "R5 P1-3: seal_save_for_devices uses the current box of the owner when devi
 
 test "R6 P1-3: approve_locked attributes lease to authenticated viewer under shared sign_key and enforces member revocation" {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "lease" }
-  let db_path = "/tmp/stillfail-vault-lease-e2e-" + suffix + ".db"
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-lease-e2e-" + suffix + ".db"
   let station_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let shared_seed = test_seed32(81)
   let (lock_st, _, dev_id, shared_key) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station_id, shared_seed)

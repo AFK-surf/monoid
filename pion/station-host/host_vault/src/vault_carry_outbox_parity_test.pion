@@ -71,7 +71,7 @@ fn deep_x25519_pub(seed : Bytes) -> String {
 
 test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly registered device in O(1) and repeats idempotently" (w : World) {
   station_sys::set_world(w)
-  let dir = "/tmp/vault_boxed_e2e_" + ulid(1700000200000L)
+  let dir = station_sys::tmpdir() + "/vault_boxed_e2e_" + ulid(1700000200000L)
   let _ = station_sys::mkdir_p(dir)
   let seed_a = test_seed32(21)
   let seed_b = test_seed32(22)
@@ -256,7 +256,7 @@ test "parity(vault-outcome-outbox): decide_plain and approve_plain_save enqueue 
 
 test "parity(vault-personal-lock): vault_lock_with personal-only wiring, GET /vault/boxes roles+chains, and pre-lock self-signed denial" (w : World) {
   station_sys::set_world(w)
-  let dir = "/tmp/vault_personal_wiring_" + ulid(1700000400000L)
+  let dir = station_sys::tmpdir() + "/vault_personal_wiring_" + ulid(1700000400000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = deep_ok(sql_db::Db::create(db_path), "db")
@@ -342,7 +342,7 @@ test "parity(vault-once-handover): claim_plain CAS AND body=? rejects write inte
 
 test "parity(vault-renewal-bounded): real browser_use_on + keep_plain_browser_renewal_on handles legacy empty-ws across workspaces and isolates explicit ws" (w : World) {
   station_sys::set_world(w)
-  let dir = "/tmp/vault_renew_legacy_" + ulid(1700000600000L)
+  let dir = station_sys::tmpdir() + "/vault_renew_legacy_" + ulid(1700000600000L)
   let _ = station_sys::mkdir_p(dir)
   let p = dir + "/stillfail.db"
   let db = deep_ok(sql_db::Db::create(p), "db")
@@ -507,7 +507,7 @@ test "P1-20: plain save/describe/delete emit vault-plain VaultTold and card_outb
 
 test "P1-20: approve_locked enqueues scrubbed card_outbox and closes card in same transaction" {
   let suffix = ulid(1700000900000L)
-  let db_path = "/tmp/stillfail-vault-locked-outbox-" + suffix + ".db"
+  let db_path = station_sys::tmpdir() + "/stillfail-vault-locked-outbox-" + suffix + ".db"
   let station_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let seed = test_seed32(91)
   let (lock_st, _, _, _) = test_make_signed_genesis("w1", "sub_alice", "alice@example.test", station_id, seed)

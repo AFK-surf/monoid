@@ -5,6 +5,7 @@ import "host_native"
 import "rig_proto"
 import "rig_use_proto"
 import "station_rig"
+import "station_sys"
 
 test "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot" {
   let ob = RigOutboxState::new()
@@ -679,7 +680,7 @@ test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation 
   let peer_st = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let now_secs = 1700000350L
   let now_ms = now_secs * 1000L
-  let tmp_dir = "/tmp/r5_p1_2_" + os_self_pid().to_string()
+  let tmp_dir = station_sys::tmpdir() + "/r5_p1_2_" + os_self_pid().to_string()
   let rig_dir = tmp_dir + "/rig"
   let grants_path = rig_dir + "/grants.json"
   debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir tmp rig dir")

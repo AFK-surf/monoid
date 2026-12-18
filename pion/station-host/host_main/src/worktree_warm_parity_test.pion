@@ -14,7 +14,7 @@ fn warm_fixture(repo : String) -> Unit {
 test "parity(worktree-warm): strict clone_file/clone_tree fail closed on non-regular/cross-volume/non-CoW and warm snapshot enforces .worktreeinclude exclusions and --clear" (w : World) {
   station_sys::set_world(w)
   // 1. Strict clone_file & clone_tree fail closed on non-regular/cross-volume without publishing files
-  let base = "/tmp/sf-wtw-parity-" + station_sys::random_hex(4).unwrap_or("0000")
+  let base = station_sys::tmpdir() + "/sf-wtw-parity-" + station_sys::random_hex(4).unwrap_or("0000")
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let dst_cross = base + "/cross.bin"
   debug_assert(station_sys::clone_file("/dev/null", dst_cross, false).is_err(), "clone_file /dev/null must fail")

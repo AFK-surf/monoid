@@ -94,12 +94,12 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   // Helper grants for Documents/Desktop/Downloads (lines 362-392).
   let helper_asked : Array[String] = []
   let helper = FileSearchHelper::{
-    granted: fn(tops : Array[String]) -> Array[String] {
+    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(top : String, _q : String, _most : Int, _prot : Array[String]) -> Array[String] {
+    search: fn(top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       helper_asked.push(top)
       if top.ends_with("Documents") { [doc] } else { [desk] }
     },

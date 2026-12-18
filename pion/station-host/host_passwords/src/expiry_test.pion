@@ -10,7 +10,7 @@ import "station_sys"
 
 test "host_passwords: a request let go as its day ends, with no read, queues its outcome and tells its agent" (w : World) {
   station_sys::set_world(w)
-  let dir = "/tmp/sf-host-pw-due-" + station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-host-pw-due-" + station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let ws = "ws_test"
@@ -43,7 +43,7 @@ test "host_passwords: a request let go as its day ends, with no read, queues its
 
 test "parity(password-card-deadline): startup quiet expiry vs post-start notification" (w : World) {
   station_sys::set_world(w)
-  let dir = "/tmp/sf-host-pw-quiet-" + station_sys::random_hex(6).unwrap_or("2")
+  let dir = station_sys::tmpdir() + "/sf-host-pw-quiet-" + station_sys::random_hex(6).unwrap_or("2")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let ws = "ws_test"

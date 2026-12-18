@@ -1430,12 +1430,13 @@ jobs:
             station/native/screen
             station/src/ops
       - uses: ./.github/actions/node
-      # Key by rustc -vV + both Cargo.lock files (single 32-hex id -> cache-prune kind `launcher-windows`):
-      # omitting rustc left an exact hit on an older image's target/ that recompiled every crate from scratch on every run.
-      - name: Cache key (rustc + Cargo.lock)
+      # Key by rustc -vV + test profile + both crates' Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
+      # `launcher-windows`): omitting rustc left an exact hit on an older image's target/ that recompiled every crate from
+      # scratch on every run. native-cargo-cache.yml's warm-launcher-windows saves this key on main (same formula).
+      - name: Cache key (rustc + Cargo.toml + Cargo.lock)
         id: cargo-key
         run: |
-          k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          k="$({ rustc -vV; echo "test-debug=0"; cat station/native/launcher/Cargo.toml station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
           test "${#k}" -eq 32
           echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'merge_group'
@@ -1464,8 +1465,12 @@ jobs:
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_BUILD_JOBS: '2'
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
           export STILLFAIL_NODE="$(command -v node)"
+          # Fetch first, one at a time: two cold `cargo test`s otherwise block each other on ~/.cargo/.package-cache.
+          cargo fetch --locked --manifest-path station/native/launcher/Cargo.toml
+          cargo fetch --locked --manifest-path station/native/screen/Cargo.toml
           (cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
           pid_launcher=$!
           (cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
@@ -2641,7 +2646,7 @@ jobs:
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_sessions pion/station-host --jobs 8
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --timings --package host_sessions pion/station-host --jobs 8
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2704,7 +2709,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           SHELL_DIR="$(cat "$shell_dir_file")"
           # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
-          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Run macOS non-sessions host unit tests
@@ -2741,7 +2746,7 @@ jobs:
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
           # --jobs 6 as there: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
           # so the VM's 3 cores sit idle at the default 3 (all 2,770 pass at 6; 4 cores on Linux run no slower).
-          pionc test --json --exclude host_sessions pion/station-host --jobs 6 & test_pid=$!
+          pionc test --json --timings --exclude host_sessions pion/station-host --jobs 6 & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
@@ -2800,7 +2805,7 @@ jobs:
           wait "$p_tools" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           SHELL_DIR="$(cat "$shell_dir_file")"
-          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli darwin-arm64)" >> "$GITHUB_ENV"
@@ -2835,7 +2840,7 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          pionc test --json --package host_sessions pion/station-host --jobs 6 & test_pid=$!
+          pionc test --json --timings --package host_sessions pion/station-host --jobs 6 & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
@@ -2900,7 +2905,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           SHELL_DIR="$(cat "$shell_dir_file")"
           # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
-          echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Build and run macOS host contracts/integration

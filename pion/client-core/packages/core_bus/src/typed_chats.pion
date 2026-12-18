@@ -15,11 +15,16 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`).
+/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, usage workload buckets, or
+/// 远程's folders and bookmarks (`typed_ws_records.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
   JobLog(TypedJobLogView)
+  VaultUses(TypedVaultUsesView)
+  Drive(TypedDriveView)
+  UsageWorkload(TypedWorkloadView)
+  WsRecords(TypedWsRecordsView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -247,6 +252,16 @@ fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json
   }
 }
 
+fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
+
+fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => bdouble_eq(x, y)
+    (None, None) => true
+    _ => false
+  }
+}
+
 /// A number as the app reads it: none where it was written `null` (no number).
 fn bnum_of(j : Option[base_codec::Json]) -> Option[Double] {
   match j {
@@ -283,13 +298,6 @@ fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
   match bfield(v, key) {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
-  }
-}
-
-fn bopt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
   }
 }
 
@@ -878,7 +886,7 @@ pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
     }
     (BusJson::Null, BusJson::Null) => true
     (BusJson::Bool(x), BusJson::Bool(y)) => x == y
-    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && (x == y || (x != x && y != y))
+    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
     (BusJson::Str(x), BusJson::Str(y)) => x == y
     (BusJson::Arr(xs), BusJson::Arr(ys)) => {
       if physical_equal(xs, ys) {

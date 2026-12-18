@@ -247,7 +247,8 @@ const browser={
     if(auth==="Bearer fixture-access")return Response.json({},{status:401});
     assert.equal(auth,"Bearer fresh");
     if(url.startsWith("/v1/orgs/error/"))return Response.json({error:"fixture"},{status:Number(url.split("/").pop())});
-    if(url.includes("format=csv"))return new Response("a,b\n",{headers:{"x-truncated":"true"}});
+    if(url.includes("format=csv"))return new Response("a,b\n",{headers:{"x-truncated":"true","x-next-cursor":"1700000000.evt_9"}});
+    if(url.includes("legacy=1"))return new Response("{}\n",{headers:{"x-truncated":"true"}});
     return Response.json({});
   }
 };
@@ -259,12 +260,29 @@ assert.equal(refreshes,1);
 for(const status of [403,409,429]){
   assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/error/"+status}),{status,data:{error:"fixture"}});
 }
+{
+  // (a call without a body says no JSON: the cloud reads an empty body sent as JSON as a broken one)
+  const seen=[];
+  const watched=bridge({...browser,fetch:async(url,opts)=>{seen.push([url,opts]);return browser.fetch(url,opts)}});
+  assert.equal((await watched({op:"api",path:"/v1/orgs/org_demo/teams/t1/members/u1",method:"PUT"})).status,200);
+  assert.equal((await watched({op:"api",path:"/v1/orgs/org_demo/teams",method:"POST",body:{name:"Ops"}})).status,200);
+  const [put,post]=seen.filter(([url])=>url.startsWith("/v1/orgs/org_demo/teams")).map(([,opts])=>opts);
+  assert.equal(put.method,"PUT");
+  assert.equal(put.body,undefined);
+  assert.equal(put.headers["content-type"],undefined);
+  assert.equal(post.headers["content-type"],"application/json");
+  assert.equal(post.body,JSON.stringify({name:"Ops"}));
+}
 for(const format of ["csv","jsonl"]){
   const done=await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format,query:{format}});
   assert.equal(download,"audit."+format);
-  // (an export cut to its newest events says so)
+  // (an export cut to a batch says so, and where the next batch begins)
   assert.equal(done.data.truncated,format==="csv"?"true":undefined);
+  assert.equal(done.data.next_cursor,format==="csv"?"1700000000.evt_9":undefined);
 }
+// (an older server that sends x-truncated without x-next-cursor leaves next_cursor empty)
+const legacy=await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format:"jsonl",query:{format:"jsonl",legacy:"1"}});
+assert.deepEqual(legacy.data,{truncated:"true",next_cursor:""});
 const ways={afk:true,afk_name:"Example AFK",other:true,password:false};
 assert.deepEqual(await dispatch({op:"logout"}),{status:200,data:{auth:ways}});
 assert.deepEqual(await dispatch(me),{status:401,data:{auth:ways}});

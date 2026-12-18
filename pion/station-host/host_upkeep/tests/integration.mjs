@@ -44,9 +44,10 @@ const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
 });
 const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 60000);
 
-// (four at a time on Linux's 4-vCPU runners, where most of a case's time is its binary's disk and child-process waits:
-// 20% less wall than three on a 4-core box, every case passing; three elsewhere, macOS's hosted runners having three)
-describe("host_upkeep integration", { concurrency: process.platform === "linux" ? 4 : 3 }, () => {
+// (four at a time: most of a case's time is its binary's disk and child-process waits, not CPU: 20% less wall than
+// three on Linux's 4-vCPU runners, and on macOS's 3-vCPU ones the cases left after the other phase-2 suites end kept
+// their cores idle at three)
+describe("host_upkeep integration", { concurrency: 4 }, () => {
 
 // Schedule the longest suites first (LPT) so the last cases never end with a single heavy test tail.
 test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {

@@ -105,7 +105,9 @@ fn project_workspace_summary_item(
       None => None
     }
   }
-  if ui_config is Some(c) {
+  // (`chats_mine_only` holds members alone: an owner's or admin's row a cloud from before told it keeps it, unsaid)
+  let is_manager = role_s == "owner" || role_s == "admin"
+  if !is_manager && ui_config is Some(c) {
     match base_codec::json_get(c, "chats_mine_only") {
       Some(base_codec::Json::Bool(true)) =>
       item.push(("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))])))

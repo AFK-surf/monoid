@@ -43,6 +43,9 @@ extern "C" fn stq_wal_checkpoint_hard(
   out_log : Ptr,
   out_ckpt : Ptr,
 ) -> Int
+extern "C" fn stq_libversion_number() -> Int
+extern "C" fn stq_has_vfs(name : Ptr) -> Int
+extern "C" fn stq_wal_hook_set(db : Int64, cb : Ptr, arg : Ptr) -> Int
 extern "C" fn stq_prepare(db : Int64, sql : Ptr, sql_len : Int, out_rc : Ptr) -> Int64
 extern "C" fn stq_finalize(stmt : Int64) -> Int
 extern "C" fn stq_reset(stmt : Int64) -> Int
@@ -371,6 +374,24 @@ pub fn Db::wal_checkpoint(self : Db, mode : Int) -> CheckpointResult {
     log_frames: log_frames,
     checkpointed_frames: ckpt_frames,
   }
+}
+
+/// The SQLite linked, as `sqlite3_libversion_number` says it (3051003 for 3.51.3).
+pub fn libversion_number() -> Int {
+  stq_libversion_number()
+}
+
+/// Whether the SQLite linked has VFS `name` (`unix-excl` on Unix systems).
+pub fn has_vfs(name : String) -> Bool {
+  let ok = stq_has_vfs(name.as_cstr()) != 0
+  let _ = name.length()
+  ok
+}
+
+/// The connection's WAL hook let go of (SQLite's own checkpoint after commits stays off till a `PRAGMA
+/// wal_autocheckpoint`): 0, or `SQLITE_MISUSE` for a closed handle. A hook is set only by native code beside it.
+pub fn Db::wal_hook_clear(self : Db) -> Int {
+  stq_wal_hook_set(self.handle, ptr_null(), ptr_null())
 }
 
 /// Hard checkpoint with temporary busy timeout (restores original busy timeout on return).

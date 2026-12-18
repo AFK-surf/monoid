@@ -13,8 +13,8 @@ pub struct CloudMeChanges {
   pub workspaces : Array[String]
 }
 
-/// The workspaces whose `ui_config.chats_mine_only` turned since last asked (`note_ui_config`), each once; none
-/// almost always.
+/// The workspaces whose chat lists turned to or from the viewer's own chats alone since last asked (`ui_config` or the
+/// viewer's role there moved, `note_mine_only_turned`), each once; none almost always.
 pub fn ClientCore::take_ui_config_changed_ws(self : ClientCore) -> Array[String] {
   if self.ui_config_changed_ws.length() == 0 {
     return self.ui_config_changed_ws
@@ -24,9 +24,16 @@ pub fn ClientCore::take_ui_config_changed_ws(self : ClientCore) -> Array[String]
   out
 }
 
-/// Holds what a committed row of workspace `ws` says of its `ui_config`, noting the workspace where it turned.
+/// Holds what a committed row of workspace `ws` says of its `ui_config` (whether it turned what the lists show is
+/// told once its role is held too: `note_mine_only_turned`).
 fn ClientCore::note_ui_config_of(self : ClientCore, ws : String, row : base_codec::Json) -> Unit {
-  if self.membership.note_ui_config(ws, row) && !self.ui_config_changed_ws.contains(ws) {
+  let _ = self.membership.note_ui_config(ws, row)
+}
+
+/// Notes workspace `ws` where whether its lists show the viewer's own chats alone is no longer `was`, as its
+/// `ui_config` and the viewer's role there now say: an owner's or admin's switch moving reads no archive again.
+fn ClientCore::note_mine_only_turned(self : ClientCore, ws : String, was : Bool) -> Unit {
+  if self.membership.chats_mine_only(ws) != was && !self.ui_config_changed_ws.contains(ws) {
     self.ui_config_changed_ws.push(ws)
   }
 }
@@ -394,6 +401,11 @@ pub fn ClientCore::commit_cloud_me(
   self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
+  // (whether each workspace's lists show the viewer's own chats alone, before its `ui_config` and role are taken)
+  let mine_only_was : Array[(String, Bool)] = []
+  for upserted in ws_upserted_rows {
+    mine_only_was.push((upserted.0, self.membership.chats_mine_only(upserted.0)))
+  }
   let dropped_events : Array[(String, Array[String])] = []
   for i in 0..<to_drop.length() {
     let (wid, sts) = to_drop[i]
@@ -478,6 +490,10 @@ pub fn ClientCore::commit_cloud_me(
     } else if is_valid_workspace_role(wref.role) {
       self.membership.set_role(wref.id, wref.role)
     }
+  }
+
+  for was in mine_only_was {
+    self.note_mine_only_turned(was.0, was.1)
   }
 
   match patch_workspace {
@@ -778,6 +794,7 @@ pub fn ClientCore::commit_cloud_workspace(
       self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
     }
   }
+  let mine_only_was = self.membership.chats_mine_only(ws.id)
   self.note_ui_config_of(ws.id, ws.raw)
   // (a write's answer is ordered by its fence and `rev`, never by a seq: it moves none, so a read sent before it and
   // answered after it is still taken where it is newer)
@@ -810,6 +827,7 @@ pub fn ClientCore::commit_cloud_workspace(
       self.viewer_role = new_role
     }
   }
+  self.note_mine_only_turned(ws.id, mine_only_was)
   let enter_safe_cloud = prev_ws_row_exists && !has_local_lock && !prev_cloud_locked && next_cloud_locked
   let exit_safe_cloud = prev_ws_row_exists && !has_local_lock && prev_cloud_locked && !next_cloud_locked
   let mut confirm_cloud_after = false

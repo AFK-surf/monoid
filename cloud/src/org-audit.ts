@@ -61,14 +61,16 @@ export class OrgAudit extends DurableObject<Env> {
     return { events, next_cursor: more && last ? `${last.created_at}.${last.id}` : null };
   }
 
-  /** The log as a file: JSON lines or CSV (RFC 4180), newest first, at most `most` events (AUDIT_EXPORT_MOST);
-   * `truncated` where it held more (org-api.ts says so in `x-truncated`). */
-  exportEvents(query: OrgAuditQuery, format: "jsonl" | "csv", most: number = AUDIT_EXPORT_MOST): { body: string; truncated: boolean } {
+  /** The log as a file: JSON lines or CSV (RFC 4180), newest first, from `cursor` like a page, at most `most` events
+   * (AUDIT_EXPORT_MOST); `truncated` where it held more, and `next_cursor` where the next batch begins (org-api.ts says
+   * them in `x-truncated` and `x-next-cursor`), so a log of any size is exported batch by batch, each event once. */
+  exportEvents(query: OrgAuditQuery, format: "jsonl" | "csv", most: number = AUDIT_EXPORT_MOST): { body: string; truncated: boolean; next_cursor: string | null } {
     const limit = Math.min(Math.max(Math.trunc(most) || AUDIT_EXPORT_MOST, 1), AUDIT_EXPORT_MOST);
-    const read = this.#read({ ...query, cursor: null }, limit + 1);
+    const read = this.#read(query, limit + 1);
     const truncated = read.length > limit;
     const rows = truncated ? read.slice(0, limit) : read;
-    return { body: this.#file(rows, format), truncated };
+    const last = rows.at(-1);
+    return { body: this.#file(rows, format), truncated, next_cursor: truncated && last ? `${last.created_at}.${last.id}` : null };
   }
 
   #file(rows: OrgAuditEvent[], format: "jsonl" | "csv"): string {

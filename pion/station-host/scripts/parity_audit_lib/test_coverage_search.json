@@ -32,6 +32,35 @@
       "notes": "Promoted to ported_new: verified builders_search::Pages 2,003-document top-K heap pagination with internal bounded retention (bucket.heap.length() <= offset + limit == 15 across 2,003 adds in builders_search_test.pion; Pion Doc stores values directly so JS getter counting is N/A and bounded memory retention is proven directly on the Pages heap), 1,000-body eager excerpt retention, ActiveQuery mid-stream cancellation (<=257 rows), SEARCH_NEXT_MESSAGES EXPLAIN QUERY PLAN (incl. SEARCH m USING INDEX), and real SQLite observer cross-workspace merged body skip & in-flight snapshot bound."
     },
     {
+      "ts_file": "station/test/search-budget.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/search_budget_w48_test.pion",
+          "test": "w48 search budget: fan-out 5 s and one station 15 s on the wire, a peer's budget clamped or 5 s"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/builders_search_w48_bounded_test.pion",
+          "test": "w48 bounded: the index keeps three quarters of a short budget beside the files, and a 1.2 s search finds its chats"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/builders_search_w48_bounded_test.pion",
+          "test": "w48 unbounded: no budget reads as before, and a bounded search given time finds the same bytes"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/builders_search_w48_bounded_test.pion",
+          "test": "w48 files: a search's own deadline bounds its turn and walk, and a spent one looks for nothing"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/builders_search_w48_bounded_test.pion",
+          "test": "w48 files: the Helper and the walk are given what is left, a spent deadline asks no more, and turns are never kept"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "budgetMs on GET /search (1.2 s, host_main admin_async and host_sessions member_residual), on agents' peer requests (fan-out 5 s, one station 15 s) and the local search, a peer's budget clamped to 500 ms..15 s or 5 s, read by run_local_search_with and the upkeep Search route, and a reader given time answering the same bytes as without one, and the machine's files searched within the same budget (turn, Spotlight, Helper, walk, files looked at; a caller's budget cutting its own wait on a shared search) all verified."
+    },
+    {
       "ts_file": "station/test/search-chat-only.test.ts",
       "status": "ported_new",
       "pion_tests": [

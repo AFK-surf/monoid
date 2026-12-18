@@ -35,37 +35,64 @@ fn first_session_path(seen : Map[String, Bool], path : String) -> Bool {
   true
 }
 
+// Torn: another write was committed while the pages were read, so the scan proves nothing either way.
+enum ExclusivePathsScan {
+  Exclusive
+  Shared
+  Torn
+}
+
+// Any connection's commit to any table bumps data_version: a station's own index builder or usage counter tears a
+// scan as often as a session write does. A torn scan is read again, a bounded number of times, then refused.
+let EXCLUSIVE_PATHS_TORN_RETRIES : Int = 8
+
 fn exclusive_paths(
   db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
 ) -> Bool {
-  exclusive_paths_cached(db, key, stop=stop, archive_room=archive_room)
+  let mut attempt = 0
+  while attempt < EXCLUSIVE_PATHS_TORN_RETRIES {
+    match exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room) {
+      ExclusivePathsScan::Exclusive => return true
+      ExclusivePathsScan::Shared => return false
+      ExclusivePathsScan::Torn => attempt += 1
+    }
+  }
+  false
 }
 
+// One scan: callers with a cache come again on their own next pass.
 fn exclusive_paths_cached(
   db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
   archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
 ) -> Bool {
+  exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room, cache=cache) is ExclusivePathsScan::Exclusive
+}
+
+fn exclusive_paths_scan(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
+  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+) -> ExclusivePathsScan {
   let cancelled = fn() -> Bool { match stop { Some(t) => host_runtime::cancelled(t); None => false } }
-  if cancelled() { return false }
+  if cancelled() { return ExclusivePathsScan::Shared }
   let auto = db.autocommit()
   let keep = if auto { cache } else { None }
   // Take the first version before even the lookup of this session.
-  let dv = if auto { match db.data_version() { Ok(v) => v; Err(_) => return false } } else { -1L }
+  let dv = if auto { match db.data_version() { Ok(v) => v; Err(_) => return ExclusivePathsScan::Shared } } else { -1L }
   let tc = db.total_changes()
   let hit = match keep {
     Some(c) if c.connection == db.handle_id() && c.data_version == dv && c.total_changes == tc => Some(c)
     _ => None
   }
   let own = match hit {
-    Some(c) => match c.ws_by_key.get(key) { Some(p) => p; None => return false }
+    Some(c) => match c.ws_by_key.get(key) { Some(p) => p; None => return ExclusivePathsScan::Shared }
     None => match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
       Ok(Some(row)) => text_column(row, "workspace")
-      _ => return false
+      _ => return ExclusivePathsScan::Shared
     }
   }
-  let ws = match station_sys::realpath(own) { Some(p) => p; None => return false }
+  let ws = match station_sys::realpath(own) { Some(p) => p; None => return ExclusivePathsScan::Shared }
   if let Some(room) = archive_room {
-    if archive_path_name(ws) != room + "/workspace" { return false }
+    if archive_path_name(ws) != room + "/workspace" { return ExclusivePathsScan::Shared }
   }
   let slash = ws + "/"
   let size = match keep { Some(c) => c.rows.length(); None => 0 }
@@ -86,14 +113,14 @@ fn exclusive_paths_cached(
     ))
   }
   if let Some(c) = hit {
-    for row in c.rows { if !safe(row) { return false } }
-    return !cancelled()
+    for row in c.rows { if !safe(row) { return ExclusivePathsScan::Shared } }
+    return if cancelled() { ExclusivePathsScan::Shared } else { ExclusivePathsScan::Exclusive }
   }
   let rows : Array[(String, String, String)] = []
   let next : Map[String, String] = Map::with_capacity(size)
   let mut next_rowid = -9223372036854775807L - 1L
   while true {
-    if cancelled() { return false }
+    if cancelled() { return ExclusivePathsScan::Shared }
     // Release the SQLite snapshot before resolving paths on disk.
     let page : Array[(String, String, String)] = []
     let mut last_rowid = next_rowid
@@ -101,9 +128,9 @@ fn exclusive_paths_cached(
       page.push((cur.str(1), cur.str(2), cur.str(3)))
       last_rowid = cur.raw_i64(0)
     })
-    if paged is Err(_) { return false }
+    if paged is Err(_) { return ExclusivePathsScan::Shared }
     for row in page {
-      if !safe(row) { return false }
+      if !safe(row) { return ExclusivePathsScan::Shared }
       if keep.is_some() {
         rows.push(row)
         next.set(row.0, row.1)
@@ -112,11 +139,11 @@ fn exclusive_paths_cached(
     if page.length() < 256 || last_rowid == 9223372036854775807L { break }
     next_rowid = last_rowid + 1L
   }
-  if cancelled() { return false }
+  if cancelled() { return ExclusivePathsScan::Shared }
   // A write between pages can add a shared path behind the cursor.
   if auto {
-    if !db.autocommit() || db.total_changes() != tc { return false }
-    match db.data_version() { Ok(v) if v == dv => (); _ => return false }
+    if !db.autocommit() || db.total_changes() != tc { return ExclusivePathsScan::Torn }
+    match db.data_version() { Ok(v) if v == dv => (); Ok(_) => return ExclusivePathsScan::Torn; Err(_) => return ExclusivePathsScan::Shared }
     if let Some(c) = keep {
       c.rows = rows
       c.ws_by_key = next
@@ -125,5 +152,5 @@ fn exclusive_paths_cached(
       c.total_changes = tc
     }
   }
-  true
+  ExclusivePathsScan::Exclusive
 }

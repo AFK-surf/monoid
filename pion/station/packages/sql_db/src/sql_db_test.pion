@@ -668,3 +668,83 @@ test "a commit held as committing moves opened_view_write_gen before and after i
     expect(!is_commit_word(w), w)
   }
 }
+
+test "usage_15m_hist_gen moves for usage, the 15-minute tables and the columns of sessions they read" {
+  let writer = Db::mock_for_test(8L)
+  let moves = [
+    "INSERT INTO usage(id) VALUES('a')", "UPDATE usage SET model='b' WHERE id='a'", "DELETE FROM usage WHERE id='a'",
+    "INSERT OR REPLACE INTO usage(id) VALUES('a')", "INSERT INTO usage_15m(scope) VALUES('')", "UPDATE usage_15m SET scope='w'",
+    "DELETE FROM usage_15m", "UPDATE usage_15m_meta SET since=1", "INSERT INTO usage_quarter_totals(scope) VALUES('')",
+    "DELETE FROM usage_scope_totals", "DELETE FROM usage_15m_replace", "INSERT INTO sessions(key) VALUES(?1)",
+    "DELETE FROM sessions WHERE key=?1", "REPLACE INTO sessions(key) VALUES(?1)", "UPDATE sessions SET ws=?1 WHERE key=?2",
+    "UPDATE sessions SET key=?1 WHERE key=?2", "UPDATE sessions SET rowid=5", "UPDATE sessions SET title=?1, ws=?2",
+    // not read for certain: taken as touching
+    "UPDATE OR REPLACE sessions SET last_active_at=1", "UPDATE sessions AS s SET running=1", "UPDATE sessions SET \"ws\"=1",
+    // unknown statements and every table at once
+    "ROLLBACK", "CREATE TABLE x(y)", "WITH c AS (SELECT 1) UPDATE usage SET calls=1", "UPDATE jobs SET x=1; UPDATE entries SET y=1",
+  ]
+  for sql in moves {
+    let gen = usage_15m_hist_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(usage_15m_hist_gen() == gen, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(usage_15m_hist_gen() == gen + 1, "moves once: " + sql)
+  }
+  let stays = [
+    "UPDATE sessions SET last_active_at=?1 WHERE key=?2", "UPDATE sessions SET running=1, turns=turns+1 WHERE key=?1",
+    "UPDATE sessions SET title=?1, archived_at=?2, runtime=?3, model=?4, profile=?5 WHERE key=?6",
+    "INSERT INTO entries(thread) VALUES(1)", "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET state=1",
+    "INSERT INTO job_runs(id) VALUES(1)", "DELETE FROM opened_chats", "UPDATE usage_files SET speed=1", "INSERT INTO usage_totals(k) VALUES(1)",
+    "INSERT INTO usage_contexts(k) VALUES(1)", "DELETE FROM usage_cache_15m", "INSERT INTO usage_chat_dirty(k) VALUES(1)",
+    "SELECT * FROM usage", "SELECT * FROM usage_15m",
+  ]
+  for sql in stays {
+    let gen = usage_15m_hist_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(usage_15m_hist_gen() == gen, "stays: " + sql)
+  }
+}
+
+test "a call added or grown moves no usage_15m_hist_gen, any other statement as run does" {
+  let writer = Db::mock_for_test(9L)
+  for sql in [
+    "INSERT INTO usage (id, at) VALUES (?1, ?2)", "INSERT INTO usage (id) VALUES (?1) ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output)",
+    "UPDATE usage SET output = MAX(output, ?1) WHERE id = ?2", "update usage set gen_ms = ?2 where id = ?1",
+  ] {
+    expect(is_usage_monotonic_sql(sql), sql)
+    let gen = usage_15m_hist_gen()
+    let tg = writer.table_generation("usage")
+    writer.usage_monotonic = true
+    writer.note_table_write(sql, false)
+    writer.usage_monotonic = false
+    writer.publish_shared_writes()
+    expect(usage_15m_hist_gen() == gen && !writer.pending_usage_15m_hist_write, "stays: " + sql)
+    expect(writer.table_generation("usage") == tg + 1L, "its table's own generation moves: " + sql)
+  }
+  for sql in [
+    "INSERT OR REPLACE INTO usage (id) VALUES (?1)", "REPLACE INTO usage (id) VALUES (?1)", "UPDATE OR REPLACE usage SET at = 1",
+    "DELETE FROM usage", "INSERT INTO usage_15m (scope) VALUES ('')", "UPDATE sessions SET ws = 'w'", "INSERT INTO usage (id) VALUES (1); DELETE FROM usage",
+    "WITH x AS (SELECT 1) INSERT INTO usage (id) SELECT 1 FROM x", "UPDATE usage_files SET speed = 1",
+  ] {
+    expect(!is_usage_monotonic_sql(sql), sql)
+  }
+}
+
+test "a commit held as committing moves usage_15m_hist_gen before and after it, never twice for one publish" {
+  let writer = Db::mock_for_test(10L)
+  let gen = usage_15m_hist_gen()
+  expect(!usage_15m_committing() && capture_usage_15m_gen() == Some(gen), "still")
+  writer.note_table_write("DELETE FROM usage WHERE id = 'a'", false)
+  writer.begin_usage_15m_commit()
+  writer.begin_usage_15m_commit()
+  expect(usage_15m_hist_gen() == gen + 1 && usage_15m_committing(), "held as it commits")
+  expect(capture_usage_15m_gen() == None, "nothing captured while committing")
+  writer.publish_shared_writes()
+  expect(usage_15m_hist_gen() == gen + 1 && !writer.pending_usage_15m_hist_write, "published by its end alone")
+  writer.end_usage_15m_commit()
+  writer.end_usage_15m_commit()
+  expect(usage_15m_hist_gen() == gen + 2 && !usage_15m_committing(), "let go once")
+  expect(capture_usage_15m_gen() == Some(gen + 2), "captured again")
+}

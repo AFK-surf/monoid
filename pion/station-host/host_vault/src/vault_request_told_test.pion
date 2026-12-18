@@ -3,6 +3,7 @@ import "host_runtime"
 import "lock"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 // Every state a request takes is told to the member streams as `vault-request`, once committed, to whom secrets.ts
 // `tells(r)` says (`request_told.pion`): its vault's members for an ordinary locked use, its owner for the plain library,
@@ -14,7 +15,7 @@ fn told_ok[T, E](r : Result[T, E], label : String) -> T {
 
 fn told_path(name : String) -> String {
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "told" }
-  "/tmp/stillfail-vault-told-" + name + "-" + suffix + ".db"
+  station_sys::tmpdir() + "/stillfail-vault-told-" + name + "-" + suffix + ".db"
 }
 
 fn told_db(path : String) -> sql_db::Db {

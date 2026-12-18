@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 import "ui"
 
@@ -113,9 +114,30 @@ fn rr_order(ra : String, ia : String, rb : String, ib : String) -> Int {
 }
 
 ///|
-/// The folders and bookmarks the core gave for workspace `ws` (`value`: the topic's `{viewer, rows}`), each in its
-/// order, a bookmark whose folder is not given left out.
+/// The typed records a `wsRecords` value `v` came with (`core::typed_views`, already in order and without orphans; never
+/// kept, so never in `last_said`).
+pub fn ws_records_typed_of(v : codec::Json) -> Option[core_bus::TypedWsRecordsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::WsRecords(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+///|
+/// The folders and bookmarks the core gave for workspace `ws` (`value`: the topic's `{viewer, rows}`, or its head where
+/// its rows came typed), each in its order, a bookmark whose folder is not given left out.
 pub fn remote_records_of(value : Option[codec::Json]) -> (Array[RemoteFolder], Array[RemoteItem]) {
+  if value is Some(head) && ws_records_typed_of(head) is Some(snap) {
+    let folders : Array[RemoteFolder] = Array::with_capacity(snap.folders.length())
+    for f in snap.folders {
+      folders.push(RemoteFolder::{ realm: f.realm, id: f.id, rank: f.rank, name: f.name, note: f.note })
+    }
+    let items : Array[RemoteItem] = Array::with_capacity(snap.items.length())
+    for i in snap.items {
+      items.push(RemoteItem::{ realm: i.realm, id: i.id, rank: i.rank, folder: i.folder, title: i.title, station_name: i.station_name, kind: i.kind, station: i.station, screen: i.screen, cwd: i.cwd })
+    }
+    return (folders, items)
+  }
   let rows = match value {
     Some(codec::Json::Object(o)) =>
     match collections::ordered_map_get_mapkey(o, "rows") {

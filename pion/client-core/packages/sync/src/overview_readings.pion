@@ -1,17 +1,22 @@
 // A station's readings of its machine (`machine`, `disk`, `processes`, `copies`), told raw in an `overview-patch` where
-// what the station compares of them moved (`station/src/api/events.ts` `OVERVIEW_READING_KEYS`): held in memory over the overview kept,
+// what the station compares of them moved (`station/src/api/events.ts` `OVERVIEW_READING_KEYS`), and its agents' counts
+// (`counts`, told as an agent starts, stops or warms, in a patch or an overview told whole): held in memory over the overview kept,
 // never written, 1:1 with `client/core-ts/src/data.ts` `patchOverview`'s readings and `#readings`. A patch that moves
 // nothing but them writes nothing, makes nothing of the overview again and reads no row: the overview kept keeps the
 // readings of its last write, which every other change writes over with the latest. What is made of the overview kept
 // (`station_part`'s `row` and `chat` of `disk`, `formerly` of `copies.formerly`) moves as the station's own telling
 // does: a disk's free space across its step (`disk_tier`, the station's `normalizeDiskComparable`), or the stations
-// a copy took the place of, is a change of the overview, written whole.
+// a copy took the place of, is a change of the overview, written whole. Counts are shown in more places than the
+// overview whole (a station's row, its list part's `running`, the chats' head): those read them through
+// `puts_overview_shown`, which puts the counts held over what is kept (`OverviewReadings::counts_of`), and are told by
+// `overview_readings_changed` as the counts shown move. Counts not of `SH_Counts`' shape, or none kept, are written whole
+// (their fit read again).
 
 import "base_codec"
 import "protocol"
 
 /// The keys a station tells raw in a patch (`OVERVIEW_READING_KEYS`).
-let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies"]
+let READING_KEYS : Array[String] = ["machine", "disk", "processes", "copies", "counts"]
 
 /// Free space at most this is low, told in steps of `LOW_DISK_STEP` (`events.ts` `LOW_DISK_BYTES`).
 let LOW_DISK_BYTES : Double = 10737418240.0
@@ -42,7 +47,10 @@ pub fn OverviewReadings::new() -> OverviewReadings {
 pub struct StationReadings {
   mut held : OverviewReadings
   mut told : Int
-  mut on_changed : (String) -> Unit
+  // What the batch told moved of the counts shown (`counts_moved`): 0 nothing; 1 the counts; 2 the counts and their
+  // `running`. Set as a batch ends, told with `on_changed`.
+  mut told_counts : Int
+  mut on_changed : (String, Bool, Bool) -> Unit
   mut before : Option[Array[(String, base_codec::Json)]]
   // An unrelated patch over a reloaded row must not absorb an earlier dirty mark.
   mut pc_reloaded : Bool
@@ -79,7 +87,7 @@ pub struct StationReadings {
 }
 
 pub fn StationReadings::new() -> StationReadings {
-  StationReadings::{ held: OverviewReadings::new(), told: 0, on_changed: fn(_st : String) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
+  StationReadings::{ held: OverviewReadings::new(), told: 0, told_counts: 0, on_changed: fn(_st : String, _counts : Bool, _running : Bool) -> Unit {}, before: None, pc_reloaded: false, kept: None, kept_profiles_part: None, cold_pair: false, baselines_of: None, profiles_split_proven: false, kept_json: None, borrow_memo: None, hot_chats: HotChatRows::new(), hot_sessions: HotSessionRows::new(), marks_memo: SharedMarksMemo::new(), shared_tag_gone: None, shared_rows_lang: None, told_any_gen: -1L, on_written_alone: fn(_st : String, _table : String, _before : Int64, _after : Int64) -> Unit {} }
 }
 
 /// `station`'s readings held for database `db_id` (none: nothing over its overview kept).
@@ -92,6 +100,45 @@ pub fn OverviewReadings::of(self : OverviewReadings, db_id : Int, station : Stri
     Some(fs) => fs
     None => []
   }
+}
+
+/// `station`'s counts held for database `db_id` over its overview kept (none: the counts kept are shown). Nothing is
+/// made where nothing is held.
+pub fn OverviewReadings::counts_of(self : OverviewReadings, db_id : Int, station : String) -> Option[base_codec::Json] {
+  if self.db_id != db_id || self.by.length() == 0 {
+    return None
+  }
+  match self.by.get(station) {
+    Some(fs) => readings_counts(fs)
+    None => None
+  }
+}
+
+/// The counts of readings `fs` (none: not among them).
+fn readings_counts(fs : Array[(String, base_codec::Json)]) -> Option[base_codec::Json] {
+  for f in fs {
+    if f.0 == "counts" { return Some(f.1) }
+  }
+  None
+}
+
+/// Whether `v` is a station's agents' counts as `SH_Counts` reads them: `sessions`, `running` and `warm`, each a whole
+/// number, and nothing more.
+fn counts_shaped(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() != 3 {
+    return false
+  }
+  for k in ["sessions", "running", "warm"] {
+    match base_codec::json_obj_get(fs, k) {
+      Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0 => ()
+      _ => return false
+    }
+  }
+  true
 }
 
 fn OverviewReadings::put(self : OverviewReadings, db_id : Int, station : String, fields : Array[(String, base_codec::Json)]) -> Unit {
@@ -242,6 +289,10 @@ fn overview_readings_of(kept : Array[(String, base_codec::Json)], edits : Map[St
       Some(w) => if reading_kind(w) != reading_kind(v) { return None }
       None => ()
     }
+    // (counts held only where both are as `SH_Counts` reads them: else written whole, its fit read again)
+    if k == "counts" && !(counts_shaped(v) && (match was { Some(w) => counts_shaped(w); None => false })) {
+      return None
+    }
     if k == "disk" && !disk_tier_same(was, v) {
       return None
     }
@@ -292,7 +343,27 @@ fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -
       None => ()
     }
   }
+  self.rd.told_counts = match self.rd.before {
+    Some(held) => counts_moved(readings_counts(held), readings_counts(self.rd.held.of(self.db.id, self.station)))
+    // (no batch begun: whatever it told taken as moving them)
+    None => 2
+  }
   self.rd.before = None
+}
+
+/// What the counts shown moved, held `was` before and `now` after (none held: those kept, whatever they are, so
+/// either one none and the other not is taken as moving them): 0 nothing, 1 the counts, 2 their `running` too.
+fn counts_moved(was : Option[base_codec::Json], now : Option[base_codec::Json]) -> Int {
+  match (was, now) {
+    (None, None) => 0
+    (Some(a), Some(b)) => {
+      if protocol::json_equal(a, b) { return 0 }
+      let ra = base_codec::json_get(a, "running").unwrap_or(base_codec::Json::Null)
+      let rb = base_codec::json_get(b, "running").unwrap_or(base_codec::Json::Null)
+      if protocol::json_equal(ra, rb) { 1 } else { 2 }
+    }
+    _ => 2
+  }
 }
 
 /// After a batch: where it moved the readings held, `on_overview_readings` (`ClientCore::overview_readings_changed`),
@@ -302,19 +373,32 @@ fn StationEvents::tell_readings(self : StationEvents, written : Bool) -> Unit {
     return
   }
   let told = self.rd.told
+  let counts = self.rd.told_counts
   self.rd.told = 0
+  self.rd.told_counts = 0
   if told == 2 || !written {
-    (self.rd.on_changed)(self.station)
+    (self.rd.on_changed)(self.station, counts > 0, counts > 1)
   }
 }
 
 /// A station's readings moved, nothing else of its overview (`data.ts` `#overviewReadingsWritten`): the pages showing
 /// its overview whole say it again (its `overview` and `station`, the parts made of the overview whole, the cards of
 /// its agents, which say its disk), and nothing kept is made again: `invalidate_overview_cache` alone says the overview
-/// changed.
-pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String) -> Unit {
+/// changed. Where the counts shown moved (`counts_moved`), its row's version moves (the station's row alone made again,
+/// `station_rows_of`, and what a model's choice read of it, `choose_rows`) and the pages listing its workspace's stations
+/// with their counts say it again (`stations`, `newChat`, through `host_touched_scoped` as a machine's reading is); where
+/// their `running` moved (`running_moved`), the chats' head, which counts each station's running agents, too. Nothing
+/// else reads them: the chats' rows, `live` and `longJobs` read none of the counts, and `fleet` counts running agents of
+/// the chat rows and links alone.
+pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String, counts_moved : Bool = false, running_moved : Bool = false) -> Unit {
   self.overview_cache.full.remove(st)
   self.overview_cache.agent.remove(st)
+  if counts_moved {
+    self.overview_cache.row_versions.set(st, self.overview_cache.row_versions.get(st).unwrap_or(0L) + 1L)
+    // (its row of the stations' list and a new chat's page of its workspace, told as a reading of its machine is:
+    // `host_touched_scoped`, once a frame however many moved)
+    self.station_host.touch_rows_station(st)
+  }
   let include = fn(t : protocol::Topic) -> Bool {
     if t.name != "overview" && t.name != "station" && t.name != "stationPart" && t.name != "agentCard" {
       return false
@@ -331,6 +415,11 @@ pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String) -> 
   }
   self.queue_view_refresh(include)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
+  if running_moved {
+    self.refresh_chats_after_overview(self.membership.station_workspace(st, fallback_ws=self.workspace))
+    // (the runtime's own `chats` pages: its head alone, `ChatRefresh::ChatsHead` of the tally)
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "", "counts_running"))
+  }
 }
 
 /// Lets go of the overview held parsed and of the proof of the `profiles` part made of it.

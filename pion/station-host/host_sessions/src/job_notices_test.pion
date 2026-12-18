@@ -420,6 +420,7 @@ test "the turns' own statements bind, settle, hand over and fail a job's runs (a
   store_said(e,311L,"bindJobRuns",[base_codec::json_arr([base_codec::json_str(third)]),base_codec::json_str("t4")])
   store_said(e,320L,"endTurn",[base_codec::json_str("t4"),base_codec::json_str("aborted"),base_codec::json_str("other: stopped"),base_codec::json_null(),base_codec::json_null()])
   debug_assert(text_column(runs_of(db,"j9")[0],"outcome") == "failed" && text_column(runs_of(db,"j9")[0],"summary") == "stopped","stopped")
+  e.close()
 }
 
 test "a run's post is looked for in its session's threads and its home thread, past a post with no words; nothing said before it was handed is its" (w : World) {
@@ -483,6 +484,7 @@ test "a run whose notice was steered into a turn that never read it is handed ba
   store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
   store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(runs_of(db,"j11")[0],"outcome") == "noop" && text_column(runs_of(db,"j11")[0],"turn_id") == "tB","B settles it")
+  e.close()
 }
 
 test "a turn's end binds the runs whose binding was owed as of when they were handed; one handed back after its turn ended is under way again; a stop before any turn fails one handed to none" (w : World) {
@@ -523,6 +525,7 @@ test "a turn's end binds the runs whose binding was owed as of when they were ha
   let none = open(4000L)
   store_said(e,4010L,"stopJobRuns",[base_codec::json_arr([base_codec::json_str(none)])])
   debug_assert(text_column(of(none),"outcome") == "failed","stopped")
+  e.close()
 }
 
 test "a run its job reported is left as it said, whatever is handed back or ends after" (w : World) {
@@ -550,6 +553,7 @@ test "a run its job reported is left as it said, whatever is handed back or ends
   store_said(e,151L,"bindJobRuns",[runs,base_codec::json_str("tB")])
   store_said(e,170L,"endTurn",[base_codec::json_str("tB"),base_codec::json_str("completed"),base_codec::json_null(),base_codec::json_str("waiting"),base_codec::json_int(60)])
   debug_assert(text_column(of(),"outcome") == "failed" && text_column(of(),"summary") == "CI failed","as it said")
+  e.close()
 }
 
 test "rig mailbox accepts a job report only with its token" (w : World) {
