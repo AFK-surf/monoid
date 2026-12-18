@@ -201,6 +201,10 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
       // kept from then while the workspace is: each row only while it is in view; where it is scrolled to its list's
       // own, kept by the list's key: list_scroll)
       // (at once: a list made as it is first shown, or as the filter's menu opens, takes no way down the lane)
+      // (a drop into the unclassified lit under the list's rows: made only while one is held over it)
+      if i < list_filters.length() {
+        fdrag_unclassified_zone_node(lane, id, frame, fn() { shown_once[i].get() && (frame.shown)() == i })
+      }
       lane.show(fn() { shown_once[i].get() }, at_once=true, fn(l) {
         l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
