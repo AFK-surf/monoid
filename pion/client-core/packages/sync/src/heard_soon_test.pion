@@ -23,7 +23,7 @@ fn heard_count(sh : sqlite_shell::SqliteShell, start : Int, stmt : String) -> In
 fn heard_prefs_put(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
   let mut n = 0
   for i in start..<sh.ran.length() {
-    if sh.ran[i].starts_with("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES") { n += 1 }
+    if sh.ran[i].starts_with("INSERT INTO workspace_pref (workspace, key, json) VALUES") { n += 1 }
   }
   n
 }

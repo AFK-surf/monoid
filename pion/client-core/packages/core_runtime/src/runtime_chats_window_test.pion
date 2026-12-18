@@ -326,7 +326,7 @@ test "runtime: prefs archiveHint takes effect while the SQLite mirror fails and 
   send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   let _ = drain_and_emit(sess)
   r7w_must(r7w_frames(30)[0].contains("\"settled\":true"), "the finished chat can be archived")
-  h.fail_sql.push("INSERT OR REPLACE INTO account_doc")
+  h.fail_sql.push("INSERT INTO account_doc (")
   let changed = r7w_step(h, sess, reads, [], 50, "{\"id\":50,\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"off\"}}")
   h.fail_sql.clear()
   r7w_must(store::device_archive_hint(sess.db) == "done" && sess.core.current_archive_hint() == "off", "only the device write succeeded")

@@ -195,7 +195,7 @@ test "chats marks whole batches agree with single writes and repeated thread rea
   let mut drops = 0
   let mut loads = 0
   for stmt in ctu_ran_slice(a, from) {
-    if stmt.starts_with(whole_insert) { puts += 1 }
+    if stmt.starts_with("INSERT INTO shared_mark (station, kind, k, v) VALUES ") { puts += 1 }
     if stmt.starts_with(whole_delete) {
       drops += 1
       pcb_plan(fast.db, stmt, stmt.split("?").length() - 1, "SEARCH shared_mark USING PRIMARY KEY")

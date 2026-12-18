@@ -499,7 +499,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if param_str(p, 0) == CHAT_MADE_KEY && self.chat_made != "" {
       rows.push(base_codec::json_arr([base_codec::json_str(self.chat_made)]))
     }
-  } else if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" || stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" {
+  } else if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" || stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" || stmt == sql_meta_put() {
     if param_str(p, 0) == CHAT_MADE_KEY {
       self.chat_made = param_str(p, 1)
       if self.chat_made == CHAT_MADE {

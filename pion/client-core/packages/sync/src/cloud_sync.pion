@@ -11,11 +11,11 @@ import "sql"
 import "store"
 
 pub fn sql_account_doc_put() -> String {
-  "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
+  store::sql_account_doc_put()
 }
 
 pub fn sql_workspace_put() -> String {
-  "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
+  store::sql_workspace_put()
 }
 
 /// Exponential reconnect backoff for cloud `/v1/events` WebSocket (1000ms..60000ms).

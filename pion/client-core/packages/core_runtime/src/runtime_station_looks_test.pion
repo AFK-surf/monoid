@@ -90,7 +90,7 @@ test "runtime: 7E a chat says what its station offers, its update, a move under 
     if stmt == "SELECT value FROM meta WHERE key = ?" {
       return Some(match meta.get(param_text(p, 0)) { Some(v) => [base_codec::json_arr([base_codec::json_str(v)])]; None => [] })
     }
-    if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" {
+    if stmt == store::sql_meta_put() {
       meta.set(param_text(p, 0), param_text(p, 1))
       return Some([])
     }
@@ -233,7 +233,7 @@ test "runtime: 7E a move failure let be is kept only for an account signed in, a
     if stmt == "SELECT value FROM meta WHERE key = ?" {
       return Some(match meta.get(param_text(p, 0)) { Some(v) => [base_codec::json_arr([base_codec::json_str(v)])]; None => [] })
     }
-    if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" {
+    if stmt == store::sql_meta_put() {
       meta.set(param_text(p, 0), param_text(p, 1))
       return Some([])
     }

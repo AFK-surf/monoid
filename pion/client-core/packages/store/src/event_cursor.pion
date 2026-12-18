@@ -360,12 +360,7 @@ fn heard_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
 }
 
 fn heard_put_many_sql(n : Int) -> String {
-  let sb = StringBuilder::new()
-  sb.write_string("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)")
-  for _i in 1..<n {
-    sb.write_string(", (?, ?, ?)")
-  }
-  sb.to_string()
+  sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"], rows=n)
 }
 
 /// Write every position held for the open batch, `HEARD_BATCH_ROWS` a statement (one alone as `put_workspace_pref`

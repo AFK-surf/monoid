@@ -2964,7 +2964,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
   } else if stmt == store::sql_pending_all() || stmt == store::sql_entry_by_seq() {
     ()
-  } else if stmt.starts_with(whole_insert) {
+  } else if stmt.starts_with("INSERT INTO shared_mark (station, kind, k, v) VALUES ") || stmt.starts_with("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES ") {
     for i in 0..<(p.length() / 4) {
       let at = i * 4
       self.shared_marks.set(p_str(p, at) + ":" + p_str(p, at + 1) + ":" + p_str(p, at + 2), p_str(p, at + 3))

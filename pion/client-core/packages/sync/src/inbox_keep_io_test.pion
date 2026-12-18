@@ -122,7 +122,7 @@ test "inbox.keep with 8 of 15 stations not reached: one write, one commit, each 
   let _ = core.db.flush_soon()
   let from = s.ran.length()
   kio_keep(core, 50, ikb_key(2, "c1"), 999)
-  kio_must(kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref") == 1, "one write of the record: " + kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref").to_string())
+  kio_must(kio_count(s, from, "INSERT INTO workspace_pref (") == 1, "one write of the record: " + kio_count(s, from, "INSERT INTO workspace_pref (").to_string())
   kio_must(kio_commits(s, from) == 0, "no immediate commit")
   let _ = core.db.flush_soon()
   let other = prb_open(s, DK_ACCT)
@@ -243,7 +243,7 @@ fn kio_answer_all(s : sqlite_shell::SqliteShell, st : FileStation, rt : effect::
     n += 1
     let _ = rt.run_ready()
   }
-  (n, kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref"))
+  (n, kio_count(s, from, "INSERT INTO workspace_pref ("))
 }
 
 test "a station's refusal moves both its marks in one write" {
@@ -278,7 +278,7 @@ test "inbox edits share one commit and another connection reads the resulting re
   cas_ok(core, 2, "inbox.dismiss", ws + "\"key\":\"d\"}")
   cas_ok(core, 3, "inbox.snooze", ws + "\"key\":\"s\",\"until\":9999999999999}")
   cas_ok(core, 4, "inbox.clearRead", ws + "\"keys\":[\"" + ikb_key(1, "k") + "\"]}")
-  kio_must(kio_count(s, from, "INSERT OR REPLACE INTO workspace_pref") == 4 && kio_commits(s, from) == 0, "four deferred writes")
+  kio_must(kio_count(s, from, "INSERT INTO workspace_pref (") == 4 && kio_commits(s, from) == 0, "four deferred writes")
   let before = dns_ok(store::get_workspace_pref(core.db, OPS_WS, "inboxState"))
   let _ = dns_ok(core.db.flush_soon())
   let other = prb_open(s, DK_ACCT)
