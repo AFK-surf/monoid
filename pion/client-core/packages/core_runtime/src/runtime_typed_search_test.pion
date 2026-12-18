@@ -58,7 +58,7 @@ test "runtime: what a search and a chat search find skip hidden changes and rese
       emit_topic_refresh(sess, name)
       rse_frames(name, v)
     }
-    let n = fn() { if name == "search" { sess.router_typed.search.length() } else { sess.router_typed.chat_search.length() } }
+    let n = fn() { sess.router_typed.views.length() }
     let _ = core_bus::enable(typed=true)
     ask()
     if rse_frames(name, now[0]) != "typed" || n() != 1 { panic(name + " first value: " + emitted_text()) }

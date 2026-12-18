@@ -2619,6 +2619,28 @@ function fnNames(text, fn) {
     if (/\bif\b/.test(cond) && open >= 0 && /^\{\s*(?:return\s+)?false\b/.test(after.slice(open))) continue;
     out.add(m[1] ?? m[2]);
   }
+  // (a `match <x>name { … }` says yes for each string its own arms name, `"x" =>`, `"x" | "y" =>`, but an arm
+  // answering `false`)
+  const code = codeOnly(text).slice(body[0], body[1]);
+  const arm = /"([^"]+)"\s*(\||=>)/y;
+  for (const m of code.matchAll(/\bmatch\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*\{/g)) {
+    let depth = 0;
+    let names = [];
+    for (let i = m.index + m[0].length - 1; i < code.length; i++) {
+      if (code[i] === "{") depth++;
+      else if (code[i] === "}" && --depth === 0) break;
+      else if (depth === 1 && words[i] === '"') {
+        arm.lastIndex = i;
+        const a = arm.exec(words);
+        if (a === null) continue;
+        names.push(a[1]);
+        i = arm.lastIndex - 1;
+        if (a[2] === "|") continue;
+        if (!/^\s*(?:\{\s*(?:return\s+)?)?false\b/.test(words.slice(arm.lastIndex))) for (const t of names) out.add(t);
+        names = [];
+      }
+    }
+  }
   return out;
 }
 
@@ -3270,6 +3292,11 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
     const flipped = bus(["t0", "t1"], ["t2", "t3"]).replace('topic.name == "t1"', '"t1" == topic.name');
     assert(checkUntypedBusTopics(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
+    const matched = bus(["t0", "t1"], ["t2", "t3"], []).replace("let view = {\n    V(0)\n  }", 'let view = match topic.name {\n    "t0" | "t1" => V(1)\n    "t9" => f("t4")\n    _ => {\n      V(0)\n    }\n  }');
+    assert(checkUntypedBusTopics(proto(known), matched, allowed).length === 0, "rule 22: names a match's arms say are read too");
+    assert(checkUntypedBusTopics(proto(known), matched, new Set(known.slice(5))).some((e) => e.includes("`t4`")), "rule 22: a string an arm's body says is no arm");
+    const armRefused = matched.replace('"t0" | "t1" => V(1)', '"t0" => V(1)\n    "t5" | "t1" => false\n    "t6" => {\n      return false\n    }');
+    assert(checkUntypedBusTopics(proto(known), armRefused, new Set(known.slice(7))).map((e) => e.match(/`(t\d)`/)?.[1]).join() === "t1,t4,t5,t6", "rule 22: an arm answering false says no");
     const refused = (pre) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${pre}\n  topic.name == "t0" || topic.name == "t1"\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  sub.topic.name == "t2" || sub.topic.name == "t3"\n}\n` + views(["t0", "t1", "fresh"], ["t2", "t3"]);
     const proto23 = proto([...known, "fresh"]);
     assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
@@ -3302,7 +3329,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
     assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
     const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"archive"/, 'topic.name == "__gone__"') + bus.slice(said[1]);
+    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"archive"|"archive"(?=\s*=>)/, (m) => m.replace("archive", "__gone__")) + bus.slice(said[1]);
     assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`archive`")), "rule 22: archive's view taken out of bus_router_sub_said fails");
     for (const t of typedNow) {
       const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);

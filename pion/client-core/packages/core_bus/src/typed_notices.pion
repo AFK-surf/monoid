@@ -17,6 +17,7 @@ pub struct TypedNotice {
   pub has_target : Bool
 }
 
+#derive(Eq)
 pub struct TypedNoticesView {
   pub items : ImmArray[TypedNotice]
   pub head : BusJson
@@ -58,4 +59,4 @@ pub fn typed_notices_from_base(j : base_codec::Json) -> TypedNoticesView {
   TypedNoticesView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
 }
 
-pub fn typed_notices_same(a : TypedNoticesView, b : TypedNoticesView) -> Bool { a.items == b.items && bus_json_equal(a.head, b.head) }
+pub fn typed_notices_same(a : TypedNoticesView, b : TypedNoticesView) -> Bool { a == b }

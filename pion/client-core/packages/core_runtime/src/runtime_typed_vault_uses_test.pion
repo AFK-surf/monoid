@@ -51,24 +51,24 @@ test "runtime: vault uses go whole, skip identical rows and leave no base after 
   }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rtv_frames() != "a" || sess.router_typed.vault_uses.length() != 1 { panic("first vault value: " + emitted_text()) }
+  if rtv_frames() != "a" || sess.router_typed.views.length() != 1 { panic("first vault value: " + emitted_text()) }
   if refresh("a") != "" || refresh("b") != "b" { panic("vault refresh") }
   // a change of what the page never shows (which command, not whether one) goes as a value the router says, held here
   commands[0] = "y"
-  if refresh("b") != "" || sess.router_typed.vault_uses.length() != 1 { panic("hidden field") }
+  if refresh("b") != "" || sess.router_typed.views.length() != 1 { panic("hidden field") }
   commands[0] = "x"
   let _ = core_bus::enable(typed=false)
-  if refresh("c") != "whole" || sess.router_typed.vault_uses.length() != 0 { panic("typed off") }
+  if refresh("c") != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
   let _ = core_bus::enable(typed=true)
-  if refresh("d") != "d" || sess.router_typed.vault_uses.length() != 1 { panic("typed on") }
+  if refresh("d") != "d" || sess.router_typed.views.length() != 1 { panic("typed on") }
   send(h, sess, "{\"id\":42,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.vault_uses.length() != 0 { panic("unsubscribe") }
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
   ask()
-  if rtv_frames() != "d" || sess.router_typed.vault_uses.length() != 1 { panic("resubscribe") }
+  if rtv_frames() != "d" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
-  if sess.router_typed.vault_uses.length() != 0 { panic("switch db") }
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
   core_bus::disable()
   let _ = refresh("e")
-  if emitted("\"uses\":[") != 1 || sess.router_typed.vault_uses.length() != 0 { panic("bus off: " + emitted_text()) }
+  if emitted("\"uses\":[") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
 }

@@ -18,6 +18,7 @@ pub struct TypedJobLogRun {
 }
 
 /// A line of a job's output: its number (the key it is drawn by) and its runs.
+#derive(Eq)
 pub struct TypedJobLogLine {
   pub n : Int
   pub runs : ImmArray[TypedJobLogRun]
@@ -69,20 +70,7 @@ pub fn typed_job_log_from_base(j : base_codec::Json, memo : Map[Int, (base_codec
 }
 
 /// Whether two lines say the same: the same number and runs.
-pub fn typed_job_log_line_same(a : TypedJobLogLine, b : TypedJobLogLine) -> Bool {
-  if physical_equal(a, b) {
-    return true
-  }
-  if a.n != b.n || a.runs.length() != b.runs.length() {
-    return false
-  }
-  for i in 0..<a.runs.length() {
-    if a.runs[i] != b.runs[i] {
-      return false
-    }
-  }
-  true
-}
+pub fn typed_job_log_line_same(a : TypedJobLogLine, b : TypedJobLogLine) -> Bool { physical_equal(a, b) || a == b }
 
 /// Whether `a` and `b` show the same: the same lines (as read, `physical_equal`), the same of everything else.
 pub fn typed_job_log_same(a : TypedJobLogView, b : TypedJobLogView) -> Bool {

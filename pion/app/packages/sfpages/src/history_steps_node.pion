@@ -2322,8 +2322,6 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
       let body = settings::field(Some(it.json()), "body")
       let content = settings::field(body, "content")
       let base = match settings::text(body, "kind") {
-        // Counts can change without replacing the row.
-        "group" => 0
         "text" => {
           let words = settings::text(content, "text")
           let line = settings::text(content, "line")

@@ -66,33 +66,33 @@ test "runtime: 远程's records go whole and typed, nothing where only what no p
   let typed = fn(v : base_codec::Json) { rwx_frames(refresh(v), 43L, v) }
   let _ = core_bus::enable(typed=true)
   ask(43, "remote_folder,remote_item")
-  if rwx_frames(rtc_frames(), 43L, now[0]) != "t1" || sess.router_typed.ws_records.length() != 1 { panic("first value: " + emitted_text()) }
+  if rwx_frames(rtc_frames(), 43L, now[0]) != "t1" || sess.router_typed.views.length() != 1 { panic("first value: " + emitted_text()) }
   if typed(rwx_value("t1", 1, "v1")) != "" { panic("unchanged") }
   if typed(rwx_value("t1", 2, "v1")) != "" { panic("updatedAt changed alone") }
   if typed(rwx_value("t2", 2, "v1")) != "t2" { panic("title changed") }
   if typed(rwx_value("t2", 2, "v2")) != "t2!" { panic("viewer changed") }
   // (another kind asked: its values go as JSON, nothing of them held here)
   ask(44, "other_kind")
-  if rwx_frames(rtc_frames(), 44L, now[0]) != "whole" || sess.router_typed.ws_records.length() != 1 { panic("other kinds: " + emitted_text()) }
+  if rwx_frames(rtc_frames(), 44L, now[0]) != "whole" || sess.router_typed.views.length() != 1 { panic("other kinds: " + emitted_text()) }
   let t3 = rwx_value("t3", 2, "v2")
   let fs = refresh(t3)
   let other = rwx_frames(fs, 44L, t3)
-  if rwx_frames(fs, 43L, t3) != "t3!" || (other != "whole" && other != "other") || sess.router_typed.ws_records.length() != 1 { panic("other kinds refreshed: " + other) }
+  if rwx_frames(fs, 43L, t3) != "t3!" || (other != "whole" && other != "other") || sess.router_typed.views.length() != 1 { panic("other kinds refreshed: " + other) }
   send(h, sess, "{\"id\":44,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
   let _ = core_bus::enable(typed=false)
-  if typed(rwx_value("t4", 2, "v2")) != "whole" || sess.router_typed.ws_records.length() != 0 { panic("typed off") }
+  if typed(rwx_value("t4", 2, "v2")) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
   let _ = core_bus::enable(typed=true)
-  if typed(rwx_value("t5", 2, "v1")) != "t5" || sess.router_typed.ws_records.length() != 1 { panic("typed on") }
+  if typed(rwx_value("t5", 2, "v1")) != "t5" || sess.router_typed.views.length() != 1 { panic("typed on") }
   send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.ws_records.length() != 0 { panic("unsubscribe") }
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
   ask(43, "remote_folder,remote_item")
-  if rwx_frames(rtc_frames(), 43L, now[0]) != "t5" || sess.router_typed.ws_records.length() != 1 { panic("resubscribe") }
+  if rwx_frames(rtc_frames(), 43L, now[0]) != "t5" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
-  if sess.router_typed.ws_records.length() != 0 { panic("switch db") }
-  if typed(rwx_value("refill", 2, "v1")) != "refill" || sess.router_typed.ws_records.length() != 1 { panic("refill") }
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
+  if typed(rwx_value("refill", 2, "v1")) != "refill" || sess.router_typed.views.length() != 1 { panic("refill") }
   core_bus::disable()
   let _ = refresh(rwx_value("t6", 2, "v1"))
-  if emitted("\"rows\":[") != 1 || emitted("\"t6\"") != 1 || sess.router_typed.ws_records.length() != 0 { panic("bus off: " + emitted_text()) }
+  if emitted("\"rows\":[") != 1 || emitted("\"t6\"") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
 }

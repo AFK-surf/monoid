@@ -116,59 +116,27 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
   bus_said(ev, gen)
 }
 
-/// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
-/// `vaultUses`, `vaultItems`, `usageWorkload`, `drive`, `wsRecords`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `search`, `chatSearch` and `history` (with the value it was read of), and of each `jobLog` that view with its lines as last read, by their number; let go of as
-/// the router says its base goes.
+/// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last with the
+/// value it was read of (`views`), and of each `jobLog` its lines as last read, by their number (`job_log_memos`); let
+/// go of as the router says its base goes.
 struct RouterTyped {
-  vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
-  vault_items : Map[Int64, core_bus::TypedVaultItemsView]
-  workloads : Map[Int64, core_bus::TypedWorkloadView]
-  drives : Map[Int64, core_bus::TypedDriveView]
-  ws_records : Map[Int64, core_bus::TypedWsRecordsView]
-  notices : Map[Int64, core_bus::TypedNoticesView]
-  station_move : Map[Int64, core_bus::TypedStationMoveView]
-  chat_things : Map[Int64, core_bus::TypedChatThingsView]
-  chat_letters : Map[Int64, core_bus::TypedChatLettersView]
-  archives : Map[Int64, core_bus::TypedArchiveView]
-  history : Map[Int64, (core_bus::TypedHistoryView, base_codec::Json)]
-  search : Map[Int64, (core_bus::TypedSearchView, base_codec::Json)]
-  chat_search : Map[Int64, (core_bus::TypedChatSearchView, base_codec::Json)]
-  job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
+  views : Map[Int64, (core_bus::TypedView, base_codec::Json)]
+  job_log_memos : Map[Int64, Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)]]
+}
+
+fn RouterTyped::new() -> RouterTyped {
+  RouterTyped::{ views: Map::new(), job_log_memos: Map::new() }
 }
 
 fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
   match id {
     Some(i) => {
-      self.job_logs.remove(i)
-      self.vault_uses.remove(i)
-      self.vault_items.remove(i)
-      self.workloads.remove(i)
-      self.drives.remove(i)
-      self.ws_records.remove(i)
-      self.notices.remove(i)
-      self.station_move.remove(i)
-      self.chat_things.remove(i)
-      self.chat_letters.remove(i)
-      self.archives.remove(i)
-      self.history.remove(i)
-      self.search.remove(i)
-      self.chat_search.remove(i)
+      self.views.remove(i)
+      self.job_log_memos.remove(i)
     }
     None => {
-      self.job_logs.clear()
-      self.vault_uses.clear()
-      self.vault_items.clear()
-      self.workloads.clear()
-      self.drives.clear()
-      self.ws_records.clear()
-      self.notices.clear()
-      self.station_move.clear()
-      self.chat_things.clear()
-      self.chat_letters.clear()
-      self.archives.clear()
-      self.history.clear()
-      self.search.clear()
-      self.chat_search.clear()
+      self.views.clear()
+      self.job_log_memos.clear()
     }
   }
 }
@@ -208,79 +176,32 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     state.forget(Some(id))
     return false
   }
-  let view = if topic.name == "vaultUses" {
-    let snap = core_bus::typed_vault_uses_from_base(v)
-    if state.vault_uses.get(id) is Some(w) && core_bus::typed_vault_uses_same(w, snap) { return true }
-    state.vault_uses.set(id, snap)
-    core_bus::TypedView::VaultUses(snap)
-  } else if topic.name == "vaultItems" {
-    let snap = core_bus::typed_vault_items_from_base(v)
-    if state.vault_items.get(id) is Some(w) && core_bus::typed_vault_items_same(w, snap) { return true }
-    state.vault_items.set(id, snap)
-    core_bus::TypedView::VaultItems(snap)
-  } else if topic.name == "usageWorkload" {
-    let snap = core_bus::typed_workload_from_base(v)
-    if state.workloads.get(id) is Some(w) && core_bus::typed_workload_same(w, snap) { return true }
-    state.workloads.set(id, snap)
-    core_bus::TypedView::UsageWorkload(snap)
-  } else if topic.name == "wsRecords" {
-    let snap = core_bus::typed_ws_records_from_base(v)
-    if state.ws_records.get(id) is Some(w) && core_bus::typed_ws_records_same(w, snap) { return true }
-    state.ws_records.set(id, snap)
-    core_bus::TypedView::WsRecords(snap)
-  } else if topic.name == "drive" {
-    let snap = core_bus::typed_drive_from_base(v)
-    if state.drives.get(id) is Some(w) && core_bus::typed_drive_same(w, snap) { return true }
-    state.drives.set(id, snap)
-    core_bus::TypedView::Drive(snap)
-  } else if topic.name == "notices" {
-    let snap = core_bus::typed_notices_from_base(v)
-    if state.notices.get(id) is Some(w) && core_bus::typed_notices_same(w, snap) { return true }
-    state.notices.set(id, snap)
-    core_bus::TypedView::Notices(snap)
-  } else if topic.name == "stationMove" {
-    let snap = core_bus::typed_station_move_from_base(v)
-    if state.station_move.get(id) is Some(w) && core_bus::typed_station_move_same(w, snap) { return true }
-    state.station_move.set(id, snap)
-    core_bus::TypedView::StationMove(snap)
-  } else if topic.name == "chatThings" {
-    let snap = core_bus::typed_chat_things_from_base(v)
-    if state.chat_things.get(id) is Some(w) && core_bus::typed_chat_things_same(w, snap) { return true }
-    state.chat_things.set(id, snap)
-    core_bus::TypedView::ChatThings(snap)
-  } else if topic.name == "chatLetters" {
-    let snap = core_bus::typed_chat_letters_from_base(v)
-    if state.chat_letters.get(id) is Some(w) && core_bus::typed_chat_letters_same(w, snap) { return true }
-    state.chat_letters.set(id, snap)
-    core_bus::TypedView::ChatLetters(snap)
-  } else if topic.name == "history" {
-    let prev = state.history.get(id)
-    let snap = match prev { Some(p) => core_bus::typed_history_from_base(v, Some(p.0), was=p.1); None => core_bus::typed_history_from_base(v, None) }
-    if prev is Some(w) && core_bus::typed_history_same(w.0, snap) { state.history.set(id, (w.0, v)); return true }
-    state.history.set(id, (snap, v))
-    core_bus::TypedView::History(snap)
-  } else if topic.name == "search" {
-    let prev = state.search.get(id)
-    let snap = match prev { Some(p) => core_bus::typed_search_from_base(v, prev=p.0, was=p.1); None => core_bus::typed_search_from_base(v) }
-    state.search.set(id, (snap, v)); if prev is Some(w) && core_bus::typed_search_same(w.0, snap) { return true }
-    core_bus::TypedView::Search(snap)
-  } else if topic.name == "chatSearch" {
-    let prev = state.chat_search.get(id)
-    let snap = match prev { Some(p) => core_bus::typed_chat_search_from_base(v, prev=p.0, was=p.1); None => core_bus::typed_chat_search_from_base(v) }
-    state.chat_search.set(id, (snap, v)); if prev is Some(w) && core_bus::typed_chat_search_same(w.0, snap) { return true }
-    core_bus::TypedView::ChatSearch(snap)
-  } else if topic.name == "archive" {
-    let snap = core_bus::typed_archive_from_base(v)
-    if state.archives.get(id) is Some(w) && core_bus::typed_archive_same(w, snap) { return true }
-    state.archives.set(id, snap)
-    core_bus::TypedView::Archive(snap)
-  } else {
-    let (memo, was) = match state.job_logs.get(id) { Some(e) => e; None => (Map::new(), None) }
-    let snap = core_bus::typed_job_log_from_base(v, memo)
-    state.job_logs.set(id, (memo, Some(snap)))
-    if was is Some(w) && core_bus::typed_job_log_same(w, snap) { return true }
-    core_bus::TypedView::JobLog(snap)
+  let prev = state.views.get(id)
+  let view = match topic.name {
+    "vaultUses" => core_bus::TypedView::VaultUses(core_bus::typed_vault_uses_from_base(v))
+    "vaultItems" => core_bus::TypedView::VaultItems(core_bus::typed_vault_items_from_base(v))
+    "usageWorkload" => core_bus::TypedView::UsageWorkload(core_bus::typed_workload_from_base(v))
+    "wsRecords" => core_bus::TypedView::WsRecords(core_bus::typed_ws_records_from_base(v))
+    "drive" => core_bus::TypedView::Drive(core_bus::typed_drive_from_base(v))
+    "notices" => core_bus::TypedView::Notices(core_bus::typed_notices_from_base(v))
+    "stationMove" => core_bus::TypedView::StationMove(core_bus::typed_station_move_from_base(v))
+    "chatThings" => core_bus::TypedView::ChatThings(core_bus::typed_chat_things_from_base(v))
+    "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
+    "archive" => core_bus::TypedView::Archive(core_bus::typed_archive_from_base(v))
+    "history" => core_bus::TypedView::History(match prev { Some((core_bus::TypedView::History(p), was)) => core_bus::typed_history_from_base(v, Some(p), was=was); _ => core_bus::typed_history_from_base(v, None) })
+    "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
+    "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })
+    _ => {
+      let memo = match state.job_log_memos.get(id) { Some(m) => m; None => Map::new() }
+      state.job_log_memos.set(id, memo)
+      core_bus::TypedView::JobLog(core_bus::typed_job_log_from_base(v, memo))
+    }
   }
+  if prev is Some((w, _)) && core_bus::typed_view_same(w, view) {
+    state.views.set(id, (w, v))
+    return true
+  }
+  state.views.set(id, (view, v))
   let kind = core_bus::CoreFrameKind::Typed(id, view)
   bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(gen.conn), auth_gen: gen.auth_gen, vault_gen: gen.vault_gen }, None)
   true

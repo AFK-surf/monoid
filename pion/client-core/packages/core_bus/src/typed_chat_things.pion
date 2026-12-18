@@ -49,6 +49,7 @@ pub struct TypedThingDay {
   pub groups : ImmArray[TypedThingGroup]
 }
 
+#derive(Eq)
 pub struct TypedChatThingsView {
   pub media : ImmArray[TypedChatThing]
   pub files : ImmArray[TypedChatThing]
@@ -99,7 +100,4 @@ pub fn typed_chat_things_from_base(j : base_codec::Json) -> TypedChatThingsView 
   }
 }
 
-pub fn typed_chat_things_same(a : TypedChatThingsView, b : TypedChatThingsView) -> Bool {
-  a.media == b.media && a.files == b.files && a.links == b.links && a.pulls == b.pulls &&
-  a.media_days == b.media_days && bus_json_equal(a.head, b.head)
-}
+pub fn typed_chat_things_same(a : TypedChatThingsView, b : TypedChatThingsView) -> Bool { a == b }
