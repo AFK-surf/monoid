@@ -306,5 +306,6 @@ test "the last good Pion is kept as a release holds it, so its --version reads t
   debug_assert(release_of("C:/Users/a b/app/station\\" + pion_file) == "C:/Users/a b/app/", "mixed separators")
   debug_assert(release_of(kept_binary("data/run/pion-last-good/")) == "data/run/pion-last-good/", "the kept one's BUILD")
   debug_assert(release_of(pion_file) == "", "no directory")
+  debug_assert(release_of("station/" + pion_file) == "", "no release directory")
   debug_assert(version_timed_out() == "stillfail-station-pion --version timed out after 10s", "timeout notice")
 }

@@ -426,8 +426,10 @@ pub fn pion_last_good_binary(run: &Path) -> PathBuf {
 }
 
 /// The BUILD of the release holding `program` (`<app>/station/<binary>`), where there is one.
+/// None where `program` names no such directory (`station/<binary>` alone), as `release_of` in the Pion launcher.
 fn release_build(program: &Path) -> Option<Vec<u8>> {
-    std::fs::read(program.parent()?.parent()?.join(PION_LAST_GOOD_BUILD)).ok()
+    let release = program.parent()?.parent().filter(|p| !p.as_os_str().is_empty())?;
+    std::fs::read(release.join(PION_LAST_GOOD_BUILD)).ok()
 }
 
 /// The kept Pion: none where its meta.json does not read or its binary is not a file.
@@ -809,6 +811,9 @@ mod tests {
         std::fs::write(kept_dir.join(PION_LAST_GOOD_BINARY), b"old").unwrap();
         std::fs::write(kept_dir.join(PION_LAST_GOOD_META), r#"{"version":"0.1.16351","stamp":"s1"}"#).unwrap();
         assert_eq!(read_pion_last_good(&run), None, "the flat file is not run");
+        // A program named without its release (relative, under two directories) reads no BUILD where it is run.
+        assert_eq!(release_build(Path::new(PION_LAST_GOOD_BINARY)), None);
+        assert_eq!(release_build(&Path::new("station").join(PION_LAST_GOOD_BINARY)), None);
 
         let v1 = PionIdentity { version: "0.1.16351".into(), stamp: Some("s1".into()) };
         assert_eq!(save_pion_last_good(&run, &src, &v1).unwrap(), PionLastGoodSaved::Linked);

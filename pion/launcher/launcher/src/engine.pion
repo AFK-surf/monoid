@@ -287,9 +287,14 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
   let target = kept_binary(dir)
   let build = dir + "BUILD"
   if e.kind != "pion" || e.key == "" || stamp(e.program).split("/")[0] != e.key || e.program.starts_with(dir) { return }
-  let wanted : Option[String] = match fs_read(w, release_of(e.program) + "BUILD") {
-    Ok(b) => Some(b)
-    Err(_) => None
+  let rel = release_of(e.program)
+  let wanted : Option[String] = if rel == "" {
+    None
+  } else {
+    match fs_read(w, rel + "BUILD") {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
   }
   let same_build = match wanted {
     Some(b) => fs_exists(w, build) && read(w, build) == b

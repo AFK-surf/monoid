@@ -1609,7 +1609,7 @@ fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_witho
 }
 
 /// A Pion station stand-in as a release ships it: `--version` says `0.1.<BUILD>` from the BUILD two directories above
-/// itself, `0.1.0` without one, as station-host version.pion does (it is one binary over many releases). `version` is
+/// itself, `0.1.0` without one, as station-host version.pion does (it is one binary over many releases).
 /// `version_exit` is what `--version` exits with (0: usable), `crashes` as `install_pion_station`.
 fn install_built_pion_station(station: &Station, build: &str, version_exit: i32, crashes: bool) {
     std::fs::write(station.app.join("BUILD.tmp"), format!("{build}\n")).unwrap();
