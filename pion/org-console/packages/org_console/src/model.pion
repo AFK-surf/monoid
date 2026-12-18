@@ -1142,17 +1142,27 @@ fn receive(a : App, raw : String) -> Unit {
     // (a drawer the history asks open, once the page's lists are all read)
     if a.pending_detail != "" && !a.busy { resolve_pending(a) }
     a.data_tick += 1
+    // (the history's move heard during the write first: no reload the move would only cancel)
+    take_pop(a)
     if a.reload_pending && !a.busy && !a.writing && a.dialog == "" { reload_current(a) }
     settle_orgs(a)
   }
+  take_pop(a)
+  draw(a)
+}
+
+// The browser's Back or Forward heard during a write, taken once it is done. A key shown once stays open for its
+// admin to copy: the address put back where the console is instead.
+fn take_pop(a : App) -> Unit {
   match a.pending_pop {
     Some(pop) => if !a.writing {
       a.pending_pop = None
-      if a.org != "" && a.page != "login" && a.page != "none" { apply_popstate(a, pop) }
+      if a.org == "" || a.page == "login" || a.page == "none" { return }
+      if a.dialog == "once" { route(a); return }
+      apply_popstate(a, pop)
     }
     None => ()
   }
-  draw(a)
 }
 
 // Back to the sign-in page, the organization let go: a 401's answer, or the session found ended between reads.
@@ -1355,10 +1365,14 @@ fn apply_popstate(a : App, data : codec::Json) -> Unit {
       _ => ()
     }
   }
-  // (a workspace's settings are its managers' alone)
-  if a.subview == "ws" && a.sub_tab == "settings" && !manages_space(a, space(a, a.sub_id)) { a.sub_tab = "access" }
+  // (a workspace's settings are its managers' alone: asked of the workspace once it is read, never of none)
+  match find(a.spaces, "id", a.sub_id) {
+    Some(w) => if a.subview == "ws" && a.sub_tab == "settings" && !manages_space(a, w) { a.sub_tab = "access" }
+    None => ()
+  }
   a.detail = ""
-  a.record = json("{}")
+  // (a drawer closed in place keeps its row as it slides away, as `close_drawer` does)
+  if load || detail != "" { a.record = json("{}") }
   a.pending_detail = detail
   a.pending_item = item
   if load { load_page(a) } else if detail != "" { resolve_pending(a) } else { route(a) }
@@ -1417,7 +1431,10 @@ fn read_info(a : App) -> (String, (codec::Json) -> Unit) {
     // (the audit log left as soon as reading it is no longer the caller's, what it read let go with it)
     if a.page == "audit" && !reader(a) { leave_audit(a) }
     // (a workspace's settings left as soon as managing it is no longer the caller's)
-    if a.subview == "ws" && a.sub_tab == "settings" && !manages_space(a, space(a, a.sub_id)) { a.sub_tab = "access"; route(a) }
+    match find(a.spaces, "id", a.sub_id) {
+      Some(w) => if a.subview == "ws" && a.sub_tab == "settings" && !manages_space(a, w) { a.sub_tab = "access"; route(a) }
+      None => ()
+    }
   })
 }
 
@@ -1454,7 +1471,7 @@ fn apply_filters(a : App, clear : Bool) -> Unit {
     a.range = ""
     for f in a.filter { f.set("") }
   }
-  a.detail = ""
+  if a.detail != "" { a.detail = ""; route(a) }
   a.scroll.put(0.0)
   audit(a, false, "")
 }
@@ -1552,6 +1569,8 @@ fn load_page(a : App, push~ : Bool = false) -> Unit {
         if a.subview != "ws" { return }
         // (a workspace deleted elsewhere closes its page at once)
         let w = match find(a.spaces, "id", a.sub_id) { Some(w) => w, None => { leave_detail(a); route(a); return } }
+        // (its settings asked of it now it is read: one opened by its address before was not known yet)
+        if a.sub_tab == "settings" && !manages_space(a, w) { a.sub_tab = "access"; route(a) }
         // (its rules and who they let in are read by who manages it or reads the whole organization, never asked
         // where the cloud would refuse them)
         if !sees_access(a, w) { a.rules = []; a.review = json("{}"); return }

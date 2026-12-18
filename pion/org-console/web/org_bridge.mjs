@@ -193,7 +193,6 @@ export function bridge(page = globalThis) {
       if (result.status === 401) return {status:401,data:{...result.data,brand,...prefsOf(),auth:await loadMethods(page)}};
       if (result.status !== 200) return result;
     }
-    const q = new URLSearchParams(location.search);
     return {status:200,data:{brand,...entryOf(),...prefsOf(),signed:!!current,
       ...(current ? {} : {auth:await loadMethods(page)})}};
   }
