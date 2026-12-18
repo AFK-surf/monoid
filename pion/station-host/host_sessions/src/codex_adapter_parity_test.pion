@@ -254,7 +254,7 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   debug_assert(saw_renewed_ok, "account/read emitted Request::Renewed(p-cx, \"\")")
 
   let log_text = match station_sys::read_file_strict(req_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
-  debug_assert(log_text.contains("\"method\":\"initialize\""), "sent initialize")
+  debug_assert(log_text.contains("\"method\":\"initialize\"") && log_text.contains("\"experimentalApi\":true"), "sent initialize with experimentalApi")
   debug_assert(log_text.contains("\"method\":\"initialized\""), "sent initialized")
   debug_assert(log_text.contains("\"method\":\"thread/start\""), "sent thread/start")
   debug_assert(log_text.contains("\"id\":99") && log_text.contains("-32601"), "refused unsolicited app-server request id=99 with -32601")
@@ -441,12 +441,24 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let ok_script =
   "#!/bin/sh\n" +
   "tnum=0\n" +
+  "has_exp=0\n" +
   "while IFS= read -r line; do\n" +
   "  printf '%s\\n' \"$line\" >> '" + ok_log + "'\n" +
   "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n" +
   "  case \"$line\" in\n" +
-  "    *'\"method\":\"initialize\"'*) printf '%s\\n' '{\"id\":1,\"result\":{}}' ;;\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      case \"$line\" in *'\"experimentalApi\":true'*) has_exp=1 ;; esac\n" +
+  "      printf '%s\\n' '{\"id\":1,\"result\":{}}'\n" +
+  "      ;;\n" +
   "    *'\"method\":\"thread/start\"'*)\n" +
+  "      case \"$line\" in\n" +
+  "        *'\"environments\"'*)\n" +
+  "          if [ \"$has_exp\" != \"1\" ]; then\n" +
+  "            printf '%s\\n' \"{\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32600,\\\"message\\\":\\\"thread/start.environments requires experimentalApi capability\\\"}}\"\n" +
+  "            continue\n" +
+  "          fi\n" +
+  "          ;;\n" +
+  "      esac\n" +
   "      tnum=$((tnum + 1))\n" +
   "      printf '%s\\n' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"thread\\\":{\\\"id\\\":\\\"thr-d-$tnum\\\"}}}\"\n" +
   "      ;;\n" +
@@ -478,13 +490,14 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let stop_ok = host_runtime::CancelToken::new()
   let (cp_ok, io_ok) = rdl_spawn_script_io(963012L, dir, "fake-codex-mcp-disableable.sh", ok_script, stop_ok)
   let ok_heard = Heard::{ said: "", text_id: "", used_tool: false, most: 4096, stop_at_tool: true }
-  let ok_res = codex_infer_exchange(io_ok, stop_ok, host_runtime::CancelToken::new(), [], "summarize", ok_heard, clock_monotonic_us() + 5000000L)
+  let ok_res = codex_infer_exchange(io_ok, stop_ok, host_runtime::CancelToken::new(), [("environments", base_codec::json_arr([]))], "summarize", ok_heard, clock_monotonic_us() + 5000000L)
   let _ = cp_ok.close()
   match ok_res {
     Ok(s) => debug_assert(s == "clean summary", "disableable MCP server completed after retry: " + s)
     Err(a) => panic("expected clean summary after disabling dir_srv, got: " + a.message)
   }
   let ok_log_text = match station_sys::read_file_strict(ok_log) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  debug_assert(ok_log_text.contains("\"experimentalApi\":true"), "sent experimentalApi capability on initialize for thread/start.environments")
   debug_assert(ok_log_text.contains("\"cursor\":\"\""), "empty-string nextCursor continued host MCP pagination")
   debug_assert(ok_log_text.contains("\"host_srv\":{\"enabled\":false}") && ok_log_text.contains("\"host_srv_2\":{\"enabled\":false}"), "host-level configured servers disabled before first thread/start")
   debug_assert(!ok_log_text.contains("\"plugin_srv\":{\"enabled\":false}") && !ok_log_text.contains("\"codex_apps\":{\"enabled\":false}"), "plugin and null-status codex_apps excluded from disable map")
