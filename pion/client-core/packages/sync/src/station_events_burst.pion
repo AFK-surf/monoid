@@ -660,13 +660,13 @@ fn upsert_chat_change_in_burst(
       }
     }
   }
-  let old = match existing { Some(r) => r.json; None => "" }
+  let (old, chat_before) = (match existing { Some(r) => r.json; None => "" }, opened_chat_gen(b.db))
   let (slim, array) = opened_parts(b.db, cid, archived, payload, old, texts, prior_row.is_some())
   let put = match finish_chat_change(b, station, slim, docs, archived, cid, existing, place, replace, need_counts, count_active, hot) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }
-  settle_opened(b, station, cid, archived, payload, texts, array, existing, put)
+  settle_opened(b, station, cid, archived, payload, texts, array, existing, put, chat_before)
 }
 
 /// `upsert_chat_change_in_burst` of the row it writes over (`existing`), read or held.
