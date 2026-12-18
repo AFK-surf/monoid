@@ -655,6 +655,15 @@ pub fn search_chat_list(
   db : sql_db::Db,
   args : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
+  search_chat_list_at(db, args, host_shim::now_ms())
+}
+
+/// `search_chat_list` at an explicit wall clock `now_ms` (for deterministic recheck-window tests).
+pub fn search_chat_list_at(
+  db : sql_db::Db,
+  args : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, readops_core::ReadError] {
   let limit = match readops_core::json_val(args, "limit") {
     Some(base_codec::Json::Num(n, _)) => n
     _ => readops_core::nan()
@@ -692,6 +701,15 @@ pub fn search_chat_list(
     readops_core::json_val_or_null(args, "ws"),
     readops_core::json_val_or_null(args, "home"),
   ]
+  // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
+  let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
+    match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gen()) {
+      (Some((og, oring)), Some((vg, vring)), Some(pg)) => Some((db.path(), db.handle_id(), og, oring, vg, vring, pg))
+      _ => None
+    }
+  } else {
+    None
+  }
   db.savepoint_swallow_err(
     "search_chat_list_read",
     fn(sp_db : sql_db::Db) -> Result[base_codec::Json, readops_core::ReadError] {
@@ -732,6 +750,22 @@ pub fn search_chat_list(
           // Only SQLite name resolution of the new predicates on an old schema.
           Err(e) if e.code == 1 && (e.message == "no such column: t.project" || e.message == "no such column: t.hidden_at") => ()
           Err(e) => return Err(readops_core::map_sql_err(e))
+        }
+      }
+      if ready {
+        match cache_snap {
+          Some((path, conn_id, og, oring, vg, vring, pg)) if search_corpus_gens_stand(og, vg, pg) => {
+            match search_chat_list_cached(
+              sp_db, path, conn_id, og, oring, vg, vring, pg, now_ms,
+              query, ws_scope, project_mode, filter_project, archived_mode,
+              filter_model, filter_creator, limit, offset,
+            ) {
+              Ok(Some(ans)) => return Ok(ans)
+              Ok(None) => ()
+              Err(e) => return Err(e)
+            }
+          }
+          _ => ()
         }
       }
       let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)

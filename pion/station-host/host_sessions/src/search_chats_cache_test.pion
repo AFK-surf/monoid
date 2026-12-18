@@ -1,0 +1,366 @@
+// Adversarial tests for `readops_chats` `SearchCorpusCache` (`search_chats_cache.pion`):
+// 100% byte-for-byte JSON oracle parity against `set_search_chats_cache_off(true)` across
+// keystroke search, Unicode/multi-word queries, ws/project/archived/model/createdBy matrix,
+// single-thread `run_thread_entry` (incl. edits), ignored `turns`/`opened_chats` writes,
+// single-session `run_opened_view_session`, `threads.project`/`threads.home` rebuilds,
+// 15 s external-writer `PRAGMA data_version` detection, and bounds/ring-overflow/old-schema fallback.
+import "base_codec"
+import "jscase"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+let SCC_NOW : Int64 = 8000000L
+
+fn scc_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(what + ": " + e.message)
+  }
+}
+
+fn scc_db(w : World, tag : String) -> (String, sql_db::Db) {
+  readops_chats::clear_search_chats_cache()
+  readops_chats::set_search_chats_cache_off(false)
+  let dir = lw_temp_dir(w, tag)
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) {
+    Ok(d) => d
+    Err(e) => panic("create " + tag + ": " + e.message)
+  }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-1','chat','s-1','claude','cc','/w','tok-1',100,100,'ws-a','Alpha Planner İSTANBUL','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-2','chat','s-2','codex','cx','/w','tok-2',100,100,'ws-a','Beta Builder ΟΔΥΣΣΕΥΣ','gpt-6-sol','sam@example.com',NULL),\n" +
+      "('s-3','chat','s-3','claude','cc','/w','tok-3',100,100,'ws-b','Gamma Archived','claude-sonnet','lin@example.com',500),\n" +
+      "('s-4','chat','s-4','claude','cc','/w','tok-4',100,100,NULL,'Delta Fallback',NULL,'kai@example.com',NULL)",
+      [],
+    )?
+    // 101: active, ws-a, project 'deploy-p', two members (tie on joined_at, ordered by rowid)
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(101,'chat','CHAT','t-101','Deploy Pipeline','auto deploy','lin@example.com',1000,'s-1',NULL,'deploy-p'),\n" +
+      "(102,'chat','CHAT','t-102',NULL,NULL,'sam@example.com',1001,'s-2',NULL,''),\n" +
+      "(103,'chat','CHAT','t-103','Archived Home','auto arch','lin@example.com',1002,'s-3',NULL,'deploy-p'),\n" +
+      "(104,'chat','CHAT','t-104','Hidden Chat',NULL,'kai@example.com',1003,'s-1',2000,'ops'),\n" +
+      "(105,'chat','CHAT','t-105','Orphan HomeNull',NULL,'lin@example.com',1004,NULL,NULL,NULL),\n" +
+      "(106,'chat','CHAT','t-106','Member Scope',NULL,'sam@example.com',1005,NULL,NULL,'ops')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(101,'s-2','chat',10),(101,'s-1','chat',10),\n" +
+      "(102,'s-2','chat',20),\n" +
+      "(103,'s-3','chat',30),\n" +
+      "(104,'s-1','chat',40),\n" +
+      "(106,'s-4','chat',50),(106,'s-3','chat',10)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(101,1,'message','101.1','person','lin@example.com','deploy alpha step',1100),\n" +
+      "(101,2,'message','101.2','agent','s-1','deploy finished cleanly',1200),\n" +
+      "(102,1,'message','102.1','person','sam@example.com','untitled first deploy words',1300),\n" +
+      "(103,1,'message','103.1','person','lin@example.com','deploy in archived chat',1400),\n" +
+      "(104,1,'message','104.1','person','kai@example.com','deploy hidden secret',1500),\n" +
+      "(105,1,'message','105.1','person','lin@example.com','orphan deploy note',1600),\n" +
+      "(106,1,'message','106.1','person','sam@example.com','cross ws deploy',1700)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed")
+  (path, db)
+}
+
+fn scc_args(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("ws", base_codec::json_null()),
+    ("home", base_codec::json_str("ws-home")),
+    ("limit", base_codec::json_int(20)),
+    ("offset", base_codec::json_int(0)),
+    ("query", base_codec::json_str("")),
+  ]
+  for kv in extra {
+    base_codec::json_obj_set(fields, kv.0, kv.1)
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Runs `search_chat_list_at` with cache enabled (observing SQL scans) and compares byte-for-byte
+/// against `set_search_chats_cache_off(true)` oracle. Returns `(full_scans, refresh_scans, page_reads)`.
+fn scc_oracle_check(db : sql_db::Db, args : base_codec::Json, now_ms : Int64, label : String) -> (Int, Int, Int) {
+  readops_chats::set_search_chats_cache_off(true)
+  let want = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic(label + " oracle err: " + readops_core::read_error_message(e))
+  }
+  readops_chats::set_search_chats_cache_off(false)
+  let mut full_scans = 0
+  let mut refresh_scans = 0
+  let mut page_reads = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      full_scans += 1
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      refresh_scans += 1
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("json_group_array") {
+      page_reads += 1
+    }
+  }))
+  let got = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => {
+      db.set_query_observer(None)
+      panic(label + " cached err: " + readops_core::read_error_message(e))
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(got == want, label + " mismatch:\ngot:  " + got + "\nwant: " + want)
+  (full_scans, refresh_scans, page_reads)
+}
+
+test "search_chats_cache: keystrokes, Unicode, cross-field multi-word, and full filter matrix match oracle with 0 repeat scans" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-matrix")
+  let (_, fills0, hits0) = readops_chats::search_chats_cache_counts()
+  // Cold fill on first keystroke "d".
+  let (f1, r1, p1) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("d"))]), SCC_NOW, "cold d")
+  debug_assert(f1 == 1 && r1 == 0 && p1 == 1, "cold d: f=" + f1.to_string() + " r=" + r1.to_string() + " p=" + p1.to_string())
+  // Subsequent keystrokes + Unicode (Turkish İ, Greek final Σ) + cross-field multi-word + all filters: 0 full scans!
+  let queries : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("de", [("query", base_codec::json_str("de"))]),
+    ("dep", [("query", base_codec::json_str("dep"))]),
+    ("deploy", [("query", base_codec::json_str("deploy"))]),
+    ("istanbul", [("query", base_codec::json_str(jscase::lower("İSTANBUL")))]),
+    ("greek-sigma", [("query", base_codec::json_str(jscase::lower("ΟΔΥΣΣΕΥΣ")))]),
+    ("cross-field", [("query", base_codec::json_str("pipeline auto"))]),
+    ("cross-title-said", [("query", base_codec::json_str("istanbul deploy"))]),
+    ("cross-said-sess", [("query", base_codec::json_str("cleanly s-2"))]),
+    ("ws-a", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-a"))]),
+    ("ws-b", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-b"))]),
+    ("ws-home", [("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-home"))]),
+    ("proj-named", [("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]),
+    ("proj-empty", [("query", base_codec::json_str("deploy")), ("project", base_codec::json_str(""))]),
+    ("arch-false", [("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(false))]),
+    ("arch-true", [("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]),
+    ("model-only", [("model", base_codec::json_str("OPUS"))]),
+    ("creator-only", [("createdBy", base_codec::json_str("SAM@"))]),
+    ("combo-all", [
+      ("query", base_codec::json_str("deploy")),
+      ("ws", base_codec::json_str("ws-a")),
+      ("project", base_codec::json_str("deploy-p")),
+      ("archived", base_codec::json_bool(false)),
+      ("model", base_codec::json_str("opus")),
+      ("createdBy", base_codec::json_str("lin@")),
+      ("limit", base_codec::json_int(2)),
+      ("offset", base_codec::json_int(0)),
+    ]),
+  ]
+  for q in queries {
+    let (fs, rs, _) = scc_oracle_check(db, scc_args(q.1), SCC_NOW + 10L, q.0)
+    debug_assert(fs == 0 && rs == 0, q.0 + " should hit cache with 0 scans, got f=" + fs.to_string() + " r=" + rs.to_string())
+  }
+  let (_, fills1, hits1) = readops_chats::search_chats_cache_counts()
+  debug_assert(fills1 == fills0 + 1, "exactly 1 cold fill")
+  debug_assert(hits1 == hits0 + queries.length(), "every follow-up hit cache")
+  db.close()
+}
+
+test "search_chats_cache: run_thread_entry refreshes single thread (incl. edits) with 0 full scans" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-entry")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // 1) New message on thread 101 via run_thread_entry: new token searchable at 0ms, old said token gone, 0 full scans!
+  scc_ok(
+    db.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,3,'message','101.3','agent','s-1','quantum zebra launch',2100)",
+      [],
+      101L,
+    ),
+    "insert entry",
+  )
+  let (f1, r1, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("quantum"))]), SCC_NOW + 1L, "new entry searchable")
+  debug_assert(f1 == 0 && r1 == 1, "single-thread refresh: f=" + f1.to_string() + " r=" + r1.to_string())
+  let (f2, r2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("cleanly"))]), SCC_NOW + 2L, "old said gone")
+  debug_assert(f2 == 0 && r2 == 0, "pure hit after refresh")
+  // 2) First edit on a WORDS_DIRECT store via run_thread_entry: edit text immediately searchable!
+  scc_ok(
+    db.run_thread_entry(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,target) VALUES(101,4,'edit','101.4','agent','s-1','edited phoenix launch',2200,3)",
+      [],
+      101L,
+    ),
+    "insert edit",
+  )
+  let (f3, r3, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("phoenix"))]), SCC_NOW + 3L, "edit searchable")
+  debug_assert(f3 == 0 && r3 == 1, "edit single-thread refresh: f=" + f3.to_string() + " r=" + r3.to_string())
+  let (f4, r4, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("quantum"))]), SCC_NOW + 4L, "pre-edit text replaced")
+  debug_assert(f4 == 0 && r4 == 0, "pure hit after edit")
+  db.close()
+}
+
+test "search_chats_cache: turns and opened_chats writes do 0 refresh and 0 full scan; session update refreshes single session" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-sess")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // Ignored OutflowTouch::Session (turns write) -> 0 refresh, 0 full scan.
+  scc_ok(
+    db.run_outflow_session(
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-1','s-1','turn',3000)",
+      [],
+      "s-1",
+    ),
+    "insert turn",
+  )
+  let (f1, r1, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L, "after turn")
+  debug_assert(f1 == 0 && r1 == 0, "turns write ignored: f=" + f1.to_string() + " r=" + r1.to_string())
+  // Ignored OpenedViewTouch::Link / Child (opened_chats write) -> 0 refresh, 0 full scan.
+  scc_ok(
+    db.run_opened_view_link(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','s-2','','s-1','s-2','Beta','running',3100,NULL,1)",
+      [],
+      "s-1",
+      "s-2",
+      true,
+    ),
+    "insert opened_chats",
+  )
+  scc_ok(
+    db.run_opened_view_child(
+      "UPDATE opened_chats SET state = 'all_done' WHERE child = 's-2'",
+      [],
+      "s-2",
+      true,
+    ),
+    "update opened_chats",
+  )
+  let (f2, r2, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 2L, "after opened_chats")
+  debug_assert(f2 == 0 && r2 == 0, "opened_chats write ignored: f=" + f2.to_string() + " r=" + r2.to_string())
+  // Single-session refresh via run_opened_view_session (title rename): 0 full scan, 0ms visible!
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET title = 'Supernova Renamed' WHERE key = 's-1'",
+      [],
+      "s-1",
+      false,
+    ),
+    "update session title",
+  )
+  let (f3, r3, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("supernova"))]), SCC_NOW + 3L, "renamed session searchable")
+  debug_assert(f3 == 0 && r3 == 0, "session title refresh does 0 thread scan: f=" + f3.to_string() + " r=" + r3.to_string())
+  // Archive via run_opened_view_session: single-session refresh, 0 full scans, 0ms visible in archived filter!
+  scc_ok(
+    db.run_opened_view_session(
+      "UPDATE sessions SET archived_at = 4000 WHERE key = 's-1'",
+      [],
+      "s-1",
+      true,
+    ),
+    "update session archived_at",
+  )
+  let (f4, r4, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("archived", base_codec::json_bool(true))]), SCC_NOW + 4L, "archived filter sees s-1")
+  debug_assert(f4 == 0 && r4 == 0, "session archived_at refresh does 0 thread scan: f=" + f4.to_string() + " r=" + r4.to_string())
+  // Updating threads.tags does not advance thread_project_write_gen or outflow_chats_write_gen -> 0 full scans, 0 refreshes!
+  scc_ok(db.run("UPDATE threads SET tags = '[\"x\"]' WHERE id = 101", []), "update threads.tags")
+  let (f5, r5, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("supernova")), ("archived", base_codec::json_bool(true))]), SCC_NOW + 5L, "follow-up after tags update hits cache")
+  debug_assert(f5 == 0 && r5 == 0, "threads.tags update does 0 scan: f=" + f5.to_string() + " r=" + r5.to_string())
+  db.close()
+}
+
+test "search_chats_cache: UPDATE threads project and home trigger immediate safe rebuild" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-proj-home")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // UPDATE threads SET project -> proj_gen moves -> immediate rebuild.
+  scc_ok(db.run("UPDATE threads SET project = 'deploy-p' WHERE id = 102", []), "update project")
+  let (f1, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str("deploy-p"))]), SCC_NOW + 1L, "after project update")
+  debug_assert(f1 == 1, "project update rebuilds corpus")
+  // UPDATE threads SET home -> outflow_chats_write_gen moves (All) -> immediate rebuild.
+  scc_ok(db.run("UPDATE threads SET home = 's-3' WHERE id = 101", []), "update home")
+  let (f2, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy")), ("ws", base_codec::json_str("ws-b"))]), SCC_NOW + 2L, "after home update")
+  debug_assert(f2 == 1, "home update rebuilds corpus")
+  db.close()
+}
+
+test "search_chats_cache: 15s window detects external-process writes via PRAGMA data_version" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "scc-ext")
+  let (f0, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "warm")
+  debug_assert(f0 == 1, "initial fill")
+  // Simulate an external process writing directly via sqlite_ffi (bypasses process-wide atomic gens).
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) {
+    Ok(d) => d
+    Err(_) => panic("open ext")
+  }
+  let raw_res = ext.exec("UPDATE threads SET title = 'External Comet' WHERE id = 101;")
+  debug_assert(raw_res.is_ok(), "external raw write")
+  ext.close()
+  // Past 15s recheck window -> PRAGMA data_version detects change and rebuilds!
+  let (dv0, _, _) = readops_chats::search_chats_cache_counts()
+  let (f1, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("comet"))]), SCC_NOW + 15001L, "after 15s recheck")
+  let (dv1, _, _) = readops_chats::search_chats_cache_counts()
+  debug_assert(f1 == 1 && dv1 > dv0, "data_version detected external write: f=" + f1.to_string())
+  db.close()
+}
+
+test "search_chats_cache: ring overflow, old schema, and over-16MiB corpus degrade safely to oracle" (w : World) {
+  station_sys::set_world(w)
+  // 1) Ring overflow (>256 single-thread writes) -> safe rebuild.
+  let (_, db1) = scc_db(w, "scc-ring")
+  let _ = scc_oracle_check(db1, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "ring warm")
+  for i in 10..<275 {
+    scc_ok(
+      db1.run_thread_entry(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(101,?1,'message',?2,'agent','s-1',?3,?4)",
+        [base_codec::json_int(i), base_codec::json_str("101." + i.to_string()), base_codec::json_str("ringmsg " + i.to_string()), base_codec::json_int(3000 + i)],
+        101L,
+      ),
+      "ring write",
+    )
+  }
+  let (f_ring, _, _) = scc_oracle_check(db1, scc_args([("query", base_codec::json_str("ringmsg 274"))]), SCC_NOW + 1L, "after ring overflow")
+  debug_assert(f_ring == 1, "ring overflow safely rebuilds")
+  db1.close()
+
+  // 2) Old schema (missing threads.project) -> safe fallback to uncached wide scan.
+  let (_, db2) = scc_db(w, "scc-old")
+  debug_assert(db2.exec("ALTER TABLE threads RENAME COLUMN project TO old_project;").is_ok(), "rename project")
+  let _ = scc_oracle_check(db2, scc_args([("query", base_codec::json_str("deploy")), ("project", base_codec::json_str(""))]), SCC_NOW, "old schema fallback")
+  db2.close()
+
+  // 3) Over 16 MiB corpus -> skips caching without OOM and matches oracle.
+  let (_, db3) = scc_db(w, "scc-big")
+  let sb = StringBuilder::new()
+  for _ in 0..<2048 {
+    sb.write_string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") // 64 bytes -> 128 KiB
+  }
+  let chunk128k = sb.to_string()
+  let big_tx = db3.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<140 {
+      let tid = 500 + i
+      let _ = t.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(?1,'chat','CHAT',?2,'big',?1)",
+        [base_codec::json_int(tid), base_codec::json_str("big-" + i.to_string())],
+      )?
+      let _ = t.run(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message',?2,'agent','s-1',?3,?1)",
+        [base_codec::json_int(tid), base_codec::json_str("b-" + i.to_string()), base_codec::json_str(chunk128k + " needlebig")],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(big_tx.is_ok(), "seed big")
+  readops_chats::clear_search_chats_cache()
+  let _ = scc_oracle_check(db3, scc_args([("query", base_codec::json_str("needlebig")), ("limit", base_codec::json_int(5))]), SCC_NOW, "big corpus fallback")
+  debug_assert(readops_chats::search_chats_kept_files() == 0, "over-16MiB corpus not cached")
+  db3.close()
+}

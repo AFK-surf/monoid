@@ -291,6 +291,9 @@ pub struct Db {
   mut answers_thread : Option[Int64]
   mut committing_answers : Bool
   mut read_snap_answers_gen : Option[Int]
+  mut pending_thread_project_write : Bool
+  mut committing_thread_project : Bool
+  mut read_snap_thread_project_gen : Option[Int]
   /// What this connection wrote that may change an outflowChats answer and has not told (table_gen.pion
   /// `outflow_chats_touched_since`): every chat, or the threads and sessions its writers named; the thread or session
   /// the statement running names (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`); a commit of them
@@ -786,6 +789,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_thread_project_write: false,
+    committing_thread_project: false,
+    read_snap_thread_project_gen: None,
     pending_outflow_all: false,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
@@ -885,6 +891,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     answers_thread: None,
     committing_answers: false,
     read_snap_answers_gen: None,
+    pending_thread_project_write: false,
+    committing_thread_project: false,
+    read_snap_thread_project_gen: None,
     pending_outflow_all: false,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
@@ -939,6 +948,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_opened_gen = None
   self.end_answers_commit()
   self.read_snap_answers_gen = None
+  self.end_thread_project_commit()
+  self.read_snap_thread_project_gen = None
   self.end_outflow_commit()
   self.read_snap_outflow_gen = None
   self.end_usage_15m_commit()
@@ -984,6 +995,21 @@ pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_answers_gen {
     Some(g) => if !answers_committing() && answers_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The `threads.project` generation (`thread_project_write_gen`) a cache may be read or kept under on this connection
+/// now, none as for `opened_view_cache_gen`.
+pub fn Db::thread_project_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_thread_project_gen()
+  }
+  match self.read_snap_thread_project_gen {
+    Some(g) => if !thread_project_committing() && thread_project_write_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1212,6 +1238,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if answers { self.begin_answers_commit() }
+    let tproj = match sql_write_target_table(sql) {
+      Some(tbl) => thread_project_write_touches(tbl, sql)
+      None => true
+    }
+    if tproj { self.begin_thread_project_commit() }
     let outflow = match sql_write_target_table(sql) {
       Some(tbl) => outflow_chats_write_touches(tbl, sql)
       None => true
@@ -1230,6 +1261,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   } else if !was_auto && is_commit_word(sql) {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
+    if self.pending_thread_project_write { self.begin_thread_project_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
     if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
@@ -2256,6 +2288,7 @@ pub fn Db::read_snapshot_err[T, E](
 ) -> Result[T, E] {
   let snap_gen = if self.raw.autocommit() { capture_opened_view_gens() } else { None }
   let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
+  let thread_project_gen = if self.raw.autocommit() { capture_thread_project_gen() } else { None }
   let outflow_gen = if self.raw.autocommit() { capture_outflow_gen() } else { None }
   let usage_gen = if self.raw.autocommit() { capture_usage_15m_gens() } else { None }
   match self.exec("BEGIN") {
@@ -2264,11 +2297,13 @@ pub fn Db::read_snapshot_err[T, E](
   }
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   match self.exec("COMMIT") {
@@ -2520,6 +2555,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let t0 = clock_monotonic_us()
   let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
+  let thread_project_gen = capture_thread_project_gen()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
   self.arm(b)
@@ -2529,11 +2565,13 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   }
   self.read_snap_opened_gen = snap_gen
   self.read_snap_answers_gen = answers_gen
+  self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
   self.read_snap_answers_gen = None
+  self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
   let by = self.raw.budget_by()

@@ -1,0 +1,1087 @@
+// Bounded process-wide incremental search corpus cache for `search_chat_list` (search_chats.pion).
+// Keeps one whole-DB corpus per store file (independent of ws/filter args) with pre-lowercased text
+// fields so keystroke-by-keystroke sidebar search and filtered scans do zero full-table scans and
+// zero per-query `jscase::lower` calls. Invalidated incrementally via `OutflowTouchRing` (single-thread
+// refresh on `OutflowTouch::Thread`, 0 SQL on `OutflowTouch::Session`), `OpenedViewTouchRing`
+// (single-session refresh on `OpenedViewTouch::Session`/`SessionInserted`, 0 SQL on `Child`/`Link`),
+// and `thread_project_write_gen` (rebuild on `threads.project` change, with committing barrier), with a 15 s `PRAGMA data_version`
+// external-writer recheck window.
+import "base_codec"
+import "host_shim"
+import "jscase"
+import "readops_core"
+import "sql_db"
+
+let SEARCH_CORPUS_MAX_FILES : Int = 4
+
+let SEARCH_CORPUS_MAX_THREADS : Int = 16384
+
+let SEARCH_CORPUS_MAX_BYTES : Int = 16777216
+
+let SEARCH_CORPUS_RECHECK_MS : Int64 = 15000L
+
+let SEARCH_CORPUS_MAX_DIRTY : Int = 64
+
+struct CachedSearchThread {
+  id : CachedAtom
+  id_i64 : Int64
+  title : CachedAtom
+  auto_title : CachedAtom
+  created_by : CachedAtom
+  created_at : CachedAtom
+  home : CachedAtom
+  hidden_at : CachedAtom
+  project : CachedAtom
+  project_is_text : Bool
+  stamp : CachedAtom
+  said : CachedAtom
+  first_text : CachedAtom
+  title_lo : Option[String]
+  auto_title_lo : Option[String]
+  created_by_lo : Option[String]
+  first_text_lo : Option[String]
+  said_text_lo : String
+  bytes : Int
+}
+
+struct CachedSearchMember {
+  session : CachedAtom
+  session_key : String
+  session_lo : String
+  joined : CachedAtom
+  rowid : CachedAtom
+}
+
+struct CachedSearchSession {
+  ws : CachedAtom
+  title : CachedAtom
+  title_lo : Option[String]
+  model : CachedAtom
+  model_lo : Option[String]
+  created_by : CachedAtom
+  created_by_lo : Option[String]
+  archived_at : CachedAtom
+}
+
+struct SearchCorpusFile {
+  outflow_gen : Int
+  outflow_ring : Int
+  opened_gen : Int
+  opened_ring : Int
+  proj_gen : Int
+  conn : Int64
+  dv : Int64
+  checked_at_ms : Int64
+  seq : Int
+  words_mode : Int
+  by_thread : Map[Int64, CachedSearchThread]
+  members_by_thread : Map[Int64, Array[CachedSearchMember]]
+  sessions_by_key : Map[String, CachedSearchSession]
+  total_bytes : Int
+}
+
+struct RawSearchThread {
+  id : base_codec::Json
+  id_i64 : Int64
+  title : base_codec::Json
+  auto_title : base_codec::Json
+  created_by : base_codec::Json
+  created_at : base_codec::Json
+  home : base_codec::Json
+  hidden_at : base_codec::Json
+  project : base_codec::Json
+  project_is_text : Bool
+  stamp : base_codec::Json
+  said : base_codec::Json
+  said_text : base_codec::Json
+  first_text : base_codec::Json
+}
+
+let SEARCH_CORPUS_KEPT : Mutex[Map[String, SearchCorpusFile]] = Mutex::new(Map::new())
+
+let SEARCH_CORPUS_SEQ : AtomicInt = AtomicInt::new(0)
+
+let SEARCH_CORPUS_OFF : AtomicInt = AtomicInt::new(0)
+
+let SEARCH_CORPUS_DV_CHECKS : AtomicInt = AtomicInt::new(0)
+
+let SEARCH_CORPUS_FILLS : AtomicInt = AtomicInt::new(0)
+
+let SEARCH_CORPUS_HITS : AtomicInt = AtomicInt::new(0)
+
+/// Lets go of everything kept (tests).
+pub fn clear_search_chats_cache() -> Unit {
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every scan reads the store as before (tests/measures).
+pub fn set_search_chats_cache_off(off : Bool) -> Unit {
+  let now = SEARCH_CORPUS_OFF.load()
+  let _ = SEARCH_CORPUS_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// (data_version checks, full corpus fills, cache hits incl. incremental refreshes) since process start.
+pub fn search_chats_cache_counts() -> (Int, Int, Int) {
+  (SEARCH_CORPUS_DV_CHECKS.load(), SEARCH_CORPUS_FILLS.load(), SEARCH_CORPUS_HITS.load())
+}
+
+/// How many stores' corpora are kept (tests).
+pub fn search_chats_kept_files() -> Int {
+  let mut n = 0
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit { n = m.length() })
+  n
+}
+
+fn search_corpus_gens_stand(og : Int, vg : Int, pg : Int) -> Bool {
+  !sql_db::outflow_chats_committing() &&
+  sql_db::outflow_chats_write_gen() == og &&
+  !sql_db::opened_view_committing() &&
+  sql_db::opened_view_write_gen() == vg &&
+  !sql_db::thread_project_committing() &&
+  sql_db::thread_project_write_gen() == pg
+}
+
+fn opt_lower_non_null(v : base_codec::Json) -> Option[String] {
+  match v {
+    base_codec::Json::Null => None
+    _ => Some(own_str(jscase::lower(readops_core::js_text(v))))
+  }
+}
+
+fn opt_lower_non_empty(v : base_codec::Json) -> Option[String] {
+  match v {
+    base_codec::Json::Null => None
+    _ => {
+      let lo = jscase::lower(readops_core::js_text(v))
+      if lo == "" { None } else { Some(own_str(lo)) }
+    }
+  }
+}
+
+fn opt_str_len(v : Option[String]) -> Int {
+  match v {
+    Some(s) => s.length()
+    None => 0
+  }
+}
+
+fn build_cached_thread(r : RawSearchThread, first_text : base_codec::Json, said_text : base_codec::Json) -> CachedSearchThread {
+  let title_lo = opt_lower_non_null(r.title)
+  let auto_title_lo = opt_lower_non_null(r.auto_title)
+  let created_by_lo = opt_lower_non_empty(r.created_by)
+  let first_text_lo = opt_lower_non_null(first_text)
+  let said_text_lo = own_str(jscase::lower(readops_core::js_text(said_text)))
+  let bytes = opt_str_len(title_lo) + opt_str_len(auto_title_lo) + opt_str_len(first_text_lo) + said_text_lo.length()
+  CachedSearchThread::{
+    id: cached_atom(r.id),
+    id_i64: r.id_i64,
+    title: cached_atom(r.title),
+    auto_title: cached_atom(r.auto_title),
+    created_by: cached_atom(r.created_by),
+    created_at: cached_atom(r.created_at),
+    home: cached_atom(r.home),
+    hidden_at: cached_atom(r.hidden_at),
+    project: cached_atom(r.project),
+    project_is_text: r.project_is_text,
+    stamp: cached_atom(r.stamp),
+    said: cached_atom(r.said),
+    first_text: cached_atom(first_text),
+    title_lo,
+    auto_title_lo,
+    created_by_lo,
+    first_text_lo,
+    said_text_lo,
+    bytes,
+  }
+}
+
+fn build_cached_session(
+  ws : base_codec::Json,
+  title : base_codec::Json,
+  model : base_codec::Json,
+  created_by : base_codec::Json,
+  archived_at : base_codec::Json,
+) -> CachedSearchSession {
+  CachedSearchSession::{
+    ws: cached_atom(ws),
+    title: cached_atom(title),
+    title_lo: opt_lower_non_null(title),
+    model: cached_atom(model),
+    model_lo: opt_lower_non_empty(model),
+    created_by: cached_atom(created_by),
+    created_by_lo: opt_lower_non_empty(created_by),
+    archived_at: cached_atom(archived_at),
+  }
+}
+
+let SEARCH_CORPUS_THREADS_COLS : String = "t.id, t.title, t.auto_title, t.created_by, t.created_at, t.home, t.hidden_at, t.project, typeof(t.project) = 'text',\n" +
+"    COALESCE(e.at, t.created_at), COALESCE(e.at, 0)"
+
+let SEARCH_CORPUS_THREADS_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS +
+"\n  FROM threads t\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_THREADS_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS_DIRECT +
+"\n  FROM threads t\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_REFRESH_MERGED_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS +
+"\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_REFRESH_DIRECT_SQL : String = "SELECT " + SEARCH_CORPUS_THREADS_COLS + SEARCH_SCAN_TEXTS_DIRECT +
+"\n  FROM json_each(?1) j\n  JOIN threads t ON t.id = CAST(j.value AS INTEGER)\n  " + CHAT_SAID
+
+let SEARCH_CORPUS_SESSIONS_ALL_SQL : String = "SELECT key, ws, title, model, created_by, archived_at FROM sessions"
+
+let SEARCH_CORPUS_SESSIONS_OF_SQL : String = "SELECT s.key, s.ws, s.title, s.model, s.created_by, s.archived_at\n" +
+"  FROM json_each(?1) j\n  JOIN sessions s ON s.key = j.value"
+
+fn cached_member_cmp(a : CachedSearchMember, b : CachedSearchMember) -> Int {
+  let c = sql_cmp(a.joined.to_json(), b.joined.to_json())
+  if c != 0 { c } else { sql_cmp(a.rowid.to_json(), b.rowid.to_json()) }
+}
+
+fn search_corpus_fill(
+  sp_db : sql_db::Db,
+  conn_id : Int64,
+  og : Int,
+  oring : Int,
+  vg : Int,
+  vring : Int,
+  pg : Int,
+  dv : Int64,
+  now_ms : Int64,
+) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
+  let words = match words_of(sp_db) {
+    Ok(w) => w
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let sql = if words == WORDS_MERGED { SEARCH_CORPUS_THREADS_MERGED_SQL } else { SEARCH_CORPUS_THREADS_DIRECT_SQL }
+  let raw_rows : Array[RawSearchThread] = []
+  let mut overflow = false
+  let mut rough_bytes = 0
+  match sp_db.each_row(sql, [], fn(cur : sql_db::RowCursor) -> Unit {
+    if overflow { return }
+    let id_i64 = match cur.opt_i64(0) {
+      Some(v) => v
+      None => {
+        overflow = true
+        return
+      }
+    }
+    if raw_rows.length() >= SEARCH_CORPUS_MAX_THREADS {
+      overflow = true
+      return
+    }
+    let title = cur.json(1)
+    let auto_title = cur.json(2)
+    let said_text = cur.json(11)
+    let first_text = cur.json(12)
+    rough_bytes = rough_bytes +
+    readops_core::js_text(title).length() +
+    readops_core::js_text(auto_title).length() +
+    readops_core::js_text(said_text).length() +
+    readops_core::js_text(first_text).length()
+    if rough_bytes > SEARCH_CORPUS_MAX_BYTES * 2 {
+      overflow = true
+      return
+    }
+    raw_rows.push(RawSearchThread::{
+      id: cur.json(0),
+      id_i64,
+      title,
+      auto_title,
+      created_by: cur.json(3),
+      created_at: cur.json(4),
+      home: cur.json(5),
+      hidden_at: cur.json(6),
+      project: cur.json(7),
+      project_is_text: cur.is_one(8),
+      stamp: cur.json(9),
+      said: cur.json(10),
+      said_text,
+      first_text,
+    })
+  }) {
+    Ok(_) => ()
+    Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => return Ok(None)
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  if overflow {
+    return Ok(None)
+  }
+  let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  if words == WORDS_OVER && raw_rows.length() > 0 {
+    for r in raw_rows {
+      over.set(readops_core::id_key(r.id), (r.first_text, r.said_text))
+    }
+    match lay_edits(sp_db, over) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+  }
+  let by_thread : Map[Int64, CachedSearchThread] = Map::new()
+  let mut total_bytes = 0
+  for r in raw_rows {
+    let (ft, st) = if words == WORDS_OVER {
+      over.get(readops_core::id_key(r.id)).unwrap_or((r.first_text, r.said_text))
+    } else {
+      (r.first_text, r.said_text)
+    }
+    let ct = build_cached_thread(r, ft, st)
+    total_bytes = total_bytes + ct.bytes
+    if total_bytes > SEARCH_CORPUS_MAX_BYTES {
+      return Ok(None)
+    }
+    by_thread.set(r.id_i64, ct)
+  }
+  let sessions_by_key : Map[String, CachedSearchSession] = Map::new()
+  match sp_db.each_row(SEARCH_CORPUS_SESSIONS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
+    let k = own_str(readops_core::js_text(cur.json(0)))
+    sessions_by_key.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let members_by_thread : Map[Int64, Array[CachedSearchMember]] = Map::new()
+  let mut bad_member = false
+  match sp_db.each_row(SEARCH_MEMBERS_ALL_SQL, [], fn(cur : sql_db::RowCursor) -> Unit {
+    if bad_member { return }
+    let tid = match cur.opt_i64(0) {
+      Some(v) => v
+      None => {
+        bad_member = true
+        return
+      }
+    }
+    let sess = cur.json(1)
+    let sk = own_str(readops_core::js_text(sess))
+    let m = CachedSearchMember::{
+      session: cached_atom(sess),
+      session_key: sk,
+      session_lo: own_str(jscase::lower(sk)),
+      joined: cached_atom(cur.json(2)),
+      rowid: cached_atom(cur.json(3)),
+    }
+    match members_by_thread.get(tid) {
+      Some(ms) => ms.push(m)
+      None => members_by_thread.set(tid, [m])
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  if bad_member {
+    return Ok(None)
+  }
+  for tid in members_by_thread.keys() {
+    match members_by_thread.get(tid) {
+      Some(ms) if ms.length() >= 2 => members_by_thread.set(tid, readops_core::stable_sort(ms, cached_member_cmp))
+      _ => ()
+    }
+  }
+  let _ = SEARCH_CORPUS_FILLS.fetch_add(1)
+  Ok(Some(SearchCorpusFile::{
+    outflow_gen: og,
+    outflow_ring: oring,
+    opened_gen: vg,
+    opened_ring: vring,
+    proj_gen: pg,
+    conn: conn_id,
+    dv,
+    checked_at_ms: now_ms,
+    seq: SEARCH_CORPUS_SEQ.fetch_add(1),
+    words_mode: words,
+    by_thread,
+    members_by_thread,
+    sessions_by_key,
+    total_bytes,
+  }))
+}
+
+fn search_corpus_refresh(
+  sp_db : sql_db::Db,
+  f : SearchCorpusFile,
+  dirty_threads : Array[Int64],
+  dirty_sessions : Array[String],
+  og : Int,
+  oring : Int,
+  vg : Int,
+  vring : Int,
+  checked_ms : Int64,
+) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
+  let mut next_threads = f.by_thread
+  let mut next_bytes = f.total_bytes
+  if dirty_threads.length() > 0 {
+    let copied : Map[Int64, CachedSearchThread] = Map::new()
+    for k in f.by_thread.keys() {
+      copied.set(k, f.by_thread[k])
+    }
+    let id_js : Array[base_codec::Json] = []
+    for tid in dirty_threads {
+      id_js.push(base_codec::json_str(tid.to_string()))
+    }
+    let ids_param = readops_core::ids_json(id_js)
+    let sql = if f.words_mode == WORDS_MERGED { SEARCH_CORPUS_REFRESH_MERGED_SQL } else { SEARCH_CORPUS_REFRESH_DIRECT_SQL }
+    let raw_rows : Array[RawSearchThread] = []
+    let mut bad = false
+    match sp_db.each_row(sql, [ids_param], fn(cur : sql_db::RowCursor) -> Unit {
+      if bad { return }
+      let id_i64 = match cur.opt_i64(0) {
+        Some(v) => v
+        None => {
+          bad = true
+          return
+        }
+      }
+      raw_rows.push(RawSearchThread::{
+        id: cur.json(0),
+        id_i64,
+        title: cur.json(1),
+        auto_title: cur.json(2),
+        created_by: cur.json(3),
+        created_at: cur.json(4),
+        home: cur.json(5),
+        hidden_at: cur.json(6),
+        project: cur.json(7),
+        project_is_text: cur.is_one(8),
+        stamp: cur.json(9),
+        said: cur.json(10),
+        said_text: cur.json(11),
+        first_text: cur.json(12),
+      })
+    }) {
+      Ok(_) => ()
+      Err(e) if e.code == 1 && e.message.starts_with("no such column: t.") => return Ok(None)
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    if bad {
+      return Ok(None)
+    }
+    let over : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+    if f.words_mode != WORDS_MERGED && raw_rows.length() > 0 {
+      for r in raw_rows {
+        over.set(readops_core::id_key(r.id), (r.first_text, r.said_text))
+      }
+      match sp_db.each_row(EDITS_OVER_OF_SQL, [ids_param], fn(cur : sql_db::RowCursor) -> Unit {
+        let k = readops_core::id_key(cur.json(0))
+        match over.get(k) {
+          Some((first, said)) => {
+            let s = if cur.is_truthy(1) { cur.json(3) } else { said }
+            let fst = if cur.is_truthy(2) { cur.json(4) } else { first }
+            over.set(k, (fst, s))
+          }
+          None => ()
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(readops_core::map_sql_err(e))
+      }
+    }
+    let found_ids : Map[Int64, Bool] = Map::new()
+    for r in raw_rows {
+      found_ids.set(r.id_i64, true)
+      let (ft, st) = if f.words_mode != WORDS_MERGED {
+        over.get(readops_core::id_key(r.id)).unwrap_or((r.first_text, r.said_text))
+      } else {
+        (r.first_text, r.said_text)
+      }
+      let ct = build_cached_thread(r, ft, st)
+      match copied.get(r.id_i64) {
+        Some(old) => next_bytes = next_bytes - old.bytes
+        None => ()
+      }
+      next_bytes = next_bytes + ct.bytes
+      copied.set(r.id_i64, ct)
+    }
+    for tid in dirty_threads {
+      if !found_ids.contains(tid) {
+        match copied.get(tid) {
+          Some(old) => {
+            next_bytes = next_bytes - old.bytes
+            let _ = copied.remove(tid)
+          }
+          None => ()
+        }
+      }
+    }
+    if copied.length() > SEARCH_CORPUS_MAX_THREADS || next_bytes > SEARCH_CORPUS_MAX_BYTES {
+      return Ok(None)
+    }
+    next_threads = copied
+  }
+  let mut next_sessions = f.sessions_by_key
+  if dirty_sessions.length() > 0 {
+    let copied : Map[String, CachedSearchSession] = Map::new()
+    for k in f.sessions_by_key.keys() {
+      copied.set(k, f.sessions_by_key[k])
+    }
+    let found_keys : Map[String, Bool] = Map::new()
+    match sp_db.each_row(SEARCH_CORPUS_SESSIONS_OF_SQL, [readops_core::key_set_json(dirty_sessions)], fn(cur : sql_db::RowCursor) -> Unit {
+      let k = own_str(readops_core::js_text(cur.json(0)))
+      found_keys.set(k, true)
+      copied.set(k, build_cached_session(cur.json(1), cur.json(2), cur.json(3), cur.json(4), cur.json(5)))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for k in dirty_sessions {
+      if !found_keys.contains(k) {
+        let _ = copied.remove(k)
+      }
+    }
+    next_sessions = copied
+  }
+  Ok(Some(SearchCorpusFile::{
+    ..f,
+    outflow_gen: og,
+    outflow_ring: oring,
+    opened_gen: vg,
+    opened_ring: vring,
+    checked_at_ms: checked_ms,
+    by_thread: next_threads,
+    sessions_by_key: next_sessions,
+    total_bytes: next_bytes,
+  }))
+}
+
+fn search_corpus_keep(
+  path : String,
+  f : SearchCorpusFile,
+  from : Option[(Int, Int, Int, Int, Int, Int)],
+) -> Unit {
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    if !search_corpus_gens_stand(f.outflow_gen, f.opened_gen, f.proj_gen) {
+      return
+    }
+    match (from, m.get(path)) {
+      (Some((seq, og, oring, vg, vring, pg)), Some(now)) =>
+      if !(now.seq == seq && now.outflow_gen == og && now.outflow_ring == oring && now.opened_gen == vg && now.opened_ring == vring && now.proj_gen == pg) {
+        return
+      }
+      (Some(_), None) => return
+      (None, Some(now)) =>
+      if now.outflow_gen == f.outflow_gen && now.outflow_ring == f.outflow_ring &&
+      now.opened_gen == f.opened_gen && now.opened_ring == f.opened_ring &&
+      now.proj_gen == f.proj_gen && now.seq > f.seq {
+        return
+      }
+      (None, None) => ()
+    }
+    if !m.contains(path) && m.length() >= SEARCH_CORPUS_MAX_FILES {
+      let mut oldest : Option[(String, Int)] = None
+      for name in m.keys() {
+        let seq = m[name].seq
+        match oldest {
+          Some((_, s)) if s <= seq => ()
+          _ => oldest = Some((name, seq))
+        }
+      }
+      match oldest {
+        Some((name, _)) => {
+          let _ = m.remove(name)
+        }
+        None => ()
+      }
+    }
+    m.set(own_str(path), SearchCorpusFile::{ ..f, seq: SEARCH_CORPUS_SEQ.fetch_add(1) })
+  })
+}
+
+fn search_corpus_touch(path : String, seq : Int) -> Unit {
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    match m.get(path) {
+      Some(f) if f.seq == seq => m.set(own_str(path), SearchCorpusFile::{ ..f, seq: SEARCH_CORPUS_SEQ.fetch_add(1) })
+      _ => ()
+    }
+  })
+}
+
+fn search_corpus_drop(path : String, seq : Int) -> Unit {
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    match m.get(path) {
+      Some(now) if now.seq == seq => {
+        let _ = m.remove(path)
+      }
+      _ => ()
+    }
+  })
+}
+
+/// Resolves a standing `SearchCorpusFile` for `sp_db` at `(og, oring, vg, vring, pg)`:
+/// pure hit (0 Map copy), incremental refresh (dirty threads/sessions), or full rebuild.
+fn search_corpus_standing(
+  sp_db : sql_db::Db,
+  path : String,
+  conn_id : Int64,
+  og : Int,
+  oring : Int,
+  vg : Int,
+  vring : Int,
+  pg : Int,
+  now_ms : Int64,
+) -> Result[Option[SearchCorpusFile], readops_core::ReadError] {
+  let mut hit : Option[SearchCorpusFile] = None
+  SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
+    hit = m.get(path)
+  })
+  let mut dv_read : Option[Int64] = None
+  match hit {
+    Some(f) if f.proj_gen == pg => {
+      let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
+      let mut checked_ms = f.checked_at_ms
+      let mut dv_ok = true
+      if !in_window {
+        let _ = SEARCH_CORPUS_DV_CHECKS.fetch_add(1)
+        let dv0 = match sp_db.data_version() {
+          Ok(v) => v
+          Err(_) => return Ok(None)
+        }
+        dv_read = Some(dv0)
+        if f.conn == conn_id && f.dv == dv0 && search_corpus_gens_stand(og, vg, pg) {
+          checked_ms = now_ms
+        } else {
+          dv_ok = false
+        }
+      }
+      if dv_ok {
+        let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen))
+        if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring {
+          let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+          if !in_window {
+            let updated = SearchCorpusFile::{ ..f, checked_at_ms: checked_ms }
+            search_corpus_keep(path, updated, from_key)
+            return Ok(Some(updated))
+          }
+          search_corpus_touch(path, f.seq)
+          return Ok(Some(f))
+        }
+        let mut can_inc = true
+        let mut dirty_threads : Array[Int64] = []
+        if f.outflow_gen != og || f.outflow_ring != oring {
+          match sql_db::outflow_chats_touched_since(f.outflow_ring) {
+            Some((_, ts, _)) => {
+              if ts.length() > SEARCH_CORPUS_MAX_DIRTY {
+                can_inc = false
+              } else {
+                dirty_threads = ts
+              }
+            }
+            None => can_inc = false
+          }
+        }
+        let dirty_sessions : Array[String] = []
+        if can_inc && (f.opened_gen != vg || f.opened_ring != vring) {
+          match sql_db::opened_view_touched_since(f.opened_ring) {
+            Some(touches) => {
+              let seen : Map[String, Bool] = Map::new()
+              for t in touches {
+                match t {
+                  sql_db::OpenedViewTouch::All => {
+                    can_inc = false
+                    break
+                  }
+                  sql_db::OpenedViewTouch::Child(_, _) | sql_db::OpenedViewTouch::Link(_, _, _) => ()
+                  sql_db::OpenedViewTouch::Session(k, _) | sql_db::OpenedViewTouch::SessionInserted(k) => {
+                    if !seen.contains(k) {
+                      seen.set(k, true)
+                      dirty_sessions.push(k)
+                      if dirty_sessions.length() > SEARCH_CORPUS_MAX_DIRTY {
+                        can_inc = false
+                        break
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            None => can_inc = false
+          }
+        }
+        if can_inc {
+          if dirty_threads.length() == 0 && dirty_sessions.length() == 0 {
+            let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+            let updated = SearchCorpusFile::{
+              ..f,
+              outflow_gen: og,
+              outflow_ring: oring,
+              opened_gen: vg,
+              opened_ring: vring,
+              checked_at_ms: checked_ms,
+            }
+            search_corpus_keep(path, updated, from_key)
+            return Ok(Some(updated))
+          }
+          match search_corpus_refresh(sp_db, f, dirty_threads, dirty_sessions, og, oring, vg, vring, checked_ms) {
+            Ok(Some(refreshed)) => {
+              let _ = SEARCH_CORPUS_HITS.fetch_add(1)
+              search_corpus_keep(path, refreshed, from_key)
+              return Ok(Some(refreshed))
+            }
+            Ok(None) => {
+              search_corpus_drop(path, f.seq)
+              return Ok(None)
+            }
+            Err(e) => return Err(e)
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let dv = match dv_read {
+    Some(v) => v
+    None => {
+      let _ = SEARCH_CORPUS_DV_CHECKS.fetch_add(1)
+      match sp_db.data_version() {
+        Ok(v) => v
+        Err(_) => return Ok(None)
+      }
+    }
+  }
+  match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, dv, now_ms) {
+    Ok(Some(built)) => {
+      search_corpus_keep(path, built, None)
+      Ok(Some(built))
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+fn corpus_sql_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Null, _) | (_, base_codec::Json::Null) => false
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
+    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x == y
+    _ => base_codec::json_eq(a, b)
+  }
+}
+
+fn corpus_coalesce_atom(a : CachedAtom, fallback : base_codec::Json) -> base_codec::Json {
+  match a {
+    CachedAtom::Null => fallback
+    _ => a.to_json()
+  }
+}
+
+fn corpus_matches_scope(
+  t : CachedSearchThread,
+  members : Array[CachedSearchMember],
+  sessions_by_key : Map[String, CachedSearchSession],
+  ws_scope : Array[base_codec::Json],
+) -> Bool {
+  let target_ws = ws_scope[0]
+  if target_ws is base_codec::Json::Null {
+    return true
+  }
+  let home_ws = ws_scope[1]
+  match t.home {
+    CachedAtom::Null => {
+      if members.length() == 0 {
+        return corpus_sql_eq(home_ws, target_ws)
+      }
+      for m in members {
+        let a_ws = match m.session {
+          CachedAtom::Str(sk) =>
+          match sessions_by_key.get(sk) {
+            Some(s) => s.ws
+            None => CachedAtom::Null
+          }
+          _ => CachedAtom::Null
+        }
+        if corpus_sql_eq(corpus_coalesce_atom(a_ws, home_ws), target_ws) {
+          return true
+        }
+      }
+      false
+    }
+    CachedAtom::Str(hk) => {
+      let h_ws = match sessions_by_key.get(hk) {
+        Some(s) => s.ws
+        None => CachedAtom::Null
+      }
+      corpus_sql_eq(corpus_coalesce_atom(h_ws, home_ws), target_ws)
+    }
+    _ => corpus_sql_eq(home_ws, target_ws)
+  }
+}
+
+fn corpus_matches_project(t : CachedSearchThread, project_mode : Int, filter_project : Option[String]) -> Bool {
+  if project_mode == 0 {
+    return true
+  }
+  if project_mode == 1 {
+    if !t.project_is_text {
+      return true
+    }
+    return match t.project {
+      CachedAtom::Str(s) => s == ""
+      _ => true
+    }
+  }
+  match (filter_project, t.project) {
+    (Some(want), CachedAtom::Str(s)) => t.project_is_text && s != "" && s == want
+    _ => false
+  }
+}
+
+fn corpus_matches_archived(
+  t : CachedSearchThread,
+  members : Array[CachedSearchMember],
+  sessions_by_key : Map[String, CachedSearchSession],
+  archived_mode : Int,
+) -> Bool {
+  if archived_mode == 0 {
+    return true
+  }
+  let hidden = !(t.hidden_at is CachedAtom::Null)
+  let home_archived = match t.home {
+    CachedAtom::Str(hk) =>
+    match sessions_by_key.get(hk) {
+      Some(s) if !(s.archived_at is CachedAtom::Null) => {
+        let mut is_mem = false
+        for m in members {
+          match m.session {
+            CachedAtom::Str(sk) if sk == hk => {
+              is_mem = true
+              break
+            }
+            _ => ()
+          }
+        }
+        is_mem
+      }
+      _ => false
+    }
+    _ => false
+  }
+  if archived_mode == 1 {
+    !hidden && !home_archived
+  } else {
+    hidden || home_archived
+  }
+}
+
+fn corpus_matches_query(
+  t : CachedSearchThread,
+  members : Array[CachedSearchMember],
+  sessions_by_key : Map[String, CachedSearchSession],
+  query : String,
+  has_space : Bool,
+) -> Bool {
+  if !has_space {
+    match t.title_lo {
+      Some(s) if s.contains(query) => return true
+      _ => ()
+    }
+    match t.auto_title_lo {
+      Some(s) if s.contains(query) => return true
+      _ => ()
+    }
+    match t.first_text_lo {
+      Some(s) if s.contains(query) => return true
+      _ => ()
+    }
+    if t.said_text_lo.contains(query) {
+      return true
+    }
+    for m in members {
+      if m.session_lo.contains(query) {
+        return true
+      }
+      match sessions_by_key.get(m.session_key) {
+        Some(s) =>
+        match s.title_lo {
+          Some(st) if st.contains(query) => return true
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    return false
+  }
+  let title_parts : Array[String] = []
+  match t.title_lo {
+    Some(s) => title_parts.push(s)
+    None => ()
+  }
+  match t.auto_title_lo {
+    Some(s) => title_parts.push(s)
+    None => ()
+  }
+  match t.first_text_lo {
+    Some(s) => title_parts.push(s)
+    None => ()
+  }
+  for m in members {
+    match sessions_by_key.get(m.session_key) {
+      Some(s) =>
+      match s.title_lo {
+        Some(st) => title_parts.push(st)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let sess_parts : Array[String] = []
+  for m in members {
+    sess_parts.push(m.session_lo)
+  }
+  let haystack = host_shim::join_strings(title_parts, " ") + " " + t.said_text_lo + " " + host_shim::join_strings(sess_parts, " ")
+  haystack.contains(query)
+}
+
+fn search_chat_list_cached(
+  sp_db : sql_db::Db,
+  path : String,
+  conn_id : Int64,
+  og : Int,
+  oring : Int,
+  vg : Int,
+  vring : Int,
+  pg : Int,
+  now_ms : Int64,
+  query : String,
+  ws_scope : Array[base_codec::Json],
+  project_mode : Int,
+  filter_project : Option[String],
+  archived_mode : Int,
+  filter_model : Option[String],
+  filter_creator : Option[String],
+  limit : Double,
+  offset : Int,
+) -> Result[Option[base_codec::Json], readops_core::ReadError] {
+  let corpus = match search_corpus_standing(sp_db, path, conn_id, og, oring, vg, vring, pg, now_ms) {
+    Ok(Some(c)) => c
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  let nobody : Array[CachedSearchMember] = []
+  let empty_whole : Map[String, base_codec::Json] = Map::new()
+  let hits : Array[SearchRow] = []
+  let found_first : Map[String, base_codec::Json] = Map::new()
+  let has_space = query != "" && query.contains(" ")
+  for tid in corpus.by_thread.keys() {
+    let t = corpus.by_thread[tid]
+    if !corpus_matches_project(t, project_mode, filter_project) {
+      continue
+    }
+    let members = corpus.members_by_thread.get(tid).unwrap_or(nobody)
+    if !corpus_matches_archived(t, members, corpus.sessions_by_key, archived_mode) {
+      continue
+    }
+    if !corpus_matches_scope(t, members, corpus.sessions_by_key, ws_scope) {
+      continue
+    }
+    match filter_model {
+      Some(want_model) => {
+        let mut has_model = false
+        for m in members {
+          match corpus.sessions_by_key.get(m.session_key) {
+            Some(s) =>
+            match s.model_lo {
+              Some(ml) if ml.contains(want_model) => {
+                has_model = true
+                break
+              }
+              _ => ()
+            }
+            None => ()
+          }
+        }
+        if !has_model {
+          continue
+        }
+      }
+      None => ()
+    }
+    match filter_creator {
+      Some(want_creator) => {
+        let mut matches_creator = match t.created_by_lo {
+          Some(cl) => cl.contains(want_creator)
+          None => false
+        }
+        if !matches_creator {
+          for m in members {
+            match corpus.sessions_by_key.get(m.session_key) {
+              Some(s) =>
+              match s.created_by_lo {
+                Some(cl) if cl.contains(want_creator) => {
+                  matches_creator = true
+                  break
+                }
+                _ => ()
+              }
+              None => ()
+            }
+          }
+        }
+        if !matches_creator {
+          continue
+        }
+      }
+      None => ()
+    }
+    if query != "" {
+      if !corpus_matches_query(t, members, corpus.sessions_by_key, query, has_space) {
+        continue
+      }
+    }
+    let id_json = t.id.to_json()
+    if query != "" {
+      found_first.set(readops_core::id_key(id_json), t.first_text.to_json())
+    }
+    hits.push(SearchRow::{
+      id: id_json,
+      title: t.title.to_json(),
+      auto_title: t.auto_title.to_json(),
+      created_by: t.created_by.to_json(),
+      created_at: t.created_at.to_json(),
+      stamp: t.stamp.to_json(),
+      said: t.said.to_json(),
+      said_text: base_codec::json_null(),
+      first_text: base_codec::json_null(),
+      whole: empty_whole,
+    })
+  }
+  let total = hits.length()
+  let page_ids : Array[base_codec::Json] = []
+  if offset < total {
+    let mut k = offset
+    while k < total && (k - offset).to_double() < limit {
+      k = k + 1
+    }
+    let sorted = search_first(hits, k)
+    let mut i = offset
+    while i < k {
+      page_ids.push(base_codec::json_str(readops_core::id_key(sorted[i].id)))
+      i = i + 1
+    }
+  }
+  let threads : Array[base_codec::Json] = []
+  let sessions : Map[String, base_codec::Json] = Map::new()
+  let session_order : Array[String] = []
+  if page_ids.length() > 0 {
+    let whole : Map[String, Map[String, base_codec::Json]] = Map::new()
+    match sp_db.all(SEARCH_PAGE_ROWS_SQL, [readops_core::ids_json(page_ids)]) {
+      Ok(rs) => {
+        for i in 0..<rs.length() {
+          whole.set(readops_core::id_key(readops_core::field(rs[i], "id")), rs[i])
+        }
+      }
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<page_ids.length() {
+      let k = readops_core::js_text(page_ids[i])
+      match whole.get(k) {
+        Some(row) => {
+          match search_push_listed(sp_db, row, found_first.get(k).unwrap_or(base_codec::json_null()), query, threads, sessions, session_order) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  Ok(Some(search_answer(threads, sessions, session_order, total)))
+}

@@ -636,6 +636,8 @@ fn data_ready() -> base_codec::Json {
 
 /// Main entrypoint for `stillfail-pion --data <dir> [--sep <sep>]` (`main.mbt:1260-1271`).
 pub fn run_data(data : String, sep : String) -> Int {
+  // Standalone pion-reader subprocess serves an out-of-process Node writer whose commits do not move this process's write generations.
+  readops_chats::set_search_chats_cache_off(true)
   let shell_dir = data + "/shell"
   if !host_shim::start(shell_dir, true) {
     return 1
