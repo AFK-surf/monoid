@@ -31,6 +31,9 @@ let comma_round_kept : Array[(String, String, Bool, String)] = [
   // (the capsules over a chat's composer: ai-input's toolbar chips)
   ("stillfail/src/sfapp/chat_bar_node.pion", "", false, "phone floating glass bar"),
   ("", "stillfail/src/sfapp/chat_bar_node.pion", false, "phone floating glass bar"),
+  // (the floating jump pill group and unread return-to-bottom pill above the composer match its 30pt full-pill capsules)
+  ("ui/src/controls/float_pill_node.pion", "", false, "composer-top floating jump pill capsule"),
+  ("ui/src/controls/float_button_node.pion", "", false, "composer-top floating jump pill button"),
   ("stillfail/src/sfpages/screen_keys_tray_node.pion", "", true, "controls over a live screen"),
   // (filters and what is chosen among them: TaskBoardToolbar's filter chips are rounded-full)
   ("", "ui/src/controls/filter_pill_node.pion", false, "TaskBoardToolbar filter chips: rounded-full"),
