@@ -152,13 +152,29 @@ fn OpenedPackPending::advance_over_chat_writes(
 
 // read_opened_pack checks the parent's live prefix. Writes to other chat_opened rows do not affect it.
 fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
+  let _ = self.flush_limit(db, 0)
+}
+
+// One list written at most (those that no longer stand let go of without counting): whether any are still held.
+fn OpenedPackPending::flush_one(self : OpenedPackPending, db : sql::Sql) -> Bool {
+  self.flush_limit(db, 1)
+}
+
+// A list kept whose edges are all written (`pack_edges_len` of those asked) writes only the edges that moved: those
+// repaired (`pack_dirty`) and those asked since. Asked ones are only ever added to an entry, never taken out.
+fn OpenedPackPending::flush_limit(self : OpenedPackPending, db : sql::Sql, limit : Int) -> Bool {
+  let mut left = limit
   for k in self.pending.keys() {
+    if limit > 0 && left <= 0 { break }
     let p = match self.pending.get(k) { Some(v) => v; None => continue }
     self.pending.remove(k)
     let entry = p.entry
     if !physical_equal(p.db, db) || db.is_read_only() || db.is_closed() || entry.dirty || entry.dirty_targets.length() > 0 ||
     db.table_generation("chat") != p.chat_gen || db.table_generation("moved") != p.moved_gen ||
     db.table_generation("workspace") != p.ws_gen || db.soon_rollback_count() != p.losses { continue }
+    left -= 1
+    // (only over the very list this entry wrote or read: another's written since may have let go of its edges)
+    let delta = entry.pack_persisted && entry.pack_updated_at > 0L && entry.pack_edges_len <= entry.asked.length() && store::opened_pack_at(db, p.key) == entry.pack_updated_at
     let prefix : Array[base_codec::Json] = []
     for sig in entry.raw_prefix {
       prefix.push(base_codec::json_arr([base_codec::json_str(sig.0), pack_text(sig.1), base_codec::json_str(sig.2), base_codec::json_bool(sig.3)]))
@@ -168,8 +184,8 @@ fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
     let ranks : Array[base_codec::Json] = []
     let edges : Array[base_codec::Json] = []
     let seen : Map[String, Bool] = Map::new()
-    for item in entry.asked {
-      let (_, st, req) = item
+    for idx in 0..<entry.asked.length() {
+      let (_, st, req) = entry.asked[idx]
       let tk = st + "\u{1}" + req
       let at = base_codec::json_str(st)
       asked.push(at)
@@ -178,24 +194,27 @@ fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
         Some(Some(hit)) => base_codec::json_arr([base_codec::json_str(hit.id), base_codec::json_bool(hit.archived)])
         _ => base_codec::json_null()
       })
-      if !seen.contains(tk) {
+      if !seen.contains(tk) && (!delta || idx >= entry.pack_edges_len || entry.pack_dirty.contains(tk)) {
         seen.set(tk, true)
         edges.push(base_codec::json_arr([at, base_codec::json_str(req), base_codec::json_int(if fact.is_some() { 1 } else { 0 })]))
       }
     }
     for rank in entry.ranks_by_idx { ranks.push(base_codec::json_int(rank)) }
-    let fields = p.key
+    let fields = [p.key[0], p.key[1], p.key[2], p.key[3]]
     fields.push(base_codec::json_str(p.signature))
     for a in [prefix, asked, targets, entry.items_by_idx, ranks] { fields.push(base_codec::json_str(pack_array(a))) }
-    match store::opened_pack_put(db, fields, pack_array(edges)) {
+    match store::opened_pack_put(db, fields, pack_array(edges), full_edges=!delta) {
       sql::SqlResult::Ok(_) => {
         entry.pack_persisted = true
+        entry.pack_edges_len = entry.asked.length()
+        entry.pack_updated_at = store::opened_pack_at(db, p.key)
         entry.pack_dirty.clear()
         entry.pack_tail = 0
       }
       sql::SqlResult::Err(_) => ()
     }
   }
+  self.pending.length() > 0
 }
 
 fn pack_parse(row : Array[base_codec::Json], i : Int) -> Option[Array[base_codec::Json]] {
@@ -240,7 +259,7 @@ fn ClientCore::read_opened_pack(
   let pack_dirty : Map[String, Bool] = Map::new()
   for tk in dirty.keys() { pack_dirty.set(tk, true) }
   let entry = OpenedKeptEntry::{
-    pack_persisted: true, pack_dirty, pack_tail: 0,
+    pack_persisted: true, pack_dirty, pack_tail: 0, pack_edges_len: asked.length(), pack_updated_at: sql::col_int64(row, 6),
     split_raw: "",
     id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened"), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),

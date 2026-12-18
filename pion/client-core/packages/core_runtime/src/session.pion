@@ -327,8 +327,11 @@ fn is_loopback_http_url(url : String) -> Bool {
   url.starts_with("http://[::1]/")
 }
 
-fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
-  sess.core.flush_all_md_stores()
+// Whether `md_kept` has eviction pages left, and whether the core's held writes stopped short of the rest (`yield_now`).
+fn flush_session_md_stores(sess : RuntimeSession, yield_now : () -> Bool = fn() -> Bool { false }) -> (Bool, Bool) {
+  if sess.core.flush_md_stores_turn(yield_now=yield_now) {
+    return (sess.core.md_evicting(), true)
+  }
   sess.core.rows_memo.flush_listed(sess.core.db)
   sess.core.flush_entry_media()
   // `sess.core.router.md_stores` shares the same `MdStores` instance as `sess.core.md_stores`:
@@ -347,7 +350,7 @@ fn flush_session_md_stores(sess : RuntimeSession) -> Bool {
       None => ()
     }
   }
-  more
+  (more, false)
 }
 
 fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
