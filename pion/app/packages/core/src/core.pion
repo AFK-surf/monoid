@@ -20,6 +20,7 @@ struct Engine {
   restarts : Array[Double]
   auths : collections::OrderedMap[Int, (Result[String, String]) -> Unit]
   mut next_auth : Int
+  mut in_receive_said : Bool
 }
 
 ///|
@@ -965,8 +966,16 @@ pub fn perf_said(span : Double) -> String {
 /// answer nobody reads), before the frame decides what it does: what read the topic is built again, nothing else
 /// (@ui.on_message_said, "core"). Whether it was; else it is left for `receive`, as the frame is built.
 pub fn receive_said(text : String, bytes : Option[Bytes]) -> Bool {
-  receive_said_now(text, bytes)
+  let prev = engine.in_receive_said
+  engine.in_receive_said = true
+  let taken = receive_said_now(text, bytes)
+  engine.in_receive_said = prev
+  taken
 }
+
+///|
+/// Whether what runs now runs as `receive_said` takes a message (before the frame), not in `receive` (the frame's).
+pub fn receiving_said() -> Bool { engine.in_receive_said }
 
 ///|
 /// Pure supersession planner for `ui::on_messages_supersede("core", core::receive_supersede)`.
