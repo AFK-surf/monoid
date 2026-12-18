@@ -1159,8 +1159,8 @@ fn Sharing::pool_keep_due(self : Sharing, w : Option[World], now : Int64) -> Uni
         if expires != 0L && expires - now < AGY_LEND_MS { let _ = self.renew_agy_once(w, id, home) }
       }
       "vibe" => {
-        let (_, expires) = vibe_auth(w, home_of(self.data, p))
-        if expires != 0L && expires - now < VIBE_LEND_MS { let _ = self.renew_once(w, id) }
+        let (tokens, expires) = vibe_auth(w, home_of(self.data, p))
+        if expires != 0L && expires - now < vibe_thresholds(tokens).lend_ms { let _ = self.renew_once(w, id) }
       }
       _ => ()
     }

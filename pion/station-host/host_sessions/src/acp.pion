@@ -65,36 +65,52 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
 }
 
-// Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn.
-fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String) -> Unit {
-  if self.runtime != "vibe" || self.profile_id == "" { return }
+// Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn
+// (or before a turn starts when remaining lease is below `min_ms`). Matches TS `vibe.ts` `#refreshLentInPlace`:
+// - if the returned expiry does not advance past `max(prev_until, now) + lead_ms`, back off 30 s to avoid spinning;
+// - if the host reports `LOGIN_OVER`, stop retrying for this session.
+fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String, before_turn~ : Bool = false) -> Unit {
+  if self.runtime != "vibe" || self.profile_id == "" || self.warm.vibe_login_over { return }
   let share = match self.warm.vibe_share { Some(sh) => sh; None => return }
   let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+  let disk_tokens = match w {
+    Some(world) => vibe_read_oidc_tokens(world, profile_home + "/vibe/home/oidc_tokens.json")
+    None => None
+  }
+  let th = match disk_tokens { Some(t) => host_upkeep::vibe_thresholds(t); None => host_upkeep::vibe_thresholds(base_codec::json_null()) }
+  let prev_until = match self.sign_in_until { Some(u) => u; None => 0L }
   match self.warm.vibe_renew_replies {
     Some(q) => match q.try_recv() {
       Ok(Some(rep)) => match rep.result {
         Ok(ans) => {
           self.warm.vibe_renew_inflight = false
-          let disk_until = match w {
-            Some(world) => match vibe_read_oidc_tokens(world, profile_home + "/vibe/home/oidc_tokens.json") { Some(t) => vibe_tokens_exp_ms(t); None => 0L }
-            None => 0L
-          }
+          let disk_until = match disk_tokens { Some(t) => vibe_tokens_exp_ms(t); None => 0L }
           let ans_until = json_int64_field(ans.json(), "expiresAt")
           let next_until = if disk_until > 0L { disk_until } else { ans_until }
-          if next_until > 0L { self.sign_in_until = Some(next_until) }
+          let floor = if prev_until > now { prev_until } else { now }
+          if next_until > floor + th.live_lead_ms {
+            self.sign_in_until = Some(next_until)
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
         }
-        Err(_) => {
+        Err(e) => {
           self.warm.vibe_renew_inflight = false
-          self.warm.vibe_renew_retry_at = now + 30000L
+          if e.contains(host_upkeep::HOST_LOGIN_EXPIRED_PREFIX) {
+            self.warm.vibe_login_over = true
+          } else {
+            self.warm.vibe_renew_retry_at = now + 30000L
+          }
         }
       }
       _ => ()
     }
     None => ()
   }
-  if self.warm.vibe_renew_inflight || now < self.warm.vibe_renew_retry_at { return }
+  if self.warm.vibe_login_over || self.warm.vibe_renew_inflight || now < self.warm.vibe_renew_retry_at { return }
   let until = match self.sign_in_until { Some(u) if u > 0L => u; _ => return }
-  if until - now > host_upkeep::VIBE_LIVE_RENEW_LEAD_MS { return }
+  let trigger_ms = if before_turn { th.min_ms } else { th.live_lead_ms }
+  if until - now > trigger_ms { return }
   let q = match self.warm.vibe_renew_replies {
     Some(existing) => existing
     None => { let created = host_mesh::ReplyQueue::new(4); self.warm.vibe_renew_replies = Some(created); created }
@@ -142,6 +158,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     p.said_in_msg = ""
     p.warm.silent_since_wall_ms = None
     p.state.reset_proxy_rearms()
+    p.maybe_renew_vibe_live(w, input.profile_home, before_turn=true)
   }
   let eff_skills : Option[String] = match skills_dir {
     Some(_) => skills_dir

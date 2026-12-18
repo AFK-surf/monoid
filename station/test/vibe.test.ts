@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import {
-  VIBE_LENT_RENEW_MS,
   VIBE_LIVE_RENEW_LEAD_MS,
+  VIBE_LIVE_RENEW_RETRY_MS,
   VIBE_OIDC_ENTRY,
   VibeDriver,
   vibeAuthMechanismFile,
@@ -22,11 +22,13 @@ import {
   vibeRenew,
   vibeScrubbed,
   vibeSessions,
+  vibeThresholds,
   vibeTokensFile,
   vibeTokensIn,
   vibeTurnUsage,
   vibeVersionOk,
 } from "../src/agents/vibe.ts";
+import { ProfileLoginOver } from "../src/accounts/console.ts";
 import { fxContext, instructionsHash } from "../src/agents/fx.ts";
 import { accessKinds } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
@@ -383,13 +385,26 @@ test("vibe lease uses min(expires_at, id_token_expires_at), allowlists lent fiel
   }
 });
 
-test("vibe borrowed session re-borrows and rewrites oidc_tokens.json in place while alive and preserves lease across snapshot", async () => {
+test("vibe borrowed session only arms live-renew during active turns, backs off on non-advancing expiry, stops on ProfileLoginOver, and scales thresholds from JWT", async () => {
+  const mkJwt = (iat: number, exp: number) =>
+    `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ iat, exp })).toString("base64url")}.sig`;
+  assert.deepEqual(vibeThresholds({ id_token: mkJwt(1000, 1900) }), {
+    ttlMs: 900_000, lendMs: 720_000, minMs: 600_000, liveLeadMs: 180_000, keepMs: 120_000,
+  });
+  assert.deepEqual(vibeThresholds({ id_token: mkJwt(1000, 1300) }), {
+    ttlMs: 300_000, lendMs: 240_000, minMs: 200_000, liveLeadMs: 60_000, keepMs: 45_000,
+  });
+  assert.deepEqual(vibeThresholds({}), {
+    ttlMs: 900_000, lendMs: 720_000, minMs: 600_000, liveLeadMs: 180_000, keepMs: 120_000,
+  });
+
   const home = mkdtempSync(join(tmpdir(), "vibe-live-renew-"));
   try {
     mkdirSync(vibeHome(home), { recursive: true, mode: 0o700 });
     let nowMs = 1_000_000_000;
     const timers: Array<{ delay: number; fn: () => void; cancelled: boolean }> = [];
     const writeBundle = (accessToken: string, idExpMs: number) => {
+      const idExpSec = Math.floor(idExpMs / 1000);
       const inner = {
         version: 1,
         issuer: "https://auth.mistral.ai",
@@ -398,19 +413,21 @@ test("vibe borrowed session re-borrows and rewrites oidc_tokens.json in place wh
         subject: "sub-1",
         access_token: accessToken,
         refresh_token: null,
-        id_token: "id-tok",
-        expires_at: Math.floor((idExpMs + 2700_000) / 1000),
-        id_token_expires_at: Math.floor(idExpMs / 1000),
+        id_token: mkJwt(idExpSec - 900, idExpSec),
+        expires_at: idExpSec + 2700,
+        id_token_expires_at: idExpSec,
       };
       writeFileSync(vibeTokensFile(home), JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(inner) } }));
     };
     const initialUntil = nowMs + 15 * 60_000;
     writeBundle("acc-initial", initialUntil);
 
+    let mode: "stale" | "advance" | "over" = "stale";
     let reborrowCalls = 0;
     const renewedUntil = nowMs + 27 * 60_000;
-    let resolveRearmed!: () => void;
-    const rearmed = new Promise<void>((r) => (resolveRearmed = r));
+    let onTimerPush: (() => void) | null = null;
+    const nextTimer = () => new Promise<void>((r) => { onTimerPush = r; });
+
     const profile: Profile = { id: "sh-vibe-1", name: "Borrowed Mistral", runtime: "vibe", access: { kind: "subscription" }, home, env: { PATH: fakePath } };
     const driver = new VibeDriver({
       data,
@@ -418,15 +435,24 @@ test("vibe borrowed session re-borrows and rewrites oidc_tokens.json in place wh
       after: (delay, fn) => {
         const entry = { delay, fn, cancelled: false };
         timers.push(entry);
-        if (timers.length === 2) resolveRearmed();
+        const cb = onTimerPush;
+        onTimerPush = null;
+        cb?.();
         return () => { entry.cancelled = true; };
       },
       lent: {
         borrowed: (p) => p.id === profile.id,
         write: async () => {
           reborrowCalls++;
-          writeBundle(`acc-live-${reborrowCalls}`, renewedUntil);
-          return renewedUntil;
+          if (mode === "stale") {
+            // Host keeps returning the exact same non-advancing expiry (e.g. UseKept while offline).
+            return initialUntil;
+          }
+          if (mode === "advance") {
+            writeBundle(`acc-live-${reborrowCalls}`, renewedUntil);
+            return renewedUntil;
+          }
+          throw new ProfileLoginOver(profile.id);
         },
       },
     });
@@ -436,40 +462,56 @@ test("vibe borrowed session re-borrows and rewrites oidc_tokens.json in place wh
     const session = await driver.open(options, () => {});
     let activeSession = session;
     try {
+      // Idle borrowed Vibe session arms NO timer and is hot-reloadable (never evicted by outlived).
       assert.equal(reborrowCalls, 0);
-      assert.equal(session.outlived!(), false);
+      assert.equal(timers.length, 0);
+      assert.equal(session.credentialLease!().kind, "hot_reloadable");
       assert.equal(session.credentialLease!().expiresAtMs, initialUntil);
 
-      // Fire the live-renewal timer scheduled at (initialUntil - VIBE_LIVE_RENEW_LEAD_MS - nowMs).
+      // Snapshot + adopt round-trip mid-turn preserves signInUntil & signInOpenedAt and arms the live-renew timer.
+      const snap = session.snapshot() as Record<string, unknown>;
+      assert.equal(snap.signInUntil, initialUntil);
+      assert.equal(snap.signInOpenedAt, openedAt);
+      const busySnap = { ...snap, turn: { busy: true, aborting: false } };
+      session.detach();
+      const busySession = await driver.adopt(options, busySnap, () => {});
+      activeSession = busySession;
+      assert.equal(busySession.credentialLease!().expiresAtMs, initialUntil);
       assert.equal(timers.length, 1);
       assert.equal(timers[0]!.delay, initialUntil - VIBE_LIVE_RENEW_LEAD_MS - nowMs);
+
+      // P1: host returns the exact same bundle -> must back off 30s (VIBE_LIVE_RENEW_RETRY_MS), never spin at 1s.
       nowMs = initialUntil - VIBE_LIVE_RENEW_LEAD_MS;
+      const waitBackoff = nextTimer();
       timers[0]!.fn();
-      await rearmed;
-
+      await waitBackoff;
       assert.equal(reborrowCalls, 1);
-      const onDisk = vibeTokensIn(readFileSync(vibeTokensFile(home), "utf8"));
-      assert.equal(onDisk?.access_token, "acc-live-1");
-      assert.equal(onDisk?.refresh_token, null);
-      assert.equal(session.credentialLease!().expiresAtMs, renewedUntil);
-      // Still not outlived because live renewal extended signInUntil past VIBE_LENT_RENEW_MS.
-      assert.equal(session.outlived!(), false);
+      assert.equal(timers.length, 2);
+      assert.equal(timers[1]!.delay, VIBE_LIVE_RENEW_RETRY_MS);
 
-      // Handover snapshot carries signInUntil and signInOpenedAt, and adopt restores them cleanly.
-      const snap = session.snapshot() as Record<string, unknown>;
-      assert.equal(snap.signInUntil, renewedUntil);
-      assert.equal(snap.signInOpenedAt, openedAt);
-      session.detach();
-      const adopted = await driver.adopt(options, snap, () => {});
-      activeSession = adopted;
-      assert.equal(adopted.credentialLease!().expiresAtMs, renewedUntil);
-      assert.equal(adopted.outlived!(), false);
-      nowMs = renewedUntil - VIBE_LENT_RENEW_MS + 1000;
-      assert.equal(adopted.outlived!(), true);
+      // Next retry advances expiry -> updates disk & signInUntil and arms next normal lead timer.
+      mode = "advance";
+      const waitAdvanced = nextTimer();
+      timers[1]!.fn();
+      await waitAdvanced;
+      assert.equal(reborrowCalls, 2);
+      const onDisk = vibeTokensIn(readFileSync(vibeTokensFile(home), "utf8"));
+      assert.equal(onDisk?.access_token, "acc-live-2");
+      assert.equal(onDisk?.refresh_token, null);
+      assert.equal(busySession.credentialLease!().expiresAtMs, renewedUntil);
+      assert.equal(timers.length, 3);
+      assert.equal(timers[2]!.delay, renewedUntil - VIBE_LIVE_RENEW_LEAD_MS - nowMs);
+
+      // P2-2: ProfileLoginOver stops retrying permanently (no 4th timer scheduled).
+      mode = "over";
+      timers[2]!.fn();
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      assert.equal(reborrowCalls, 3);
+      assert.equal(timers.length, 3);
     } finally {
       await activeSession.dispose();
     }
-    assert.equal(timers.every((t) => t.cancelled || t === timers[0]), true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

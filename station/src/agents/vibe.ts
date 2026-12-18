@@ -20,6 +20,7 @@
 //   it reached is in `usage_update`s.
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { ProfileLoginOver } from "../accounts/console.ts";
 import { loadMesh } from "../mesh/native.ts";
 import { keepLocal, profileFetch } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
@@ -35,10 +36,8 @@ import type { Events } from "./own-process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel } from "./profiles.ts";
 import {
   cleanEnv,
-  credentialLeaseLentExpired,
-  credentialLeaseNeedsEviction,
   externalCredentialLease,
-  processBoundCredentialLease,
+  hotReloadableCredentialLease,
   uuid,
   type CredentialLease,
   type OpenOptions,
@@ -63,17 +62,53 @@ export const vibeAuthMechanismFile = (home: string) => join(vibeHome(home), "aut
 const vibeRefreshLockFile = (home: string) => join(vibeHome(home), ".oidc_tokens.json.refresh.lock");
 const vibeSlotLockFile = (home: string) => join(vibeHome(home), ".oidc_tokens.json.lock");
 
-/// Borrowed Mistral Vibe OIDC token thresholds, scaled proportionally from agy's 50/42/40/10/5 min (for 60 min tokens)
-/// to Mistral's measured 15 min `id_token` TTL (access_token lasts 60 min, id_token lasts 900 s, Vibe requires a fresh
-/// id_token with 30 s leeway on every call).
+/// Default Mistral Vibe OIDC token thresholds (15 min `id_token` TTL fallback when JWT `iat`/`exp` is absent).
+/// Actual thresholds are computed dynamically from `id_token` JWT `exp - iat` by `vibeThresholds()`.
+export const VIBE_DEFAULT_TTL_MS = 15 * 60_000;
+const VIBE_MIN_TTL_MS = 2 * 60_000;
+const VIBE_MAX_TTL_MS = 60 * 60_000;
 export const VIBE_RENEW_THRESHOLD_MS = 12 * 60_000;
-export const VIBE_LENT_RENEW_MS = 9 * 60_000;
 export const VIBE_LIVE_RENEW_LEAD_MS = 3 * 60_000;
-const VIBE_LIVE_RENEW_RETRY_MS = 30_000;
-const VIBE_LENT_LEAST_MS = 2 * 60_000;
-export const VIBE_LENT_EXPIRE_MARGIN_MS = 60_000;
-export const VIBE_LENT_MIN_RUN_MS = 60_000;
+export const VIBE_LIVE_RENEW_RETRY_MS = 30_000;
 const VIBE_OIDC_HTTP_TIMEOUT_MS = 30_000;
+
+export type VibeThresholds = {
+  ttlMs: number;
+  lendMs: number;
+  minMs: number;
+  liveLeadMs: number;
+  keepMs: number;
+};
+
+function jwtClaims(token: unknown): { iat: number | null; exp: number | null } {
+  if (typeof token !== "string") return { iat: null, exp: null };
+  const parts = token.split(".");
+  if (parts.length < 2) return { iat: null, exp: null };
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
+    const iat = typeof payload?.iat === "number" && Number.isFinite(payload.iat) && payload.iat > 0 ? payload.iat : null;
+    const exp = typeof payload?.exp === "number" && Number.isFinite(payload.exp) && payload.exp > 0 ? payload.exp : null;
+    return { iat, exp };
+  } catch {
+    return { iat: null, exp: null };
+  }
+}
+
+/// Derives host/borrower thresholds proportionally from `id_token` JWT `exp - iat` (clamped to [2m, 60m],
+/// defaulting to 15m when absent) with safe floors above Vibe's 30 s expiry leeway.
+/// Matches Pion `host_upkeep::vibe_thresholds` identically.
+export function vibeThresholds(tokens: Json | null): VibeThresholds {
+  const { iat, exp } = jwtClaims(tokens?.id_token);
+  const rawTtlMs = iat !== null && exp !== null && exp > iat ? Math.floor((exp - iat) * 1000) : VIBE_DEFAULT_TTL_MS;
+  const ttlMs = Math.max(VIBE_MIN_TTL_MS, Math.min(VIBE_MAX_TTL_MS, rawTtlMs));
+  return {
+    ttlMs,
+    lendMs: Math.max(90_000, Math.floor((ttlMs * 4) / 5)),
+    minMs: Math.max(75_000, Math.floor((ttlMs * 2) / 3)),
+    liveLeadMs: Math.max(45_000, Math.min(3 * 60_000, Math.floor(ttlMs / 5))),
+    keepMs: Math.max(45_000, Math.min(2 * 60_000, Math.floor((ttlMs * 2) / 15))),
+  };
+}
 
 /// Known `OidcTokens` fields (mistral-vibe 3.2.4, `extra="forbid"`) allowed to leave a host when lending.
 /// `refresh_token` is never included and is always set to `null`.
@@ -149,15 +184,7 @@ export function vibeAuthMechanismJson(): string {
 }
 
 function jwtExpSec(token: unknown): number | null {
-  if (typeof token !== "string") return null;
-  const parts = token.split(".");
-  if (parts.length < 2) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8"));
-    return typeof payload?.exp === "number" && Number.isFinite(payload.exp) ? payload.exp : null;
-  } catch {
-    return null;
-  }
+  return jwtClaims(token).exp;
 }
 
 function isAllowedOidcUrl(raw: string): boolean {
@@ -190,12 +217,13 @@ async function withVibeFileLock<T>(path: string, fn: () => Promise<T>): Promise<
   }
   let guard: { release(): void } | null = null;
   try {
-    if (vibeNativeLock) {
-      try {
-        guard = await vibeNativeLock(path);
-      } catch {
-        throw new Error("the Mistral Vibe sign-in refresh lock is busy");
-      }
+    if (!vibeNativeLock) {
+      throw new Error("the Mistral Vibe sign-in refresh lock is unavailable");
+    }
+    try {
+      guard = await vibeNativeLock(path);
+    } catch {
+      throw new Error("the Mistral Vibe sign-in refresh lock is busy");
     }
     return await fn();
   } finally {
@@ -216,14 +244,14 @@ export async function vibeRenew(
 ): Promise<void> {
   const nowFn = opts?.now ?? (() => wall.now());
   const fetchFn = opts?.fetch ?? profileFetch;
-  const minValidMs = opts?.minValidMs ?? VIBE_RENEW_THRESHOLD_MS;
   const file = vibeTokensFile(home);
   await mkdir(vibeHome(home), { recursive: true, mode: 0o700 });
   await withVibeFileLock(vibeRefreshLockFile(home), async () => {
     const rawText = await readFile(file, "utf8").catch(() => "");
     const tokens = vibeTokensIn(rawText);
     if (!tokens) throw new Error("the Mistral Vibe sign-in has nothing to renew it with");
-    const currentExpMs = vibeExpiryIn(rawText);
+    const minValidMs = opts?.minValidMs ?? vibeThresholds(tokens).lendMs;
+    const currentExpMs = vibeLeaseUntil(tokens);
     if (currentExpMs - nowFn() >= minValidMs) return;
     const refreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token : "";
     if (!refreshToken) throw new Error("no refresh token");
@@ -434,11 +462,14 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     this.afterFn = options.after ?? wall.after;
   }
 
-  /// A borrowed Mistral sign-in with little left (`VIBE_LENT_RENEW_MS`) is lent again before a process opens on it.
+  /// A borrowed Mistral sign-in with little left (`vibeThresholds().minMs`) is lent again before a process opens on it.
   private async renewLent(profile: Profile): Promise<void> {
-    const until = await vibeExpiry(profile.home);
-    if (until - this.nowFn() >= VIBE_LENT_RENEW_MS) return;
-    if (this.lent!.reachable?.() === false && until - this.nowFn() >= VIBE_LENT_LEAST_MS) {
+    const rawText = await readFile(vibeTokensFile(profile.home), "utf8").catch(() => "");
+    const tokens = vibeTokensIn(rawText);
+    const until = vibeLeaseUntil(tokens);
+    const { minMs, keepMs } = vibeThresholds(tokens);
+    if (until - this.nowFn() >= minMs) return;
+    if (this.lent!.reachable?.() === false && until - this.nowFn() >= keepMs) {
       log.info("agents::vibe", "its borrowed sign-in runs out soon and no host can be asked yet; it goes on with the one it has", { profile: profile.id });
       void this.lent!.write(profile).catch(() => {});
       return;
@@ -446,7 +477,7 @@ export class VibeDriver extends AcpDriver<VibeSession> {
     try {
       await this.lent!.write(profile);
     } catch (error) {
-      if (until - this.nowFn() < VIBE_LENT_LEAST_MS) throw error;
+      if (until - this.nowFn() < keepMs) throw error;
       log.warn("agents::vibe", "its borrowed sign-in runs out soon and no new one was lent; it goes on with the one it has", { profile: profile.id, error: (error as Error).message });
     }
   }
@@ -543,8 +574,10 @@ export class VibeSession extends AcpSession {
   readonly profileId: string;
   private signInUntil: number | null;
   private signInOpenedAt: number | null;
+  #liveLeadMs: number = VIBE_LIVE_RENEW_LEAD_MS;
   #liveRenewStop: (() => void) | null = null;
   #liveRenewDisposed = false;
+  #loginOver = false;
 
   constructor(
     driver: VibeDriver,
@@ -568,47 +601,70 @@ export class VibeSession extends AcpSession {
     this.profileId = options.profile.id;
     this.signInUntil = signInUntil;
     this.signInOpenedAt = signInUntil !== null ? now() : null;
-    this.#armLiveRenew();
   }
 
-  /// Schedules in-process re-borrowing and atomic `oidc_tokens.json` rewrite before `id_token_expires_at`
-  /// lapses during a long turn (Vibe reloads `oidc_tokens.json` from disk when its token nears expiry).
+  /// Schedules in-process re-borrowing and atomic `oidc_tokens.json` rewrite ONLY while a turn is running.
   #armLiveRenew() {
-    this.#liveRenewStop?.();
-    this.#liveRenewStop = null;
-    if (this.#liveRenewDisposed || this.signInUntil === null || !this.#lent?.borrowed(this.#profile)) return;
-    const delay = Math.max(1000, this.signInUntil - VIBE_LIVE_RENEW_LEAD_MS - this.#now());
-    // timer: borrowed Mistral Vibe id_token expiry; re-borrows and rewrites oidc_tokens.json in place before expiry
+    this.#stopLiveRenew();
+    if (this.#liveRenewDisposed || this.#loginOver || !this.busy() || this.signInUntil === null || !this.#lent?.borrowed(this.#profile)) return;
+    const delay = Math.max(1000, this.signInUntil - this.#liveLeadMs - this.#now());
+    // timer: borrowed Mistral Vibe id_token expiry during active turn; re-borrows and rewrites oidc_tokens.json in place
     this.#liveRenewStop = this.#after(delay, () => {
       this.#liveRenewStop = null;
-      void this.#refreshLentInPlace();
+      void this.#refreshLentInPlace(true);
     });
   }
 
-  async #refreshLentInPlace() {
-    if (this.#liveRenewDisposed || !this.#lent) return;
+  #armLiveRetry() {
+    this.#stopLiveRenew();
+    if (this.#liveRenewDisposed || this.#loginOver || !this.busy()) return;
+    // timer: retry borrowed Mistral Vibe live renewal after transient failure or non-advancing expiry
+    this.#liveRenewStop = this.#after(VIBE_LIVE_RENEW_RETRY_MS, () => {
+      this.#liveRenewStop = null;
+      void this.#refreshLentInPlace(true);
+    });
+  }
+
+  #stopLiveRenew() {
+    this.#liveRenewStop?.();
+    this.#liveRenewStop = null;
+  }
+
+  async #refreshLentInPlace(reschedule: boolean) {
+    if (this.#liveRenewDisposed || this.#loginOver || !this.#lent) return;
+    const prevUntil = this.signInUntil ?? 0;
+    const now = this.#now();
     try {
       const lentUntil = await this.#lent.write(this.#profile);
-      const diskUntil = await vibeExpiry(this.#home);
+      const raw = await readFile(vibeTokensFile(this.#home), "utf8").catch(() => "");
+      const tokens = vibeTokensIn(raw);
+      const diskUntil = vibeLeaseUntil(tokens);
       const nextUntil = diskUntil > 0 ? diskUntil : lentUntil;
-      if (nextUntil > 0) this.signInUntil = nextUntil;
-      if (!this.#liveRenewDisposed) this.#armLiveRenew();
-    } catch (error) {
-      log.warn("agents::vibe", "borrowed Mistral Vibe live renewal failed; will retry", { profile: this.profileId, error: (error as Error).message });
-      if (!this.#liveRenewDisposed) {
-        // timer: retry borrowed Mistral Vibe live renewal after transient failure
-        this.#liveRenewStop = this.#after(VIBE_LIVE_RENEW_RETRY_MS, () => {
-          this.#liveRenewStop = null;
-          void this.#refreshLentInPlace();
-        });
+      const nextLead = tokens ? vibeThresholds(tokens).liveLeadMs : this.#liveLeadMs;
+      const floor = Math.max(prevUntil, now);
+      if (nextUntil > floor + nextLead) {
+        this.signInUntil = nextUntil;
+        this.#liveLeadMs = nextLead;
+        if (reschedule) this.#armLiveRenew();
+        return;
       }
+      log.warn("agents::vibe", "borrowed Mistral Vibe renewal did not advance expiry; backing off", { profile: this.profileId, prevUntil, nextUntil });
+      if (reschedule) this.#armLiveRetry();
+    } catch (error) {
+      if (error instanceof ProfileLoginOver || (error instanceof Error && error.message.includes("the host's login has expired:"))) {
+        this.#loginOver = true;
+        this.#stopLiveRenew();
+        log.warn("agents::vibe", "borrowed Mistral Vibe host login is over; stopping live renewal", { profile: this.profileId });
+        return;
+      }
+      log.warn("agents::vibe", "borrowed Mistral Vibe live renewal failed; will retry", { profile: this.profileId, error: (error as Error).message });
+      if (reschedule) this.#armLiveRetry();
     }
   }
 
   #disarmLiveRenew() {
     this.#liveRenewDisposed = true;
-    this.#liveRenewStop?.();
-    this.#liveRenewStop = null;
+    this.#stopLiveRenew();
   }
 
   override async dispose(): Promise<void> {
@@ -623,17 +679,9 @@ export class VibeSession extends AcpSession {
 
   credentialLease(): CredentialLease {
     if (this.signInUntil !== null) {
-      return processBoundCredentialLease(this.profileId, this.signInUntil, this.signInOpenedAt);
+      return hotReloadableCredentialLease(this.profileId, this.signInUntil, this.signInOpenedAt);
     }
     return externalCredentialLease(this.profileId);
-  }
-
-  outlived() {
-    return credentialLeaseNeedsEviction(this.credentialLease(), this.#now(), VIBE_LENT_RENEW_MS);
-  }
-
-  lentExpired() {
-    return credentialLeaseLentExpired(this.credentialLease(), this.#now(), VIBE_LENT_EXPIRE_MARGIN_MS, VIBE_LENT_MIN_RUN_MS);
   }
 
   named(id: string) {
@@ -751,7 +799,7 @@ export class VibeSession extends AcpSession {
     this.context = { used: n(snapshot.context?.used), size: n(snapshot.context?.size) };
     this.signInUntil = typeof snapshot.signInUntil === "number" && Number.isFinite(snapshot.signInUntil) ? snapshot.signInUntil : null;
     this.signInOpenedAt = typeof snapshot.signInOpenedAt === "number" && Number.isFinite(snapshot.signInOpenedAt) ? snapshot.signInOpenedAt : null;
-    this.#armLiveRenew();
+    if (this.busy()) this.#armLiveRenew();
   }
 
   protected updated(update: Json, _owner: string | null) {
@@ -762,6 +810,7 @@ export class VibeSession extends AcpSession {
   }
 
   protected ending(id: string, answer: Json) {
+    this.#stopLiveRenew();
     const usage = vibeTurnUsage(answer);
     if (usage === null) return;
     this.transcript?.keep(this.sessionId, { type: "usage", run: id.slice(id.indexOf(":") + 1), model: this.model, usage, calls: 1, context: this.context.used, window: this.context.size });
@@ -779,15 +828,30 @@ export class VibeSession extends AcpSession {
   #said = false;
 
   /// A prompt is given once its model and effort are set (`retune`).
+  /// For a borrowed Mistral subscription, refreshes `oidc_tokens.json` in place before starting the turn
+  /// when remaining lease is below `minMs`, and arms in-process live renewal only while this turn runs.
   async prompt(text: string) {
     if (this.#tuning !== null) await this.#tuning;
+    if (!this.#loginOver && this.#lent?.borrowed(this.#profile)) {
+      const raw = await readFile(vibeTokensFile(this.#home), "utf8").catch(() => "");
+      const tokens = vibeTokensIn(raw);
+      const { minMs, liveLeadMs } = vibeThresholds(tokens);
+      this.#liveLeadMs = liveLeadMs;
+      const diskUntil = vibeLeaseUntil(tokens);
+      if (diskUntil > 0) this.signInUntil = diskUntil;
+      if ((this.signInUntil ?? 0) - this.#now() < minMs) {
+        await this.#refreshLentInPlace(false);
+      }
+    }
     try {
       await super.prompt(text);
     } catch (error) {
+      this.#stopLiveRenew();
       if (this.#said && this.#given !== null) this.#given.due = true;
       this.#said = false;
       throw error;
     }
+    if (this.busy()) this.#armLiveRenew();
     if (this.#said && this.#given !== null) {
       this.#said = false;
       this.#noteGiven(this.#given.hash);

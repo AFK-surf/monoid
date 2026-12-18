@@ -85,4 +85,16 @@ test "share_vibe: vibe_lease_until picks min(expires_at, id_token_expires_at), a
   let url = "https://auth.mistral.ai/oauth2/device/verify?user_code=ABCD-1234"
   debug_assert(pool_said_url(Some(url), "vibe") == Some(url), "pool_said_url accepts Mistral device verify URL")
   debug_assert(pool_said_url(Some("https://evil.example/oauth2/device/verify?user_code=ABCD-1234"), "vibe") is None, "pool_said_url rejects non-Mistral host")
+
+  // Dynamic thresholds scale proportionally from id_token JWT exp - iat.
+  let mk_jwt = fn(iat : Int, exp : Int) -> String {
+    let p = base_codec::base64url_encode(("{\"iat\":" + iat.to_string() + ",\"exp\":" + exp.to_string() + "}").to_bytes())
+    "eyJhbGciOiJSUzI1NiJ9." + p + ".sig"
+  }
+  let th15 = vibe_thresholds(base_codec::json_obj([("id_token", base_codec::json_str(mk_jwt(1000, 1900)))]))
+  debug_assert(th15.ttl_ms == 900000L && th15.lend_ms == 720000L && th15.min_ms == 600000L && th15.live_lead_ms == 180000L && th15.keep_ms == 120000L, "15m jwt thresholds")
+  let th5 = vibe_thresholds(base_codec::json_obj([("id_token", base_codec::json_str(mk_jwt(1000, 1300)))]))
+  debug_assert(th5.ttl_ms == 300000L && th5.lend_ms == 240000L && th5.min_ms == 200000L && th5.live_lead_ms == 60000L && th5.keep_ms == 45000L, "5m jwt thresholds")
+  let th_def = vibe_thresholds(base_codec::json_obj([]))
+  debug_assert(th_def.ttl_ms == 900000L && th_def.lend_ms == 720000L, "missing id_token defaults to 15m")
 }
