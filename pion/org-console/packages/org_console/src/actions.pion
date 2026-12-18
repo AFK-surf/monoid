@@ -232,7 +232,7 @@ fn spans_within(base : Array[String], cap : Option[Int64]) -> Array[String] {
 fn dialog_cap(a : App) -> Option[Int64] {
   match a.dialog {
     "bindingAdd" => if a.role == "" || a.role == "owner" || a.reach == "" { None } else { binding_cap(a, a.role, if a.reach == "org" { "org" } else { "team" }, a.reach) }
-    "accessAdd" => binding_cap(a, "ws_member", "workspace", str(a.item, "id"))
+    "accessAdd" | "intervene" => binding_cap(a, "ws_member", "workspace", str(a.item, "id"))
     _ => None
   }
 }
@@ -241,6 +241,14 @@ fn dialog_spans(a : App) -> Array[String] {
   match a.dialog {
     "bindingAdd" => spans_within(binding_spans, dialog_cap(a))
     "accessAdd" => spans_within(rule_spans, dialog_cap(a))
+    "intervene" => match dialog_cap(a) {
+      Some(limit) => {
+        let now = (ui::wall_ms() / 1000.0).to_int64()
+        // (an intervention lasts two hours at most: cap only when the caller's own access ends sooner)
+        if limit < now + 7190L { spans_within(intervene_spans, Some(limit)) } else { intervene_spans }
+      }
+      None => intervene_spans
+    }
     _ => []
   }
 }
@@ -252,7 +260,7 @@ fn fit_span(a : App) -> Unit {
 }
 
 fn intervene_ok(a : App) -> Bool {
-  has(intervene_spans, a.span) && a.fields[0].text().trim() != "" && str(a.me, "sub") != ""
+  has(dialog_spans(a), a.span) && trim_text(a.fields[0].text()) != "" && str(a.me, "sub") != ""
 }
 
 // (the teams a team may move under: not itself nor what is under it, nor deeper than ten)

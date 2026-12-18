@@ -402,7 +402,7 @@ fn form(n : view::View, a : App) -> Unit {
       label_head(n, a, "workspaceRole")
       dialog_segments(n, a, "workspaceRole", ["member", "admin"], "ws.", fn() { a.role }, fn(r) { a.role = r })
       label_head(n, a, "lasts")
-      dialog_segments(n, a, "lasts", intervene_spans, "span.", fn() { a.span }, fn(s) { a.span = s })
+      span_segments(n, a)
       entry(n, a, a.fields[0], tr(a, "reason"))
     }
     "bindingAdd" => binding_form(n, a)

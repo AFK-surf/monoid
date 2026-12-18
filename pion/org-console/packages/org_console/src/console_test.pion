@@ -1686,6 +1686,35 @@ test "an admin whose own access ends within a day gives up to its end and no lat
   b.reach = "t_client"
   fit_span(b)
   if dialog_spans(b).join(",") != "86400,604800,cap" || b.span != "cap" { panic(dialog_spans(b).join(",")) }
+  // Break-glass interventions also respect the caller's remaining workspace access: 20m, 55m, >2h, and unlimited.
+  let now = (ui::wall_ms() / 1000.0).to_int64()
+  let short_sent : Array[String] = []
+  let c20 = sample("teamAdmin", false, send=fn(x) { short_sent.push(x) })
+  c20.me = json("{\"sub\":\"u_adm\"}")
+  let cap20 = now + 20L * 60L
+  with_perms(c20, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", cap20))
+  open_dialog(c20, "intervene", space(c20, "ws1"))
+  if dialog_spans(c20).join(",") != "cap" || c20.span != "cap" || allowed(c20) { panic("intervene 20m: " + dialog_spans(c20).join(",")) }
+  c20.fields[0].set("紧急排障")
+  if !allowed(c20) { panic("intervene 20m refused") }
+  submit(c20)
+  if secs(get(get(last(short_sent), "body"), "expires_at")) != Some(cap20) { panic("intervene 20m expires") }
+  let c55 = sample("teamAdmin", false, send=fn(x) { short_sent.push(x) })
+  c55.me = json("{\"sub\":\"u_adm\"}")
+  let cap55 = now + 55L * 60L
+  with_perms(c55, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", cap55))
+  open_dialog(c55, "intervene", space(c55, "ws1"))
+  if dialog_spans(c55).join(",") != "1800,cap" || c55.span != "cap" { panic("intervene 55m: " + dialog_spans(c55).join(",") + " " + c55.span) }
+  c55.fields[0].set("紧急排障")
+  submit(c55)
+  if secs(get(get(last(short_sent), "body"), "expires_at")) != Some(cap55) { panic("intervene 55m expires") }
+  let c3h = sample("teamAdmin", false)
+  with_perms(c3h, "teamAdmin", perms_until(["workspaces.manage"], "t_rd", now + 3L * 3600L))
+  open_dialog(c3h, "intervene", space(c3h, "ws1"))
+  if dialog_spans(c3h).join(",") != "1800,3600,7190" || c3h.span != "3600" { panic("intervene 3h: " + dialog_spans(c3h).join(",")) }
+  let c_unlim = sample("teamAdmin", false)
+  open_dialog(c_unlim, "intervene", space(c_unlim, "ws1"))
+  if dialog_spans(c_unlim).join(",") != "1800,3600,7190" || c_unlim.span != "3600" { panic("intervene unlimited") }
 }
 
 test "what offboarding or deleting a department takes is the cloud's count for HR, never a 0 it cannot see past" {

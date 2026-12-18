@@ -600,7 +600,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "offboard" => a.mode = "remove"
     // (a member added by name alone: departments are checked in the org tree beside it)
     "accessAdd" => { a.mode = "user"; a.span = ""; fit_span(a) }
-    "intervene" => { a.role = "admin"; a.span = "3600" }
+    "intervene" => { a.role = "admin"; a.span = "3600"; fit_span(a) }
     // (an admin of teams delegates within the teams it manages, none chosen for it)
     // (a role given to a person or a team: the person chosen beforehand where the drawer of one asks)
     // (each way in chooses what it is about: a member's drawer the member, a team's menu the team and where, a role's
