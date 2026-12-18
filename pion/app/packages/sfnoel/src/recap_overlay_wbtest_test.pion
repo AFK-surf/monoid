@@ -625,3 +625,152 @@ test "recap: frames far apart then close keep the picture's time going forward a
   recap_unregister_3d_player()
   recap_reset()
 }
+
+test "recap: the native recap's Skip takes a press on its upper half under the window's drag band, which drags around it" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    window_inset=true,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:630@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  match recap_session.untracked() {
+    Some(sess) if sess.native is Some(_) && sess.fallback_reason.untracked() == "" => ()
+    _ => panic("expected the native recap open")
+  }
+  // (the pill stands 16 pt from the top and the right, 34 pt high: y = 20 is its upper half, inside the 38 pt band)
+  if t.drags_window_at(1240.0, 20.0) {
+    panic("the Skip pill must not drag the window: \{t.sources_at(1240.0, 20.0)}")
+  }
+  if !t.drags_window_at(640.0, 18.0) || !t.drags_window_at(120.0, 18.0) {
+    panic("the band beside Skip should still drag the window")
+  }
+  t.tap(1240.0, 20.0)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 7") {
+    panic("a press on Skip's upper half should close the recap, got \{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: the native year view follows data that come after the recap opened" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let base = recap_test_source([])
+  // (nothing of the account has come yet as the recap opens)
+  let arrived = signals::signal(false, same=fn(a, b) { a == b })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if arrived.get() {
+        (base.topic_read)(name, params)
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:676@stillfail",
+  )
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !sess.summary.is_example {
+    panic("expected the example summary before the account's data came")
+  }
+  nat.open_year()
+  t.frames(3)
+  let before = t.drawn_text()
+  arrived.set(true)
+  t.frames(3)
+  let want = signals::untracked(fn() { recap_data_of(src) })
+  if want.is_example || sess.summary.is_example || sess.summary_json.untracked() != want.json {
+    panic("the year view should take the data come late, got example=\{sess.summary.is_example}")
+  }
+  if t.drawn_text() == before {
+    panic("the year view's poster should be drawn again of the data come late")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: the page's HTML is fetched only where the page is shown, never beside a native scene" {
+  recap_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::register_christmas_recap_html(fn() { Bytes::new(0) })
+  let asked = [0]
+  sfbase::register_christmas_recap_request(fn() { asked[0] = asked[0] + 1 })
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:734@stillfail",
+  )
+  sfbase::christmas_recap_feature.set(true)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if asked[0] != 0 {
+    panic("a native scene should not fetch the page, asked \{asked[0]}")
+  }
+  recap_close(mark_seen=false)
+  t.draw()
+  // (a player that cannot start falls back to the page, which is fetched then)
+  recap_register_3d_player(recap_fake_player(log, starts=false))
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if asked[0] != 1 {
+    panic("falling back to the page should fetch it once, asked \{asked[0]}")
+  }
+  hostapi::set_host_ext(prev_host)
+  sfbase::register_christmas_recap_request(fn() { })
+  recap_unregister_3d_player()
+  recap_reset()
+}

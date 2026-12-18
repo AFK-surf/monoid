@@ -26,6 +26,8 @@ struct RecapSession {
   stack : Int
   mut summary : RecapSummary
   mut last_pushed_json : String
+  ///| The `json` of `summary` as it is now: what the native year view is drawn of, so it follows data come late.
+  summary_json : signals::Signal[String]
   ready : signals::Signal[Bool]
   ///| Why the recap is not drawn natively: `""` (it is, or the page), `export3x`, `webgl` (the summary card: the
   ///| scene failed), `native` (the page: the player could not start), `load_failed`.
@@ -116,7 +118,6 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   if recap_session.untracked() is Some(prev) {
     recap_dispose_session(prev)
   }
-  sfbase::request_christmas_recap_html()
   let summary = signals::untracked(fn() { recap_data_of(src) })
   let id = recap_seq.untracked() + 1
   recap_seq.set(id)
@@ -126,12 +127,17 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   // The native playback is chosen as the recap opens; its scene is made on its first frame in the window, and it
   // shows itself with that frame.
   let native = if initial_fallback == "" { recap_native_new(sf::theme().dark) } else { Option::None }
+  // (the page's 2 MB only where the page is shown: a native scene asks for it only as it falls back to it)
+  if initial_fallback == "" && native is None {
+    sfbase::request_christmas_recap_html()
+  }
   recap_session.set(
     Some(RecapSession::{
       id: id,
       stack: stack,
       summary: summary,
       last_pushed_json: summary.json,
+      summary_json: signals::signal(summary.json, same=fn(a, b) { a == b }),
       ready: signals::signal(false, same=fn(a, b) { a == b }),
       fallback_reason: signals::signal(initial_fallback, same=fn(a, b) { a == b }),
       exporting: signals::signal(false, same=fn(a, b) { a == b }),
@@ -366,6 +372,9 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
       }
       // A native scene that fails before its first frame falls back with the night coming in as before.
       n.reacts(fn() { sess.fallback_reason.get() }, fn(r) {
+        if r == "native" {
+          sfbase::request_christmas_recap_html()
+        }
         if r != "" && sess.native is Some(_) && sess.enter.target() < 1.0 {
           sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
         }
@@ -412,7 +421,18 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           match sess.native {
             Some(nat) => {
               recap_native_node(slot, src, sess, nat, sides)
-              recap_native_skip_node(slot, src, sides)
+              // (`me`, `stations` or the 30 days' `usage` come after the recap opened: the year view follows them)
+              slot.reacts(fn() {
+                let next = recap_data_of(src)
+                (next.is_example, next.json)
+              }, fn(st) {
+                let (is_ex, js) = st
+                if !sess.disposed && !is_ex && js != "" && js != sess.summary.json {
+                  sess.summary = signals::untracked(fn() { recap_data_of(src) })
+                  sess.last_pushed_json = js
+                  sess.summary_json.set(js)
+                }
+              })
             }
             Option::None => ()
           }
@@ -452,6 +472,7 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
               if !sess.disposed && !is_ex && js != "" && js != sess.last_pushed_json {
                 sess.last_pushed_json = js
                 sess.summary = signals::untracked(fn() { recap_data_of(src) })
+                sess.summary_json.set(js)
                 page.script("window.__MONOID_RECAP_UPDATE__&&window.__MONOID_RECAP_UPDATE__(" + js + ",false)")
               }
             })
@@ -481,12 +502,16 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         |> ignore
       }, loc="src/sfnoel/recap_overlay.pion@stillfail")
       |> ignore
+      // The native recap's Skip stands in that band (the page's `#end`): over it, so the band drags around it and
+      // never takes its press.
+      n.show(at_once=true, native_on, fn(top_close) { recap_native_skip_node(top_close, src, sides) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
     }, loc="src/sfnoel/recap_overlay.pion@stillfail")
   }
 
-  // Fetched as the switch is on, not as the recap opens: its first opening shows the scene, never a wait on the network.
+  // Fetched as the switch is on, not as the recap opens: its first opening shows the page, never a wait on the network
+  // (where the scene is drawn natively, it is fetched only as the recap falls back to the page).
   root.reacts(fn() { sfbase::christmas_recap_feature.get() }, fn(on) {
-    if on {
+    if on && recap_3d_player() is None {
       sfbase::request_christmas_recap_html()
     }
   })

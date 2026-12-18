@@ -689,7 +689,10 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
     |> ignore
     panel.box(fn(card) {
       card.grow(.Is(1.0), loc=nr_loc).clips(.Is(true), loc=nr_loc).radius(.Is(26.0), loc=nr_loc) |> ignore
-      recap_poster_canvas_node(card, sess.summary, false, false)
+      card.pick(fn() { sess.summary_json.get() }, fn(c, _) {
+        c.grow(.Is(1.0), loc=nr_loc) |> ignore
+        recap_poster_canvas_node(c, sess.summary, false, false)
+      }, loc=nr_loc)
     }, loc=nr_loc)
     |> ignore
     panel.box(fn(row) {
@@ -763,36 +766,33 @@ fn recap_native_enter(n : view::View, sess : RecapSession, nat : RecapNative) ->
   })
 }
 
-///| The top-right Skip pill (`#end`), where the page had it.
-fn recap_native_skip_node(slot : view::View, src : sfbase::Source, sides : () -> (Double, Double)) -> Unit {
-  slot.box(fn(top_close) {
-    top_close
-    .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc=nr_loc)
-    .padding(.By(fn() {
-      let (_, r) = sides()
-      let top_bar = sf::dmax(0.0, ui::system_bars().top)
-      (0.0, top_bar + 16.0, r + 16.0, 0.0)
-    }), loc=nr_loc)
-    |> ignore
-    sf::action_box_node(
-      top_close,
-      fn() { sf::t("web-main.recap.skip") },
-      fn(_) { recap_close(src=Some(src), mark_seen=true) },
-      fn(b) {
-        b
-        .height(.Is(Some(34.0)), loc=nr_loc)
-        .padding(.Is((14.0, 0.0, 14.0, 0.0)), loc=nr_loc)
-        .radius(.Is(17.0), loc=nr_loc)
-        .ground(.Is(recap_btn_ghost_bg), loc=nr_loc)
-        .border(recap_btn_ghost_border, 1.0, loc=nr_loc)
-        .lines_up(.Is(Some(.Middle)), loc=nr_loc)
-        .lies_along(.Is(.Middle), loc=nr_loc)
-        |> ignore
-        nr_words(b, fn() { sf::t("web-main.recap.skip") }, 13.0, 500, recap_ivory_ink)
-      },
-      loc=nr_loc,
-    )
-    |> ignore
-  }, loc=nr_loc)
+///| The top-right Skip pill (`#end`), where the page had it: `top_close` is laid over the window's top band.
+fn recap_native_skip_node(top_close : view::View, src : sfbase::Source, sides : () -> (Double, Double)) -> Unit {
+  top_close
+  .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Option::None), loc=nr_loc)
+  .padding(.By(fn() {
+    let (_, r) = sides()
+    let top_bar = sf::dmax(0.0, ui::system_bars().top)
+    (0.0, top_bar + 16.0, r + 16.0, 0.0)
+  }), loc=nr_loc)
+  |> ignore
+  sf::action_box_node(
+    top_close,
+    fn() { sf::t("web-main.recap.skip") },
+    fn(_) { recap_close(src=Some(src), mark_seen=true) },
+    fn(b) {
+      b
+      .height(.Is(Some(34.0)), loc=nr_loc)
+      .padding(.Is((14.0, 0.0, 14.0, 0.0)), loc=nr_loc)
+      .radius(.Is(17.0), loc=nr_loc)
+      .ground(.Is(recap_btn_ghost_bg), loc=nr_loc)
+      .border(recap_btn_ghost_border, 1.0, loc=nr_loc)
+      .lines_up(.Is(Some(.Middle)), loc=nr_loc)
+      .lies_along(.Is(.Middle), loc=nr_loc)
+      |> ignore
+      nr_words(b, fn() { sf::t("web-main.recap.skip") }, 13.0, 500, recap_ivory_ink)
+    },
+    loc=nr_loc,
+  )
   |> ignore
 }
