@@ -98,7 +98,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
               sfbase::act(src, sf::t("web-pages.chat.stop"), stop_key, "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))])), done=sf::t("web-pages.chat.stopAsked"))
             }
           }, icon="stop", disabled=stopping, loc="src/sfdesk/history.mbt:72:22-89:12@stillfail")
-          sf::tip_node(tips, stop, fn() { sf::t("web-pages.chat.stopTurn") }) |> ignore
+          sf::tip_node(tips, stop, fn() { sfpages::agent_stop_label(a()) }) |> ignore
         }, loc="src/sfdesk/history.mbt:71:9-91:11@stillfail")
         // 只看收发, its ground the picked one's while it is on
         let io = sf::toggle_chip_node(k, fn() { sf::t("web-main.history.onlyIo") }, fn() { sfpages::history_only_io() }, fn() { sfpages::history_only_io_flip() }, icon="filter", loc="src/sfdesk/history.mbt:93:18-99:10@stillfail")

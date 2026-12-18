@@ -771,6 +771,42 @@ test "agent sheet working: 3-row header (mark + top-right compact stop, full-wid
 }
 
 ///|
+test "agent sheet keeping watch (监控中, at rest): its compact stop at the top right, pressed, session.stop for it alone; at rest with no watch, none" {
+  for watching in [true, false] {
+    new_run()
+    let calls : Array[Made] = []
+    let base = sffixture::fixture("chat-agent-working")
+    let over = wide_bar_agent_status("idle")
+    let over = if watching { wide_bar_both(over, wide_bar_agent_watching()) } else { over }
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
+    decide_src.v = Some(src)
+    open_fixture_over("chat-agent-working", src)
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/decide_wbtest.pion:watching@stillfail")
+    t.run_for(ui::move_most_ms)
+    sheet_rested(t, "sf-present")
+    let stop = t.query(view::Role::Button, label=sfbase::tr("android-chat.agent.stop"))
+    if !watching {
+      if stop is Some(_) { panic("at rest with no watch: no stop: " + t.semantics_dump()) }
+      continue
+    }
+    if t.find("监控中") is Option::None { panic("keeping watch: 监控中 said: " + t.semantics_dump()) }
+    let (bx, by, bw, bh) = match stop {
+      Some(b) => b.rect
+      Option::None => panic("keeping watch: its stop: " + t.semantics_dump())
+    }
+    let (sx, _, sw, _) = t.get(view::Role::Dialog).rect
+    if bx + bw > sx + sw || bx < sx + sw / 2.0 || bh > 40.0 { panic("keeping watch: the compact stop at the sheet's top right") }
+    if !(t.audit() == []) { panic("keeping watch: audit faults: " + t.audit().join("\n")) }
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    let stopped = named(calls, "session.stop")
+    if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("keeping watch: pressed, session.stop for s-c1") }
+  }
+}
+
+///|
 test "小屏: chat info sheet project row folder icon and chevron align with Station 文件 row" {
   let t = screen_in("projects-chat", ("phone", 390.0, 844.0, 2, "phone"), "zh", loc="src/sfapp/decide_wbtest.mbt:812:11-812:80@stillfail")
   t.click(.Button, label=sf::t("web-pages.chat.info"))

@@ -861,3 +861,39 @@ test "a cached schedule fires on the first actor wake after a wall clock jump" (
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE trigger_kind='schedule'") == 1L, "one scheduled run")
   db.close()
 }
+
+test "a person's stop of a chat keeping watch on a schedule stops the schedule (jobs.ts stop ends one), lets its wait go and tells its devices" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let dir = scratch("job-schedule-person-stop")
+  js_must(db.run("UPDATE sessions SET workspace = ?1, running = 0", [base_codec::json_str(dir)]).is_ok(), "workspace")
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, notices, fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
+  let committed : Array[String] = []
+  jobs.on_notice_committed = fn(id : String) -> Unit { committed.push(id) }
+  let schedule = JobSchedule::new()
+  schedule.notices = Some(notices)
+  let t0 = 1797500000000L
+  let made = js_tool(db, jobs, schedule, dir, "job_start", [("schedule", base_codec::json_str("every 1h")), ("prompt", base_codec::json_str("Look at the deploy")), ("name", base_codec::json_str("deploy"))], t0)
+  js_must(made.contains("\\\"kind\\\":\\\"schedule\\\""), made)
+  let id = match db.first("SELECT id FROM jobs WHERE kind = 'schedule'", []) { Ok(Some(r)) => text_column(r, "id"); _ => panic("no schedule kept") }
+  js_must(text_column(js_row(db, id), "state") == "running" && int_column(js_row(db, id), "watch") == 1L, "running, watched")
+  js_must(station_store::running_wait_job_ids(db, "live").unwrap_or([]) == [id], "the chat's wait is the schedule")
+  // (its turn ended waiting on what it watches: 监控中)
+  js_must(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,declared,wait_watch) VALUES('t-wait','live','input',?1,?1,'waiting',1)", [sql_db::int64_to_json(t0)]).is_ok(), "waiting turn")
+  let told : Array[String] = []
+  let owner = wt_test_owner(dir, told=Some(fn(evs : Array[base_codec::Json]) -> Unit { for e in evs { told.push(base_codec::json_stringify(e)) } }))
+  committed.clear()
+  js_must(stop_session_at(db, owner, "live", jobs, t0 + 10L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
+  let row = js_row(db, id)
+  js_must(text_column(row, "state") == "stopped" && sql_db::row_val(row, "next_run_at") is Null, "the schedule stopped, no next run: " + base_codec::json_stringify(base_codec::json_obj([("state", sql_db::row_val(row, "state")), ("next", sql_db::row_val(row, "next_run_at"))])))
+  js_must(committed.contains(id), "its stop committed and told")
+  match db.first("SELECT outcome, declared FROM turns WHERE id = 't-wait'", []) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "aborted" && sql_db::row_val(r, "declared") is Null, "its wait let go")
+    _ => panic("no turn")
+  }
+  js_must(told.contains("{\"type\":\"session\",\"key\":\"live\"}"), "its devices told: " + told.join(", "))
+  js_must(station_store::running_wait_job_ids(db, "live").unwrap_or([]) == [], "nothing left watching")
+  js_must(schedules_wait(db, jobs, notices, t0 + 100L * 3600000L, cache=Some(ScheduleDueCache::new())) == -1L, "never woken again")
+  db.close()
+}
