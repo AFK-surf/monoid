@@ -960,7 +960,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
                 sf::words_node(p, age, fn() { open_job_age }, loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
               }
               if which == 1 || which == 2 {
-                p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+                p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
                 sfpages::job_schedule_actions_node(p, src, job)
                 // (its stop, a press of its own in the row's: quiet, red under the hand)
                 sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) {
