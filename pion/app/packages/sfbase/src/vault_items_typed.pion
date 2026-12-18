@@ -1,0 +1,90 @@
+import "codec"
+import "core_bus"
+import "settings"
+
+#derive(Eq)
+pub struct VaultShutField {
+  pub key : String
+  pub label : String
+  pub value : String
+}
+
+/// An item of a vault's `vaultItems`, as its pages and its editor read it (core_bus `TypedVaultItem`).
+#derive(Eq)
+pub struct VaultItemRow {
+  pub id : String
+  pub has_name : Bool
+  pub name : Option[String]
+  pub kind : String
+  pub about : String
+  pub listed : Bool
+  pub mine : Bool
+  pub env : String
+  pub lasts : String
+  pub modes : Array[String]
+  pub hosts : Array[String]
+  pub kind_text : String
+  pub agent_text : String
+  pub line_text : String
+  pub how_text : String
+  pub lasts_text : String
+  pub shut : Array[VaultShutField]
+}
+
+pub fn vault_empty_item() -> VaultItemRow {
+  VaultItemRow::{
+    id: "", has_name: false, name: Option::None, kind: "", about: "", listed: false, mine: false, env: "", lasts: "",
+    modes: [], hosts: [], kind_text: "", agent_text: "", line_text: "", how_text: "", lasts_text: "", shut: [],
+  }
+}
+
+/// Sensitive values have no last_said entry.
+pub fn vault_items_typed_of(v : codec::Json) -> Option[core_bus::TypedVaultItemsView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::VaultItems(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+fn vi_strings(a : ImmArray[String]) -> Array[String] {
+  let out : Array[String] = Array::with_capacity(a.length())
+  for s in a {
+    out.push(s)
+  }
+  out
+}
+
+pub fn vault_items_of(v : Option[codec::Json]) -> Array[VaultItemRow] {
+  let out : Array[VaultItemRow] = []
+  if v is Some(head) && vault_items_typed_of(head) is Some(snap) {
+    for x in snap.items {
+      let shut : Array[VaultShutField] = Array::with_capacity(x.shut.length())
+      for f in x.shut {
+        shut.push(VaultShutField::{ key: f.key, label: f.label, value: f.value })
+      }
+      out.push(VaultItemRow::{
+        id: x.id, has_name: x.has_name, name: x.name, kind: x.kind, about: x.about, listed: x.listed, mine: x.mine,
+        env: x.env, lasts: x.lasts, modes: vi_strings(x.modes), hosts: vi_strings(x.hosts), kind_text: x.kind_text,
+        agent_text: x.agent_text, line_text: x.line_text, how_text: x.how_text, lasts_text: x.lasts_text, shut: shut,
+      })
+    }
+    return out
+  }
+  for row in settings::items(v, "items") {
+    let iv = Some(row)
+    let shut : Array[VaultShutField] = []
+    for f in settings::items(iv, "shut") {
+      let fv = Some(f)
+      shut.push(VaultShutField::{ key: settings::text(fv, "key"), label: settings::text(fv, "label"), value: settings::text(fv, "value") })
+    }
+    out.push(VaultItemRow::{
+      id: settings::text(iv, "id"), has_name: settings::has(iv, "name"), name: settings::opt_text(iv, "name"),
+      kind: settings::text(iv, "kind"), about: settings::text(iv, "about"), listed: settings::flag(iv, "listed"),
+      mine: settings::flag(iv, "mine"), env: settings::text(iv, "env"), lasts: settings::text(iv, "lasts"),
+      modes: settings::strings(iv, "modes"), hosts: settings::strings(iv, "hosts"), kind_text: settings::text(iv, "kindText"),
+      agent_text: settings::text(iv, "agentText"), line_text: settings::text(iv, "lineText"),
+      how_text: settings::text(iv, "howText"), lasts_text: settings::text(iv, "lastsText"), shut: shut,
+    })
+  }
+  out
+}
