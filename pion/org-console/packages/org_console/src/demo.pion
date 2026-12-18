@@ -15,11 +15,15 @@ fn team_row(id : String, parent : String, path : String, name : String) -> Strin
   obj([("id", q(id)), ("parent_id", if parent == "" { "null" } else { q(parent) }), ("path", q(path)), ("depth", depth.to_string()), ("name", q(name)), ("manager_sub", "null"), ("created_at", demo_now.to_string()), ("members", "0")])
 }
 
-fn space_row(id : String, name : String, team : String, members : Int, guests : Int, agent : String, pools : Array[(String, Bool)]) -> String {
+fn space_row(id : String, name : String, team : String, members : Int, guests : Int, agent : String, pools : Array[(String, Bool)], ui~ : String = "null") -> String {
   let ps : Array[String] = []
   for p in pools { ps.push(obj([("id", q(p.0)), ("allow_vault_inject", p.1.to_string())])) }
-  obj([("id", q(id)), ("name", q(name)), ("team_id", if team == "" { "null" } else { q(team) }), ("members", members.to_string()), ("guests", guests.to_string()), ("stations", (if agent == "" { 0 } else { 1 }).to_string()), ("rigs", "0"), ("hub_enabled", (id != "ws6").to_string()), ("allow_guests_override", if id == "ws4" { "true" } else { "null" }), ("allow_external_xshare_override", "null"), ("agent_station", if agent == "" { "null" } else { q(agent) }), ("pools", list_of(ps)), ("created_at", demo_now.to_string())])
+  obj([("id", q(id)), ("name", q(name)), ("team_id", if team == "" { "null" } else { q(team) }), ("members", members.to_string()), ("guests", guests.to_string()), ("stations", (if agent == "" { 0 } else { 1 }).to_string()), ("rigs", "0"), ("hub_enabled", (id != "ws6").to_string()), ("allow_guests_override", if id == "ws4" { "true" } else { "null" }), ("allow_external_xshare_override", "null"), ("agent_station", if agent == "" { "null" } else { q(agent) }), ("pools", list_of(ps)), ("ui_config", ui), ("created_at", demo_now.to_string())])
 }
+
+// (what the pictures' first workspace turns off: chats of one's own, usage for two departments, three people and its
+// managers, the vault for its managers, remote desktops and backups for no one)
+let demo_client_policy : String = "{\"chats_mine_only\":true,\"features\":{\"usage\":{\"teams\":[\"t_rd\",\"t_research\"],\"users\":[\"chen\",\"jun\",\"maya\"],\"managers\":true},\"remote\":\"off\",\"vault\":\"managers\",\"backup\":\"off\"}}"
 
 fn station_row(id : String, name : String, mode : String, ws : String, pool : String, seen : Int, capable : Bool) -> String {
   obj([("id", q(id)), ("name", q(name)), ("mode", q(mode)), ("workspace_id", if ws == "" { "null" } else { q(ws) }), ("pool_id", if pool == "" { "null" } else { q(pool) }), ("org_capable", capable.to_string()), ("enrolled_at", (demo_now - 86400 * 9).to_string()), ("enrolled_by", q("lin")), ("last_seen", if seen < 0 { "null" } else { (demo_now + 300 - seen).to_string() }), ("version", q(if capable { "1.0.4" } else { "1.0.1" }))])
@@ -59,7 +63,7 @@ fn binding_row(id : String, kind : String, who : String, role : String, over : S
 fn demo_perms(page : String) -> String {
   match page {
     "teamAdmin" => "{\"owner\":false,\"org\":[],\"teams\":{\"t_rd\":[\"bindings.manage\",\"people.manage\",\"workspaces.manage\",\"infra.manage\"]}}"
-    "readOnly" => "{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}"
+    "readOnly" | "workspace_client_auditor" => "{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}"
     "hrView" => "{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}}"
     "infraView" => "{\"owner\":false,\"org\":[\"infra.manage\"],\"teams\":{}}"
     _ => "{\"owner\":true,\"org\":[\"org.settings.write\",\"audit.read\",\"roles.manage\",\"bindings.manage\",\"people.manage\",\"workspaces.manage\",\"infra.manage\"],\"teams\":{}}"
@@ -81,7 +85,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   a.auth_other = true
   a.auth_password = false
   if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
-  let roles = match page { "readOnly" => "[\"auditor\"]", "teamAdmin" | "hrView" | "infraView" => "[\"admin\"]", _ => "[\"owner\"]" }
+  let roles = match page { "readOnly" | "workspace_client_auditor" => "[\"auditor\"]", "teamAdmin" | "hrView" | "infraView" => "[\"admin\"]", _ => "[\"owner\"]" }
   a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"status\":\"active\",\"roles\":" + roles + ",\"my_permissions\":" + demo_perms(page) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":9,\"rigs\":2},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":true,\"allow_byod_station\":false,\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
   for raw in [
     team_row("t_staff", "", "/t_staff/", "正式员工"),
@@ -106,7 +110,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
     member_row("", "riley", "pending", ["t_client"], []),
   ] { a.members.push(json(raw)) }
   for raw in [
-    space_row("ws1", "客户端研发", "t_client", 5, 1, "st_a1", [("p_build", true)]),
+    space_row("ws1", "客户端研发", "t_client", 5, 1, "st_a1", [("p_build", true)], ui=demo_client_policy),
     space_row("ws2", "基础设施运维", "t_infra", 3, 0, "st_a2", [("p_build", false), ("p_shared", false)]),
     space_row("ws3", "值班响应", "t_oncall", 1, 0, "", []),
     space_row("ws4", "外包设计协作", "t_vendor", 1, 2, "st_a3", []),
@@ -214,13 +218,18 @@ pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en"
 // The views the pictures and tests open beyond a page's own list.
 fn stage(a : App, page : String) -> Unit {
   match page {
-    "workspace_detail" | "workspace_infra" | "workspace_settings" | "accessAdd" | "intervene" => {
+    "workspace_detail" | "workspace_infra" | "workspace_settings" | "accessAdd" | "intervene" | "workspace_client" | "workspace_client_usage" | "workspace_client_usage_narrow" | "workspace_client_auditor" | "clientAudience" | "clientReset" => {
       a.page = "workspaces"
       a.subview = "ws"
       a.sub_id = "ws1"
-      a.sub_tab = match page { "workspace_infra" => "infra", "workspace_settings" => "settings", _ => "access" }
+      a.sub_tab = match page { "workspace_infra" => "infra", "workspace_settings" => "settings", "workspace_client" | "workspace_client_usage" | "workspace_client_usage_narrow" | "workspace_client_auditor" | "clientAudience" | "clientReset" => "client", _ => "access" }
       a.edit.set("客户端研发")
       if page == "accessAdd" || page == "intervene" { open_dialog(a, page, a.spaces[0]) }
+      if page == "clientAudience" { open_audience(a, a.spaces[0], "usage") }
+      if page == "clientReset" { open_dialog(a, "clientReset", a.spaces[0]) }
+      // (scrolled to the row of a feature shown to those chosen)
+      if page == "workspace_client_usage" { a.scroll.put(560.0) }
+      if page == "workspace_client_usage_narrow" { a.scroll.put(960.0) }
     }
     "teams" | "members_drawer" | "teamAdmin" | "hrView" => {
       a.page = "teams"

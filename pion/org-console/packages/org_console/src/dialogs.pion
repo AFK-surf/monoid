@@ -98,13 +98,14 @@ fn label_head(n : view::View, a : App, key : String) -> Unit {
 }
 
 // (what a confirmation is about: the record's name and what tells it apart, in a quiet card above the consequence)
-fn subject(n : view::View, a : App, title : String, sub : String) -> Unit {
+// (`plain`: what tells it apart is words, said as a line of them, not an id in code)
+fn subject(n : view::View, a : App, title : String, sub : String, plain~ : Bool = false) -> Unit {
   let c = page_colors()
   if title == "" { return }
   n.box(fn(card) {
     card.rigid().pad(12.0).gap(4.0).ground(if a.dark { c.main_panel_bg } else { c.bg_secondary }).edge((0.5, c.border_primary)).radius(comma_tokens::radius_md)
     text(card, title, c.text_primary, weight=500)
-    if sub != "" && sub != title { mono(card, a, sub) }
+    if sub != "" && sub != title { if plain { text(card, sub, c.text_tertiary, role=small_type) } else { mono(card, a, sub) } }
   })
 }
 
@@ -513,6 +514,11 @@ fn form(n : view::View, a : App) -> Unit {
       text(n, tr(a, "teamOwnsHint"), c.text_secondary)
       choice_list(n, a, team_choices(a, managed_teams(a), none_for(a, "noTeam")))
     }
+    "clientAudience" => audience_form(n, a)
+    "clientReset" => {
+      subject(n, a, str(it, "name"), "")
+      caution(n, tr(a, "client.resetNote"))
+    }
     "accessAdd" => {
       subject(n, a, str(it, "name"), "")
       text(n, tr(a, "accessAddHint"), c.text_secondary)
@@ -680,6 +686,7 @@ fn action_words(a : App, key : String, risky : Bool) -> String {
     "enroll" => "generate"
     "newKey" => "create.key"
     "add" => "send"
+    "clientReset" => "client.reset"
     "teamAddMembers" => "addMembers"
     "teamNew" | "poolNew" | "create" | "accessAdd" | "bindingAdd" | "intervene" | "teamJoin" | "bind" | "adoptConfirm" | "restore" => key
     "roleNew" => "create.role"

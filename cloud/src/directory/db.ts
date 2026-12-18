@@ -20,8 +20,8 @@ export function stationViewsQuery(workspace: string | readonly string[] | null):
   // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
   return [`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
       m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
-        WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined
-    FROM station_members m LEFT JOIN stations s ON s.id = m.station
+        WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined, os.station IS NOT NULL AS managed
+    FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN org_stations os ON os.station = m.station
     WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, scope.args];
 }
 
@@ -187,7 +187,8 @@ export class DirectoryDb {
   stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
     const [sql, args] = stationViewsQuery(workspace);
     return this.rows(sql, ...args)
-      .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
+      // (`managed` an org's own station's alone: anyone else's says what it always did)
+      .map(({ joined, managed, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}), ...(managed ? { managed: "org" } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
   managedStation(station: string): boolean {
@@ -360,7 +361,11 @@ export interface DirectoryHost {
   /** An account about to be deleted: refused while it is an org's last active owner (directory/orgs.ts `orgAccountGoing`). */
   orgAccountGoing(sub: string): void;
   /** An account deleted, inside its transaction: out of every org, the orgs it left (directory/orgs.ts `orgAccountGoneTx`). */
-  orgAccountGoneTx(sub: string, email: string | null): string[];
+  orgAccountGoneTx(sub: string, email: string | null): { orgs: string[]; unnamed: string[] };
+  /** One gone from an org's workspace, in the caller's transaction: its policy no longer naming them; whether it did (directory/orgs.ts `orgUserGoneTx`). */
+  orgUserGoneTx(workspace: string, sub: string): boolean;
+  /** An org's console told its workspaces changed (directory/orgs.ts `orgWorkspacesTold`). */
+  orgWorkspacesTold(org: string): void;
   /** The orgs an account left told so (directory/orgs.ts `orgsTold`). */
   orgsTold(orgs: string[]): void;
 }

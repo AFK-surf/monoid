@@ -392,6 +392,8 @@ fn allowed(a : App) -> Bool {
     "stationWorkspace" => a.option != str(a.item, "workspace_id") && (inventory(a) || a.option != "")
     "spaceTeam" => a.option != str(a.item, "team_id") && (has_org_perm(a, "workspaces.manage") || a.option != "")
     "intervene" => intervene_ok(a)
+    "clientAudience" => !audience_empty(a)
+    "clientReset" => client_customized(a.item)
     "teamAddMembers" => a.selected.length() > 0 && !join_breaks_self(a)
     "enroll" => named && (a.mode == "agent" && inventory(a) || a.option != "")
     "newKey" => named && valid_days(a.fields[1].text().trim()) && (a.mode == "agent" && inventory(a) || a.option != "")
@@ -502,6 +504,8 @@ fn submit(a : App) -> Unit {
       write(a, "POST", "/provision-keys", obj(pairs))
     }
     "revoke" => write(a, "DELETE", "/provision-keys/" + id, "")
+    "clientAudience" => client_patch(a, id, audience_body(a))
+    "clientReset" => client_patch(a, id, "null")
     _ => ()
   }
 }

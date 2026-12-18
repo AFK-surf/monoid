@@ -105,13 +105,15 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     })
     // (its settings are its managers': one no longer managing it is shown its access instead)
     if a.sub_tab=="settings" && !manages_space(a,ws) {a.sub_tab="access"}
-    let keys=if manages_space(a,ws) {["access","infra","settings"]} else {["access","infra"]}
+    // (what of its people's app is turned off is read by whoever reads the workspace, changed by its managers alone)
+    let keys=if manages_space(a,ws) {["access","infra","client","settings"]} else {["access","infra","client"]}
     let labels : Array[String]=[]
     for k in keys {labels.push(tr(a,"wsTab."+k))}
     col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"access"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)},stretch=a.narrow)})
     match a.sub_tab {
       "infra" => space_infra(col,a,layer,ws)
       "settings" => space_settings(col,a,ws)
+      "client" => space_client(col,a,ws)
       _ => space_access(col,a,layer,ws)
     }
   })

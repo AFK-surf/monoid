@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import type { AccountEvent, FeedbackReply, OrgAuditEvent, RigView, Role, ViewTold, WorkspaceUiConfig, WorkspaceView } from "../types";
+import { CLIENT_FEATURE_KEYS, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -242,7 +242,7 @@ export function cleanPicture(value: unknown, origins: string[]): string | null {
 
 /** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
  * `station_memberships` is deliberately excluded so it is never stored in `told`, diffed into pushed frames, or returned by mutations. */
-export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships" | "multi_workspace_warnings"> & { rigs: RigView[] };
+export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships" | "multi_workspace_warnings" | "ui_config"> & { rigs: RigView[]; /** Kept to be told against alone: never in a view or event (each reader is told `resolveUiConfig`'s). */ ui_policy?: WorkspaceUiPolicy };
 
 /** Updated alike snapshot and told revision returned by `changed()` so callers can reuse them in `view()`. */
 export type ChangedView = { now: AlikeView; rev: number };
@@ -252,20 +252,18 @@ const KEYED = { members: "sub", stations: "id", rigs: "id", invitations: "id", a
 
 /** What changed from `before` to `now`, told so (AccountEvent `workspace`): a manager's with the invitations and
  * added, anyone else's without, as their views are (`station_memberships` is never pushed). */
-export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): ViewTold {
+export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui?: { prev: WorkspaceUiConfig | null; next: WorkspaceUiConfig | null }): ViewTold {
   const told: Required<ViewTold> = { set: {}, unset: [], put: {}, gone: {} };
+  // (`ui_config` as the one told reads it: their role's, else what the caller worked out for them; the policy never)
+  const prev = ui ? ui.prev : uiConfigForRole(policyOfView(before), manager);
+  const next = ui ? ui.next : uiConfigForRole(policyOfView(now), manager);
+  if (prev && !next) told.unset.push("ui_config");
+  else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set.ui_config = next;
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
     if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "provision_keys")) || key in KEYED) continue;
-    if (key === "ui_config") {
-      // As each role sees it (`uiConfigForRole`): a switch that holds no one of the role says nothing to them.
-      const prev = uiConfigForRole(before.ui_config, manager);
-      const next = uiConfigForRole(now.ui_config, manager);
-      if (prev && !next) told.unset.push(key);
-      else if (next && JSON.stringify(prev) !== JSON.stringify(next)) told.set[key] = next;
-      continue;
-    }
+    if (key === "ui_config" || key === "ui_policy") continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }
@@ -282,12 +280,45 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): V
   return Object.fromEntries(Object.entries(told).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : Object.keys(v).length > 0))) as ViewTold;
 }
 
-/** The switches a workspace's `ui_config` may hold (`WorkspaceUiConfig`). */
+/** The switches the operator's console turns in a workspace's `ui_config` (`validateUiConfigPatch`). */
 const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
+/** The most departments and accounts one feature's audience names. */
+export const AUDIENCE_TEAMS_MAX = 200;
+export const AUDIENCE_USERS_MAX = 500;
 
-/** A workspace's kept `ui_config` (its column's JSON text, NULL for none) as its switches turned on, null with none on:
- * one kept by a cloud that knew more switches keeps only those this one knows. */
-export function parseUiConfig(raw: unknown): WorkspaceUiConfig | null {
+type FeatureRule = Exclude<ClientFeatureRule, "all">;
+const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const sortedSet = (xs: string[]) => [...new Set(xs)].sort();
+
+/** A rule as kept: `all` (or null) none at all, an audience naming no one `off` (or `managers` with them), its lists
+ * each once and sorted; null for `all`. What is not a rule is refused 400 (`strict`) or, as read from a kept row,
+ * passed over (undefined). */
+function ruleOf(value: unknown, strict: boolean): FeatureRule | null | undefined {
+  const bad = (): undefined => (strict ? fail(400, "invalid_request") : undefined);
+  if (value === "all" || value === null) return null;
+  if (value === "off" || value === "managers") return value;
+  if (!isPlain(value)) return bad();
+  const out: { teams?: string[]; users?: string[]; managers?: boolean } = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (key === "managers") {
+      if (typeof v !== "boolean") return bad();
+      out.managers = v;
+    } else if (key === "teams" || key === "users") {
+      if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || x.length === 0 || x.length > 200)) return bad();
+      const list = sortedSet(v as string[]);
+      if (list.length > (key === "teams" ? AUDIENCE_TEAMS_MAX : AUDIENCE_USERS_MAX)) return bad();
+      out[key] = list;
+    } else return bad();
+  }
+  const teams = out.teams ?? [];
+  const users = out.users ?? [];
+  if (teams.length === 0 && users.length === 0) return out.managers ? "managers" : "off";
+  return { ...(teams.length > 0 ? { teams } : {}), ...(users.length > 0 ? { users } : {}), ...(out.managers ? { managers: true } : {}) };
+}
+
+/** A workspace's kept `ui_config` (its column's JSON text, NULL for none) as its policy, null with nothing turned off:
+ * one kept by a cloud that knew more switches or features keeps only those this one knows. */
+export function parseUiPolicy(raw: unknown): WorkspaceUiPolicy | null {
   if (typeof raw !== "string" || raw === "") return null;
   let kept: unknown;
   try {
@@ -295,43 +326,168 @@ export function parseUiConfig(raw: unknown): WorkspaceUiConfig | null {
   } catch {
     return null;
   }
-  if (typeof kept !== "object" || kept === null || Array.isArray(kept)) return null;
-  const on: WorkspaceUiConfig = {};
-  for (const key of UI_CONFIG_KEYS) if ((kept as Record<string, unknown>)[key] === true) on[key] = true;
-  return Object.keys(on).length > 0 ? on : null;
+  return isPlain(kept) ? cleanPolicy(kept, false) : null;
 }
 
-/** A workspace's switches as they hold someone of a role: `chats_mine_only` holds members only, never its owners and
- * admins (`manager`), who still see every chat; null with none left. */
-export function uiConfigForRole(config: WorkspaceUiConfig | null | undefined, manager: boolean): WorkspaceUiConfig | null {
-  if (!config) return null;
-  if (!manager) return Object.keys(config).length > 0 ? config : null;
-  const { chats_mine_only: _, ...rest } = config;
-  return Object.keys(rest).length > 0 ? rest : null;
+/** `parseUiPolicy`, as the operator's console reads a workspace's switches. */
+export const parseUiConfig = parseUiPolicy;
+
+function cleanPolicy(kept: Record<string, unknown>, strict: boolean): WorkspaceUiPolicy | null {
+  const out: WorkspaceUiPolicy = {};
+  if (kept.chats_mine_only === true) out.chats_mine_only = true;
+  if (isPlain(kept.features)) {
+    const features: NonNullable<WorkspaceUiPolicy["features"]> = {};
+    for (const key of CLIENT_FEATURE_KEYS) {
+      if (!(key in kept.features)) continue;
+      const rule = ruleOf(kept.features[key], strict);
+      if (rule) features[key] = rule;
+    }
+    if (Object.keys(features).length > 0) out.features = features;
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
-/** A workspace's `ui_config` as its views and lists carry it: only with a switch on (clients from before it know none),
- * and to an owner or admin (`manager`) only what holds them (`uiConfigForRole`). */
+/** Who reads a workspace's policy: whether they are its owner or admin, their account, the paths of the org's
+ * departments they are in, and each department's path by id (`org_teams.path`). */
+export interface UiReader { manager: boolean; sub: string; teamPaths: readonly string[]; teamPathById: ReadonlyMap<string, string> }
+
+/** A reader of their role alone: no account, in no department. */
+export const roleReader = (manager: boolean): UiReader => ({ manager, sub: "", teamPaths: [], teamPathById: new Map() });
+
+/** Whether a policy names departments, whose people a reader's own must be read to tell. */
+export function namesTeams(policy: WorkspaceUiPolicy | null | undefined): boolean {
+  return Object.values(policy?.features ?? {}).some((r) => typeof r === "object" && (r.teams?.length ?? 0) > 0);
+}
+
+/** Whether a policy names departments or accounts: what it comes to differs by more than a role. */
+export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boolean {
+  return Object.values(policy?.features ?? {}).some((r) => typeof r === "object");
+}
+
+/** What a policy turns off for one reader (`WorkspaceUiConfig`), null with nothing: `chats_mine_only` holds members
+ * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and the people of each
+ * department it names and of every department under it (org-iam.ts `UNDER`: a path under another begins with it). */
+export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
+  if (!policy) return null;
+  const out: WorkspaceUiConfig = {};
+  if (!ctx.manager && policy.chats_mine_only === true) out.chats_mine_only = true;
+  const hidden: ClientFeatureKey[] = [];
+  for (const key of CLIENT_FEATURE_KEYS) {
+    const rule = policy.features?.[key];
+    if (rule === undefined) continue;
+    let shown: boolean;
+    if (rule === "off") shown = false;
+    else if (rule === "managers") shown = ctx.manager;
+    else {
+      shown = (rule.managers === true && ctx.manager)
+        || (rule.users?.includes(ctx.sub) ?? false)
+        || (rule.teams ?? []).some((tid) => {
+          const rp = ctx.teamPathById.get(tid);
+          return rp !== undefined && rp !== "" && ctx.teamPaths.some((p) => p === rp || p.startsWith(rp));
+        });
+    }
+    if (!shown) hidden.push(key);
+  }
+  if (hidden.length > 0) out.hidden = hidden;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/** A workspace's policy as it holds someone of a role alone (no department, no account named). */
+export function uiConfigForRole(config: WorkspaceUiPolicy | null | undefined, manager: boolean): WorkspaceUiConfig | null {
+  return resolveUiConfig(config, roleReader(manager));
+}
+
+/** A workspace's `ui_config` as its views and lists carry it to one of a role: only with something turned off (clients
+ * from before it know none). */
 export function uiConfigOf(raw: unknown, manager = false): { ui_config?: WorkspaceUiConfig } {
-  const on = uiConfigForRole(parseUiConfig(raw), manager);
+  const on = uiConfigForRole(parseUiPolicy(raw), manager);
   return on ? { ui_config: on } : {};
 }
 
-/** The operator's change to a workspace's `ui_config` merged into what it has: a plain object of known switches only,
- * each `true` (on), `false` or `null` (off); anything else refused. Null when no switch is left on. */
-export function validateUiConfigPatch(input: unknown, current: WorkspaceUiConfig | null): WorkspaceUiConfig | null {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) fail(400, "invalid_request");
+/** A view's kept policy: `ui_policy`, or the `ui_config` a view was kept with before policies (its switches alone). */
+export function policyOfView(view: AlikeView | null | undefined): WorkspaceUiPolicy | null {
+  if (!view) return null;
+  const kept = view as AlikeView & { ui_config?: WorkspaceUiPolicy };
+  return kept.ui_policy ?? kept.ui_config ?? null;
+}
+
+/** The operator's change to a workspace's switches merged into what it has: a plain object of known switches only,
+ * each `true` (on), `false` or `null` (off); anything else refused. What the org's console keeps (`features`) stays.
+ * Null when nothing is left. */
+export function validateUiConfigPatch(input: unknown, current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
+  if (!isPlain(input)) fail(400, "invalid_request");
   const entries = Object.entries(input as Record<string, unknown>);
   if (entries.length === 0) fail(400, "invalid_request");
-  const next: Record<string, true> = { ...(current ?? {}) };
+  const next: WorkspaceUiPolicy = { ...(current ?? {}) };
   for (const [key, value] of entries) {
     if (!(UI_CONFIG_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
-    if (value === true) next[key] = true;
-    else if (value === false || value === null) delete next[key];
+    if (value === true) next.chats_mine_only = true;
+    else if (value === false || value === null) delete next.chats_mine_only;
     else fail(400, "invalid_request");
   }
-  return Object.keys(next).length > 0 ? (next as WorkspaceUiConfig) : null;
+  return Object.keys(next).length > 0 ? next : null;
 }
+
+/** The org console's change to a workspace's policy merged into what it has: null clears it all; else
+ * `{ chats_mine_only?: boolean | null, features?: { [key]: rule | null } }`, each rule as `ruleOf` keeps it.
+ * Returns the policy (null for none) and the departments and accounts the change brings into an audience that did not
+ * name them before, for the caller to check: what was named before is never asked again, so one gone since (a guest
+ * let go, a department deleted) never holds up a change to anything else. */
+export function validateOrgUiPatch(input: unknown, current: WorkspaceUiPolicy | null): { next: WorkspaceUiPolicy | null; teams: string[]; users: string[] } {
+  if (input === null) return { next: null, teams: [], users: [] };
+  if (!isPlain(input)) fail(400, "invalid_request");
+  const patch = input as Record<string, unknown>;
+  if (Object.keys(patch).length === 0 || Object.keys(patch).some((k) => k !== "chats_mine_only" && k !== "features")) fail(400, "invalid_request");
+  const next: WorkspaceUiPolicy = { ...(current ?? {}), ...(current?.features ? { features: { ...current.features } } : {}) };
+  const teams = new Set<string>();
+  const users = new Set<string>();
+  if ("chats_mine_only" in patch) {
+    const v = patch.chats_mine_only;
+    if (v === true) next.chats_mine_only = true;
+    else if (v === false || v === null) delete next.chats_mine_only;
+    else fail(400, "invalid_request");
+  }
+  if ("features" in patch) {
+    if (!isPlain(patch.features) || Object.keys(patch.features).length === 0) fail(400, "invalid_request");
+    const features = { ...(next.features ?? {}) };
+    for (const [key, value] of Object.entries(patch.features as Record<string, unknown>)) {
+      if (!(CLIENT_FEATURE_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
+      const rule = ruleOf(value, true);
+      const was = current?.features?.[key as ClientFeatureKey];
+      if (rule && typeof rule === "object") {
+        for (const t of rule.teams ?? []) if (typeof was !== "object" || !was.teams?.includes(t)) teams.add(t);
+        for (const u of rule.users ?? []) if (typeof was !== "object" || !was.users?.includes(u)) users.add(u);
+      }
+      if (rule) features[key as ClientFeatureKey] = rule;
+      else delete features[key as ClientFeatureKey];
+    }
+    if (Object.keys(features).length > 0) next.features = features;
+    else delete next.features;
+  }
+  return { next: Object.keys(next).length > 0 ? next : null, teams: [...teams], users: [...users] };
+}
+
+/** A policy with departments or accounts taken out of every audience naming them (they are gone): an audience left
+ * naming no one becomes `off` or `managers`. Undefined for a policy that named none of them. */
+function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | undefined {
+  if (!policy?.features) return undefined;
+  let touched = false;
+  const features: NonNullable<WorkspaceUiPolicy["features"]> = {};
+  for (const [key, rule] of Object.entries(policy.features) as [ClientFeatureKey, FeatureRule][]) {
+    if (typeof rule === "object" && rule[list]?.some((x) => ids.has(x))) {
+      touched = true;
+      features[key] = ruleOf({ ...rule, [list]: rule[list]!.filter((x) => !ids.has(x)) }, false) ?? "off";
+    } else features[key] = rule;
+  }
+  return touched ? { ...policy, features } : undefined;
+}
+
+/** `policyWithout` a department deleted. */
+export const policyWithoutTeam = (policy: WorkspaceUiPolicy | null, team: string) => policyWithout(policy, "teams", new Set([team]));
+/** `policyWithout` accounts gone from the workspace (guests let go) or from the org (offboarded, or their account deleted). */
+export const policyWithoutUsers = (policy: WorkspaceUiPolicy | null, subs: ReadonlySet<string>) => policyWithout(policy, "users", subs);
+/** `policyWithoutUsers` of one account. */
+export const policyWithoutUser = (policy: WorkspaceUiPolicy | null, sub: string) => policyWithoutUsers(policy, new Set([sub]));
 
 /** A workspace's emoji and icon as its views carry them: each only when set (clients from before them know neither). */
 export function marks(emoji: unknown, icon: unknown): { emoji?: string; icon?: string } {

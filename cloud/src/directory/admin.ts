@@ -2,12 +2,12 @@ import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, WorkspaceUiConfig, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
 import { workspaceLatestSeen } from "./schema";
-import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps, parseUiConfig, uiConfigOf, validateUiConfigPatch } from "./types";
+import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps, parseUiConfig, validateUiConfigPatch } from "./types";
 
 const ADMIN_KEYS_MAX = 50;
 /** How many moved workspaces adminLocks lists. */
@@ -439,7 +439,7 @@ export class DirectoryAdmin {
 
   /** The operator turns a workspace's app switches on or off (`validateUiConfigPatch`, a merge of what it has); its
    * members' lists and views are told at once, its stations nothing (they serve none of it). */
-  adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiConfig | null } {
+  adminSetWorkspaceUiConfig(workspace: string, input: unknown): { id: string; ui_config: WorkspaceUiPolicy | null } {
     const row = this.#db.one("SELECT ui_config FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
     const next = validateUiConfigPatch(input, parseUiConfig(row.ui_config));
     this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", next ? JSON.stringify(next) : null, workspace);
@@ -495,7 +495,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
-      ...uiConfigOf(w.ui_config),
+      ...((policy) => (policy ? { ui_config: policy } : {}))(parseUiConfig(w.ui_config)),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
