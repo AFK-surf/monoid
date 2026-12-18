@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -17,6 +18,7 @@ let recap_ivory_ink : Int64 = 0xFFFAF0FFL
 let recap_muted_ink : Int64 = 0xFFF8EAE0L
 let recap_btn_ghost_bg : Int64 = 0xFFFFFF14L
 let recap_btn_ghost_border : Int64 = 0xFFFFFF2EL
+let recap_enter_ms : Double = 320.0
 
 ///|
 struct RecapSession {
@@ -30,6 +32,8 @@ struct RecapSession {
   copied : signals::Signal[Bool]
   mut page : Option[ui::NativeView]
   mut disposed : Bool
+  // (the night coming in over the app as it opens: 0 the app as it was, 1 the recap's whole)
+  enter : motion::Way
 }
 
 ///|
@@ -123,6 +127,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
       copied: signals::signal(false, same=fn(a, b) { a == b }),
       page: Option::None,
       disposed: false,
+      enter: motion::Way::new(0.0),
     }),
   )
 }
@@ -330,7 +335,11 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
 
       sf::fullscreen_overlay_node(n, fn() { recap_close(src=Some(src), mark_seen=true) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
       .ground(.Is(recap_bg_ink), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .alpha(.By(fn() { sess.enter.shown_on(n) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
       |> ignore
+      // It comes in over the app as night falls, never cut in: the page's own scene then rises out of that night
+      // (host-polish.css), the band's ink and the page's the same, so the two meet without a seam.
+      sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
 
       // Leave a `#0a1022` top strip for system bars (mobile) or macOS traffic lights / Windows & Linux
       // `window_keys_node` `.Bar` + drag region (desktop, 38pt) so NativeView::page never covers window controls.
@@ -422,8 +431,25 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
           recap_loading_curtain_node(slot, src, sides)
         }
       }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+
+      // The top band over all of it: where the window's buttons stand and the window is dragged, as the app's top row.
+      n.box(fn(band) {
+        band
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .height(.By(fn() { Some(top_bar_h()) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .moves_window(.By(ui::window_inset_now))
+        |> ignore
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      |> ignore
     }, loc="src/sfnoel/recap_overlay.pion@stillfail")
   }
+
+  // Fetched as the switch is on, not as the recap opens: its first opening shows the scene, never a wait on the network.
+  root.reacts(fn() { sfbase::christmas_recap_feature.get() }, fn(on) {
+    if on {
+      sfbase::request_christmas_recap_html()
+    }
+  })
 
   let made = signals::ref_new(false)
   root.reacts(fn() { recap_session.get() is Some(_) }, fn(on) {
