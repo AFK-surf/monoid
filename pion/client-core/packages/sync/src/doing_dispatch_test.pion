@@ -76,7 +76,7 @@ fn ddt_policy(name : String, params : String) -> String {
 test "the policy: every write a person waits on under way, the puts shown at once, reads, quiet and heavy writes silent" {
   let track = [
     "device.add", "device.remove", "device.scan", "device.pairStart", "plugin.setEnabled", "plugin.uninstall",
-    "password.connect", "password.sync", "password.unlock", "preset.add", "preset.put", "preset.setProject",
+    "password.connect", "password.sync", "password.unlock", "password.unlockAndApprove", "preset.add", "preset.put", "preset.setProject",
     "lock.renew", "lock.removeDevice", "lock.open", "vault.putItem", "vault.create", "vault.approve", "profiles.reorder",
     "profile.quota", "profile.check", "job.stop", "chat.pin", "chat.archive", "workspace.create", "rig.setMode",
     "connect.hubUpsert", "station.measure", "chat.latest", "machineLogin.open", "notify.set", "auth.signOut",
