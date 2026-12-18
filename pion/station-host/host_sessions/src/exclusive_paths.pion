@@ -49,23 +49,24 @@ let EXCLUSIVE_PATHS_TORN_RETRIES : Int = 8
 fn exclusive_paths(
   db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None, archive_room : Option[String] = None,
 ) -> Bool {
+  exclusive_paths_cached(db, key, stop=stop, archive_room=archive_room)
+}
+
+// A cached scanner (an archive pass's `visit_archive`) does not come again for an hour, so its torn scan is read again
+// too. A torn scan never fills the cache: only a clean one does, for the pass's next sessions to hit.
+fn exclusive_paths_cached(
+  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
+  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
+) -> Bool {
   let mut attempt = 0
   while attempt < EXCLUSIVE_PATHS_TORN_RETRIES {
-    match exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room) {
+    match exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room, cache=cache) {
       ExclusivePathsScan::Exclusive => return true
       ExclusivePathsScan::Shared => return false
       ExclusivePathsScan::Torn => attempt += 1
     }
   }
   false
-}
-
-// One scan: callers with a cache come again on their own next pass.
-fn exclusive_paths_cached(
-  db : sql_db::Db, key : String, stop : Option[host_runtime::CancelToken] = None,
-  archive_room : Option[String] = None, cache : Option[SessionPathsCache] = None,
-) -> Bool {
-  exclusive_paths_scan(db, key, stop=stop, archive_room=archive_room, cache=cache) is ExclusivePathsScan::Exclusive
 }
 
 fn exclusive_paths_scan(
