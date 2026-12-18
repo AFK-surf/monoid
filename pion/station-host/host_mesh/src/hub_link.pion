@@ -8,6 +8,9 @@ import "station_mesh"
 
 let HUB_OUTBOX_MAX : Int = 8388608
 let HUB_OUTBOX_FRAMES : Int = 2048
+// Matches Node `station/src/mesh/hub-client.ts` `HUB_MAX_PAYLOAD_BYTES` (32 MiB),
+// within the shell's `WS_MAX_BYTES_RANGE` (64 KiB..64 MiB).
+let HUB_MAX_PAYLOAD_BYTES : Int = 33554432
 let HUB_RECONFIGURE_DRAIN_MS : Int64 = 2000L
 let HUB_SEED_PREFIX : String = "3034020100300b060960864801650304031304228020"
 
@@ -349,6 +352,8 @@ fn hub_ws_open_args(url : String, dscp : Option[Int]) -> Array[(String, base_cod
     ("timeoutMs", base_codec::json_int(15000)),
     // The shell keeps as many frames queued each way as the Hub outbox holds (`HUB_OUTBOX_FRAMES`).
     ("maxFrames", base_codec::json_int(HUB_OUTBOX_FRAMES)),
+    // Allow full `state.sync.ok` and Hub frames up to 32 MiB (matches Node `HUB_MAX_PAYLOAD_BYTES`).
+    ("maxBytes", base_codec::json_int(HUB_MAX_PAYLOAD_BYTES)),
   ]
   match dscp { Some(d) => ws_args.push(("dscp", base_codec::json_int(d))); None => () }
   ws_args
