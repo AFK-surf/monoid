@@ -48,20 +48,20 @@ struct AgentFace {
 fn working_said(a : sfbase::Agent, live : Option[codec::Json], offline? : Bool) -> ActivitySaid {
   // (its station offline: that, not a step it can no longer be said to take)
   if offline == Some(true) {
-    return ActivitySaid::{ key: "offline", words: sf::t("web-main.activity.offline"), mono: false, important: false }
+    return ActivitySaid::{ key: "offline", words: sf::t("web-main.activity.offline"), mono: true, important: false }
   }
   if a.cap_queued {
     let w = if a.status_text != "" { a.status_text } else { sf::t("android-chat.chat.waiting") }
-    return ActivitySaid::{ key: "queued", words: w, mono: false, important: true }
+    return ActivitySaid::{ key: "queued", words: w, mono: true, important: true }
   }
   match a.wait {
     Some((_, _, w)) =>
-    ActivitySaid::{ key: "wait", words: if w != "" { w } else { sf::t("web-main.activity.waiting") }, mono: false, important: true }
+    ActivitySaid::{ key: "wait", words: if w != "" { w } else { sf::t("web-main.activity.waiting") }, mono: true, important: true }
     Option::None => {
       let n = settings::field(settings::field(live, "activity"), "now")
       match settings::text(n, "text") {
-        "" => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: false, important: false }
-        s => ActivitySaid::{ key: settings::text(n, "key"), words: s, mono: settings::flag(n, "mono"), important: settings::flag(n, "important") }
+        "" => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: true, important: false }
+        s => ActivitySaid::{ key: settings::text(n, "key"), words: s, mono: true, important: settings::flag(n, "important") }
       }
     }
   }
