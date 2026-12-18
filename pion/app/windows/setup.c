@@ -1027,7 +1027,7 @@ static uint64_t read_pe_build_number(const wchar_t *exe_path) {
   return out;
 }
 
-static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out);
+static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out, char *err_buf, size_t err_cap);
 static int run_hidden(const wchar_t *command, DWORD ms);
 
 static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wait_pid) {
@@ -1213,13 +1213,19 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   }
   DWORD st_start_err = 0;
   int st_timed_out = 0;
-  int st_rc = run_hidden_ex(stage_cmd, 60000, &st_start_err, &st_timed_out);
+  char st_stderr[512] = "";
+  int st_rc = run_hidden_ex(stage_cmd, 60000, &st_start_err, &st_timed_out, st_stderr, sizeof st_stderr);
   if (wrote_tmp_updater) DeleteFileW(stage_updater);
   if (st_rc != 0) {
     if (st_timed_out) {
       say(L"stage-slot timed out after 60000 ms for build %llu; preserving previous release", (unsigned long long)build_num);
     } else if (st_start_err) {
       say(L"stage-slot failed to start for build %llu (win32 error %lu); preserving previous release", (unsigned long long)build_num, (unsigned long)st_start_err);
+    } else if (st_stderr[0]) {
+      wchar_t werr[512] = L"";
+      MultiByteToWideChar(CP_UTF8, 0, st_stderr, -1, werr, (int)(sizeof werr / sizeof werr[0]));
+      werr[(sizeof werr / sizeof werr[0]) - 1] = 0;
+      say(L"stage-slot rejected build %llu (exit %d): %ls; preserving previous release", (unsigned long long)build_num, st_rc, werr);
     } else {
       say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
     }
@@ -1393,26 +1399,62 @@ static int uninstall(int silent, int from_copy) {
   return 0;
 }
 
+static void drain_pipe(HANDLE rd, char *buf, size_t cap, size_t *used) {
+  if (!rd || rd == INVALID_HANDLE_VALUE) return;
+  for (;;) {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) || avail == 0) break;
+    char tmp[256];
+    DWORD want = avail < sizeof tmp ? avail : (DWORD)sizeof tmp;
+    DWORD got = 0;
+    if (!ReadFile(rd, tmp, want, &got, NULL) || got == 0) break;
+    if (buf && cap > 1 && *used < cap - 1) {
+      size_t take = got < (cap - 1 - *used) ? (size_t)got : (cap - 1 - *used);
+      memcpy(buf + *used, tmp, take);
+      *used += take;
+      buf[*used] = 0;
+    }
+  }
+}
+
 // `command` run with no window, waited for (`ms` at most): its exit code, or -1 where it did not start or end in time.
 // Retries `CreateProcessW` boundedly on transient AV/EDR scanner locks (`ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED`,
 // `ERROR_LOCK_VIOLATION`) and terminates the child on timeout so it cannot leak file or lock handles.
-static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out) {
+// When `err_buf` is non-NULL, captures up to `err_cap - 1` bytes of the child's stderr (trimmed of trailing CR/LF).
+static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out, char *err_buf, size_t err_cap) {
   if (start_err) *start_err = 0;
   if (timed_out) *timed_out = 0;
+  if (err_buf && err_cap > 0) err_buf[0] = 0;
   size_t cmd_len = wcslen(command) + 1;
   wchar_t *cmd_buf = (wchar_t *)malloc(cmd_len * sizeof(wchar_t));
   if (!cmd_buf) {
     if (start_err) *start_err = ERROR_OUTOFMEMORY;
     return -1;
   }
+  HANDLE err_rd = INVALID_HANDLE_VALUE, err_wr = INVALID_HANDLE_VALUE;
+  HANDLE nul_in = INVALID_HANDLE_VALUE, nul_out = INVALID_HANDLE_VALUE;
+  BOOL inherit = FALSE;
   STARTUPINFOW si = {sizeof si};
+  if (err_buf && err_cap > 1) {
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    if (CreatePipe(&err_rd, &err_wr, &sa, 0)) {
+      SetHandleInformation(err_rd, HANDLE_FLAG_INHERIT, 0);
+      nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+      nul_out = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+      si.dwFlags = STARTF_USESTDHANDLES;
+      si.hStdInput = nul_in != INVALID_HANDLE_VALUE ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = nul_out != INVALID_HANDLE_VALUE ? nul_out : GetStdHandle(STD_OUTPUT_HANDLE);
+      si.hStdError = err_wr;
+      inherit = TRUE;
+    }
+  }
   PROCESS_INFORMATION pi;
   BOOL created = FALSE;
   DWORD last_err = 0;
   DWORD delay = 100;
   for (ULONGLONG t0 = GetTickCount64();;) {
     memcpy(cmd_buf, command, cmd_len * sizeof(wchar_t));
-    created = CreateProcessW(NULL, cmd_buf, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    created = CreateProcessW(NULL, cmd_buf, NULL, NULL, inherit, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     if (created) break;
     last_err = GetLastError();
     if (last_err != ERROR_SHARING_VIOLATION && last_err != ERROR_ACCESS_DENIED && last_err != ERROR_LOCK_VIOLATION) break;
@@ -1421,12 +1463,33 @@ static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int
     if (delay < 500) delay *= 2;
   }
   free(cmd_buf);
+  if (err_wr != INVALID_HANDLE_VALUE) CloseHandle(err_wr);
+  if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+  if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
   if (!created) {
+    if (err_rd != INVALID_HANDLE_VALUE) CloseHandle(err_rd);
     if (start_err) *start_err = last_err;
     return -1;
   }
   DWORD code = (DWORD)-1;
-  DWORD wr = WaitForSingleObject(pi.hProcess, ms);
+  size_t err_used = 0;
+  DWORD wr = WAIT_FAILED;
+  if (err_rd != INVALID_HANDLE_VALUE) {
+    ULONGLONG t0 = GetTickCount64();
+    for (;;) {
+      ULONGLONG elapsed = GetTickCount64() - t0;
+      DWORD rem = (elapsed >= ms) ? 0 : (DWORD)(ms - elapsed);
+      DWORD slice = rem < 50 ? rem : 50;
+      wr = WaitForSingleObject(pi.hProcess, slice);
+      drain_pipe(err_rd, err_buf, err_cap, &err_used);
+      if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED || rem == 0) {
+        if (wr != WAIT_OBJECT_0 && wr != WAIT_FAILED) wr = WAIT_TIMEOUT;
+        break;
+      }
+    }
+  } else {
+    wr = WaitForSingleObject(pi.hProcess, ms);
+  }
   if (wr == WAIT_OBJECT_0) {
     GetExitCodeProcess(pi.hProcess, &code);
   } else if (wr == WAIT_TIMEOUT) {
@@ -1436,13 +1499,23 @@ static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int
   } else if (start_err) {
     *start_err = GetLastError();
   }
+  if (err_rd != INVALID_HANDLE_VALUE) {
+    drain_pipe(err_rd, err_buf, err_cap, &err_used);
+    CloseHandle(err_rd);
+    while (err_used > 0 && (err_buf[err_used - 1] == '\n' || err_buf[err_used - 1] == '\r')) {
+      err_buf[--err_used] = 0;
+    }
+    for (size_t i = 0; i < err_used; i++) {
+      if (err_buf[i] == '\r' || err_buf[i] == '\n') err_buf[i] = ' ';
+    }
+  }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   return (int)code;
 }
 
 static int run_hidden(const wchar_t *command, DWORD ms) {
-  return run_hidden_ex(command, ms, NULL, NULL);
+  return run_hidden_ex(command, ms, NULL, NULL, NULL, 0);
 }
 
 // Reads `APP_ID=<val>` from `<dir>\setup.env` into `out` (UTF-8), returning 1 if found.
