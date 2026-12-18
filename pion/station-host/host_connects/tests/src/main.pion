@@ -450,6 +450,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--telegram-stop" {
     if let Err(e) = run_e2e_step(w, "telegram_download_stop_e2e", test_telegram_download_stop_e2e(w)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "telegram_send_stop_e2e", test_telegram_send_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_send_loopback_e2e", test_telegram_send_loopback_e2e(w)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "telegram_connect_stop_e2e", test_telegram_connect_stop_e2e(w, base)) { return fail(w, e) }
     return 0
   }
@@ -732,6 +733,10 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   }
   match test_telegram_send_stop_e2e(w) {
     Ok(_) => io_println(w, "PASS: telegram_send_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_send_loopback_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_send_loopback_e2e")
     Err(e) => return fail(w, e)
   }
   match test_telegram_connect_stop_e2e(w, base) {

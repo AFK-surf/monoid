@@ -2244,7 +2244,9 @@
             "classifies failures as the vectors say",
             "names threads: chats, supergroups, forum topics, and not what is no address",
             "writes the state file as the Pion station does",
-            "answers a card from before a restart: its words are on the card"
+            "answers a card from before a restart: its words are on the card",
+            "plans a post and writes an album's media as the vectors say (shared with the Pion station)",
+            "never links to anything but http, https or tg, and never says more than it was given (I1, I2)"
           ],
           "pion_refs": [
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: markdown vectors",
@@ -2253,7 +2255,8 @@
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: update parsing vectors",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: thread addresses",
-            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline"
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram state file is Node's bytes: compact, ordered, no newline",
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: post plan and album media vectors"
           ]
         },
         {
@@ -2287,7 +2290,20 @@
             "says the numbered words as plain words when the markup is refused first and then the keyboard",
             "answers under a numeric message only: a button's cb- answer is posted plainly in the thread",
             "a stop ends the wait for Telegram's retry_after at once, and the send is never asked again",
-            "an answer that comes after a stop is nothing: no second request, never undeliverable"
+            "an answer that comes after a stop is nothing: no second request, never undeliverable",
+            "sends short words as the caption of one photo, shown above it and as the answer it is",
+            "sends short words, three photos and a pdf as one album with the caption on its first photo, then the pdf",
+            "sends the caption again as plain words when Telegram cannot read its markup",
+            "sends a question as a message with its buttons, then the photos without a caption; the question still ends on its message",
+            "sends long words as messages and the photos after them without a caption",
+            "splits eleven photos into an album of ten and a photo, and by their bytes into albums of at most 50 MB",
+            "sends an album to the supergroup a group became, and what follows it there",
+            "sends the photos of an album Telegram refuses one by one, the caption on the first",
+            "a stop while an album is sent ends the post at once and asks Telegram nothing more",
+            "goes to a supergroup once per post, whatever each refusal says: no back and forth, no chat that is not a number",
+            "sends a document to the supergroup a group became, and the documents after it there",
+            "follows a group that became a supergroup in the middle of an album's photos one by one",
+            "does not send an album's photos one by one where its chat is gone, and keeps plain words when it does"
           ],
           "pion_refs": [
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a stop given asks Telegram nothing and is said as stopped, a stop not given lets the call go",
@@ -2296,7 +2312,12 @@
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram uploads say sizes as Telegram people read them",
             "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a keyboard Telegram refuses gives the numbered words, as markup or as plain words by what stands",
             "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram: requests carry no more than the API asks, and a file path is safe",
-            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix"
+            "pion/station-main/packages/station_connects/src/telegram_vectors_test.pion::telegram parity: poll failure vectors and the send matrix",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: only a caption answers under the post's message, in an album's fields or a photo's",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a caption's refusals are read as a text's, the plain retry once, the supergroup once",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: the first message of an album or a photo is the id a post gives",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: short words are a photo's caption, a question or long words are not",
+            "pion/station-host/host_connects/src/telegram_live_test.pion::telegram send: a supergroup to go to is a whole number, anything else is none"
           ]
         },
         {

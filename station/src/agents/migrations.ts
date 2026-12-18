@@ -225,6 +225,7 @@ export const NOTES: [number, string][] = [
   [218, "In Feishu chats, chat_post now replaces local image references like ![](shot.png) with uploaded image keys and merges unreferenced images into the message or card; non-image files and oversized images still go below."],
   [219, "Chat organization is personal: do not manage projects or infer folder membership. Follow this chat’s tagging instructions."],
   [220, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."],
+  [221, "In Telegram chats, chat_post now sends images as an album with short text as its caption, and shows ![](file) and links to local files by their file name; non-image files still go below."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

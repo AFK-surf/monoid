@@ -283,6 +283,61 @@ test "telegram send: a reply goes under a numeric message only, a button's cb- a
   debug_assert(has_reply(Some("42")), "a message id is")
 }
 
+test "telegram send: only a caption answers under the post's message, in an album's fields or a photo's" {
+  let has = fn(fields : Array[(String, String)], key : String) -> Bool {
+    for f in fields {
+      if f.0 == key { return true }
+    }
+    false
+  }
+  debug_assert(has(tg_media_fields("5", None, true, Some("42")), "reply_parameters"), "a caption answers")
+  debug_assert(!has(tg_media_fields("5", None, false, Some("42")), "reply_parameters"), "a photo with no caption does not")
+  debug_assert(!has(tg_media_fields("5", None, true, Some("cb-9")), "reply_parameters"), "nor does a button's answer")
+  let topic = tg_media_fields("5", Some("7"), false, None)
+  debug_assert(has(topic, "message_thread_id") && topic.length() == 2, "a forum topic's thread goes with every send")
+  let reply = tg_media_fields("5", None, true, Some("42"))
+  debug_assert(reply[1].1 == "{\"message_id\":42,\"allow_sending_without_reply\":true}", "the reply as a JSON field: " + reply[1].1)
+}
+
+test "telegram send: a caption's refusals are read as a text's, the plain retry once, the supergroup once" {
+  let parse = fn(has_parse : Bool) -> station_connects::TgSendAction {
+    station_connects::tg_send_action(400, "Bad Request: can't parse entities: Unexpected end tag", None, None, true, has_parse, false, false, "5")
+  }
+  debug_assert(parse(true) is PlainRetry, "markup refused: plain words")
+  debug_assert(parse(false) is Fail, "plain words refused the same way: no third try")
+  debug_assert(station_connects::tg_send_action(400, "upgraded", None, Some("-9"), true, true, false, false, "5") is Migrate("-9"), "to the supergroup")
+  debug_assert(station_connects::tg_send_action(400, "upgraded", None, Some("-9"), true, true, false, false, "-9") is Fail, "only once")
+  debug_assert(station_connects::tg_send_action(400, "Bad Request: PHOTO_INVALID_DIMENSIONS", None, None, true, true, false, false, "5") is Fail, "an album's own refusal is its photos one by one, decided by its status")
+}
+
+test "telegram send: the first message of an album or a photo is the id a post gives" {
+  let msg = fn(id : Int64) -> base_codec::Json { base_codec::json_obj([("message_id", base_codec::json_int64(id))]) }
+  debug_assert(tg_first_id(base_codec::json_arr([msg(70L), msg(71L)])) == "70", "an album's first")
+  debug_assert(tg_first_id(msg(9L)) == "9", "a photo's own")
+  debug_assert(tg_first_id(base_codec::json_arr([])) == "", "none")
+}
+
+fn tgl_xs(n : Int) -> String {
+  let parts : Array[String] = []
+  for i in 0..<n { parts.push("x") }
+  station_common::join_strings(parts, "")
+}
+
+test "telegram send: short words are a photo's caption, a question or long words are not" {
+  let chunk = fn(md : String) -> station_connects::TgChunk { station_connects::TgChunk::{ md: md, v2: md } }
+  let photo = [station_connects::TgPlanFile::{ name: "a.png", size: 10L }]
+  let describe = fn(steps : Array[station_connects::TgStep]) -> String {
+    let out : Array[String] = []
+    for s in steps { out.push(station_connects::tg_describe_step(s)) }
+    station_common::join_strings(out, "|")
+  }
+  debug_assert(describe(station_connects::tg_post_plan([chunk("hi")], photo, false, false)) == "photo 0 caption", "short words and a photo")
+  debug_assert(describe(station_connects::tg_post_plan([chunk("hi")], photo, true, true)) == "text 0 keyboard|photo 0", "a question stays a message")
+  let long = tgl_xs(1025)
+  debug_assert(describe(station_connects::tg_post_plan([chunk(long)], photo, false, false)) == "text 0|photo 0", "1025 units are too long for a caption")
+  debug_assert(describe(station_connects::tg_post_plan([chunk(tgl_xs(1024))], photo, false, false)) == "photo 0 caption", "1024 are not")
+}
+
 test "telegram download: a stop given asks Telegram nothing and is said as stopped" {
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
   let stop = host_runtime::CancelToken::new()
@@ -583,4 +638,20 @@ test "telegram: a press refused at delivery drops a mark a late actor wrote, so 
   telegram_mark_passed("late", "cb-7")
   debug_assert(tg_callback_refused("late", "cb-7") == "telegram inbound delivery not durably accepted", "the same refusal")
   debug_assert(!telegram_take_passed("late", "cb-7"), "the stale mark is gone")
+}
+
+test "telegram send: a supergroup to go to is a whole number, anything else is none" {
+  let migrate = fn(params : String) -> Option[String] {
+    match tg_answer("sendMessage", "1:x", 400, "{\"ok\":false,\"error_code\":400,\"description\":\"x\",\"parameters\":" + params + "}") {
+      Err(e) => e.migrate_to
+      Ok(_) => Some("ok")
+    }
+  }
+  debug_assert(migrate("{\"migrate_to_chat_id\":-1009}") == Some("-1009"), "a number")
+  debug_assert(migrate("{\"migrate_to_chat_id\":\"-1009\"}") == Some("-1009"), "a number as a string")
+  debug_assert(migrate("{\"migrate_to_chat_id\":\"abc\"}") is None, "words")
+  debug_assert(migrate("{\"migrate_to_chat_id\":\"-\"}") is None, "a bare sign")
+  debug_assert(migrate("{\"migrate_to_chat_id\":\"\"}") is None, "nothing")
+  debug_assert(migrate("{\"migrate_to_chat_id\":\"1/../x\"}") is None, "a path")
+  debug_assert(migrate("{\"migrate_to_chat_id\":true}") is None, "not a number")
 }

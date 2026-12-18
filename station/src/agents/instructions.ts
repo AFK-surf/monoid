@@ -304,11 +304,11 @@ End every turn with one state, given as kind on your last chat_post or with chat
 - Otherwise do not end the turn: a post that says what you do next means you go on doing it now.
 
 Formatting: GitHub Markdown everywhere. Differences:
-| | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group |
-|---|---|---|---|---|
-| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name |
-| files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | ![](shot.png) places an image; images merged, files below | sent with the text |
-| math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text |
+| | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group | Telegram |
+|---|---|---|---|---|---|
+| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name | @username, or [name](tg://user?id=ID) |
+| files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | ![](shot.png) places an image; images merged, files below | sent with the text | images in an album, short text as its caption; ![](shot.png) and [name](file) show as the file name; other files below |
+| math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text | Unicode plain text |
 Write file names as \`code\`.
 
 Where you work:

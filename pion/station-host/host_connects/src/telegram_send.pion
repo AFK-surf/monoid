@@ -1,8 +1,9 @@
 // What a Telegram connect says outward (station/src/telegram/surface.ts `post`, `sendText`, `sending`, `working`,
 // `cardEnded`, `download`): the agent's words as MarkdownV2 (plain words where Telegram cannot read its markup, numbered
-// words where it refuses a keyboard, the supergroup a group became), each file as a message of its own, a card's end,
-// "typing". Every function takes the stop of its connect and the station's words, and every error it gives is
-// worded for people and carries neither the token nor a URL.
+// words where it refuses a keyboard, the supergroup a group became), photos as an album (short words their caption, see
+// telegram_send_media.pion) and other files each as a message of their own, a card's end, "typing". Every function takes
+// the stop of its connect and the station's words, and every error it gives is worded for people and carries neither the
+// token nor a URL.
 
 import "base_codec"
 import "host_runtime"
@@ -184,6 +185,7 @@ fn tg_attempt(
   fallback : Array[station_connects::TgChunk],
   has_keyboard : Bool,
   numbered : Bool,
+  moved : Bool,
 ) -> Result[(String, String, String), TgPostError] {
   if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
   let cancel_fd = host_runtime::subscribe(stop)
@@ -207,7 +209,7 @@ fn tg_attempt(
         chat,
       )
       match action {
-        PlainRetry => tg_attempt(w, stop, words, token, tg_set(tg_without(params, "parse_mode"), "text", base_codec::json_str(cur.md)), chat, cur, fallback, has_keyboard, numbered)
+        PlainRetry => tg_attempt(w, stop, words, token, tg_set(tg_without(params, "parse_mode"), "text", base_codec::json_str(cur.md)), chat, cur, fallback, has_keyboard, numbered, moved)
         KeyboardRefused => {
           // the numbered words, every message of them in order (the options are at their end), the last one's id
           let markup = tg_has(params, "parse_mode")
@@ -217,16 +219,17 @@ fn tg_attempt(
           while k + 1 < fallback.length() {
             let part = fallback[k]
             let text = if markup { part.v2 } else { part.md }
-            match tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, part, [], false, true) {
+            match tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, part, [], false, true, moved || at != chat) {
               Ok((_, to, _)) => { at = to }
               Err(e) => return Err(e)
             }
             k = k + 1
           }
           let (text, next) = tg_keyboard_refused_text(markup, cur, if fallback.length() > 0 { Some(fallback[fallback.length() - 1]) } else { None })
-          tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, next, fallback, has_keyboard, true)
+          tg_attempt(w, stop, words, token, tg_set(tg_set(bare, "chat_id", tg_chat_json(at)), "text", base_codec::json_str(text)), at, next, fallback, has_keyboard, true, moved || at != chat)
         }
-        Migrate(to) => tg_attempt(w, stop, words, token, tg_set(params, "chat_id", tg_chat_json(to)), to, cur, fallback, has_keyboard, numbered)
+        // (a post goes to the supergroup a group became once: a second move says it is refused)
+        Migrate(to) => if moved { Err(tg_fail_error(TgFail::Api(e))) } else { tg_attempt(w, stop, words, token, tg_set(params, "chat_id", tg_chat_json(to)), to, cur, fallback, has_keyboard, numbered, true) }
         _ => Err(tg_fail_error(TgFail::Api(e)))
       }
     }
@@ -292,9 +295,10 @@ fn tg_send_text(
   keyboard : Option[base_codec::Json],
   fallback : Array[station_connects::TgChunk],
   reply_to : Option[String],
+  moved : Bool,
 ) -> Result[(String, String, String), TgPostError] {
   let params = tg_text_params(chat, topic, chunk, keyboard, reply_to)
-  tg_attempt(w, stop, words, token, params, chat, chunk, fallback, keyboard.is_some(), false)
+  tg_attempt(w, stop, words, token, params, chat, chunk, fallback, keyboard.is_some(), false, moved)
 }
 
 fn tg_size_text(size : Int64) -> String {
@@ -321,9 +325,34 @@ fn tg_read_file(path : String) -> Result[Bytes, String] {
   }
 }
 
-/// The agent's words (a question's with its keyboard), then each file as a message of its own. Files are checked
-/// before anything is sent, so one that cannot go leaves no words posted alone. A question gives the id of the message
-/// that has its buttons (where it is changed when it ends), anything else its first message's.
+/// The photos `indexes` of `files` read, as one message or one album (`tg_send_photos`).
+fn tg_post_photos(
+  w : World,
+  stop : host_runtime::CancelToken,
+  words : host_upkeep::Words,
+  token : String,
+  chat : String,
+  topic : Option[String],
+  indexes : Array[Int],
+  files : Array[TgOutFile],
+  caption : Option[station_connects::TgChunk],
+  reply_to : Option[String],
+  moved : Bool,
+) -> Result[(String, String), TgPostError] {
+  let photos : Array[TgPhoto] = []
+  for k in indexes {
+    match tg_read_file(files[k].path) {
+      Ok(b) => photos.push(TgPhoto::{ name: files[k].name, data: b })
+      Err(e) => return Err(tg_post_said(e))
+    }
+  }
+  tg_send_photos(w, stop, words, token, chat, topic, photos, caption, reply_to, moved)
+}
+
+/// The agent's words (a question's with its keyboard), then its files: photos as albums (the words their caption where they
+/// are short, one message and no question), the rest each as a document (`tg_post_plan`). Files are checked before anything
+/// is sent, so one that cannot go leaves no words posted alone. A question gives the id of the message that has its buttons
+/// (where it is changed when it ends), anything else its first message's.
 pub fn telegram_post(
   w : World,
   stop : host_runtime::CancelToken,
@@ -384,49 +413,64 @@ pub fn telegram_post_typed(
     _ => []
   }
   let card_kind = match card { Some(c) => match base_codec::json_get(c, "type") { Some(base_codec::Json::Str(k)) => k; _ => "" }; None => "" }
+  let plan_files : Array[station_connects::TgPlanFile] = []
+  for k in 0..<files.length() { plan_files.push(station_connects::TgPlanFile::{ name: files[k].name, size: sizes[k] }) }
+  let question = tg_card_is_asked(formatted.keyboard.is_some(), card_kind)
   let mut first : Option[String] = None
   let mut asked : Option[String] = None
   let mut chat = chat0
-  let mut i = 0
-  while i < chunks.length() {
+  for step in station_connects::tg_post_plan(chunks, plan_files, question, formatted.keyboard.is_some()) {
     if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
-    let last = i == chunks.length() - 1
-    let kb : Option[base_codec::Json] = if last { formatted.keyboard } else { None }
-    let fb : Array[station_connects::TgChunk] = if last { fallback } else { [] }
-    let (id, sent_chat, how) = match tg_send_text(w, stop, words, token, chat, topic, chunks[i], kb, fb, reply_to) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
-    chat = sent_chat
-    if first.is_none() { first = Some(id) }
-    if last && tg_card_is_asked(formatted.keyboard.is_some(), card_kind) {
-      asked = Some(id)
-      // (a card sent as plain words or numbered words ends as it was sent: Telegram gives no message's text back)
-      if how != "" && data != "" && connect != "" { let _ = telegram_tail_keep(data, connect, chat + ":" + id, how) }
-    }
-    i = i + 1
-  }
-  let mut k = 0
-  while k < files.length() {
-    if host_runtime::cancelled(stop) { return Err(tg_post_said(tg_stopped_error())) }
-    let f = files[k]
-    let bytes = match tg_read_file(f.path) {
-      Ok(b) => b
-      Err(e) => return Err(tg_post_said(e))
-    }
-    let kind = if station_connects::tg_is_photo(f.name, sizes[k]) { "photo" } else { "document" }
-    if tg_stop_gate(stop) is Err(e) { return Err(tg_post_said(e)) }
-    let cancel_fd = host_runtime::subscribe(stop)
-    let call = fn() -> Result[base_codec::Json, TgApiError] { tg_send_file(token, kind, chat, topic, f.name, bytes, cancel_fd=cancel_fd) }
-    let file_res = tg_sending(w, stop, words, call, false)
-    if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
-    match file_res {
-      Ok(sent) => {
-        if first.is_none() { first = Some(tg_message_id(sent)) }
+    match step {
+      Text(i, with_keyboard) => {
+        let last = i == chunks.length() - 1
+        let kb : Option[base_codec::Json] = if with_keyboard { formatted.keyboard } else { None }
+        let fb : Array[station_connects::TgChunk] = if last { fallback } else { [] }
+        let (id, sent_chat, how) = match tg_send_text(w, stop, words, token, chat, topic, chunks[i], kb, fb, reply_to, chat != chat0) {
+          Ok(r) => r
+          Err(e) => return Err(e)
+        }
+        chat = sent_chat
+        if first.is_none() { first = Some(id) }
+        if last && question {
+          asked = Some(id)
+          // (a card sent as plain words or numbered words ends as it was sent: Telegram gives no message's text back)
+          if how != "" && data != "" && connect != "" { let _ = telegram_tail_keep(data, connect, chat + ":" + id, how) }
+        }
       }
-      Err(e) => return Err(tg_fail_error(e))
+      Document(k) => {
+        let f = files[k]
+        let bytes = match tg_read_file(f.path) {
+          Ok(b) => b
+          Err(e) => return Err(tg_post_said(e))
+        }
+        match tg_send_document(w, stop, words, token, chat, topic, f.name, bytes, chat != chat0) {
+          Ok((id, to)) => {
+            chat = to
+            if first.is_none() { first = Some(id) }
+          }
+          Err(e) => return Err(e)
+        }
+      }
+      Photo(k, with_caption) => {
+        match tg_post_photos(w, stop, words, token, chat, topic, [k], files, if with_caption { Some(chunks[0]) } else { None }, reply_to, chat != chat0) {
+          Ok((id, to)) => {
+            chat = to
+            if first.is_none() { first = Some(id) }
+          }
+          Err(e) => return Err(e)
+        }
+      }
+      Album(ks, with_caption) => {
+        match tg_post_photos(w, stop, words, token, chat, topic, ks, files, if with_caption { Some(chunks[0]) } else { None }, reply_to, chat != chat0) {
+          Ok((id, to)) => {
+            chat = to
+            if first.is_none() { first = Some(id) }
+          }
+          Err(e) => return Err(e)
+        }
+      }
     }
-    k = k + 1
   }
   match asked {
     Some(a) => Ok(a)

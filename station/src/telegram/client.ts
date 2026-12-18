@@ -39,6 +39,9 @@ export class TelegramApiError extends Error {
   }
 }
 
+/// The chat id Telegram says a group became: a whole number (or its digits as text), else none: anything else is no chat to send to.
+const migrateOf = (v: unknown): string | null => (typeof v === "number" && Number.isSafeInteger(v) ? String(v) : typeof v === "string" && /^-?[0-9]+$/.test(v) ? v : null);
+
 const deadline = (ms: number, external?: AbortSignal): AbortSignal => {
   const timeout = AbortSignal.timeout(ms);
   return external ? AbortSignal.any([external, timeout]) : timeout;
@@ -82,7 +85,7 @@ export class TelegramClient {
         typeof body?.error_code === "number" ? body.error_code : res.status,
         typeof body?.description === "string" ? this.scrub(body.description) : "no description",
         typeof p.retry_after === "number" ? p.retry_after : null,
-        typeof p.migrate_to_chat_id === "number" || typeof p.migrate_to_chat_id === "string" ? String(p.migrate_to_chat_id) : null,
+        migrateOf(p.migrate_to_chat_id),
       );
     }
     return body.result;
@@ -130,15 +133,30 @@ export class TelegramClient {
     return this.call("sendChatAction", { chat_id: chat, action: "typing", ...(thread === null ? {} : { message_thread_id: thread }) }, { signal });
   }
 
-  /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`.
-  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }, signal?: AbortSignal): Promise<Json> {
+  /// A file as a photo or a document (multipart); the Bot API takes up to `MAX_UPLOAD_BYTES`. `extra` are the form's other
+  /// fields (a caption and how it is read, where it is shown, what it answers): a value that is not a string is sent as JSON.
+  async sendFile(kind: "photo" | "document", chat: number, thread: number | null, file: { path: string; name: string }, signal?: AbortSignal, extra: Record<string, Json> = {}): Promise<Json> {
     const form = new FormData();
     form.set("chat_id", String(chat));
     if (thread !== null) form.set("message_thread_id", String(thread));
+    for (const [k, v] of Object.entries(extra)) form.set(k, typeof v === "string" ? v : JSON.stringify(v));
     form.set(kind, new Blob([await readFile(file.path)]), basename(file.name) || "file");
     // (a stop given while the file was read asks Telegram nothing)
     signal?.throwIfAborted();
     return this.send(kind === "photo" ? "sendPhoto" : "sendDocument", { body: form }, deadline(API_DEADLINE_MS * 4, signal));
+  }
+
+  /// Photos as one album (multipart): `media` names each as `attach://photo<i>`, in `files`' order (`mediaGroupJson`).
+  /// Gives the messages sent. An album takes no keyboard.
+  async sendMediaGroup(chat: number, thread: number | null, files: { path: string; name: string }[], media: string, extra: Record<string, Json> = {}, signal?: AbortSignal): Promise<Json> {
+    const form = new FormData();
+    form.set("chat_id", String(chat));
+    if (thread !== null) form.set("message_thread_id", String(thread));
+    for (const [k, v] of Object.entries(extra)) form.set(k, typeof v === "string" ? v : JSON.stringify(v));
+    form.set("media", media);
+    for (const [i, f] of files.entries()) form.set(`photo${i}`, new Blob([await readFile(f.path)]), basename(f.name) || "file");
+    signal?.throwIfAborted();
+    return this.send("sendMediaGroup", { body: form }, deadline(API_DEADLINE_MS * 4, signal));
   }
 
   /// A file's bytes by its `file_id` (`getFile`, then its download), read as a stream and given up on at `maxBytes`.
