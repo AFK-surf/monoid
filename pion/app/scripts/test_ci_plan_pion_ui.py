@@ -1532,16 +1532,17 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertNotIn("ci_run_replay_motion.sh", pages)
         self.assertIn('if [ "$left" -ge 10 ]; then', pages)
         replay = self.blocks["pion-app-replay-flows"]
-        self.assertIn('if [ "$rem" -ge 25 ]; then', replay)
-        fused = "ci_run_replay_motion.sh --fused 1,2/4 1/2"
+        self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
+        fused = "ci_run_replay_motion.sh --fused 1,2,3/4 1/2"
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (3,4/4)"):]
+        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
         self.assertIn("if: github.event_name != 'schedule'", replay_step)
         self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "3,4/4"', replay_step)
-        self.assertEqual(self.text.count('--shard "3,4/4"'), 1)
+        self.assertIn('--shard "4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "4/4"'), 1)
+        self.assertNotIn('--shard "3,4/4"', self.text)
         self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
         self.assertIn("min_left=45", pages_test)
         self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
