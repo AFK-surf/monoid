@@ -63,6 +63,28 @@ fn rgp_pack_loose(home : String, repo : String) -> Unit {
   let _ = rgp_git(home, repo, ["prune-packed"])
 }
 
+/// `script` run by one `sh` in `dir` with `args` as `$1`...: the git each step of a fixture runs, as `rgp_git` and
+/// `rgp_pack_loose` run it (`gc.auto=0`, `maintenance.auto=false`), without a process of this test's own for each.
+fn rgp_sh(home : String, dir : String, script : String, args : Array[String]) -> Unit {
+  let argv = ["-c", "set -e\n" + script, "_"]
+  for a in args { argv.push(a) }
+  let env = rgp_env(home)
+  for e in ["GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0", "GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false"] { env.push(e) }
+  let (code, out) = wqu_run_sync("sh", argv, dir, Some(env))
+  debug_assert(code == 0, "fixture: " + out)
+}
+
+/// The loose objects of the repository in `.` packed alone, as `rgp_pack_loose` packs them (shell code for `rgp_sh`).
+fn rgp_pack_loose_sh() -> String {
+  "for f in .git/objects/??/*; do [ -f \"$f\" ] || continue; d=${f%/*}; printf '%s%s\\n' \"${d##*/}\" \"${f##*/}\"; done | GIT_NO_LAZY_FETCH=1 git pack-objects -q .git/objects/pack/pack >/dev/null\ngit prune-packed\n"
+}
+
+/// `n` commits of a file each (`<prefix><i>.txt` holding `i`), each packed alone (shell code for `rgp_sh`: `$1` the
+/// prefix, `$2` the count, `$3` the commits' message prefix).
+fn rgp_packed_commits_sh() -> String {
+  "i=0\nwhile [ \"$i\" -lt \"$2\" ]; do\nprintf '%s\\n' \"$i\" > \"$1$i.txt\"\ngit add .\ngit commit -q -m \"$3$i\"\n" + rgp_pack_loose_sh() + "i=$((i + 1))\ndone\n"
+}
+
 fn rgp_packs(repo : String) -> Array[String] {
   let out : Array[String] = []
   for name in station_sys::read_dir(rgp_pack_dir(repo)).unwrap_or([]) {
@@ -113,19 +135,14 @@ fn rgp_partial_clone(home : String, promisor_packs : Int, local_packs : Int) -> 
   let _ = rgp_git(home, remote, ["config", "uploadpack.allowFilter", "true"])
   let repo = home + "/data/repos/demo"
   let _ = rgp_git(home, home, ["clone", "-q", "--filter=blob:none", "--no-local", "file://" + remote, repo])
-  for i in 0..<promisor_packs {
-    debug_assert(station_sys::write_file_atomic(seed + "/r" + i.to_string() + ".txt", (i.to_string() + "\n").to_bytes()), "seed change")
-    let _ = rgp_git(home, seed, ["add", "."])
-    let _ = rgp_git(home, seed, ["commit", "-q", "-m", "r" + i.to_string()])
-    let _ = rgp_git(home, seed, ["push", "-q", remote, "main"])
-    let _ = rgp_git(home, repo, ["-c", "fetch.unpackLimit=1", "fetch", "-q", "origin"])
-  }
-  for i in 0..<local_packs {
-    debug_assert(station_sys::write_file_atomic(repo + "/f" + i.to_string() + ".txt", (i.to_string() + "\n").to_bytes()), "file")
-    let _ = rgp_git(home, repo, ["add", "."])
-    let _ = rgp_git(home, repo, ["commit", "-q", "-m", "c" + i.to_string()])
-    rgp_pack_loose(home, repo)
-  }
+  // (each a fetch of its own: a promisor pack each)
+  rgp_sh(
+    home,
+    seed,
+    "i=0\nwhile [ \"$i\" -lt \"$1\" ]; do\nprintf '%s\\n' \"$i\" > \"r$i.txt\"\ngit add .\ngit commit -q -m \"r$i\"\ngit push -q \"$2\" main\ngit -C \"$3\" -c fetch.unpackLimit=1 fetch -q origin\ni=$((i + 1))\ndone\n",
+    [promisor_packs.to_string(), remote, repo],
+  )
+  rgp_sh(home, repo, rgp_packed_commits_sh(), ["f", local_packs.to_string(), "c"])
   debug_assert(station_sys::mkdir_p(repo + "/lost") && station_sys::write_file_atomic(repo + "/lost/x.txt", "x\n".to_bytes()), "lost dir")
   let _ = rgp_git(home, repo, ["add", "lost"])
   let _ = rgp_git(home, repo, ["commit", "-q", "-m", "lost"])
@@ -139,12 +156,7 @@ fn rgp_whole_clone(home : String, n : Int) -> String {
   let repo = home + "/data/repos/whole"
   debug_assert(station_sys::mkdir_p(repo), "dir")
   let _ = rgp_git(home, repo, ["init", "-q", "-b", "main"])
-  for i in 0..<n {
-    debug_assert(station_sys::write_file_atomic(repo + "/w" + i.to_string() + ".txt", (i.to_string() + "\n").to_bytes()), "file")
-    let _ = rgp_git(home, repo, ["add", "."])
-    let _ = rgp_git(home, repo, ["commit", "-q", "-m", "w" + i.to_string()])
-    rgp_pack_loose(home, repo)
-  }
+  rgp_sh(home, repo, rgp_packed_commits_sh(), ["w", n.to_string(), "w"])
   repo
 }
 

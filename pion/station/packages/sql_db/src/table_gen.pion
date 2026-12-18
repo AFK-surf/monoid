@@ -91,6 +91,26 @@ let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
   "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "rowid", "_rowid_", "oid",
 ]
 
+// Of `turns` an answer reads a session's latest turn (readops_chats `last_turns_batch`, `last_turn_of`, `latest_turn`,
+// outflowchats.pion's own batch): it is found by `session_key`, `started_at` and the rowid, and read of the columns this
+// names. A turn's `progress_seq`, `state_seq`, `profile`, `person` and `thread` are read by none; the triggers on
+// `turns` write only tables no answer reads (`session_recover_*`, `session_turns*`, `session_work`, `turn_workload_by_id`).
+let OUTFLOW_CHATS_TURNS_COLUMNS : ImmArray[String] = [
+  "id", "session_key", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for",
+  "wait_watch", "need", "about_thread", "about_n", "about_ts", "rowid", "_rowid_", "oid",
+]
+
+/// The tables an outflowChats answer reads (`merged` is a view of `entries`, and of the `legacy_edit_*` lookup where
+/// a store keeps its edits so): a write to any of them, or by a trigger to any, may change one.
+pub let OUTFLOW_READ_TABLES : ImmArray[String] = [
+  "threads", "thread_sessions", "thread_state", "thread_people", "sessions", "entries", "turns", "reads", "deliveries",
+  "closed_cards", "pending_system_cards", "comma_router_connects", "comma_task_participants", "outflow_chat_order",
+  "outflow_chat_progress", "legacy_edit_meta", "legacy_edit_dirty", "legacy_edit_build", "legacy_edit_targets",
+]
+
+/// Whether a write naming `table` alone is taken to change no outflowChats answer (the audit holds it to the triggers).
+pub fn outflow_chats_excludes(table : String) -> Bool { is_non_outflow_chats_table(table) }
+
 let PROJECTS_LIVE_SESSIONS_COLUMNS : ImmArray[String] = ["archived_at", "ws", "key", "rowid", "_rowid_", "oid"]
 let PROJECTS_LIVE_THREADS_COLUMNS : ImmArray[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
 
@@ -105,129 +125,122 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
 }
 
-// Exclude a table only if neither it nor its triggers can change an outflowChats answer.
+// Exclude a table only if neither it nor its triggers can change an outflowChats answer. An answer
+// (readops_usage outflowchats.pion with the readops_core and readops_chats reads it makes, `merged` with the legacy
+// edit lookup behind it) reads only `OUTFLOW_READ_TABLES`, and every trigger that writes one of them is on one of
+// them (no foreign key names any): a table outside them can change no answer by what it or its triggers write. Every
+// other table of the store, its builders and their files is here; one left out (made later and not audited) moves the
+// generation as `_` does. host_sessions outflow_chats_gen_audit_test.pion holds both against the triggers of a real
+// store: no table these exclude reaches a read one, and a write to any other table it makes moves nothing.
 fn is_non_outflow_chats_table(tbl : String) -> Bool {
   match tbl {
-    "ws_records" => true
-    "inbox_state" => true
-    "cloud_archives" => true
-    "pending_cards" => true
-    "scheduling_policy" => true
-    "mesh_relay_registrations" => true
-    "device_builds" => true
-    "device_builds_since" => true
-    "model_stars" => true
-    "user_folders" => true
-    "folder_migrations" => true
-    "progress_prefs" => true
-    "workspace_settings" => true
-    "preset_projects" => true
-    "archive_suggestions" => true
-    "archive_policy" => true
-    "archive_verdicts" => true
-    "decision_checks" => true
-    "signin_asks" => true
-    "cap_admitted" => true
-    "restate_guard" => true
-    "active_thread_index" => true
-    "usage_quarter_totals" => true
-    "usage_15m_replace" => true
-    "jobs" => true
-    "job_ends" => true
-    "job_notices" => true
-    "remote_runs" => true
-    "usage" => true
-    "usage_15m" => true
-    "usage_15m_meta" => true
-    "usage_scope_totals" => true
-    "usage_span" => true
-    "usage_files" => true
-    "usage_cache_dirty" => true
-    "usage_cache_15m" => true
-    "usage_cache_fill" => true
-    "usage_counter" => true
-    "profile_status" => true
-    "profile_quota_hours" => true
-    "profiles" => true
-    "transcript_lengths" => true
-    "mesh_announcements" => true
-    "outbox" => true
-    "session_recover_waits" => true
-    "session_recover_turn_stage" => true
-    "turn_workload_by_id" => true
-    // Neither read by outflowchats.pion nor the table of any trigger but `deliveries`, whose triggers write only
-    // `latest_thread_*`, `pending_cards`, `session_first` and `workspace_activity`, none of them with triggers.
-    "kept_sends" => true
-    "session_usage" => true
-    "host_15m" => true
-    "profile_spent" => true
-    "sandbox_name_rows" => true
-    "legacy_agent_build" => true
-    "legacy_agent_times" => true
-    "legacy_agent_meta" => true
-    "cut_off_let_be" => true
-    "card_choices" => true
-    "dismissed" => true
-    "muted_chats" => true
-    "thread_mentions" => true
-    "session_compactions" => true
-    "session_read_back" => true
-    "usage_totals" => true
-    "usage_compactions" => true
-    "progress_last_post" => true
-    "handed_over" => true
-    "deliveries" => true
-    // A Comma index's own file (comma-indexes/<ws>.db), never read by an answer: `stats_index`'s triggers write only
-    // `comma_stats_age`, whose one trigger writes itself.
-    "stats_index" => true
-    "task_index" => true
-    "meta" => true
-    "comma_stats_age" => true
-    "comma_stats_age_progress" => true
+    "active_job_other_build" | "active_job_upgrade" | "active_job_upgrade_replaced" => true
+    "active_job_watch_build" | "active_other_jobs" | "active_other_replaced" | "active_remote_job_meta" => true
+    "active_remote_job_rows" | "active_thread_index" | "active_thread_tags" | "active_watch_jobs" => true
+    "adb_lasts" | "adb_requests" | "adb_revokes" => true
+    "agent_writers" | "agent_writers_letters_meta" | "agent_writers_said_meta" => true
+    "archive_keep_replaced" | "archive_keep_rows" | "archive_last_guard" | "archive_last_meta" => true
+    "archive_mark_meta" | "archive_pin_replaced" | "archive_pin_rows" | "archive_policy" => true
+    "archive_suggestions" | "archive_verdicts" => true
+    "card_choices" | "card_outbox" | "card_outbox_done" | "card_outbox_head" | "card_outbox_meta" => true
+    "card_outcomes" | "card_outcomes_incomplete" | "card_post_changed" | "card_post_meta" => true
+    "card_post_scopes" | "card_posts" | "card_scan_guard" | "card_scan_meta" => true
+    "cc_index_meta" | "cc_order_dispatch" | "cc_order_turn" | "cc_session_dirty" | "cc_session_rows" => true
+    "cc_sessions" => true
+    "chat_share_dirty" | "chat_share_index_meta" | "chat_share_targets" | "chat_share_uncertain" => true
+    "chat_shares" => true
+    "cloud_archive_objects" | "cloud_archives" | "cloud_catalog_upkeep" | "cloud_channel_inbound" => true
+    "cloud_channel_outbox" | "cloud_channel_sessions" | "cloud_compactions" | "cloud_delete_queue" => true
+    "cloud_evict_cooldown" | "cloud_fence_pins" => true
+    "comma_router_once" | "comma_router_once_targets" | "comma_stats_age" | "comma_stats_age_progress" => true
     "comma_stats_age_station_gen" => true
-    // Neither read by outflowchats.pion nor the table of any trigger.
-    "runtime_sessions" => true
-    "latest_thread_rows" => true
-    "latest_thread_scopes" => true
-    "latest_thread_members" => true
-    "latest_thread_meta" => true
-    "session_list_rows" => true
-    "session_binding_rows" => true
-    "session_count_meta" => true
-    "session_turns" => true
-    "workspace_activity" => true
-    "card_outbox_head" => true
-    "card_outbox_meta" => true
-    "card_posts" => true
-    "card_post_scopes" => true
-    "widget_source_rows" => true
-    "widget_source_scopes" => true
-    "widget_states" => true
-    "usage_chat_dirty_scope" => true
-    "usage_chat_progress" => true
-    "usage_detail_lookup" => true
-    "usage_history" => true
-    "usage_minute_scope" => true
-    "remote_run_progress" => true
-    "session_creators" => true
-    "cloud_archive_objects" => true
-    "cloud_catalog_upkeep" => true
-    "cloud_compactions" => true
-    "cloud_fence_pins" => true
-    "mesh_relay_records" => true
-    "mesh_relay_tokens" => true
-    "devices" => true
-    "identities" => true
-    "auth_kv" => true
-    "open_proposals" => true
-    "pending_proposals" => true
-    // Not read by outflowchats.pion; their triggers write only tables no answer reads, with no trigger writing one
-    // that does: `opened_chats` `cmft_short_lived`, `card_outcomes` `usage_chat_cards` (then `usage_chat_stats`),
-    // `usage_detail` `usage_detail_lookup`, `session_up_job_rows` `workspace_up_sessions` and `job_name_first`.
-    "opened_chats" => true
-    "card_outcomes" => true
-    "usage_detail" => true
-    "session_up_job_rows" => true
+    "job_asks" | "job_ended_by_time" | "job_ended_time_by_id" | "job_ended_time_meta" => true
+    "job_ended_time_replaced" | "job_ends" | "job_ends_meta" | "job_ends_replaced" | "job_name_first" => true
+    "job_name_first_batch" | "job_name_first_meta" | "job_notices" | "job_runs" | "job_workload_by_id" => true
+    "job_workload_ended" | "job_workload_meta" | "job_workload_replaced" => true
+    "latest_thread_change_ids" | "latest_thread_changed" | "latest_thread_members" | "latest_thread_meta" => true
+    "latest_thread_rows" | "latest_thread_scopes" | "latest_thread_updating" => true
+    "legacy_agent_build" | "legacy_agent_dirty" | "legacy_agent_meta" | "legacy_agent_times" => true
+    "legacy_closed_cards" | "legacy_closed_meta" | "legacy_closed_scopes" | "legacy_people_time_meta" => true
+    "legacy_people_time_rows" | "legacy_people_time_scopes" | "legacy_said_build" | "legacy_said_dirty" => true
+    "legacy_said_meta" => true
+    "mesh_announcements" | "mesh_relay_records" | "mesh_relay_registrations" | "mesh_relay_tokens" => true
+    "page_letter_dirty" | "page_letter_garbage" | "page_letter_meta" | "page_letter_rows" => true
+    "page_letter_scopes" => true
+    "pending_cards" | "pending_cards_from" | "pending_handed" | "pending_proposals" => true
+    "post_blocks" | "post_blocks_coverage" | "post_blocks_meta" | "post_blocks_replaced" => true
+    "process_job_meta" | "process_job_replaced" | "process_job_rows" => true
+    "profile_quota_hours" | "profile_spent" | "profile_status" => true
+    "recent_chat_dirty" | "recent_chat_meta" | "recent_chat_rows" | "recent_chat_versions" => true
+    "recent_home_dirty" | "recent_home_meta" | "recent_home_order_dirty" | "recent_home_overlap_dirty" => true
+    "recent_home_overlap_meta" | "recent_home_overlap_rows" | "recent_home_overlap_totals" => true
+    "recent_home_overlap_work" | "recent_home_rows" | "recent_home_session_work" | "recent_home_work" => true
+    "recent_scope_candidates" | "recent_scope_member_dirty" | "recent_scope_order_dirty" => true
+    "recent_scope_order_dispatch" | "recent_scope_order_turn" | "recent_scope_rows" => true
+    "recent_scope_session_dirty" | "recent_scope_session_work" | "recent_scope_sources" => true
+    "recent_scope_tracked" | "recent_scope_visibility_dirty" | "recent_scope_visibility_turn" => true
+    "recent_scope_visibility_work" => true
+    "remote_run_by_job" | "remote_run_by_time" | "remote_run_counts" | "remote_run_lookup" => true
+    "remote_run_progress" | "remote_run_total" | "remote_runs" => true
+    "rig_adds" | "rig_grant_usage" | "rig_outbox" | "rig_person_chains" | "rig_requests" => true
+    "sandbox_name_dirty" | "sandbox_name_meta" | "sandbox_name_rows" => true
+    "search_job_session_audit" | "search_scope_members" | "search_scope_members_dirty" | "search_scope_meta" => true
+    "search_scope_orphans" | "search_scope_sessions_dirty" | "search_scope_threads" => true
+    "search_scope_threads_dirty" => true
+    "session_awake_deadlines" | "session_awake_wait_meta" | "session_binding_meta" => true
+    "session_binding_replaced" | "session_binding_rows" | "session_chat_meta" | "session_chat_rows" => true
+    "session_chat_scopes" | "session_compactions" | "session_count_groups" | "session_count_meta" => true
+    "session_count_replaced" | "session_count_seen" | "session_count_totals" | "session_creators" => true
+    "session_dir_dirty" | "session_dir_meta" | "session_dir_rows" | "session_first" | "session_list_meta" => true
+    "session_list_replaced" | "session_list_rows" | "session_read_back" | "session_recover_session_stage" => true
+    "session_recover_turn_stage" | "session_recover_wait_meta" | "session_recover_waits" | "session_turns" => true
+    "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
+    "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
+    "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true
+    "turn_workload_by_id" | "turn_workload_ended" | "turn_workload_meta" => true
+    "usage" | "usage_15m" | "usage_15m_meta" | "usage_15m_replace" | "usage_cache_15m" | "usage_cache_dirty" => true
+    "usage_cache_fill" | "usage_chat_cards" | "usage_chat_dirty" | "usage_chat_dirty_scope" => true
+    "usage_chat_members" | "usage_chat_progress" | "usage_chat_scopes" | "usage_chat_stats" => true
+    "usage_chat_totals" | "usage_compaction_backfill" | "usage_compaction_events" | "usage_compactions" => true
+    "usage_contexts" | "usage_counter" | "usage_detail" | "usage_detail_all" | "usage_detail_dirty" => true
+    "usage_detail_dirty_scope" | "usage_detail_ignored" | "usage_detail_lookup" | "usage_detail_ready" => true
+    "usage_detail_replace" | "usage_detail_scope" | "usage_detail_seen" | "usage_detail_sessions" => true
+    "usage_detail_update" | "usage_files" | "usage_files_by_session" | "usage_files_session_by_path" => true
+    "usage_files_session_meta" | "usage_history" | "usage_main_calls" | "usage_minute_scope" => true
+    "usage_quarter_totals" | "usage_scope_totals" | "usage_span" | "usage_totals" => true
+    "usage_totals_incremental" | "usage_totals_source" | "usage_totals_source_all" => true
+    "usage_totals_source_dirty" | "usage_totals_source_dirty_scope" | "usage_totals_source_ignored" => true
+    "usage_totals_source_lookup" | "usage_totals_source_ready" | "usage_totals_source_replace" => true
+    "usage_totals_source_scope" | "usage_totals_source_seen" | "usage_totals_source_sessions" => true
+    "usage_totals_source_update" => true
+    "vault_ask_signers" | "vault_audit" | "vault_box_signers" | "vault_cross_listings" => true
+    "vault_cross_use_lookup" | "vault_grants" | "vault_items" | "vault_joins" | "vault_member_audit_v2" => true
+    "vault_member_backfill" | "vault_member_duplicates_v2" | "vault_member_invalid" | "vault_member_lookup" => true
+    "vault_member_nul_audit_v4" | "vault_member_nul_v4" | "vault_member_type_audit_v3" | "vault_mine_ended" => true
+    "vault_pending_audit_v2" | "vault_pending_backfill" | "vault_pending_deadline" => true
+    "vault_pending_deadline_seeded" | "vault_pending_duplicates_v2" | "vault_pending_lookup" => true
+    "vault_pending_nul_audit_v3" | "vault_pending_nul_v3" | "vault_pending_owner_v4" => true
+    "vault_pending_session_v5" | "vault_plain" | "vault_plain_lasts" | "vault_rebox_backfill" => true
+    "vault_rebox_lookup" | "vault_renewals" | "vault_requests" | "vault_use_ambiguous_audit_v2" => true
+    "vault_use_ambiguous_v2" | "vault_use_backfill" | "vault_use_backfill_all" | "vault_use_lookup" => true
+    "widget_source_changed" | "widget_source_invalid" | "widget_source_meta" | "widget_source_rows" => true
+    "widget_source_scopes" | "widget_states" => true
+    "workspace_activity" | "workspace_activity_meta" | "workspace_activity_replaced" | "workspace_settings" => true
+    "workspace_up_batch" | "workspace_up_meta" | "workspace_up_session_replaced" | "workspace_up_sessions" => true
+    "_project_index_meta" | "attachment_changes" | "auth_kv" | "bindings" | "board_drafts" | "cap_admitted" => true
+    "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "cut_off_let_be" | "decision_checks" => true
+    "deferred_files" | "device_builds" | "device_builds_since" | "devices" | "dismissed" | "downloaded_files" => true
+    "entry_proposals" | "evicted_attachments" | "folder_migrations" | "handed_over" | "handover_in" => true
+    "hidden_chats" | "host_15m" | "identities" | "inbox_state" | "jobs" | "kept_chats" | "kept_sends" => true
+    "letter_deliveries" | "letters" | "login_card_keys" | "login_card_meta" | "meta" | "model_stars" => true
+    "move_job_stops" | "moved_in_sessions" | "moved_notes" | "muted_chats" | "open_proposals" => true
+    "opened_chats" | "outbox" | "password_requests" | "pins" | "plugin_asks" | "plugin_identity_claims" => true
+    "preset_projects" | "processes" | "profiles" | "progress_last_post" | "progress_prefs" => true
+    "project_rename_events" | "project_rename_op_keys" | "proposal_outcomes" | "relayed_to" => true
+    "replica_retire_old_gens" | "restate_guard" | "restate_guard_meta" | "runtime_sessions" => true
+    "said_state_guard" | "scheduling_policy" | "shown_chats" | "sidebar_orders" | "sidebar_said" => true
+    "slack_stops" | "station_said" | "stats_index" | "task_index" | "tg_pass_probe" | "transcript_lengths" => true
+    "user_folders" | "vaults" | "ws_records" => true
     _ => false
   }
 }
@@ -497,11 +510,12 @@ fn is_usage_monotonic_sql(sql : String) -> Bool {
 }
 
 /// Whether a write naming `tbl` alone can change an outflowChats answer (`outflow_chats_write_gen`): any write to a
-/// table not excluded, but to `sessions` or `threads` a plain `UPDATE` whose `SET` names only other columns.
+/// table not excluded, but to `sessions`, `threads` or `turns` a plain `UPDATE` whose `SET` names only other columns.
 fn outflow_chats_write_touches(tbl : String, sql : String) -> Bool {
   match tbl {
     "sessions" => update_touches_any(sql, OUTFLOW_CHATS_SESSIONS_COLUMNS)
     "threads" => update_touches_any(sql, OUTFLOW_CHATS_THREADS_COLUMNS)
+    "turns" => update_touches_any(sql, OUTFLOW_CHATS_TURNS_COLUMNS)
     _ => !is_non_outflow_chats_table(tbl)
   }
 }

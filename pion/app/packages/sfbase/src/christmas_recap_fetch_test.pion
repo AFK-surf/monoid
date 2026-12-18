@@ -38,7 +38,7 @@ test "christmas recap: fetched through the core once at a time, a failure asked 
   recap_fetch_must(!christmas_recap_failed(), "not failed before asked")
 
   request_christmas_recap_html()
-  recap_fetch_must(asked == ["2026/christmas-recap.html.gz"], "one fonts.share of the site's file")
+  recap_fetch_must(asked == ["2026/christmas-recap-v2.html.gz"], "one fonts.share of the site's file")
   request_christmas_recap_html()
   recap_fetch_must(asked.length() == 1, "asked once while one is on its way")
 

@@ -591,3 +591,125 @@ test "core.held counts every shown turn of its window and the longest of them" {
   let out = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(out.contains("\"stillfail.shown_rounds\":2") && out.contains("\"stillfail.shown_worst_ms\":180") && out.contains("\"stillfail.shown\":true"), out)
 }
+
+/// Compare the complete wire object with the ten original attributes and the untrimmed report.
+fn fg_budget_case(both : Bool, pad : String, repeats : Int, keep_detail : Bool, suffix : String = "") -> (Int, Int) {
+  let h = HeldTurns::new()
+  let steps : Array[base_codec::Json] = []
+  for name in ["topic:workspaceMarks" + pad + suffix, "topic:usageWorkload", "call:client.focus"] {
+    steps.push(base_codec::json_obj([("step", base_codec::json_str(name)), ("ms", base_codec::json_int(4))]))
+  }
+  let report = fg_fixture("{\"top\":[{\"fp\":\"93736a2fbd234267\",\"us\":4210,\"steps\":310,\"text\":\"secret\"},{\"fp\":\"8592549da09ce217\",\"us\":1110,\"steps\":250}]}")
+  let detail = fg_detail(1000L, 9000L, 6999L, 3L, base_codec::json_arr(steps), sql::SqlResult::Ok(report))
+  let full : Array[(String, base_codec::Json)] = []
+  let topics = ["workspaceMarks", "usageWorkload", "stationMove", "chat_opened", "workspaceMembers", "stationLogins"]
+  let calls = ["client.focus", "workspace.renameStation", "scheduling.explain", "composer.carry", "chat.place", "client.syncAuth"]
+  let kinds = if both { ["sub", "call"] } else { ["sub"] }
+  for kind in kinds {
+    let sub = kind == "sub"
+    let by = if sub { h.fg_sub_over16_by } else { h.fg_call_over16_by }
+    let names = if sub { topics } else { calls }
+    for name in names {
+      let key = base_codec::json_str(name + pad)
+      let msg = if sub {
+        base_codec::json_obj([("subscribe", base_codec::json_obj([("topic", key)]))])
+      } else {
+        base_codec::json_obj([("call", key)])
+      }
+      let _ = fg_record(h, 1L, 20000L, msg, detail=Some(fn() -> base_codec::Json { detail }))
+      if repeats > 1 { by.set(held_holder(msg), (repeats, repeats.to_int64() * 20000L)) }
+    }
+    // Scale the counters without replaying millions of turns.
+    if repeats > 1 {
+      if sub {
+        h.fg_sub_over_16 = names.length() * repeats
+        h.fg_sub_n = h.fg_sub_over_16
+      } else {
+        h.fg_call_over_16 = names.length() * repeats
+        h.fg_call_n = h.fg_call_over_16
+      }
+    }
+    full.push(("stillfail." + kind + "_over16_top", fg_top(fg_rank(by))))
+    full.push(("stillfail." + kind + "_worst_detail", base_codec::json_str(base_codec::json_stringify(detail))))
+  }
+  let attrs = match fg_record(h, 60001L, 1L, fg_fixture("{\"call\":\"client.focus\"}")) {
+    Some(a) => a
+    None => panic("missing window")
+  }
+  let old : Array[(String, base_codec::Json)] = []
+  for i in 0..<10 { old.push(attrs[i]) }
+  let base = base_codec::json_stringify(base_codec::json_obj(old)).to_bytes().length()
+  for pair in full { old.push(pair) }
+  let untrimmed = base_codec::json_stringify(base_codec::json_obj(old))
+  let said = base_codec::json_stringify(base_codec::json_obj(attrs))
+  let before = untrimmed.to_bytes().length() - base
+  let after = said.to_bytes().length() - base
+  held_must(after <= 1024 && !said.contains("secret") && !said.contains("text"), said)
+  if before <= 1024 { held_must(said == untrimmed, said) }
+  for kind in kinds {
+    let prefix = "stillfail." + kind
+    let number = fn(j : base_codec::Json, key : String) -> Int64 {
+      match base_codec::json_get(j, key) {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => panic(key)
+      }
+    }
+    let top = match base_codec::json_obj_get(attrs, prefix + "_over16_top") {
+      Some(base_codec::Json::Str(s)) => fg_fixture(s)
+      _ => panic(prefix)
+    }
+    let mut count = 0L
+    let mut ms = 0L
+    match top {
+      base_codec::Json::Arr(xs) => {
+        if !keep_detail {
+          held_must(xs.length() == 1 && base_codec::json_stringify(xs[0]).contains("\"other\""), said)
+        }
+        for x in xs {
+          count += number(x, "n")
+          ms += number(x, "ms")
+        }
+      }
+      _ => panic(said)
+    }
+    held_must(count == number(base_codec::json_obj(attrs), prefix + "_over_16") && count == 6L * repeats.to_int64() && ms == count * 20L, said)
+    match base_codec::json_obj_get(attrs, prefix + "_worst_detail") {
+      Some(base_codec::Json::Str(s)) => {
+        let j = fg_fixture(s)
+        held_must(number(j, "cpu_ms") == 8L && number(j, "sql_ms") == 6L && number(j, "sql_n") == 3L, s)
+        for key in ["steps", "sql"] {
+          match base_codec::json_get(j, key) { Some(base_codec::Json::Arr(_)) => (); _ => panic(s) }
+        }
+      }
+      None => held_must(!keep_detail, said)
+      _ => panic(said)
+    }
+  }
+  (before, after)
+}
+
+test "core.fg fits real topic and call names without losing the two worst turns" {
+  let sizes = fg_budget_case(true, "", 1, true)
+  held_must(sizes.0 > 1024, "fixture must exceed the old budget")
+}
+
+test "core.fg folds even the last leader for escaped multibyte names and large counts" {
+  let mut pad = ""
+  for _ in 0..<120 { pad = pad + "界\"\\" }
+  let sizes = fg_budget_case(true, pad, 10000000, false)
+  held_must(sizes.0 > 1024, "long names")
+}
+
+test "core.fg keeps a single side intact until it exceeds the budget" {
+  let small = fg_budget_case(false, "", 1, true)
+  held_must(small.0 <= 1024, "single side")
+  let mut pad = ""
+  // Five keys and one step carry the padding. Fill the last few bytes in the step alone.
+  for _ in 0..<((1024 - small.0) / 6) { pad = pad + "a" }
+  let mut rest = ""
+  for _ in 0..<((1024 - small.0) % 6) { rest = rest + "a" }
+  let exact = fg_budget_case(false, pad, 1, true, suffix=rest)
+  held_must(exact.0 == 1024 && exact.1 == 1024, "exact limit")
+  let large = fg_budget_case(false, pad, 1, true, suffix=rest + "b")
+  held_must(large.0 == 1025, "one byte over")
+}
