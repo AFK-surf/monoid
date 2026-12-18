@@ -323,25 +323,74 @@ test "personal folders: a natural chat archived or moved out here leaves the fol
 test "personal folders: a drop among the top's natural order freezes its prefix" {
   for side in ["before","after"] {
     for what in ["folder","chat"] {
-      let rt = effect::Runtime::new()
-      let core = pfd_core(rt,FileStation::new(),[pfd_chat("a0",1,"fa"),pfd_chat("b0",2,"fb"),pfd_chat("c0",3,"fc"),pfd_chat("d0",4,"fd"),pfd_chat("u0",9,"")])
-      let natural = pfd_groups(core,730)
-      gp_must(natural.length() == 4 && pfd_keys(pfd_order(core),"").length() == 0,"natural " + natural.join(" "))
-      // (a folder, or a chat pinned to the top, dropped beside the second)
-      let moved = if what == "folder" { natural[3] } else { arc_k("u0") }
-      if what == "folder" {
-        let r = gp_call(core,731,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"" + moved + "\",\"folder\":\"\",\"" + side + "\":\"" + natural[1] + "\"}")
-        gp_must(j_has(r,"ok"),b::json_stringify(r))
-      } else {
-        pfd_pin(core,rt,731,"chat:u0","",pfd_place(side,natural[1]))
+      for at in [0,1] {
+        let rt = effect::Runtime::new()
+        let core = pfd_core(rt,FileStation::new(),[pfd_chat("a0",1,"fa"),pfd_chat("b0",2,"fb"),pfd_chat("c0",3,"fc"),pfd_chat("d0",4,"fd"),pfd_chat("u0",9,""),j_set_field(pfd_chat("p0",8,""),"pinned",b::json_int64(5L))])
+        let natural = pfd_groups(core,730)
+        gp_must(natural.length() == 5 && natural[0] == arc_k("p0") && pfd_keys(pfd_order(core),"").length() == 0,"natural " + natural.join(" "))
+        // (a folder, or a chat pinned to the top, dropped beside the pinned chat or the first folder: the order names a
+        // pinned chat by its `station/id`)
+        let anchor = if natural[at].starts_with("pin:") { natural[at].slice(4,natural[at].length()) } else { natural[at] }
+        let moved = if what == "folder" { natural[4] } else { arc_k("u0") }
+        if what == "folder" {
+          let r = gp_call(core,731,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"" + moved + "\",\"folder\":\"\",\"" + side + "\":\"" + anchor + "\"}")
+          gp_must(j_has(r,"ok"),b::json_stringify(r))
+        } else {
+          pfd_pin(core,rt,731,"chat:u0","",pfd_place(side,anchor))
+        }
+        let expect : Array[String] = []
+        for k in natural {
+          if k == moved { continue }
+          if k == natural[at] && side == "before" { expect.push(moved) }
+          expect.push(k)
+          if k == natural[at] && side == "after" { expect.push(moved) }
+        }
+        let shown = pfd_groups(core,732)
+        gp_must(shown == expect,side + " " + what + " beside " + natural[at] + " shown " + shown.join(" ") + " want " + expect.join(" "))
       }
-      let rest : Array[String] = []
-      for k in natural { if k != moved { rest.push(k) } }
-      let expect = if side == "before" { [rest[0],moved,rest[1],rest[2]] } else { [rest[0],rest[1],moved,rest[2]] }
-      if rest.length() == 4 { expect.push(rest[3]) }
-      let shown = pfd_groups(core,732)
-      gp_must(shown == expect,side + " " + what + " shown " + shown.join(" ") + " want " + expect.join(" "))
     }
+  }
+}
+
+/// What this device asked of the station's chats and the station has not said yet (`changing`), as its rows.
+fn pfd_changing(core : ClientCore,rows : Array[String]) -> Unit {
+  for i in 0..<rows.length() {
+    match core.db.run("INSERT INTO changing(station,id,json) VALUES (?,?,?)",params=[b::json_str(DL_ST),b::json_int(i + 1),b::json_str(rows[i])]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+  }
+}
+
+test "personal folders: a folder's natural order reads what is asked of a chat by its id, session and thread together" {
+  let ks = fn(ids : Array[String]) -> Array[String] {
+    let out : Array[String] = []
+    for i in ids { out.push(fr_k(i)) }
+    out
+  }
+  let cases : Array[(String,Array[String],Array[String])] = [
+    // (filed here by its id, then archived by its thread and session: out)
+    ("archived after",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"id\":\"c-5\",\"thread\":5}",
+      "{\"kind\":\"chat.archive\",\"method\":\"POST\",\"archived\":true,\"session\":\"chat:c-5\",\"thread\":5}",
+    ],["f0","f1"]),
+    // (renamed by its id, filed here by its thread: in)
+    ("filed by thread",[
+      "{\"kind\":\"rename\",\"id\":\"c-5\",\"title\":\"Renamed\"}",
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"thread\":5}",
+    ],["c-5","f0","f1"]),
+    // (a chat of no thread filed here by its session alone: in, last)
+    ("filed by session",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"session\":\"chat:c-7\"}",
+    ],["f0","f1","c-7"]),
+  ]
+  for c in cases {
+    let (name,changing,want) = c
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("c-5",5,""),present::cj_without(pfd_chat("c-7",7,""),"thread")])
+    pfd_changing(core,changing)
+    let got = core.folder_natural(OPS_WS,"blue",personal=true)
+    gp_must(got == ks(want),name + ": " + got.join(","))
   }
 }
 

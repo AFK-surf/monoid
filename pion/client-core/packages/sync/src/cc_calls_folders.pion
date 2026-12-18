@@ -110,7 +110,8 @@ fn ClientCore::personal_top_natural(self : ClientCore,ws : String) -> Array[Stri
 }
 
 fn ClientCore::folder_order_moved(self : ClientCore,ws : String,order : b::Json,key : String,target : String,place : b::Json,insert : Bool) -> b::Json {
-  let anchor = j_opt_str(place,"before").unwrap_or(j_str(place,"after"))
+  let before = j_str(place,"before")
+  let anchor = if before != "" { before } else { j_str(place,"after") }
   let kept = present::cj_arr(order,"top")
   // (the top's natural prefix up to the anchor frozen too, as a folder's is below: else what is moved goes first)
   let head = if target == "" && insert { folder_frozen(kept,anchor,fn() { self.personal_top_natural(ws) }) } else { kept }

@@ -68,17 +68,17 @@ pub fn query_chat_folder_fill(db : sql::Sql, project : String, stations : Array[
   }
 }
 
-/// One chat of `station` by its id as `query_chat_folder_fill` reads it (`personal`): its creation time and thread
-/// (none: None); None where it is not listed or a leader opened it (`led`).
-pub fn query_chat_folder_one(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Int64, Option[Int])]] {
+/// One chat of `station` by its id as `query_chat_folder_fill` reads it (`personal`): its creation time, thread (none:
+/// None) and session (none: ""); None where it is not listed or a leader opened it (`led`).
+pub fn query_chat_folder_one(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Int64, Option[Int], String)]] {
   let (_, created) = personal_folder_columns(db)
-  let query = "SELECT " + created + ", thread FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0"
+  let query = "SELECT " + created + ", thread, session FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0"
   match db.all(query, params=[base_codec::json_str(station), base_codec::json_str(id)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       if rows.length() == 0 { return sql::SqlResult::Ok(None) }
       let thread = match sql::col_opt_int64(rows[0], 1) { Some(t) => Some(t.to_int()); None => None }
-      sql::SqlResult::Ok(Some((sql::col_opt_int64(rows[0], 0).unwrap_or(0L), thread)))
+      sql::SqlResult::Ok(Some((sql::col_opt_int64(rows[0], 0).unwrap_or(0L), thread, sql::col_opt_text(rows[0], 2).unwrap_or(""))))
     }
   }
 }

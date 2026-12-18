@@ -1,6 +1,7 @@
 // A plan names chats by thread. Resolve those to the station's pin keys only when applied.
 // The station compares the expected state inside the write transaction, including on undo.
 import "base_codec" as b
+import "i18n"
 import "present"
 import "protocol"
 import "sql"
@@ -60,7 +61,8 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     let chats = present::cj_arr(body,"chats")
     if chats.length() == 0 { return Some(protocol::CoreEvent::Ok(id,organize_plan_of(ws,b::json_obj([]),[]),None)) }
     let preferred = j_opt_str(p,"station")
-    if preferred is Some(st) && (choose_scope_of(st) != ws || !self.folders_enabled(st)) { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"station"))) }
+    if preferred is Some(st) && choose_scope_of(st) != ws { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"station"))) }
+    if preferred is Some(st) && !self.folders_enabled(st) { return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.station_unsupported",[])))) }
     self.organize_ask_ws(ws,preferred,"POST","/folders/organize-plan",body,fn(r) {
       match r {
         Err(e) => self.reply_later(protocol::CoreEvent::Err(id,e))
