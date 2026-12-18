@@ -27,6 +27,9 @@ pub struct XsharePlace {
   pub org : String
   /// Whether its org lets its chats be shared outside the org (`org.allow_external_xshare`; true where unsaid).
   pub outside : Bool
+  /// Whether its org hid sharing chats from the viewer (`ui_config.hidden` naming `chat_share`): none of its chats
+  /// is newly shared from here.
+  pub share_hidden : Bool
 }
 
 /// What `chat.xshare` asked: the workspaces to share with, and whether their agents may send (`Asked`).
@@ -1271,7 +1274,8 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     let may = match place {
       None => false
       // (its org keeping its chats in: never offered to a workspace outside it, cc_xshare_org.pion)
-      Some(p) => (row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")) && xshare_may_reach(place, xshare_place(all, here))
+      // (nor where its org hid sharing chats from the viewer)
+      Some(p) => !p.share_hidden && (row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")) && xshare_may_reach(place, xshare_place(all, here))
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(chat_st)),

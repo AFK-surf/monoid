@@ -1192,7 +1192,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let jobs_held = sfbase::topic_value_held(src, "chatJobs", sfbase::chat_jobs_summary_params(r))
   let jobs = fn() { jobs_held.get() }
-  let has_services = fn() { sfbase::chat_jobs_has_services(jobs()) }
+  let has_services = fn() { sfbase::jobs_allowed_at(r.station) && sfbase::chat_jobs_has_services(jobs()) }
   let alarm = fn() { if has_services() { sfbase::chat_jobs_service_alarm(jobs()) } else { "" } }
   let driven = fn() {
     match view() {

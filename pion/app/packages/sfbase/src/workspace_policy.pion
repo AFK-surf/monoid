@@ -263,6 +263,13 @@ pub fn remote_allowed_at(station : String) -> Bool {
 }
 
 ///|
+/// Whether 后台任务 (a chat's jobs and services, the jobs left up) shows for a chat of station `station`: not where its
+/// workspace's org hid `jobs` from the person.
+pub fn jobs_allowed_at(station : String) -> Bool {
+  workspace_feature_allowed(settings::workspace_of(station), "jobs")
+}
+
+///|
 /// Whether a chat of station `station` may be shared (to other workspaces, as a picture): not where its workspace's
 /// org hid `chat_share` from the person.
 pub fn chat_share_allowed_at(station : String) -> Bool {

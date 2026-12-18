@@ -980,7 +980,8 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       }
     }
   }
-  let has_jobs = fn() { bar_has_jobs(jobs) }
+  // (none where the workspace's org hid 后台任务 from the person)
+  let has_jobs = fn() { sfbase::jobs_allowed_at(r.station) && bar_has_jobs(jobs) }
   let driven = fn() {
     match view() {
       Some(v) => sfbase::chat_screens_driven(v.screens)

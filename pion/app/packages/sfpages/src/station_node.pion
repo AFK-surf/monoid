@@ -178,13 +178,16 @@ fn station_unprotected_node(p : view::View, core : settings::Core, here : () -> 
           }
         }
       }, tips=tips)
-      sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
-        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s)), from=.Node(m), along=.End)
-      }, loc="src/sfpages/station_node.pion@stillfail")
-      |> sf::menu_drag_button(count=fn() {
-        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s))).filter(fn(x) { x is Some(_) }).count()
-      })
-      |> ignore
+      // (none where it holds nothing: one its org owns, offline, offers no restart)
+      a.show(fn() { station_menu_offers(core, here(), s()) }, fn(x) {
+        sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
+          sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(s)), from=.Node(m), along=.End)
+        }, loc="src/sfpages/station_node.pion@stillfail")
+        |> sf::menu_drag_button(count=fn() {
+          collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(s))).filter(fn(x) { x is Some(_) }).count()
+        })
+        |> ignore
+      }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
     }
   })
 }
@@ -796,14 +799,16 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
         }
       }
     }, tips=tips)
-    // its ⋯ (station_menu's), beside it
-    sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
-      sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(whole)), from=.Node(m), along=.End)
-    }, loc="src/sfpages/station_node.pion@stillfail")
-    |> sf::menu_drag_button(count=fn() {
-      collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(whole))).filter(fn(x) { x is Some(_) }).count()
-    })
-    |> ignore
+    // its ⋯ (station_menu's), beside it; none where it holds nothing (one its org owns, offline, offers no restart)
+    a.show(fn() { station_menu_offers(core, here(), whole()) }, fn(x) {
+      sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
+        sf::menu(station_menu_items(core, signals::untracked(here), signals::untracked(whole)), from=.Node(m), along=.End)
+      }, loc="src/sfpages/station_node.pion@stillfail")
+      |> sf::menu_drag_button(count=fn() {
+        collections::arr_iter(station_menu_items(core, signals::untracked(here), signals::untracked(whole))).filter(fn(x) { x is Some(_) }).count()
+      })
+      |> ignore
+    }, along_row=true, loc="src/sfpages/station_node.pion@stillfail")
   }
 }
 

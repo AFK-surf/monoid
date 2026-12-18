@@ -69,7 +69,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     true
   })
   .on_action("chat.jobs", fn(_) {
-    guard chat_view() is Some(_) else { return false }
+    guard chat_view() is Some(_) && sfbase::jobs_allowed_at(r.station) else { return false }
     jobs_pressed(src, r)
     true
   })

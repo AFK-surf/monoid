@@ -21,6 +21,26 @@ fn xshare_org_of(w : base_codec::Json) -> (String, Bool) {
   }
 }
 
+/// Whether a `/v1/me` workspace entry says its org hid sharing chats from the viewer: its `ui_config.hidden` an array
+/// naming `chat_share` (none where it is missing or not an array).
+fn xshare_share_hidden_of(w : base_codec::Json) -> Bool {
+  match base_codec::json_get(w, "ui_config") {
+    Some(c) => match base_codec::json_get(c, "hidden") {
+      Some(base_codec::Json::Arr(keys)) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Str(s) if s == "chat_share" => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
 /// Whether a chat of workspace `here` may be newly shared with `there`: always, unless `here`'s org keeps its chats
 /// in and `there` is not of that org (or not one the viewer is in).
 fn xshare_may_reach(here : Option[XsharePlace], there : Option[XsharePlace]) -> Bool {

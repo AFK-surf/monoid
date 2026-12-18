@@ -93,7 +93,8 @@ fn chat_page_reset() -> Unit {
 /// The bar's summary of chat `r`'s services and jobs (whether it has any, none of them listed), which the bar holds,
 /// where the page reads it so (STILLFAIL_SWR_VIEWS); None else.
 fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json] {
-  if (src.swr_views)() {
+  // (none where the workspace's org hid 后台任务 from the person)
+  if (src.swr_views)() && sfbase::jobs_allowed_at(r.station) {
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   } else {
     Option::None
@@ -107,6 +108,7 @@ fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json
 /// so; opened again, what was kept of it shows at once (@core.Client::show_kept). Pressed again while it waits, nothing
 /// opens.
 pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  guard sfbase::jobs_allowed_at(r.station) else { return }
   let own_ = own_here()
   match chat_jobs_wait.v {
     Some(w) if w.waiting() => {

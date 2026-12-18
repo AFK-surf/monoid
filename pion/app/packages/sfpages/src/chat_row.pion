@@ -434,7 +434,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     }).is_some()
   })
   let can_tag = !src.read_only && item.thread is Some(_) && signals::untracked(fn() {
-    sfbase::workspace_projects_writable(src, settings::workspace_of(item.station))
+    chat_tags_shown(item.station) && sfbase::workspace_projects_writable(src, settings::workspace_of(item.station))
   })
   if can_file || can_tag {
     let anchor = fn() -> sf::Anchor {

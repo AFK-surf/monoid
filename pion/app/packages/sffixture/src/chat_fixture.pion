@@ -861,7 +861,18 @@ fn fix_org_obj() -> codec::Json {
 }
 
 ///|
-/// A fixture's workspace `w` with what `fix_mine_only` and `fix_org` say of its `ui_config` and `org`.
+/// The features the fixture's first workspace (`ws1`) hides from the person in place of what `fix_org` hides (a test's
+/// own choice, its org or none), or None for `fix_org`'s.
+// monoid-process-global: a test's switch, set before anything is made and let go of as it ends.
+let fix_hidden : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
+
+///|
+pub fn fix_hidden_said(keys : Option[Array[String]]) -> Unit {
+  fix_hidden.v = keys
+}
+
+///|
+/// A fixture's workspace `w` with what `fix_mine_only`, `fix_org` and `fix_hidden` say of its `ui_config` and `org`.
 fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
   let c : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if fix_mine_only.v {
@@ -871,6 +882,11 @@ fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> colle
     w.set("org", fix_org_obj())
     let hidden = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"]
     c.set("hidden", codec::Json::Array(collections::arr_filter_map(hidden, fn(k) { if fix_org.v == 2 && k == "stations" { None } else { Some(codec::Json::String(k)) } })))
+  }
+  match fix_hidden.v {
+    Some(keys) if keys.is_empty() => c.remove("hidden")
+    Some(keys) => c.set("hidden", codec::Json::Array(collections::arr_map(keys, fn(k) { codec::Json::String(k) })))
+    Option::None => ()
   }
   if !c.is_empty() {
     w.set("ui_config", codec::Json::Object(c))

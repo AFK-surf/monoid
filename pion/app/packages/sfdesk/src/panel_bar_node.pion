@@ -520,7 +520,9 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     // Group 1: This chat (Files, Jobs, Media/Files/Links, Agent messages, Sub-chats)
     out.push((Some(sf::menu_item_of(sf::t("web-main.switcher.group.chat"), heading=true, fn() { })), ""))
     add_tab(sf::t("web-pages.chat.files"), "folder", "files")
-    add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")
+    if sfbase::jobs_allowed_at(r.station) {
+      add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")
+    }
     if collections::opt_bind(v, fn(cv) { cv.thread }) is Some(_) {
       add_tab(sf::t("web-main.things.title"), "photo", "things")
       add_tab(sf::t("web-main.letters.title"), "chats", "letters")
