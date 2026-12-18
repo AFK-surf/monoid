@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { enroll, json, orgSetUp, orgWorkspace, refused, rows, stationKey, team, type Call, type Harness, type StationKey } from "./org-fixture.ts";
+import { enroll, json, later, orgSetUp, orgWorkspace, refused, rows, stationKey, team, type Call, type Harness, type StationKey } from "./org-fixture.ts";
 
 /** An agent station enrolled into the org's inventory. */
 async function agentStation(h: Harness, olga: Call, org: string, name: string): Promise<StationKey> {
@@ -58,6 +58,40 @@ test("a workspace's agent station is swapped in one transaction, or nothing chan
     const serving = await servingOf(h, ws);
     assert.equal(serving.length, 1);
     assert.deepEqual((await rows(h, "SELECT station FROM org_stations WHERE org = ? AND workspace_id = ?", org, ws)).map((r) => r.station), serving);
+
+    // Two workspaces racing for the same idle station: only one takes it, the other gets 409 and never steals it.
+    const ws2 = await orgWorkspace(olga, org, "Release");
+    const ws3 = await orgWorkspace(olga, org, "Canary");
+    const free = await agentStation(h, olga, org, "free");
+    const race = await Promise.all([
+      olga("PATCH", `/v1/orgs/${org}/stations/${free.id}`, { workspace: ws2, replace: null }),
+      olga("PATCH", `/v1/orgs/${org}/stations/${free.id}`, { workspace: ws3, replace: null }),
+    ]);
+    assert.deepEqual(race.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(((await race.find((r) => r.status === 409)!.json()) as { error: string }).error, "station_changed");
+    const owners = (await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", free.id)).map((r) => r.workspace_id);
+    assert.equal(owners.length, 1);
+    const won = owners[0] as string;
+    const lostWs = won === ws2 ? ws3 : ws2;
+    assert.deepEqual(await servingOf(h, won), [free.id]);
+    assert.deepEqual(await servingOf(h, lostWs), []);
+
+    // Legacy workspace with two agent stations enrolled in reverse ID order: CAS matches `orgWorkspaces`'s `agent_station`.
+    const ws4 = await orgWorkspace(olga, org, "Legacy");
+    const [k1, k2] = [await stationKey(), await stationKey()];
+    const [hi, lo] = k1.id > k2.id ? [k1, k2] : [k2, k1];
+    assert.equal((await enroll(h, hi, (await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "hi" }))).token)).status, 200);
+    await later(h, 10);
+    assert.equal((await enroll(h, lo, (await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "lo" }))).token)).status, 200);
+    const x3 = await agentStation(h, olga, org, "x3");
+    await json(olga("PATCH", `/v1/orgs/${org}/stations/${hi.id}`, { workspace: ws4 }));
+    await json(olga("PATCH", `/v1/orgs/${org}/stations/${lo.id}`, { workspace: ws4 }));
+    const shown = (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((w: { id: string }) => w.id === ws4).agent_station;
+    assert.equal(shown, hi.id);
+    assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: lo.id })), [409, "station_changed"]);
+    await json(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: shown }));
+    assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", hi.id))[0]!.workspace_id, null);
+    assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", x3.id))[0]!.workspace_id, ws4);
   } finally {
     await h.close();
   }

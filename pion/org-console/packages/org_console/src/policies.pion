@@ -190,9 +190,8 @@ fn role_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
 
 // One binding in a drawer: who or what (a person's avatar or a team's glyph beside it where `mark`), a quiet
 // `whole organization` tag beside it where `org`, the lines of where it holds and how, its end beneath them (amber once
-// near, red once past), and on its right its taking back where the caller may, or where it came through a team, the way
-// to its role's drawer where it is changed (`manageRole` where the caller may take it back there, else `viewRole`).
-// (`inset`: inside a panel, the take-back's ground at its inset, clear of its round corner)
+// near, red once past), and on its right its taking back where the caller may, or a quiet read-only where it came through
+// a team and is changed there. (`inset`: inside a panel, the take-back's ground at its inset, clear of its round corner)
 fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[String],revokes : Bool,mark~ : Bool=false,org~ : Bool=false,read_only~ : Bool=false,inset~ : Double=0.0) -> Unit {
   let c=page_colors()
   compact(s,fn(r){
@@ -220,25 +219,10 @@ fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[
     if revokes {
       r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"revokeRole"),fn(){ if !a.busy {open_dialog(a,"bindingRemove",b)} },quiet=true,trailing=inset==0.0)})
     } else if read_only {
-      match find(a.roles,"id",str(b,"role_id")) {
-        Some(_) => r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,if may_unbind(a,b) {"manageRole"} else {"viewRole"}),fn(){ if !a.busy {open_role_binding(a,str(b,"role_id"))} },quiet=true,trailing=inset==0.0)})
-        // (12/16 words 2pt down: their middle on the 14/20 name's; their end where a take-back's words end above them)
-        None => r.box(fn(k){k.rigid().margin((0.0,2.0,if inset==0.0 {0.0} else {8.0},0.0));single(k,tr(a,"readOnly"),c.text_quaternary,small=true)})
-      }
+      // (12/16 words 2pt down: their middle on the 14/20 name's; their end where a take-back's words end above them)
+      r.box(fn(k){k.rigid().margin((0.0,2.0,if inset==0.0 {0.0} else {8.0},0.0));single(k,tr(a,"readOnly"),c.text_quaternary,small=true)})
     }
   })
-}
-
-// Where a role a team holds is changed: its drawer on the roles page, listing who holds it and taking each back there
-// (the list read again keeps the drawer on it: `refresh_record`).
-fn open_role_binding(a : App,role_id : String) -> Unit {
-  let r=match find(a.roles,"id",role_id) { Some(r) => r, None => { return } }
-  if a.writing {return}
-  go(a,"policies")
-  a.tab="roles"
-  a.detail="roles"
-  a.record=r
-  draw(a)
 }
 
 // (a person's avatar or a team's glyph as wide as it, so names line up)
@@ -256,8 +240,7 @@ fn binding_where(a : App,b : codec::Json) -> String {
 }
 
 // A member's roles in their drawer: those given them directly (the organization's first), then those their teams
-// hold for them, apart under a quiet strip of their own, each leading to its role's drawer where it is changed; each
-// where it holds, how and until when.
+// hold for them, apart under a quiet strip of their own and changed on the team; each where it holds, how and until when.
 fn member_roles(p : view::View,a : App,x : codec::Json) -> Unit {
   let sub=str(x,"sub")
   let held=roles_held(a,x)

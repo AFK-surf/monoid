@@ -57,6 +57,7 @@ fn write_chain(a : App, steps : Array[(String, String, String)], done~ : Int = 0
 // page offers to read again where something stood.
 fn partly(a : App, done : Int) -> Unit {
   if a.dialog == "teamAddMembers" && done < a.selected.length() {
+    for i in 0..<done { if !has(a.team_added, a.selected[i]) { a.team_added.push(a.selected[i]) } }
     let refused = person_name(a, a.selected[done])
     let left = a.selected.length() - done - 1
     let rest : Array[String] = []
@@ -81,6 +82,44 @@ fn points(s : String) -> Int {
   // (every UTF-8 byte but a continuation byte, 10xxxxxx, begins a code point)
   for i in 0..<bytes.length() { if bytes[i].to_int() / 64 != 2 { n += 1 } }
   n
+}
+
+// Byte width of an ECMAScript whitespace/BOM code point at UTF-8 index `i` (0 if none), so frontend trim matches JS
+// `String.prototype.trim()` (including NBSP U+00A0, fullwidth space U+3000, BOM U+FEFF, and line/paragraph separators).
+fn ws_width(b : Bytes, i : Int) -> Int {
+  let n = b.length()
+  let c0 = b[i].to_int()
+  if c0 == 0x20 || (c0 >= 0x09 && c0 <= 0x0d) { return 1 }
+  if i + 1 < n && c0 == 0xc2 && b[i + 1].to_int() == 0xa0 { return 2 }
+  if i + 2 < n {
+    let c1 = b[i + 1].to_int()
+    let c2 = b[i + 2].to_int()
+    if c0 == 0xe1 && c1 == 0x9a && c2 == 0x80 { return 3 }
+    if c0 == 0xe2 && c1 == 0x80 && ((c2 >= 0x80 && c2 <= 0x8a) || c2 == 0xa8 || c2 == 0xa9 || c2 == 0xaf) { return 3 }
+    if c0 == 0xe2 && c1 == 0x81 && c2 == 0x9f { return 3 }
+    if c0 == 0xe3 && c1 == 0x80 && c2 == 0x80 { return 3 }
+    if c0 == 0xef && c1 == 0xbb && c2 == 0xbf { return 3 }
+  }
+  0
+}
+
+fn trim_text(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut lo = 0
+  while lo < n {
+    let w = ws_width(b, lo)
+    if w == 0 { break }
+    lo += w
+  }
+  let mut hi = n
+  while hi > lo {
+    // Walk back to the start of the previous UTF-8 code point (non-continuation byte).
+    let mut prev = hi - 1
+    while prev > lo && b[prev].to_int() / 64 == 2 { prev -= 1 }
+    if ws_width(b, prev) == hi - prev { hi = prev } else { break }
+  }
+  if lo == 0 && hi == n { s } else { s.slice(lo, hi) }
 }
 
 fn current_space(a : App) -> codec::Json {
@@ -217,8 +256,10 @@ fn submit(a : App) -> Unit {
   let id = str(a.item, "id")
   let sub = str(a.item, "sub")
   let value = a.fields[0].text().trim()
+  let reason_text = trim_text(a.fields[0].text())
+  let desc_text = trim_text(a.fields[1].text())
   // (a reason or description past what the cloud keeps refused here, what was typed left as it is)
-  let long = if a.dialog == "intervene" { points(value) > text_most } else if a.dialog == "roleNew" || a.dialog == "roleEdit" { points(a.fields[1].text().trim()) > text_most } else { false }
+  let long = if a.dialog == "intervene" { points(reason_text) > text_most } else if a.dialog == "roleNew" || a.dialog == "roleEdit" { points(desc_text) > text_most } else { false }
   if long {
     a.error = tr(a, "tooLong").replace("{n}", text_most.to_string())
     draw(a)
@@ -264,7 +305,7 @@ fn submit(a : App) -> Unit {
     "teamLeave" => write(a, "DELETE", "/teams/" + str(a.item, "team") + "/members/" + sub, "")
     // (a workspace's access is a binding of one of its two roles over it, as every other: RFD v4.1 §1.2)
     "accessAdd" => write(a, "POST", "/bindings", ws_binding(a.mode, a.option, id, a.role, expires=expiry(a)))
-    "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=value))
+    "intervene" => write(a, "POST", "/bindings", ws_binding("user", str(a.me, "sub"), id, a.role, expires=expiry(a), reason=reason_text))
     "accessRemove" | "bindingRemove" => write(a, "DELETE", "/bindings/" + id, "")
     "bindingAdd" => {
       let org = a.reach == "org"
@@ -273,7 +314,7 @@ fn submit(a : App) -> Unit {
     "roleNew" | "roleEdit" => {
       let perms : Array[String] = []
       for p in org_perms { if has(a.selected, p) { perms.push(q(p)) } }
-      let body = obj([("name", q(value)), ("description", q(a.fields[1].text().trim())), ("permissions", list_of(perms)), ("scope_kinds", scope_kinds_of(if org_scoped(a.selected) { "org" } else { a.reach }))])
+      let body = obj([("name", q(value)), ("description", q(desc_text)), ("permissions", list_of(perms)), ("scope_kinds", scope_kinds_of(if org_scoped(a.selected) { "org" } else { a.reach }))])
       if a.dialog == "roleNew" { write(a, "POST", "/roles", body) } else { write(a, "PATCH", "/roles/" + id, body) }
     }
     "roleDelete" => write(a, "DELETE", "/roles/" + id, "")

@@ -134,6 +134,8 @@ struct App {
   mut role : String
   mut fields : Array[ui::Field]
   mut selected : Array[String]
+  // Members already confirmed added in an open `teamAddMembers` dialog after a partial refusal (hidden from retry).
+  mut team_added : Array[String]
   // A dialog's other choices: how long a rule lasts, and the scope of a delegation.
   mut span : String
   mut reach : String
@@ -165,7 +167,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -500,6 +502,7 @@ fn close(a : App) -> Unit {
   a.fields = inputs()
   a.checked = false
   a.selected = []
+  a.team_added = []
   a.error = ""
   a.role = "member"
   a.span = ""
@@ -535,6 +538,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "roleNew" => {
       a.reach = "both"
       a.selected = []
+      a.team_added = []
       if str(item, "id") != "" {
         a.fields[0].set(tr(a, "copyOf").replace("{n}", role_name(a, str(item, "id"))))
         a.fields[1].set(role_hint(a, item))
@@ -671,7 +675,9 @@ fn receive(a : App, raw : String) -> Unit {
     let message = tr(a, key)
     a.error = if key != "err." && message != key { message } else { tr(a, "failed") }
   } else if status != "200" && status != "201" && status != "204" {
-    a.error = refusal(a, status, str(data, "error"))
+    let err_code = str(data, "error")
+    if err_code == "invalid_cursor" { a.export_cursor = ""; a.export_format = "" }
+    a.error = refusal(a, status, err_code)
     let tidy = a.on_refusal
     a.on_refusal = fn() { () }
     tidy()
@@ -817,11 +823,13 @@ fn audit(a : App, more : Bool, format : String, next~ : Bool = false) -> Unit {
       else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
     } else {
-      // (an export of more than the cloud gives at once says so, `x-truncated`, and where the next batch begins)
-      let cut = str(data, "truncated") == "true" && str(data, "next_cursor") != ""
+      // (an export of more than the cloud gives at once says so, `x-truncated`, and where the next batch begins;
+      // an older server without `x-next-cursor` keeps telling the reader to narrow the range instead)
+      let truncated = str(data, "truncated") == "true"
+      let cut = truncated && str(data, "next_cursor") != ""
       a.export_cursor = if cut { str(data, "next_cursor") } else { "" }
       a.export_format = if cut { format } else { "" }
-      a.feedback = tr(a, if str(data, "truncated") == "true" { "truncated" } else { "exported" })
+      a.feedback = tr(a, if cut { "truncated" } else if truncated { "truncatedNarrow" } else { "exported" })
     }
   })
 }

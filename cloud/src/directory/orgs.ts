@@ -1921,7 +1921,13 @@ export class DirectoryOrgs {
     const label = name ?? (s.name as string);
     this.#db.ctx.storage.transactionSync(() => {
       if (replace !== undefined) {
-        const current = this.#db.one("SELECT station FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' LIMIT 1", id, ws!);
+        // (a CAS pick/swap expects the candidate station to still be idle — or already serving this workspace — so two
+        // workspaces racing for the same free station never steal it from the winner)
+        const fresh = this.#db.one("SELECT workspace_id FROM org_stations WHERE station = ? AND org = ?", station, id);
+        const nowAt = (fresh?.workspace_id as string | null | undefined) ?? null;
+        if (nowAt !== null && nowAt !== ws) fail(409, "station_changed");
+        // (same order as `orgWorkspaces`'s `agent_station` so CAS always compares against the station the console shows)
+        const current = this.#db.one("SELECT station FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' ORDER BY enrolled_at, station LIMIT 1", id, ws!);
         if (((current?.station as string | undefined) ?? null) !== replace) fail(409, "station_changed");
       }
       // (the one swapped out leaves first, so a workspace at its cap can still swap)

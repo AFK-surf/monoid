@@ -775,6 +775,18 @@ test "a reason or a description past 500 characters is refused before it is sent
   ok(a, "{}")
   a.busy = false
   a.writing = false
+  // (ECMAScript whitespace — fullwidth space U+3000, NBSP U+00A0, BOM U+FEFF — trimmed alike on frontend and cloud)
+  let padded = "\u{feff}\u{3000}\u{00a0}" + at_most + "\u{3000}\u{00a0}"
+  if trim_text(padded) != at_most || points(trim_text(padded)) != 500 { panic("unicode trim") }
+  open_dialog(a, "intervene", a.spaces[0])
+  a.span = "7190"
+  a.fields[0].set(padded)
+  let k = sent.length()
+  submit(a)
+  if sent.length() != k + 1 || str(get(last(sent), "body"), "reason") != at_most { panic("padded 500 refused") }
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
   open_dialog(a, "roleNew", json("{}"))
   a.fields[0].set("值班负责人")
   a.fields[1].set(past)
@@ -843,34 +855,58 @@ test "an export cut short says so, and goes on from where it stopped in the same
   let a = owner_app(sent)
   a.events = [json("{}")]
   a.page = "audit"
+  // Mount the live tree BEFORE exporting so the reactive pick proves `exportMore` appears and disappears while
+  // `events.length()` stays unchanged, and clicking twice while busy sends only one request.
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore before truncation") }
   audit(a, false, "csv")
   ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"123.id\"}")
   if a.feedback != tr(a, "truncated") || a.export_cursor != "123.id" || a.export_format != "csv" { panic("truncation unsaid") }
-  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
-  a.demo_mode = true
-  t.frame(ms=250.0)
+  t.frame(ms=16.0)
+  let before_click = sent.length()
   t.click(view::Role::Button, label=tr(a, "exportMore"))
   t.frame(ms=16.0)
-  t.dispose()
-  a.demo_mode = false
+  // (a second click while the batch is in flight never fires a duplicate request)
+  let _ = t.query(view::Role::Button, label=tr(a, "exportMore"))
+  if sent.length() != before_click + 1 { panic("duplicate click") }
   let query = get(last(sent), "query")
   if str(last(sent), "path") != "/v1/orgs/org_demo/audit/export" || str(query, "cursor") != "123.id" || str(query, "format") != "csv" { panic(query.stringify()) }
-  // (the last batch: nothing more to export)
+  // (a transient network failure keeps the cursor so the user can retry)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "0"), ("data", "{}")]))
+  if a.export_cursor != "123.id" || a.export_format != "csv" { panic("network error dropped cursor") }
+  t.frame(ms=16.0)
+  // (an invalid_cursor refusal clears the stale cursor and explains in words)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{\"error\":\"invalid_cursor\"}")]))
+  if a.export_cursor != "" || a.export_format != "" || a.error != tr(a, "err.invalid_cursor") { panic("invalid_cursor kept stale state") }
+  t.frame(ms=16.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after invalid_cursor") }
+  // (full batch-to-finish flow: exportMore appears then vanishes on the last batch)
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"124.id\"}")
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
   ok(a, "{}")
-  if a.feedback != tr(a, "exported") || a.export_cursor != "" { panic("export unsaid") }
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "exported") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after final batch") }
+  // (an older server that sends x-truncated without x-next-cursor tells the user to narrow the range, with no button)
   audit(a, false, "jsonl")
-  ok(a, "{}")
-  if a.feedback != tr(a, "exported") { panic("export unsaid") }
+  ok(a, "{\"truncated\":\"true\"}")
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "truncatedNarrow") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("legacy truncation wording") }
   // (a new query starts over: no batch of the last one goes on)
   audit(a, false, "csv")
   ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"9.z\"}")
   audit(a, false, "")
   if a.export_cursor != "" { panic("a stale batch") }
+  t.dispose()
 }
 
 test "new refusals are told in every language, never as their code" {
   for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
-    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long"] {
+    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long", "invalid_cursor"] {
       let w = word(lang, "err." + code)
       if w == "err." + code || w.contains("_") { panic(lang + " " + code) }
     }
@@ -1221,7 +1257,7 @@ test "adding members to a department: the active not of it yet, searched without
   submit(a)
   ok(a, "{}")
   receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
-  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.selected.join(",") != "sam,kai" { panic("a refusal part way: " + a.selected.join(",")) }
+  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.selected.join(",") != "sam,kai" || a.team_added.join(",") != "maya" { panic("a refusal part way: " + a.selected.join(",") + "|" + a.team_added.join(",")) }
   for w in [tr(a, "teamAddDone").replace("{n}", "1"), person_name(a, "sam"), tr(a, "forbidden"), tr(a, "teamAddLeft").replace("{n}", "1")] {
     if !a.error.contains(w) { panic(a.error + " lacks " + w) }
   }
