@@ -65,7 +65,7 @@ import { CARRIED_SAVE_PENDING, Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { enableSandboxIndex, runnerChoiceFromKeys, RUNNER_SESSION_CANDIDATES, RUNNER_TAKEUP_NAMES, RUNNER_TAKEUP_SESSIONS, SANDBOX_DIRTY_BATCH, SANDBOX_PRUNE_FIRST, SANDBOX_PRUNE_NEXT, SANDBOX_SCAN_FIRST,
   SANDBOX_SCAN_NEXT, SANDBOX_SESSION } from "./reference/backfill/sandbox-index.ts";
-import { installSessionDirectories, sessionDirectoryCandidate, sessionDirectoryChoice, SESSION_DIR_ARGUMENTS, SESSION_DIR_DIRTY, SESSION_DIR_FIRST, SESSION_DIR_INITIAL, SESSION_DIR_LIVE_FEW, SESSION_DIR_LIVE_MANY, SESSION_DIR_NEXT } from "./reference/backfill/session-directory.ts";
+import { installSessionDirectories, sessionDirectoryCandidate, sessionDirectoryChoice, SESSION_DIR_ARGUMENTS, SESSION_DIR_DIRTY, SESSION_DIR_FIRST, SESSION_DIR_INITIAL, SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1, SESSION_DIR_LIVE_FEW, SESSION_DIR_LIVE_MANY, SESSION_DIR_NEXT } from "./reference/backfill/session-directory.ts";
 import { installChatShareIndex, SHARE_DIRTY, SHARE_DUE, SHARE_FIRST, SHARE_LAPSED_WORKSPACE, SHARE_LIVE, SHARE_NEXT, SHARE_NEXT_TIME } from "./reference/backfill/chat-share-index.ts";
 import { installProcessJobs, PROCESS_JOBS, PROCESS_JOB_CONFLICT, PROCESS_JOB_END, PROCESS_JOB_FIRST, PROCESS_JOB_NEXT, PROCESS_JOB_NULL_ID } from "./reference/backfill/process-jobs.ts";
 
@@ -214,6 +214,11 @@ function assertSessionDirectoryPlans() {
   assert.match(plan(SESSION_DIR_LIVE_FEW), /SCAN sessions USING INDEX sessions_live/);
   assert.match(SESSION_DIR_LIVE_FEW, /LIMIT 32$/);
   assert.match(plan(SESSION_DIR_INITIAL, "/", "0"), /SEARCH session_dir_rows USING COVERING INDEX session_dir_root .*root>\?/);
+  for (const sql of [SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1]) {
+    const prefixes = plan(sql, 18);
+    assert.match(prefixes, /SEARCH session_dir_rows USING COVERING INDEX session_dir_root .*root>\?/);
+    assert.doesNotMatch(prefixes, /SCAN (session_dir_rows|sessions)\b|TEMP B-TREE/);
+  }
   const argumentsPlan = plan(SESSION_DIR_ARGUMENTS, '["/a"]', "/home", '["a"]');
   assert.match(argumentsPlan, /SEARCH d USING COVERING INDEX session_dir_root .*root=\?/);
   assert.match(argumentsPlan, /SEARCH s USING INDEX sqlite_autoindex_sessions_1 .*key=\?/);

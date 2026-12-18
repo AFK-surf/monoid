@@ -15,9 +15,16 @@ pub let SESSION_DIR_LIVE_FEW_SQL : String = "SELECT key, workspace FROM sessions
 // Surrogates are stepped over as session-directory.ts `sessionDirectoryArguments` steps over them.
 pub let SESSION_DIR_FIRSTS_SQL : String = "WITH RECURSIVE firsts(ch) AS (SELECT (SELECT substr(root, 1, 1) FROM session_dir_rows INDEXED BY session_dir_root WHERE root > '' ORDER BY root LIMIT 1) UNION ALL SELECT (SELECT substr(root, 1, 1) FROM session_dir_rows INDEXED BY session_dir_root WHERE root >= CASE WHEN unicode(firsts.ch) = 55295 THEN char(57344) ELSE char(unicode(firsts.ch) + 1) END ORDER BY root LIMIT 1) FROM firsts WHERE firsts.ch IS NOT NULL AND unicode(firsts.ch) < 1114111 LIMIT ?1) SELECT ch FROM firsts WHERE ch IS NOT NULL"
 pub let SESSION_DIR_DIRTY_WORKSPACES_SQL : String = "SELECT s.workspace FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value"
+// Seek past each shared directory prefix by replacing its last slash with the next byte, '0'.
+// A short root without a trailing slash must advance by exact value so siblings like /a-b survive.
+pub let SESSION_DIR_PREFIXES_SQL : String = "WITH RECURSIVE scan(r) AS ( SELECT (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > '' AND root <> '/' ORDER BY root LIMIT 1) UNION ALL SELECT CASE WHEN instr(substr(r, 2), '/') > 0 AND instr(substr(r, instr(substr(r, 2), '/') + 2), '/') > 0 AND instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/') > 0 THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root >= substr(r, 1, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + instr(substr(r, instr(substr(r, 2), '/') + 2), '/') + 2), '/')) || '0' AND root <> '/' ORDER BY root LIMIT 1) WHEN substr(r, -1) = '/' THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root >= substr(r, 1, length(r) - 1) || '0' AND root <> '/' ORDER BY root LIMIT 1) ELSE (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > r AND root <> '/' ORDER BY root LIMIT 1) END FROM scan WHERE r IS NOT NULL LIMIT ?1 ) SELECT r FROM scan WHERE r IS NOT NULL"
+
+pub let SESSION_DIR_PREFIXES_D1_SQL : String = "WITH RECURSIVE scan(r) AS ( SELECT (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > '' AND root <> '/' ORDER BY root LIMIT 1) UNION ALL SELECT CASE WHEN instr(substr(r, 2), '/') > 0 THEN (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root >= substr(r, 1, instr(substr(r, 2), '/')) || '0' AND root <> '/' ORDER BY root LIMIT 1) ELSE (SELECT root FROM session_dir_rows INDEXED BY session_dir_root WHERE root > r AND root <> '/' ORDER BY root LIMIT 1) END FROM scan WHERE r IS NOT NULL LIMIT ?1 ) SELECT r FROM scan WHERE r IS NOT NULL"
+
 pub let SESSION_DIR_ARGUMENTS_SQL : String = "WITH matches AS (SELECT s.key, s.workspace, s.last_active_at, s.rowid AS ordering FROM json_each(?1) roots CROSS JOIN session_dir_rows d INDEXED BY session_dir_root ON d.root = roots.value CROSS JOIN sessions s ON s.key = d.session WHERE s.archived_at IS NULL AND s.workspace = d.root AND s.workspace <> '' AND s.workspace <> '/' AND s.workspace <> ?2 UNION SELECT s.key, s.workspace, s.last_active_at, s.rowid AS ordering FROM json_each(?3) dirty CROSS JOIN sessions s ON s.key = dirty.value WHERE s.archived_at IS NULL AND s.workspace IN (SELECT value FROM json_each(?1)) AND s.workspace <> '' AND s.workspace <> '/' AND s.workspace <> ?2) SELECT key, workspace FROM matches ORDER BY last_active_at DESC, ordering DESC"
 
 let ARGUMENT_CHARS_LIMIT : Int = 262144
+let ARGUMENT_PREFIXES_LIMIT : Int = 16
 let ARGUMENT_INITIALS_LIMIT : Int = 512
 let ARGUMENT_ROOTS_LIMIT : Int = 8192
 let ARGUMENT_ROOT_CHARS_LIMIT : Int = 1048576
@@ -168,6 +175,46 @@ fn has_nul_or_slash(lines : Array[String]) -> (Bool, Bool, Int) {
   (has_slash, has_nul, total)
 }
 
+fn session_dir_prefix_of(root : String, depth : Int) -> String {
+  let mut slashes = 0
+  for i in 1..<root.length() {
+    if root.code_unit_at(i) == 47 {
+      slashes += 1
+      if slashes == depth { return root.slice(0, i + 1) }
+    }
+  }
+  if root.ends_with("/") { root } else { root + "/" }
+}
+
+fn minimal_dir_prefixes(raw : Array[String]) -> Array[String] {
+  raw.sort()
+  let kept : Array[String] = []
+  // In lexical order all descendants immediately follow their parent.
+  for p in raw {
+    if kept.length() > 0 && p.starts_with(kept[kept.length() - 1]) { continue }
+    kept.push(p)
+  }
+  // Stable length order keeps the lexical order within each length.
+  for i in 1..<kept.length() {
+    let p = kept[i]
+    let mut j = i
+    while j > 0 && kept[j - 1].length() > p.length() {
+      kept[j] = kept[j - 1]
+      j -= 1
+    }
+    kept[j] = p
+  }
+  kept
+}
+
+fn has_prefix_at(s : String, pos : Int, pref : String) -> Bool {
+  if s.length() - pos < pref.length() { return false }
+  for i in 0..<pref.length() {
+    if s.code_unit_at(pos + i) != pref.code_unit_at(i) { return false }
+  }
+  true
+}
+
 /// Resolves which live session workspace is named in each argument line (`session-directory.ts` `sessionDirectoryArguments`).
 /// Returns `Ok(None)` when the index is unready, dirty journal > 64, or input exceeds safety bounds.
 pub fn session_directory_arguments(
@@ -236,14 +283,25 @@ pub fn session_directory_arguments_with_need(
         pos += step
       }
     }
-    let starts : Map[String, Bool] = Map::new()
-    let firsts = t.all(SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(ARGUMENT_INITIALS_LIMIT + 2)])?
-    if firsts.length() > ARGUMENT_INITIALS_LIMIT {
-      return Ok((None, false))
-    }
-    for i in 0..<firsts.length() {
-      let ch = row_str(firsts[i], "ch", "")
-      if ch != "" { starts.set(ch, true) }
+    // Bound the cost even when every workspace has a different third component.
+    let limit = [base_codec::json_int(ARGUMENT_PREFIXES_LIMIT + 2)]
+    let deep = t.all(SESSION_DIR_PREFIXES_SQL, limit)?
+    let depth = if deep.length() > ARGUMENT_PREFIXES_LIMIT { 1 } else { 3 }
+    let sampled = if depth == 1 { t.all(SESSION_DIR_PREFIXES_D1_SQL, limit)? } else { deep }
+    let fallback = sampled.length() > ARGUMENT_PREFIXES_LIMIT
+    let raw : Array[String] = []
+    if fallback {
+      let firsts = t.all(SESSION_DIR_FIRSTS_SQL, [base_codec::json_int(ARGUMENT_INITIALS_LIMIT + 2)])?
+      if firsts.length() > ARGUMENT_INITIALS_LIMIT { return Ok((None, false)) }
+      for row in firsts {
+        let ch = row_str(row, "ch", "")
+        if ch != "" { raw.push(ch) }
+      }
+    } else {
+      for row in sampled {
+        let r = row_str(row, "r", "")
+        if r != "" && r != "/" { raw.push(session_dir_prefix_of(r, depth)) }
+      }
     }
     let dirty_keys : Array[base_codec::Json] = []
     for i in 0..<dirty_rows.length() {
@@ -254,29 +312,46 @@ pub fn session_directory_arguments_with_need(
       let changed = t.all(SESSION_DIR_DIRTY_WORKSPACES_SQL, [dirty_json])?
       for i in 0..<changed.length() {
         let ws = row_str(changed[i], "workspace", "")
-        if ws.length() > 0 {
+        if ws == "" { continue }
+        if fallback {
           let (_, step) = utf8_decode_at(ws, 0)
-          starts.set(ws.slice(0, step), true)
+          raw.push(ws.slice(0, step))
+        } else if ws != "/" && ws != home {
+          raw.push(session_dir_prefix_of(ws, depth))
         }
       }
     }
+    let by_first : Map[Int, Array[String]] = Map::new()
+    for p in minimal_dir_prefixes(raw) {
+      let first = p.code_unit_at(0)
+      let bucket = by_first.get(first).unwrap_or([])
+      bucket.push(p)
+      by_first.set(first, bucket)
+    }
+    if by_first.length() == 0 { return Ok((Some(Map::new()), false)) }
     let roots_seen : Map[String, Bool] = Map::new()
     let roots_json : Array[base_codec::Json] = []
     let mut root_chars = 0
     for i in 0..<lines.length() {
       let line = lines[i]
-      let at : Array[Int] = []
-      let mut pos = 0
-      while pos < line.length() {
-        let (_, step) = utf8_decode_at(line, pos)
-        let ch = line.slice(pos, pos + step)
-        if starts.contains(ch) {
-          at.push(pos)
+      let at : Array[(Int, Int)] = []
+      for pos in 0..<line.length() {
+        let cu = line.code_unit_at(pos)
+        match by_first.get(cu) {
+          Some(bucket) => {
+            for p in bucket {
+              if has_prefix_at(line, pos, p) {
+                at.push((pos, pos + p.length() - 1))
+                break
+              }
+            }
+          }
+          None => ()
         }
-        if ch == "/" {
+        if cu == 47 {
           for a in 0..<at.length() {
-            let start = at[a]
-            if start == pos { continue }
+            let (start, min_slash) = at[a]
+            if pos < min_slash || start == pos { continue }
             let cands = [line.slice(start, pos), line.slice(start, pos + 1)]
             for c in 0..<cands.length() {
               let root = cands[c]
@@ -290,7 +365,6 @@ pub fn session_directory_arguments_with_need(
             }
           }
         }
-        pos += step
       }
     }
     if roots_json.length() == 0 {
