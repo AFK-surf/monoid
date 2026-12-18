@@ -885,9 +885,8 @@ jobs:
           restore-keys: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0-
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        # (linux-x64 also builds the client core's stdio driver for its gate: a slot of its own, seeded from
-        # station-host-token's, which builds the same host and core)
-        with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-token' || '' }}" }
+        # (linux-x64 builds the portable host and the client core's stdio driver: seed host objects from station-host-linux-bin's slot)
+        with: { slot: "station-host-portable-${{ matrix.target == 'linux-x64' && 'e2e-' || '' }}${{ matrix.target }}", seed: "${{ matrix.target == 'linux-x64' && 'station-host-e2e-faults-0' || '' }}" }
       - name: Build the portable host and check what it links
         id: build-portable
         env:
@@ -1310,7 +1309,7 @@ jobs:
           pnpm-save: 'false'
       - id: pion-cas
         uses: ./.github/actions/pion-cas
-        with: { slot: station-host-token, seed: station-host-e2e-faults-0 }
+        with: { slot: station-host-token }
       - name: Restore the client core's compiler
         uses: actions/cache@v6
         with:

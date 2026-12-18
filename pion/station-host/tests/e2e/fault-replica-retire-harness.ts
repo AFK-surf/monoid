@@ -317,8 +317,9 @@ export async function launch(data: string, app: string, env: Record<string, stri
     env: {
       HOME: fresh("home"), TMPDIR: tmpdir(),
       STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
-      // Hermetic loopback defaults (matching hub_rig/src/main.pion) so fake OAuth creds never probe live Anthropic / platform.claude.com.
+      // Hermetic loopback defaults (matching hub_rig/src/main.pion) so fake OAuth creds / update checks never probe live public endpoints.
       STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:1", STILLFAIL_CLAUDE_TOKEN_URL: "http://127.0.0.1:1/v1/oauth/token",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
       ...env,
     },
   });

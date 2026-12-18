@@ -283,8 +283,13 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
 // rest read by their end, newest first, a thousand at most. A whole account's still cooling opens its circuit.
 fn FailoverState::load_spent(self : FailoverState, db : sql_db::Db, now_ms : Int64) -> Unit {
   let mut rows : Array[Map[String, base_codec::Json]] = []
+  let cutoff = now_ms - station_drivers::SPENT_STRIKE_DECAY_MS
   self.on_spent_table(Some(db), fn(d : sql_db::Db) -> Bool {
-    let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(now_ms - station_drivers::SPENT_STRIKE_DECAY_MS)])
+    // Fast-path read: skip DELETE write lock when no decayed rows exist (avoids 5 s stall under hot-handover write lock).
+    match d.first("SELECT 1 FROM profile_spent WHERE until_at < ?1 LIMIT 1", [sql_db::int64_to_json(cutoff)]) {
+      Ok(Some(_)) => { let _ = d.run("DELETE FROM profile_spent WHERE until_at < ?1", [sql_db::int64_to_json(cutoff)]) }
+      _ => ()
+    }
     match d.all("SELECT account, scope, spent_at, until_at, strikes, is_api FROM profile_spent ORDER BY until_at DESC LIMIT 1000", []) {
       Ok(rs) => { rows = rs; true }
       Err(_) => false

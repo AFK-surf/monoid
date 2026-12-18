@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -176,14 +176,20 @@ test("old v13 store without session_count_meta backfills in background and waits
     "DROP TRIGGER IF EXISTS session_count_drop;" +
     "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
     "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
+    "DROP TABLE IF EXISTS session_count_totals;" +
+    "PRAGMA wal_checkpoint(TRUNCATE);",
   );
+  seeded.close();
+  // Keep a clean empty v13 template DB (without session_count_*) for sub-cases 3 & 4 below.
+  const templateDbPath = join(fresh("v13-tpl"), "stillfail.db");
+  copyFileSync(dbPath, templateDbPath);
+  const seededRows = new DatabaseSync(dbPath, { timeout: 5000 });
   for (let i = 0; i < 40; i++) {
-    seeded.prepare(
+    seededRows.prepare(
       "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?,'s1','thread','claude','p','/w',?,?,?,'w1')",
     ).run(`old-${i}`, `tok-${i}`, i + 1, i + 1);
   }
-  seeded.close();
+  seededRows.close();
   // Hold a write lock before launch so the background worker cannot install until unlocked.
   const holder = new DatabaseSync(dbPath, { timeout: 5000 });
   holder.exec("BEGIN IMMEDIATE");
@@ -441,21 +447,8 @@ test("old v13 store without session_count_meta backfills in background and waits
   const pb = await plane(() => ({ ...bMem, workspaces: [] }));
   mkdirSync(join(b.data, "mesh"), { recursive: true });
   writeFileSync(join(b.data, "mesh", "cloud.json"), JSON.stringify({ ...bMem, station: b.id, origin: pb.origin, relay_url: "", relay_urls: [], revocations: [] }));
-  const initB = await launch(b.data, b.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "b", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  await given("initB mesh listening", () => initB.meshPort(), initB.err);
-  await initB.stop();
   const dbPathB = join(b.data, "stillfail.db");
-  const prepB = new DatabaseSync(dbPathB, { timeout: 5000 });
-  prepB.exec(
-    "DROP TRIGGER IF EXISTS session_count_seen_add; DROP TRIGGER IF EXISTS session_count_seen_drop;" +
-    "DROP TRIGGER IF EXISTS session_count_before_add; DROP TRIGGER IF EXISTS session_count_add;" +
-    "DROP TRIGGER IF EXISTS session_count_before_change; DROP TRIGGER IF EXISTS session_count_change;" +
-    "DROP TRIGGER IF EXISTS session_count_drop;" +
-    "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
-    "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
-  );
-  prepB.close();
+  copyFileSync(templateDbPath, dbPathB);
   const holderB = new DatabaseSync(dbPathB, { timeout: 5000 });
   holderB.exec("BEGIN IMMEDIATE");
   const stationB = await launch(b.data, b.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "b", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
@@ -496,21 +489,8 @@ test("old v13 store without session_count_meta backfills in background and waits
   const pc = await plane(() => ({ ...cMem, workspaces: [] }));
   mkdirSync(join(c.data, "mesh"), { recursive: true });
   writeFileSync(join(c.data, "mesh", "cloud.json"), JSON.stringify({ ...cMem, station: c.id, origin: pc.origin, relay_url: "", relay_urls: [], revocations: [] }));
-  const initC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  await given("initC mesh listening", () => initC.meshPort(), initC.err);
-  await initC.stop();
   const dbPathC = join(c.data, "stillfail.db");
-  const prepC = new DatabaseSync(dbPathC, { timeout: 5000 });
-  prepC.exec(
-    "DROP TRIGGER IF EXISTS session_count_seen_add; DROP TRIGGER IF EXISTS session_count_seen_drop;" +
-    "DROP TRIGGER IF EXISTS session_count_before_add; DROP TRIGGER IF EXISTS session_count_add;" +
-    "DROP TRIGGER IF EXISTS session_count_before_change; DROP TRIGGER IF EXISTS session_count_change;" +
-    "DROP TRIGGER IF EXISTS session_count_drop;" +
-    "DROP TABLE IF EXISTS session_count_meta; DROP TABLE IF EXISTS session_count_seen;" +
-    "DROP TABLE IF EXISTS session_count_replaced; DROP TABLE IF EXISTS session_count_groups;" +
-    "DROP TABLE IF EXISTS session_count_totals;",
-  );
-  prepC.close();
+  copyFileSync(templateDbPath, dbPathC);
   const holderC = new DatabaseSync(dbPathC, { timeout: 5000 });
   holderC.exec("BEGIN IMMEDIATE");
   const stationC = await launch(c.data, c.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "c", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
