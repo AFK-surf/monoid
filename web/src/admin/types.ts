@@ -41,6 +41,8 @@ export type WorkspacePage = Timed & {
   customLimits?: boolean;
   /** Whether this workspace is enabled on the Monoid Hub allowlist. */
   hubEnabled?: boolean;
+  /** Whether platform operators may make its provisioning keys without being its owners (made so, not turned off). */
+  operatorProvision?: boolean;
   /** What the operator turned off of its members' app (cloud `WorkspaceUiConfig`); missing from a cloud from before. */
   uiConfig?: { chatsMineOnly: boolean };
   l4es?: { url: string; org_id: number; org_name: string; token_prefix: string; updated_at: number };

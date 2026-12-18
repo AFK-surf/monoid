@@ -338,7 +338,8 @@ export class DirectoryAdmin {
    * With `provision_key: true` it also gets its first provisioning key (stations.ts), made by the admin in the same
    * transaction, so a console can enroll its machines before any owner signs in. `auditBy` (the operator) is noted in
    * that transaction: `workspace.create` first, then the key as `workspace.provision_key_create` is for a workspace that
-   * already exists (never the key itself), both named by the workspace's clean name.
+   * already exists (never the key itself), both named by the workspace's clean name. With `operator_provision: true`
+   * platform operators may make its provisioning keys later without being its owners, until its owners turn that off.
    */
   async adminCreateWorkspace(by: string, input: AdminCreateWorkspaceInput, auditBy: string): Promise<AdminCreatedWorkspace> {
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
@@ -349,6 +350,8 @@ export class DirectoryAdmin {
     if (issue !== undefined && issue !== null && typeof issue !== "boolean") fail(400, "invalid_request");
     const given = (v: unknown) => v !== undefined && v !== null;
     if (issue !== true && (given(input.provision_key_name) || given(input.provision_key_days))) fail(400, "invalid_request");
+    if (input.operator_provision !== undefined && typeof input.operator_provision !== "boolean") fail(400, "invalid_request");
+    const operatorProvision = input.operator_provision === true;
     const now = nowSeconds();
     const terms = issue === true ? provisionKeyTerms(input.provision_key_name ?? "Auto-provisioning", input.provision_key_days, now) : null;
     // (the key and its hash are made before the transaction, which awaits nothing)
@@ -358,9 +361,9 @@ export class DirectoryAdmin {
     let email = "";
     const notes: { action: string; written: { at: number; target: string; detail: string } }[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?)", id, name, by, now, limits.members, limits.stations);
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations, operator_provision) VALUES (?, ?, ?, ?, ?, ?, ?)", id, name, by, now, limits.members, limits.stations, operatorProvision ? 1 : null);
       result = this.#host.addEmailsTx(by, id, "owner", owners);
-      notes.push({ action: "workspace.create", written: this.recordAuditRow(auditBy, "workspace.create", name, owners.join(", ")) });
+      notes.push({ action: "workspace.create", written: this.recordAuditRow(auditBy, "workspace.create", name, `${owners.join(", ")}${operatorProvision ? " · operator_provision=on" : ""}`) });
       if (!terms || !minted) return;
       insertProvisionKey(this.#db, id, terms, minted, by, now);
       email = (this.#db.one("SELECT email FROM users WHERE sub = ?", by)?.email as string | undefined) ?? "";
@@ -506,7 +509,7 @@ export class DirectoryAdmin {
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
@@ -522,6 +525,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      operator_provision: w.operator_provision === 1,
       // (an org's workspace shows its members their own chats alone with nothing kept: its switch said as it stands)
       ...((policy) => (policy ? { ui_config: policy } : {}))(((kept) => (w.org ? { ...kept, chats_mine_only: kept?.chats_mine_only ?? true } : kept))(parseUiConfig(w.ui_config))),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
@@ -764,7 +768,7 @@ function seatsOf(caps: WorkspaceCaps): Pick<AdminWorkspace, "seats" | "station_s
   return { seats: caps.members, station_seats: caps.stations, rig_seats: caps.rigs, plan: caps.plan };
 }
 
-/** What `POST /v1/admin/workspaces` takes (api.ts): the provisioning key fields only with `provision_key: true`. */
+/** What `POST /v1/admin/workspaces` takes (api.ts): the provisioning key fields only with `provision_key: true`; `operator_provision` a boolean. */
 export type AdminCreateWorkspaceInput = {
   name?: unknown;
   owners?: unknown;
@@ -772,6 +776,8 @@ export type AdminCreateWorkspaceInput = {
   stations?: unknown;
   provision_key?: unknown;
   provision_key_name?: unknown;
+  /** Whether platform operators may make its provisioning keys without being its owners (stations.ts). */
+  operator_provision?: unknown;
   provision_key_days?: unknown;
 };
 

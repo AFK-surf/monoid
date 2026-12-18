@@ -213,9 +213,11 @@ export const admin = {
   /**
    * A workspace for a company: its owners by email (members when they first sign in), and limits of its own. With
    * `provision_key: true` also its first provisioning key, the key in this answer alone. An answer without that key (a
-   * cloud from before, which ignores the field) is not taken for done: the person must not think a key was made.
+   * cloud from before, which ignores the field) is not taken for done: the person must not think a key was made. With
+   * `operator_provision: true` platform operators may make its provisioning keys without being its owners, until its
+   * owners turn that off.
    */
-  createWorkspace: (sub: string, input: { name: string; owners: string[]; members: number; stations: number; provision_key?: boolean; provision_key_name?: string; provision_key_days?: number }) =>
+  createWorkspace: (sub: string, input: { name: string; owners: string[]; members: number; stations: number; operator_provision?: boolean; provision_key?: boolean; provision_key_name?: string; provision_key_days?: number }) =>
     post<{ id: string; joined: string[]; added: string[]; provision_key?: { id: string; prefix: string; name: string; key: string; expires_at: number | null } }>(sub, "/v1/admin/workspaces", pick(input), (a) =>
       text(a.id) && texts(a.joined) && texts(a.added) && (input.provision_key !== true || madeKey(a.provision_key))),
   /** Its limits; `reset` back to its creator's plan (no limits of its own). */

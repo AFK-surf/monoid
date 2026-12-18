@@ -99,17 +99,37 @@ export class DirectoryStations {
     return typeof row!.email === "string" ? row!.email : "";
   }
 
-  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
-    this.#requireManager(sub, workspace, revealWorkspace);
+  /**
+   * Checks that `sub` may list, make and revoke `workspace`'s provisioning keys: its owners and admins always; a platform
+   * operator (`allowOperatorProvision`: the console's own session, or an admin key with `workspaces:provision`,
+   * `workspaces:admin` or `*`, api.ts) also when the workspace was made letting them (`operator_provision`) and its
+   * owners have not turned that off. The operator is never added to it.
+   */
+  #requireProvisionAccess(sub: string, workspace: string, revealWorkspace: boolean, allowOperatorProvision: boolean): void {
+    const member = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+    if (member && MANAGERS.includes(member.role as Role)) return;
+    const ws = this.#db.one("SELECT operator_provision FROM workspaces WHERE id = ?", workspace);
+    if (!ws) fail(404, "workspace_not_found");
+    if (allowOperatorProvision && ws!.operator_provision === 1) {
+      this.#requireUnblockedUser(sub);
+      return;
+    }
+    if (revealWorkspace || member) fail(403, "forbidden");
+    fail(404, "workspace_not_found");
+  }
+
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false, allowOperatorProvision = false): ProvisionKeyView[] {
+    this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
     return this.#db.rows(
       `SELECT ${PROVISION_COLUMNS}, u.email AS created_by_email FROM provision_keys k LEFT JOIN users u ON u.sub = k.created_by WHERE k.workspace = ? ORDER BY k.created_at DESC, k.id DESC`,
       workspace,
     ).map(provisionView);
   }
 
-  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
+  /** Makes a key. With `auditBy`, writes its `workspace.provision_key_create` row in the same SQLite transaction: no key without its row. */
+  async createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): Promise<ProvisionKeyView & { key: string }> {
     this.#requireUnblockedUser(sub);
-    this.#requireManager(sub, workspace, revealWorkspace);
+    this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
     orgByod(this.#db, workspace);
     const now = nowSeconds();
     const terms = provisionKeyTerms(name, days, now);
@@ -117,14 +137,18 @@ export class DirectoryStations {
     const minted = await mintProvisionKey();
     let email = "";
     // (its maker may have been blocked, deleted, or demoted, or other keys been made, while the hash was made)
-    this.#db.ctx.storage.transactionSync(() => {
+    const written = this.#db.ctx.storage.transactionSync(() => {
       email = this.#requireUnblockedUser(sub);
-      this.#requireManager(sub, workspace, revealWorkspace);
+      this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
       orgByod(this.#db, workspace);
       if (this.#activeProvisionKeys(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
       insertProvisionKey(this.#db, workspace, terms, minted, sub, now);
+      if (!auditBy) return null;
+      const workspaceName = (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined) ?? workspace;
+      return this.#host.recordAuditRow(auditBy, "workspace.provision_key_create", workspaceName, provisionKeyNote({ id: minted.id, prefix: minted.prefix, name: terms.name, created_at: now, expires_at: terms.expiresAt }));
     });
     this.#host.changed(workspace, false, [], null, "none");
+    if (auditBy && written) this.#host.emitAudit(auditBy, "workspace.provision_key_create", written.target, written.detail, written.at);
     return provisionKeyMade(workspace, terms, minted, sub, email, now);
   }
 
@@ -133,10 +157,10 @@ export class DirectoryStations {
   }
 
   /** Revokes a key; `revoked` says whether this call did (false: it was already), which api.ts keeps out of its answer. With `auditBy`, writes the single audit row in the same SQLite transaction. */
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): { id: string; name: string; prefix: string; revoked: boolean } {
     const done = this.#db.ctx.storage.transactionSync(() => {
       this.#requireUnblockedUser(sub);
-      this.#requireManager(sub, workspace, revealWorkspace);
+      this.#requireProvisionAccess(sub, workspace, revealWorkspace, allowOperatorProvision);
       orgWritable(orgOfWorkspace(this.#db, workspace));
       const row = typeof keyId === "string" && keyId ? this.#db.one("SELECT id, name, prefix, revoked_at FROM provision_keys WHERE id = ? AND workspace = ?", keyId, workspace) : undefined;
       if (!row) fail(404, "key_not_found");

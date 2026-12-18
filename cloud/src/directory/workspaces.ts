@@ -139,7 +139,7 @@ export class DirectoryWorkspaces {
 
   /** `#alike`, with the workspace's `hub_enabled` of the same read of its row (`#told`'s). */
   #alikeOf(id: string, includeManager = true): { view: AlikeView; hubEnabled: unknown; org?: WorkspaceOrgRef } | null {
-    const w = this.#db.one(`SELECT w.id, w.name, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.ui_config, ${ORG_COLUMNS} FROM workspaces w LEFT JOIN orgs o ON o.id = w.org WHERE w.id = ?`, id);
+    const w = this.#db.one(`SELECT w.id, w.name, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.operator_provision, w.ui_config, ${ORG_COLUMNS} FROM workspaces w LEFT JOIN orgs o ON o.id = w.org WHERE w.id = ?`, id);
     if (!w) return null;
     const org = orgRefOf(w);
     return { view: this.#alikeFrom(id, w, includeManager), hubEnabled: w.hub_enabled ?? null, ...(org ? { org } : {}) };
@@ -185,7 +185,7 @@ export class DirectoryWorkspaces {
     const garden = readWorkspaceGarden(this.#db, id);
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: orgRefOf(w)! } : {}), ...policyField(w.ui_config), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(w.org ? { org: orgRefOf(w)! } : {}), ...policyField(w.ui_config), rigs: w.org ? [...this.#db.rigViews(id), ...this.#db.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -617,7 +617,7 @@ export class DirectoryWorkspaces {
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
     const now = kept?.now ?? this.#alike(id, manager)!;
     // (a view kept before policies says `ui_config`; neither it nor the policy is the reader's to see)
-    const { rigs, invitations, added, l4es, provision_keys, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
+    const { rigs, invitations, added, l4es, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
     const teams = now.org && namesTeams(policy) ? this.#readerTeams(sub, [now.org.id]) : null;
     const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map(), org: Boolean(now.org) });
@@ -628,6 +628,7 @@ export class DirectoryWorkspaces {
       ...(ui ? { ui_config: ui } : {}),
       ...(manager && l4es ? { l4es } : {}),
       ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
+      ...(manager && operator_provision ? { operator_provision } : {}),
       role,
       ...(rigs.length ? { rigs } : {}),
       ...(memberships ? { station_memberships: memberships } : {}),
@@ -643,6 +644,17 @@ export class DirectoryWorkspaces {
    * still.fail's own left out. Whether one answers is not asked here: the cloud may be where it cannot be reached from
    * (one inside mainland China), and one that does not answer is passed over where it is measured.
    */
+  /**
+   * Its owners or admins turn off what the admin let on making it (`operator_provision`): platform operators make its
+   * provisioning keys again only as its owners (stations.ts). Keys made before stay until revoked. Again, nothing.
+   */
+  revokeOperatorProvision(sub: string, workspace: string): { ok: true } {
+    this.#db.role(sub, workspace, MANAGERS);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
+    if (this.#db.rows("UPDATE workspaces SET operator_provision = NULL WHERE id = ? AND operator_provision IS NOT NULL RETURNING id", workspace).length > 0) this.changed(workspace, false, [], null, "none");
+    return { ok: true };
+  }
+
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
     this.#db.role(sub, id, MANAGERS);
     orgWritable(orgOfWorkspace(this.#db, id));

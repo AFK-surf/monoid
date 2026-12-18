@@ -355,6 +355,10 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.workspace(sub, id);
   }
 
+  revokeOperatorProvision(sub: string, workspace: string): { ok: true } {
+    return this.#workspaces.revokeOperatorProvision(sub, workspace);
+  }
+
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
     return this.#workspaces.setRelays(sub, id, input);
   }
@@ -510,16 +514,16 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.createRigEnrollment(sub, workspace, name);
   }
 
-  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
-    return this.#stations.provisionKeys(sub, workspace, revealWorkspace);
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false, allowOperatorProvision = false): ProvisionKeyView[] {
+    return this.#stations.provisionKeys(sub, workspace, revealWorkspace, allowOperatorProvision);
   }
 
-  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
-    return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace);
+  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): Promise<ProvisionKeyView & { key: string }> {
+    return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace, auditBy, allowOperatorProvision);
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
-    return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace, auditBy);
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): { id: string; name: string; prefix: string; revoked: boolean } {
+    return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace, auditBy, allowOperatorProvision);
   }
 
   verifyProvisionKey(keyHash: string): { key_id: string; name: string; prefix: string; workspace: string; workspace_name: string; expires_at: number | null } | null {

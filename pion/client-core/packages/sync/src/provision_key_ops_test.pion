@@ -36,18 +36,22 @@ test "provision key operations route to cloud and track in-flight doing policy" 
     "/v1/workspaces/ws1/provision-keys/pk_01DEMO",
     None,
   )
-  match call_doing_policy("workspace.revokeProvisionKey", base_codec::json_obj([])) {
-    CallDoingPolicy::TrackInFlight => ()
-    _ => panic("workspace.revokeProvisionKey must use TrackInFlight doing policy")
+  pk_op_is("workspace.revokeOperatorProvision", [], "DELETE", "/v1/workspaces/ws1/operator-provision", None)
+  for op in ["workspace.revokeProvisionKey", "workspace.revokeOperatorProvision"] {
+    match call_doing_policy(op, base_codec::json_obj([])) {
+      CallDoingPolicy::TrackInFlight => ()
+      _ => panic(op + " must use TrackInFlight doing policy")
+    }
   }
 }
 
-test "demoting workspace role to member or viewer scrubs cached provision_keys" {
+test "demoting workspace role to member or viewer scrubs cached provision_keys and operator_provision" {
   let existing = base_codec::json_obj([
     ("id", base_codec::json_str("ws1")),
     ("name", base_codec::json_str("Home")),
     ("role", base_codec::json_str("admin")),
     ("provision_keys", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("pk_1"))])])),
+    ("operator_provision", base_codec::json_bool(true)),
   ])
   for next_role in ["member", "viewer"] {
     let me_item = base_codec::json_obj([
@@ -58,6 +62,9 @@ test "demoting workspace role to member or viewer scrubs cached provision_keys" 
     let merged = merge_me_summary_into_workspace_row(Some(existing), me_item)
     if base_codec::json_get(merged, "provision_keys").is_some() {
       panic("demoted " + next_role + " row must not keep cached provision_keys")
+    }
+    if base_codec::json_get(merged, "operator_provision").is_some() {
+      panic("demoted " + next_role + " row must not keep cached operator_provision")
     }
   }
 }
