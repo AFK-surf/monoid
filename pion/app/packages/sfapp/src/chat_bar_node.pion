@@ -143,11 +143,9 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   let view = fn() { sfbase::chat_view_now(src, r) }
   let read = fn() { view() is Some(_) }
   b.reacts(fn() {
-    match sfbase::workspace_in_view(src).0 {
-      // (held while the bar is, read by what shows a station's mark: its rows taken, never made into marks here)
-      Some(w) => sfbase::station_rows(src, w.id) |> ignore
-      Option::None => ()
-    }
+    let ws = sfbase::chat_workspace(src, r)
+    // (held while the bar is, read by what shows a station's mark: its rows taken, never made into marks here)
+    if ws.id != "" { sfbase::station_rows(src, ws.id) |> ignore }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
     src.topic("chatGpus", sfbase::chat_gpus_params(r)).get() |> ignore
   }, fn(_) { () })
@@ -699,18 +697,12 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
       slides(k)
       k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
       let more_btn = sf::round_key_opens_node(k, "more", fn() { sfbase::tr("common.more") }, fn(more) {
-        let w = match sfbase::workspace_in_view(src).0 {
-          Some(w) => w.id
-          Option::None => ""
-        }
+        let w = signals::untracked(fn() { sfbase::chat_workspace(src, r).id })
         let chat = src.topic("chat", sfbase::chat_params(r)).get().value
         sfpages::open_chat_menu(src, w, r, sfpages::chat_extra_items(src, r, chat), from=.Node(more), along=.End, lead=chat_more_lead(r, chat))
       }, icon_size=18.0, loc="src/sfapp/chat_bar_node.pion@stillfail")
       sf::menu_drag_button(more_btn, count=fn() {
-        let w = match sfbase::workspace_in_view(src).0 {
-          Some(w) => w.id
-          Option::None => ""
-        }
+        let w = sfbase::chat_workspace(src, r).id
         let chat = src.topic("chat", sfbase::chat_params(r)).get().value
 
         collections::arr_iter(sfpages::chat_menu_of(src, w, r, sfpages::chat_extra_items(src, r, chat), share_from=fn() { .Node(more_btn) }))
