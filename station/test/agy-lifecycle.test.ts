@@ -1917,11 +1917,15 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
 
   assert.equal(agyVersionSupportsProxy("1.5.20\n"), true);
   assert.equal(agyVersionSupportsProxy("1.5.25"), true);
+  assert.equal(agyVersionSupportsProxy("1.6.0"), true);
+  assert.equal(agyVersionSupportsProxy("agy v1.6.0\n"), true);
   assert.equal(agyVersionSupportsProxy("1.5.20-rc.1"), false);
   assert.equal(agyVersionSupportsProxy("1.5.25+dirty"), false);
+  assert.equal(agyVersionSupportsProxy("1.6.0-rc.1"), false);
   assert.equal(agyVersionSupportsProxy("1.5.21"), false);
   assert.equal(agyVersionSupportsProxy("1.5.19"), false);
-  assert.equal(agyVersionSupportsProxy("1.6.0"), false);
+  assert.equal(agyVersionSupportsProxy("1.6.1"), false);
+  assert.equal(agyVersionSupportsProxy("1.7.0"), false);
 
   const makeSub = (tokenObj: Record<string, unknown>, extraEnv: Record<string, string> = {}, agyFastReset?: boolean) => {
     const id = ++n;
@@ -2140,7 +2144,7 @@ test("agyIsConsumerToken, agyHasCustomUpstreamEnv, agyVersionSupportsProxy, and 
     }
 
     // 2. Unverified / prerelease agy CLI versions fail open without wrapping and keep diagnostic env untouched.
-    for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0", "fail"]) {
+    for (const ver of ["1.5.19", "1.5.20-rc.1", "1.5.21", "1.6.0-rc.1", "1.6.1", "fail"]) {
       const unver = makeSub({ auth_method: "consumer", token: { access_token: "ya29.consumer" } }, { FAKE_AGY_CLI_VERSION: ver, NODE_DEBUG: "http" }, true);
       const su = await proxyDriver.open(unver.options, () => {});
       const startU = JSON.parse(readFileSync(unver.dump, "utf8").trim().split("\n")[0]!);

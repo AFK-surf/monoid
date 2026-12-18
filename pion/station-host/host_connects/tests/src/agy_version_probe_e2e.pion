@@ -90,7 +90,7 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
   }
   verify_pid_reaped(w, pid_stdout, "hang-stdout")?
 
-  // 3. Verified version 1.5.20 exiting 0 -> true (fake clock removes uncontrolled host stall input).
+  // 3. Verified versions 1.5.20 and 1.6.0 exiting 0 -> true (fake clock removes uncontrolled host stall input).
   let ok_dir = root + "/ok-1520"
   let _ = write_fake_agy(w, ok_dir, "#!/bin/sh\nprintf '1.5.20\\n'\n")?
   if !host_sessions::probe_agy_proxy_version_with_clock(
@@ -101,6 +101,17 @@ pub fn test_agy_version_probe_deadline(w : World, base : String) -> Result[Unit,
     clock=host_sessions::AgyProxyClock::fake(0L),
   ) {
     return Err("verified 1.5.20 shim must return true")
+  }
+  let ok160_dir = root + "/ok-160"
+  let _ = write_fake_agy(w, ok160_dir, "#!/bin/sh\nprintf '1.6.0\\n'\n")?
+  if !host_sessions::probe_agy_proxy_version_with_clock(
+    w,
+    [],
+    [("PATH", ok160_dir + ":/usr/bin:/bin")],
+    timeout_ms=2000L,
+    clock=host_sessions::AgyProxyClock::fake(0L),
+  ) {
+    return Err("verified 1.6.0 shim must return true")
   }
 
   // 4. Unverified prerelease 1.5.20-rc.1 exiting 0 -> false.

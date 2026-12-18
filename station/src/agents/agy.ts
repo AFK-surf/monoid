@@ -753,8 +753,8 @@ export function agyHasCustomUpstreamEnv(env: Record<string, string | undefined>)
 }
 
 /// Exact live-verified `agy` CLI versions for `AGY_LLM_GATEWAY_PROXY_URL` byte-level CONNECT routing and `unix://`
-/// MCP transport (`1.5.20`, `1.5.25`; prerelease and unverified versions fail open to direct `agy`).
-const AGY_PROXY_VERIFIED_VERSIONS = new Set(["1.5.20", "1.5.25"]);
+/// MCP transport (`1.5.20`, `1.5.25`, `1.6.0`; prerelease and unverified versions fail open to direct `agy`).
+const AGY_PROXY_VERIFIED_VERSIONS = new Set(["1.5.20", "1.5.25", "1.6.0"]);
 
 export function agyVersionSupportsProxy(raw: string): boolean {
   const m = /(?:^|\s)v?(\d+\.\d+\.\d+)(?=$|\s)/.exec(raw.trim());
