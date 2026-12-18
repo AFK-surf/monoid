@@ -682,7 +682,7 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       notice_failure: false,
     }
     RuntimeKind::Vibe => DriverCapabilities::{
-      outlived: false,
+      outlived: true,
       sign_in_expired: false,
       set_model: true,
       opening_meta: false,

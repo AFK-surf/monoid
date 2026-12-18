@@ -378,7 +378,7 @@ export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilitie
   copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   kiro: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   fx: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
-  vibe: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  vibe: { outlived: true, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   mar: { outlived: true, signInExpired: true, setModel: true, openMeta: false, noticeFailure: false },
   acp: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
 };
