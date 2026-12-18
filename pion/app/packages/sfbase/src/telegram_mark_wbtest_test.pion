@@ -37,7 +37,7 @@ fn tg_mark_numbers(d : String) -> Array[Double] {
 
 ///|
 test "the Telegram mark is its official logo with a disc over the whole frame" {
-  let mark = match collections::ordered_map_get_mapkey(drawables, "telegram") {
+  let mark = match sf::drawable_vector("telegram") {
     Some(v) => v
     None => panic("the app draws Telegram's mark")
   }

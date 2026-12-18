@@ -1,0 +1,60 @@
+import "collections"
+import "pixels"
+
+///|
+fn pl_bits(a : Double, b : Double) -> Bool {
+  a.reinterpret_as_int64() == b.reinterpret_as_int64()
+}
+
+///|
+test "a decimal reads as the literal it says, bit for bit" {
+  let cases : Array[(String, Double)] = [("24", 24.0), ("1.5", 1.5), ("-18", -18.0), ("0.96", 0.96), ("10.24", 10.24), ("-2.5", -2.5), ("0", 0.0), ("320", 320.0), ("44.3086", 44.3086), ("0.1", 0.1)]
+  for c in cases {
+    guard decimal_read(c.0) is Some(v) && pl_bits(v, c.1) else { panic("decimal " + c.0) }
+  }
+  for bad in ["", "-", ".", "1.", "1e3", "1.2.3", "a", " 1", "1234567890123456"] {
+    if decimal_read(bad) is Some(_) { panic("not a decimal: " + bad) }
+  }
+  if hex_read("26A5E4FF") != Some(0x26A5E4FFL) || hex_read("00000000") != Some(0L) || hex_read("FFFFFFFF") != Some(0xFFFFFFFFL) { panic("hex") }
+  for bad in ["", "26A5E4F", "26a5e4ff", "26A5E4FFF", "G0000000"] {
+    if hex_read(bad) is Some(_) { panic("not a colour: " + bad) }
+  }
+}
+
+///|
+test "drawables registered as lines are read as each is first asked for and kept" {
+  let prev = drawables.v
+  let prev_lines = drawable_lines.v
+  register_drawable_lines("dl_a 24 12|M 0 0 h 24 v 12 z|000000FF|00000000|0|1|1|1|0|0|M 1 1 h 2|00000000|24272BFF|1.5|0|0.96|0.96|-18|10.24\ndl_b 8 8|M 0 0 h 8|FFFFFFFF|00000000|0|0|1|1|0|0\ndl_bad 8|M 0 0|FFFFFFFF")
+  if drawable_lines.v.at is Some(_) { panic("read before it was asked for") }
+  guard drawable_vector("dl_a") is Some(a) else { panic("dl_a") }
+  if !(pl_bits(a.w, 24.0) && pl_bits(a.h, 12.0) && a.layers.length() == 2) { panic("dl_a's size") }
+  let l = a.layers[1]
+  if !(l.d == "M 1 1 h 2" && l.fill == 0L && l.stroke == 0x24272BFFL && pl_bits(l.width, 1.5) && !l.even_odd && pl_bits(l.sx, 0.96) && pl_bits(l.sy, 0.96) && pl_bits(l.tx, -18.0) && pl_bits(l.ty, 10.24)) { panic("dl_a's second layer") }
+  if !a.layers[0].even_odd { panic("dl_a's even-odd") }
+  if !collections::ordered_map_contains_mapkey(drawables.v, "dl_a") { panic("not kept") }
+  if collections::ordered_map_contains_mapkey(drawables.v, "dl_b") { panic("read before it was asked for") }
+  if !has_drawable("dl_b") || has_drawable("dl_c") { panic("had") }
+  if drawable_vector("dl_bad") is Some(_) { panic("a line that is no drawable") }
+  if !pl_bits(drawable_height("dl_a", 48.0), 24.0) { panic("height") }
+  let m : collections::OrderedMap[String, pixels::Vector] = collections::ordered_map_new()
+  register_drawables(m)
+  if has_drawable("dl_a") { panic("the lines not let go of") }
+  drawables.v = prev
+  drawable_lines.v = prev_lines
+}
+
+///|
+test "station glyphs registered as lines are each a name, a space, then its text" {
+  let prev = station_glyphs.v
+  let prev_lines = glyph_lines.v
+  register_station_glyph_lines("gl_a 🐜|M1 1H2;M3 3H4|M5 5a1 1 0 1 0 2 0Z\ngl_b 🪟|M0 0H1|")
+  if station_glyph_text("gl_b") != Some("🪟|M0 0H1|") { panic("gl_b") }
+  guard glyph_paths("gl_a") is Some((lines, dots)) && lines == ["M1 1H2", "M3 3H4"] && dots == ["M5 5a1 1 0 1 0 2 0Z"] else { panic("gl_a") }
+  if station_glyph_text("gl_c") is Some(_) { panic("gl_c") }
+  register_station_glyphs(collections::ordered_map_from_array([("gl_c", "x||")]))
+  if station_glyph_text("gl_a") is Some(_) || station_glyph_text("gl_c") != Some("x||") { panic("the lines not let go of") }
+  station_glyphs.v = prev
+  glyph_lines.v = prev_lines
+  glyphs_read.clear()
+}
