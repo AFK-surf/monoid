@@ -61,7 +61,7 @@ import { accountEmailSoon } from "../accounts/index.ts";
 import { codexIdentityIn } from "../accounts/machine.ts";
 import { DEFAULT_SERVICES, defaultServiceShareRefusal, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
-import { vibeAuthMechanismFile, vibeAuthMechanismJson, vibeExpiryIn, vibeHome, vibeLentFile, vibeRenew, vibeTokensFile, vibeTokensIn } from "../agents/vibe.ts";
+import { vibeAuthMechanismFile, vibeAuthMechanismJson, vibeExpiryIn, vibeHome, vibeLentFile, vibeLentTokens, vibeRenew, vibeTokensFile, vibeTokensIn } from "../agents/vibe.ts";
 import { claudeTokenLoginIn, LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { platform } from "../platform/index.ts";
 import { devinData } from "../agents/devin.ts";
@@ -101,9 +101,10 @@ const CODEX_MIN_MS = 3600_000;
 /// process opens with 40 minutes left (agents/agy.ts AGY_LENT_RENEW_MS), so what is lent lasts longer than that.
 const AGY_LEND_MS = 50 * 60_000;
 const AGY_MIN_MS = 42 * 60_000;
-/// A host lends a Mistral Vibe OIDC sign-in it has for at least this long (Mistral access tokens last ~1 hour).
-const VIBE_LEND_MS = 20 * 60_000;
-const VIBE_MIN_MS = 5 * 60_000;
+/// A host lends a Mistral Vibe OIDC sign-in it has for at least this long (Mistral id_tokens last 15 min, access_tokens
+/// 60 min; Vibe requires a fresh id_token on every call). Thresholds scale agy's 50/42/40/10 min proportionally.
+const VIBE_LEND_MS = 12 * 60_000;
+const VIBE_MIN_MS = 10 * 60_000;
 /// A login lent before is used again while its host does not answer, if it still has this long.
 const KEEP_LENT_MS = 3600_000;
 /// How often a pool station looks at its own subscriptions' sign-ins while nothing asks for them (share/pool.ts): each
@@ -120,7 +121,7 @@ const POOL_TOO_LONG = "a sign-in lasting longer than its provider's own is not l
 /// A borrower goes on with the Antigravity CLI sign-in lent before while its host is away, if it lasts this long still
 /// (`agy` refuses one with under 5 minutes; a turn begun on it has the rest).
 const KEEP_AGY_MS = 10 * 60_000;
-const KEEP_VIBE_MS = 5 * 60_000;
+const KEEP_VIBE_MS = 2 * 60_000;
 /// How long a login wanted waits for the cloud to say the workspace's stations.
 const ROSTER_WAIT_MS = 10_000;
 /// How long a host waits for another station to say whether it is on the whitelist (`describe`).
@@ -327,7 +328,7 @@ const overHere = (e: unknown) => {
   if ((e as NodeJS.ErrnoException | null)?.code === "ENOENT") return true;
   const said = e instanceof Error ? e.message : String(e);
   return (["zh", "en"] as const).some((lang) => said === tr(lang, "station.claudeAuth.noCredentials")) ||
-    /no refresh token|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b|\brenewal was refused\b/i.test(said);
+    /no refresh token|has nothing to renew it with|\binvalid_grant\b|refresh_token_expired|token has been expired or revoked|\boauth token revoked\b|\brenewal was refused\b/i.test(said);
 };
 /// Whether a host answered that its login of the profile runs out soon and could not be renewed for now (its renewal
 /// failed for now: the provider in trouble, the host's network), Codex's, the Antigravity CLI's and (a Pion host's)
@@ -1952,6 +1953,8 @@ export class Sharing {
     await rm(join(home, "mar-codex.token"), { force: true }).catch(() => {});
     await rm(join(home, "auth.json"), { force: true }).catch(() => {});
     await rm(agyToken(home), { force: true }).catch(() => {});
+    await rm(vibeTokensFile(home), { force: true }).catch(() => {});
+    await rm(vibeAuthMechanismFile(home), { force: true }).catch(() => {});
   }
 
   /// The copied skills' links made and taken away one at a time (`linkBorrowedSkills`, `drop`, `unlinkSkill`), so that
@@ -2536,8 +2539,7 @@ export class Sharing {
     if (!inner || typeof inner.access_token !== "string" || inner.access_token === "") {
       throw new Error("the Mistral Vibe sign-in here has no access token");
     }
-    const { refresh_token: _, ...tokens } = inner;
-    return { runtime: "vibe", tokens: { ...tokens, refresh_token: null }, expiresAt };
+    return { runtime: "vibe", tokens: vibeLentTokens(inner), expiresAt };
   }
 
   /// `renewed` waited for LEND_BOUND_MS at most: past it, what is lent is the login as it is, which is said. What came of
@@ -4965,7 +4967,7 @@ export class Sharing {
       for (const p of this.profiles()) {
         if (this.closed || this.pool.role !== "pool") return;
         if (!isObject(p) || p.access?.kind !== "subscription" || (isObject(p.share) && p.share.borrowed === true)) continue;
-        if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy") continue;
+        if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy" && p.runtime !== "vibe") continue;
         try {
           await this.lend(p);
         } catch (e) {

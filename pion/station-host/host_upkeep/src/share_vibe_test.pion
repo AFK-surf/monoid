@@ -61,3 +61,28 @@ test "share_vibe: host lends vibe OIDC without refresh_token, borrower writes fi
   debug_assert(station_sys::lstat_raw(vibe_tokens_file(bor_home)).is_none(), "HOST_DISABLED evicted oidc_tokens.json")
   debug_assert(station_sys::lstat_raw(vibe_auth_mechanism_file(bor_home)).is_none(), "HOST_DISABLED evicted auth_mechanism.json")
 }
+
+test "share_vibe: vibe_lease_until picks min(expires_at, id_token_expires_at), allowlists fields, and pool login supports vibe" {
+  let both = base_codec::json_obj([
+    ("expires_at", base_codec::json_num(4600.0)),
+    ("id_token_expires_at", base_codec::json_num(1900.0)),
+    ("access_token", base_codec::json_str("acc")),
+    ("refresh_token", base_codec::json_str("secret-refresh")),
+    ("future_secret_field", base_codec::json_str("must-not-leave")),
+  ])
+  debug_assert(vibe_lease_until(both) == 1900000L, "id_token_expires_at earlier than expires_at wins")
+  let only_access = base_codec::json_obj([("expires_at", base_codec::json_num(4600.0))])
+  debug_assert(vibe_lease_until(only_access) == 4600000L, "missing id_token_expires_at falls back to expires_at")
+  let only_id = base_codec::json_obj([("id_token_expires_at", base_codec::json_num(1900.0))])
+  debug_assert(vibe_lease_until(only_id) == 1900000L, "missing expires_at falls back to id_token_expires_at")
+
+  let lent = vibe_lent_tokens(both)
+  debug_assert(jstr(lent, "access_token") == "acc", "allowlisted access_token kept")
+  debug_assert(jget(lent, "refresh_token") is Null, "refresh_token forced null")
+  debug_assert(jget(lent, "future_secret_field") is Null, "unknown field stripped by allowlist")
+
+  debug_assert(pool_login_runtime("vibe"), "pool_login_runtime includes vibe")
+  let url = "https://auth.mistral.ai/oauth2/device/verify?user_code=ABCD-1234"
+  debug_assert(pool_said_url(Some(url), "vibe") == Some(url), "pool_said_url accepts Mistral device verify URL")
+  debug_assert(pool_said_url(Some("https://evil.example/oauth2/device/verify?user_code=ABCD-1234"), "vibe") is None, "pool_said_url rejects non-Mistral host")
+}

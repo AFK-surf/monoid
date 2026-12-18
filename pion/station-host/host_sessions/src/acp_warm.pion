@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_mesh"
+import "host_upkeep"
 import "locate"
 import "js_json"
 import "parse_acp"
@@ -36,10 +38,16 @@ struct AcpWarmMeta {
   mut generic_instructions_due : Bool
   mut generic_instructions_hash : String
   mut generic_agent_version : String
+  // Borrowed Mistral Vibe live in-process re-borrow state (rewrites `oidc_tokens.json` before `id_token_expires_at`).
+  mut vibe_share : Option[host_upkeep::ShareHandle]
+  mut vibe_ws : String
+  mut vibe_renew_replies : Option[host_mesh::ReplyQueue]
+  mut vibe_renew_inflight : Bool
+  mut vibe_renew_retry_at : Int64
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "" }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -337,6 +345,10 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("currentModelId",opt(self.warm.current_model)))
     fields.push(("configOptions",match self.warm.config_options { Arr(_) => self.warm.config_options; _ => base_codec::json_null() }))
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
+    if rt == "vibe" {
+      fields.push(("signInUntil",match self.sign_in_until { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
+      fields.push(("signInOpenedAt",match self.sign_in_opened_at { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }))
+    }
   } else if rt == "kiro" {
     // (kiro.ts `kept`: what it offers and runs, its config options as last said)
     fields.push(("availableModels",base_codec::json_arr(offered)))

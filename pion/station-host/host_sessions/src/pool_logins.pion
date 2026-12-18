@@ -523,7 +523,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     if field(prop(p, "access"), "kind") != "subscription" { return Err(pool_refused(409, "only a subscription is signed in for the pool", None)) }
     if prop(p, "machine") is Bool(true) { return Err(pool_refused(409, "the machine's own login is signed in on the machine", None)) }
     let runtime = field(p, "runtime")
-    if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, copilot subscriptions are signed in for the pool", None)) }
+    if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, vibe, copilot subscriptions are signed in for the pool", None)) }
     if ask.runtime != "" && ask.runtime != runtime { return Err(pool_refused(409, "profile " + ask.profile_id + " is not a " + ask.runtime + " subscription", None)) }
     let r = self.login_profile(ask.profile_id, words)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)

@@ -2,15 +2,20 @@ import "base_codec"
 import "host_mesh"
 
 // A Mistral Vibe subscription's OIDC sign-in lent (share/index.ts `lendVibeHere`, `lendVibe`, agents/vibe.ts
-// `vibeRenew`, `vibeLentFile`): its host lends the access token and metadata in `VIBE_HOME/oidc_tokens.json` with
-// `refresh_token: null`; one with less than VIBE_LEND_MS left is renewed on the host via `host_sessions`
-// (`Borrowing::renew` -> `vibe_oauth_renew`) under Vibe's cross-process refresh lock, while a lend waits at most
-// LEND_BOUND_MS if the current access token still lasts VIBE_MIN_MS.
+// `vibeRenew`, `vibeLentFile`): its host lends allowlisted `OidcTokens` fields with `refresh_token: null`;
+// effective lease expiry is `min(expires_at, id_token_expires_at)` (Mistral id_tokens last 15 min, access_tokens 60 min).
+// Thresholds scale agy's 50/42/40/10 min proportionally to the 15 min id_token TTL.
 
-let VIBE_LEND_MS : Int64 = 1200000L
-let VIBE_MIN_MS : Int64 = 300000L
-let KEEP_VIBE_MS : Int64 = 300000L
+pub let VIBE_LEND_MS : Int64 = 720000L
+pub let VIBE_MIN_MS : Int64 = 600000L
+pub let VIBE_LENT_RENEW_MS : Int64 = 540000L
+pub let VIBE_LIVE_RENEW_LEAD_MS : Int64 = 180000L
+let KEEP_VIBE_MS : Int64 = 120000L
 let VIBE_OIDC_ENTRY : String = "cli-oidc:v1:tokens"
+let VIBE_LENT_KEYS : Array[String] = [
+  "version", "issuer", "client_id", "audience", "subject", "access_token",
+  "id_token", "expires_at", "nonce", "id_token_expires_at", "tenant", "session_id",
+]
 
 fn vibe_tokens_file(home : String) -> String { home + "/vibe/home/oidc_tokens.json" }
 
@@ -22,33 +27,40 @@ fn vibe_tokens_in(auth : base_codec::Json) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
 }
 
-fn vibe_expiry(tokens : base_codec::Json) -> Int64 {
-  match jget(tokens, "expires_at") {
-    Num(n, _) if n > 0.0 => (n * 1000.0).to_int64()
-    _ => 0L
-  }
+// Single definition of Mistral Vibe OIDC lease expiry in epoch ms:
+// `min(expires_at, id_token_expires_at)`, ignoring whichever field is absent or non-positive.
+pub fn vibe_lease_until(tokens : base_codec::Json) -> Int64 {
+  let a = match jget(tokens, "expires_at") { Num(n, _) if n > 0.0 => (n * 1000.0).to_int64(); _ => 0L }
+  let b = match jget(tokens, "id_token_expires_at") { Num(n, _) if n > 0.0 => (n * 1000.0).to_int64(); _ => 0L }
+  if a > 0L && b > 0L { if a < b { a } else { b } } else if a > 0L { a } else { b }
 }
 
 fn vibe_auth(w : Option[World], home : String) -> (base_codec::Json, Int64) {
   let auth = match sh_read_json(w, vibe_tokens_file(home)) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let tokens = vibe_tokens_in(auth)
-  (tokens, vibe_expiry(tokens))
+  (tokens, vibe_lease_until(tokens))
+}
+
+fn vibe_lent_tokens(tokens : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  for kv in obj_fields(tokens) {
+    let (k, v) = kv
+    if VIBE_LENT_KEYS.contains(k) { fields.push((k, v)) }
+  }
+  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
+  base_codec::json_obj(fields)
 }
 
 fn vibe_lent(tokens : base_codec::Json, expires : Int64) -> base_codec::Json {
-  let fields = without(obj_fields(tokens), "refresh_token")
-  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
   base_codec::json_obj([
     ("runtime", base_codec::json_str("vibe")),
-    ("tokens", base_codec::json_obj(fields)),
+    ("tokens", vibe_lent_tokens(tokens)),
     ("expiresAt", base_codec::json_int64(expires)),
   ])
 }
 
 fn vibe_lent_file(got : base_codec::Json) -> String {
-  let fields = without(obj_fields(jget(got, "tokens")), "refresh_token")
-  base_codec::json_obj_set(fields, "refresh_token", base_codec::json_null())
-  let inner = base_codec::json_stringify(base_codec::json_obj(fields))
+  let inner = base_codec::json_stringify(vibe_lent_tokens(jget(got, "tokens")))
   let outer = base_codec::json_obj([
     ("version", base_codec::json_int(1)),
     ("entries", base_codec::json_obj([(VIBE_OIDC_ENTRY, base_codec::json_str(inner))])),

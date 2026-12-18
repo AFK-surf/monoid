@@ -1,5 +1,7 @@
 import "base_codec"
+import "host_mesh"
 import "host_shim"
+import "host_upkeep"
 import "js_json"
 import "locate"
 import "parse_acp"
@@ -61,6 +63,48 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   warm.current_model = if spec.runtime is Devin && input.model != "" { devin_logical_model(input.model) } else { input.model }
   warm.current_effort = input.effort
   AcpProcess::{io:io,scanner:BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",generic_id:"",generic_caps:base_codec::json_null(),models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
+}
+
+// Non-blocking in-process re-borrow for a borrowed Mistral Vibe runner whose `id_token` nears expiry during a turn.
+fn AcpProcess::maybe_renew_vibe_live(self : AcpProcess, w : Option[World], profile_home : String) -> Unit {
+  if self.runtime != "vibe" || self.profile_id == "" { return }
+  let share = match self.warm.vibe_share { Some(sh) => sh; None => return }
+  let now = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
+  match self.warm.vibe_renew_replies {
+    Some(q) => match q.try_recv() {
+      Ok(Some(rep)) => match rep.result {
+        Ok(ans) => {
+          self.warm.vibe_renew_inflight = false
+          let disk_until = match w {
+            Some(world) => match vibe_read_oidc_tokens(world, profile_home + "/vibe/home/oidc_tokens.json") { Some(t) => vibe_tokens_exp_ms(t); None => 0L }
+            None => 0L
+          }
+          let ans_until = json_int64_field(ans.json(), "expiresAt")
+          let next_until = if disk_until > 0L { disk_until } else { ans_until }
+          if next_until > 0L { self.sign_in_until = Some(next_until) }
+        }
+        Err(_) => {
+          self.warm.vibe_renew_inflight = false
+          self.warm.vibe_renew_retry_at = now + 30000L
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  if self.warm.vibe_renew_inflight || now < self.warm.vibe_renew_retry_at { return }
+  let until = match self.sign_in_until { Some(u) if u > 0L => u; _ => return }
+  if until - now > host_upkeep::VIBE_LIVE_RENEW_LEAD_MS { return }
+  let q = match self.warm.vibe_renew_replies {
+    Some(existing) => existing
+    None => { let created = host_mesh::ReplyQueue::new(4); self.warm.vibe_renew_replies = Some(created); created }
+  }
+  let reply = host_mesh::Reply::{ queue: q, token: 1L, wake: 0L }
+  if share.send(host_upkeep::ShareMsg::Lend(self.profile_id, self.warm.vibe_ws, "", reply)) {
+    self.warm.vibe_renew_inflight = true
+  } else {
+    self.warm.vibe_renew_retry_at = now + 30000L
+  }
 }
 
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
@@ -278,6 +322,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
       }
     }
+    p.maybe_renew_vibe_live(w, input.profile_home)
     if asked_stop < 0L {
       match stall.tick(clock_monotonic_us()/1000L) {
         Some(why) => {

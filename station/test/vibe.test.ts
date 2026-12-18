@@ -5,13 +5,18 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import {
+  VIBE_LENT_RENEW_MS,
+  VIBE_LIVE_RENEW_LEAD_MS,
   VIBE_OIDC_ENTRY,
   VibeDriver,
+  vibeAuthMechanismFile,
   vibeAuthMechanismJson,
   vibeExpiryIn,
   vibeHome,
   vibeInstructionsFile,
+  vibeLeaseUntil,
   vibeLentFile,
+  vibeLentTokens,
   vibeOptionCatalog,
   vibeProbeEnv,
   vibeRenew,
@@ -26,6 +31,11 @@ import { fxContext, instructionsHash } from "../src/agents/fx.ts";
 import { accessKinds } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
 import { profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
+import { POOL_LOGIN_RUNTIMES, saidUrl } from "../src/share/pool-login.ts";
+import { Sharing } from "../src/share/index.ts";
+import { Cloud } from "../src/cloud/state.ts";
+import { ConfigFile } from "../src/ops/config.ts";
+import { checkConfig } from "../src/accounts/check.ts";
 import type { OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 
 const data = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "vibe-") : "/tmp/vibe-");
@@ -293,7 +303,7 @@ test("vibe share helpers strip refresh_token and vibeRenew refreshes via OIDC di
     assert.equal(renewed?.refresh_token, "new-refresh");
     assert.equal(vibeExpiryIn(renewedRaw), (2000 + 3600) * 1000);
 
-    // invalid_grant is surfaced as a permanent refusal.
+    // invalid_grant and 401/403 without invalid_grant are surfaced as permanent refusals.
     const failFetch = async (url: string | URL | Request) => {
       const s = String(url);
       if (s.endsWith("/.well-known/openid-configuration")) {
@@ -303,9 +313,219 @@ test("vibe share helpers strip refresh_token and vibeRenew refreshes via OIDC di
     };
     await assert.rejects(
       () => vibeRenew(home, { fetch: failFetch as typeof fetch, now: () => 10_000_000 }),
-      /invalid_grant/,
+      /renewal was refused: invalid_grant/,
+    );
+    const fail401 = async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ token_endpoint: "https://auth.example.test/oauth/token" }), { status: 200 });
+      }
+      return new Response("unauthorized", { status: 401 });
+    };
+    await assert.rejects(
+      () => vibeRenew(home, { fetch: fail401 as typeof fetch, now: () => 10_000_000 }),
+      /renewal was refused: 401/,
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("vibe lease uses min(expires_at, id_token_expires_at), allowlists lent fields, and updates id_token_expires_at on renew", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-idtok-"));
+  try {
+    mkdirSync(vibeHome(home), { recursive: true, mode: 0o700 });
+    const jwtWithExp = (expSec: number) =>
+      `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: "u1", exp: expSec })).toString("base64url")}.sig`;
+    // id_token expires 45 min earlier than access_token (matching real Mistral OIDC 15m vs 60m).
+    const nowSec = 10_000;
+    const seed = {
+      version: 1,
+      issuer: "https://auth.example.test",
+      client_id: "cid-vibe",
+      audience: "https://api.example.test",
+      subject: "sub-1",
+      access_token: "acc-1",
+      refresh_token: "ref-1",
+      id_token: jwtWithExp(nowSec + 300),
+      expires_at: nowSec + 3600,
+      id_token_expires_at: nowSec + 300,
+      session_id: "sess-1",
+      future_secret: "must-not-leak",
+    };
+    assert.equal(vibeLeaseUntil(seed), (nowSec + 300) * 1000);
+    assert.equal(vibeLeaseUntil({ expires_at: nowSec + 3600 }), (nowSec + 3600) * 1000);
+    assert.equal(vibeLeaseUntil({ id_token_expires_at: nowSec + 300 }), (nowSec + 300) * 1000);
+
+    // Allowlist strips unknown future fields and forces refresh_token: null.
+    const lent = vibeLentTokens(seed);
+    assert.equal(lent.refresh_token, null);
+    assert.equal("future_secret" in lent, false);
+    assert.equal(lent.access_token, "acc-1");
+
+    // Renewal triggers because id_token_expires_at (5m left) < 12m even though access_token has 60m left.
+    writeFileSync(vibeTokensFile(home), JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(seed) } }));
+    const newIdExp = nowSec + 900;
+    const fakeFetch = async (url: string | URL | Request) => {
+      if (String(url).endsWith("/.well-known/openid-configuration")) {
+        return new Response(JSON.stringify({ token_endpoint: "https://auth.example.test/oauth/token" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ access_token: "acc-2", id_token: jwtWithExp(newIdExp), refresh_token: "ref-2", expires_in: 3600 }), { status: 200 });
+    };
+    await vibeRenew(home, { fetch: fakeFetch as typeof fetch, now: () => nowSec * 1000 });
+    const renewedRaw = readFileSync(vibeTokensFile(home), "utf8");
+    const renewed = vibeTokensIn(renewedRaw);
+    assert.equal(renewed?.access_token, "acc-2");
+    assert.equal(renewed?.id_token_expires_at, newIdExp);
+    assert.equal(vibeExpiryIn(renewedRaw), newIdExp * 1000);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("vibe borrowed session re-borrows and rewrites oidc_tokens.json in place while alive and preserves lease across snapshot", async () => {
+  const home = mkdtempSync(join(tmpdir(), "vibe-live-renew-"));
+  try {
+    mkdirSync(vibeHome(home), { recursive: true, mode: 0o700 });
+    let nowMs = 1_000_000_000;
+    const timers: Array<{ delay: number; fn: () => void; cancelled: boolean }> = [];
+    const writeBundle = (accessToken: string, idExpMs: number) => {
+      const inner = {
+        version: 1,
+        issuer: "https://auth.mistral.ai",
+        client_id: "cid",
+        audience: "https://api.mistral.ai",
+        subject: "sub-1",
+        access_token: accessToken,
+        refresh_token: null,
+        id_token: "id-tok",
+        expires_at: Math.floor((idExpMs + 2700_000) / 1000),
+        id_token_expires_at: Math.floor(idExpMs / 1000),
+      };
+      writeFileSync(vibeTokensFile(home), JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify(inner) } }));
+    };
+    const initialUntil = nowMs + 15 * 60_000;
+    writeBundle("acc-initial", initialUntil);
+
+    let reborrowCalls = 0;
+    const renewedUntil = nowMs + 27 * 60_000;
+    let resolveRearmed!: () => void;
+    const rearmed = new Promise<void>((r) => (resolveRearmed = r));
+    const profile: Profile = { id: "sh-vibe-1", name: "Borrowed Mistral", runtime: "vibe", access: { kind: "subscription" }, home, env: { PATH: fakePath } };
+    const driver = new VibeDriver({
+      data,
+      now: () => nowMs,
+      after: (delay, fn) => {
+        const entry = { delay, fn, cancelled: false };
+        timers.push(entry);
+        if (timers.length === 2) resolveRearmed();
+        return () => { entry.cancelled = true; };
+      },
+      lent: {
+        borrowed: (p) => p.id === profile.id,
+        write: async () => {
+          reborrowCalls++;
+          writeBundle(`acc-live-${reborrowCalls}`, renewedUntil);
+          return renewedUntil;
+        },
+      },
+    });
+    drivers.push(driver);
+    const options: OpenOptions = { key: "vibe-live-renew-test", profile, cwd: home, instructions: "", mcpToken: "tok", mcpUrl: "http://127.0.0.1:1/mcp", route: "r1" };
+    const openedAt = nowMs;
+    const session = await driver.open(options, () => {});
+    let activeSession = session;
+    try {
+      assert.equal(reborrowCalls, 0);
+      assert.equal(session.outlived!(), false);
+      assert.equal(session.credentialLease!().expiresAtMs, initialUntil);
+
+      // Fire the live-renewal timer scheduled at (initialUntil - VIBE_LIVE_RENEW_LEAD_MS - nowMs).
+      assert.equal(timers.length, 1);
+      assert.equal(timers[0]!.delay, initialUntil - VIBE_LIVE_RENEW_LEAD_MS - nowMs);
+      nowMs = initialUntil - VIBE_LIVE_RENEW_LEAD_MS;
+      timers[0]!.fn();
+      await rearmed;
+
+      assert.equal(reborrowCalls, 1);
+      const onDisk = vibeTokensIn(readFileSync(vibeTokensFile(home), "utf8"));
+      assert.equal(onDisk?.access_token, "acc-live-1");
+      assert.equal(onDisk?.refresh_token, null);
+      assert.equal(session.credentialLease!().expiresAtMs, renewedUntil);
+      // Still not outlived because live renewal extended signInUntil past VIBE_LENT_RENEW_MS.
+      assert.equal(session.outlived!(), false);
+
+      // Handover snapshot carries signInUntil and signInOpenedAt, and adopt restores them cleanly.
+      const snap = session.snapshot() as Record<string, unknown>;
+      assert.equal(snap.signInUntil, renewedUntil);
+      assert.equal(snap.signInOpenedAt, openedAt);
+      session.detach();
+      const adopted = await driver.adopt(options, snap, () => {});
+      activeSession = adopted;
+      assert.equal(adopted.credentialLease!().expiresAtMs, renewedUntil);
+      assert.equal(adopted.outlived!(), false);
+      nowMs = renewedUntil - VIBE_LENT_RENEW_MS + 1000;
+      assert.equal(adopted.outlived!(), true);
+    } finally {
+      await activeSession.dispose();
+    }
+    assert.equal(timers.every((t) => t.cancelled || t === timers[0]), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("vibe pool purgeLent removes oidc_tokens.json and auth_mechanism.json, and pool login allows vibe", async () => {
+  assert.equal((POOL_LOGIN_RUNTIMES as readonly string[]).includes("vibe"), true);
+  const deviceUrl = "https://auth.mistral.ai/oauth2/device/verify?user_code=ABCD-1234";
+  assert.equal(saidUrl(deviceUrl, "vibe"), deviceUrl);
+  assert.equal(saidUrl("https://evil.example/oauth2/device/verify?user_code=ABCD-1234", "vibe"), null);
+
+  const dir = mkdtempSync(join(tmpdir(), "vibe-pool-purge-"));
+  try {
+    const shareId = "sh-pool-vibe-1";
+    const profileHome = join(dir, "homes", "pool-vibe");
+    mkdirSync(vibeHome(profileHome), { recursive: true, mode: 0o700 });
+    writeFileSync(vibeTokensFile(profileHome), JSON.stringify({ version: 1, entries: { [VIBE_OIDC_ENTRY]: JSON.stringify({ access_token: "acc", refresh_token: null, expires_at: 9999999999 }) } }));
+    writeFileSync(vibeAuthMechanismFile(profileHome), vibeAuthMechanismJson());
+    writeFileSync(join(dir, "config.json"), JSON.stringify({
+      profiles: [{
+        id: "pool-vibe",
+        name: "Pool Vibe",
+        runtime: "vibe",
+        access: { kind: "subscription" },
+        home: "homes/pool-vibe",
+        share: { id: shareId, host: "a".repeat(64), borrowed: true, origin: "pool" },
+      }],
+    }));
+    const config = new ConfigFile(dir);
+    config.check = checkConfig;
+    const cloud = Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() { return { station: "b".repeat(64), workspace: "w", workspace_name: "w", peers: [], revocations: [], joined: [] }; },
+      listen() { return () => {}; },
+    }));
+    const sharing = new Sharing({
+      data: dir,
+      config,
+      cloud,
+      ask: async () => ({}),
+      agentHome: () => join(dir, "agent"),
+      env: {},
+      claudeToken: async () => ({ token: "", expiresAt: 0 }),
+      codexRenewRunning: async () => false,
+      status: async () => ({ check: { state: "ok", detail: "", models: [], checkedAt: 0 }, quota: null }),
+      changed: () => {},
+    });
+    try {
+      await (sharing as unknown as { purgeLent(id: string): Promise<void> }).purgeLent(shareId);
+      assert.equal(existsSync(vibeTokensFile(profileHome)), false);
+      assert.equal(existsSync(vibeAuthMechanismFile(profileHome)), false);
+    } finally {
+      await sharing.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

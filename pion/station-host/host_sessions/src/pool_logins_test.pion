@@ -97,7 +97,7 @@ test "pool logins: only a pool signs in for its console, a lendable subscription
   q.set_pool(true)
   debug_assert(door.pool_login_route(w, q, "start", "", "{not json", false).status == 400, "not JSON")
   debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"runtime\":\"claude\",\"refresh_token\":\"x\"}", false).status == 400, "a token field")
-  let cases = [("nobody", 404, "unknown profile"), ("borrowed", 409, "borrowed"), ("keyed", 409, "only a subscription"), ("grok-sub", 409, "only claude, codex, agy, copilot"), ("machine", 409, "machine")]
+  let cases = [("nobody", 404, "unknown profile"), ("borrowed", 409, "borrowed"), ("keyed", 409, "only a subscription"), ("grok-sub", 409, "only claude, codex, agy, vibe, copilot"), ("machine", 409, "machine")]
   for c in cases {
     let (pid, status, words) = c
     let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"profile_id\":\"" + pid + "\"}", false)

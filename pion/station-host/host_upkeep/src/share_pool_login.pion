@@ -84,7 +84,7 @@ pub fn pool_callback_error_word(refused : Option[String]) -> Option[String] {
 }
 
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
-pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
+pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "vibe" || r == "copilot" }
 
 // A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
 // account of `runtime`, or `profile_id` signed in again ("" for none; its `runtime` checked against the profile's where
@@ -146,7 +146,7 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
   let rt_j = pl_get(o, "runtime")
   let pf_j = pl_get(o, "profile_id")
   if (rt_j is Null) && (pf_j is Null) { return Err(what + ": give runtime (a new account) or profile_id (one signed in again)") }
-  let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, copilot") }
+  let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, vibe, copilot") }
   let profile_id = match pf_j { Null => ""; Str(p) if pl_is_id(p, true) => p; _ => return Err(what + ": profile_id must be a profile id") }
   let enterprise = match pl_get(o, "enterprise") {
     Null => false
@@ -216,6 +216,7 @@ fn pl_pages(runtime : String) -> Array[String] {
     "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "platform.claude.com/oauth/authorize", "console.anthropic.com/oauth/authorize"]
     "codex" => ["auth.openai.com/codex/device", "auth.openai.com/oauth/authorize"]
     "agy" => ["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"]
+    "vibe" => ["auth.mistral.ai/oauth2/device/verify", "auth.mistral.ai/oauth2/auth"]
     "copilot" => ["github.com/login/device"]
     _ => []
   }
@@ -243,7 +244,7 @@ fn pl_oauth(name : String) -> Option[PlRule] {
 // `POOL_LOGIN_PAGES`): a device page a device code alone.
 fn pl_page_rule(runtime : String, page : String, name : String) -> Option[PlRule] {
   if !pl_pages(runtime).contains(page) { return None }
-  if page == "auth.openai.com/codex/device" || page == "github.com/login/device" {
+  if page == "auth.openai.com/codex/device" || page == "github.com/login/device" || page == "auth.mistral.ai/oauth2/device/verify" {
     return if name == "user_code" { Some(PlRule::UserCode) } else { None }
   }
   match pl_oauth(name) { Some(r) => return Some(r); None => () }
@@ -268,6 +269,7 @@ fn pl_page_rule(runtime : String, page : String, name : String) -> Option[PlRule
     } else {
       None
     }
+    "vibe" => if ["audience", "nonce", "prompt", "login_hint"].contains(name) { Some(PlRule::Any) } else { None }
     _ => None
   }
 }

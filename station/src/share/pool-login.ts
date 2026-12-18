@@ -31,7 +31,7 @@ import { hold as holdUpdates } from "../updates/holds.ts";
 
 type Json = any;
 
-export const POOL_LOGIN_RUNTIMES = ["claude", "codex", "agy", "copilot"] as const;
+export const POOL_LOGIN_RUNTIMES = ["claude", "codex", "agy", "vibe", "copilot"] as const;
 export type PoolLoginRuntime = (typeof POOL_LOGIN_RUNTIMES)[number];
 export const isPoolLoginRuntime = (v: unknown): v is PoolLoginRuntime => typeof v === "string" && (POOL_LOGIN_RUNTIMES as readonly string[]).includes(v);
 
@@ -110,6 +110,10 @@ export const POOL_LOGIN_PAGES: Record<PoolLoginRuntime, Record<string, Record<st
     "auth.openai.com/oauth/authorize": { ...OAUTH, id_token_add_organizations: BOOL, codex_cli_simplified_flow: BOOL, originator: "any", audience: "any", organization: "any", prompt: "any", login_hint: "any" },
   },
   agy: Object.fromEntries(["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"].map((page) => [page, { ...OAUTH, access_type: ["offline", "online"], prompt: "any", include_granted_scopes: BOOL, login_hint: "any", email: "any", hd: "any" }])),
+  vibe: {
+    "auth.mistral.ai/oauth2/device/verify": DEVICE_PAGE,
+    "auth.mistral.ai/oauth2/auth": { ...OAUTH, audience: "any", nonce: "any", prompt: "any", login_hint: "any" },
+  },
   copilot: { "github.com/login/device": DEVICE_PAGE },
 };
 /// The callbacks a runtime's sign-in names besides this machine's loopback (`http://localhost`, `127.0.0.1`, `[::1]`).
@@ -117,6 +121,7 @@ export const POOL_LOGIN_CALLBACKS: Record<PoolLoginRuntime, readonly string[]> =
   claude: ["https://platform.claude.com/oauth/code/callback", "https://console.anthropic.com/oauth/code/callback", "https://claude.ai/oauth/code/callback", "https://claude.com/oauth/code/callback"],
   codex: [],
   agy: ["https://antigravity.google/oauth-callback", "https://sdk.cloud.google.com/authcode.html", "https://codeassist.google.com/authcode"],
+  vibe: [],
   copilot: [],
 };
 const LOOPBACK = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:\/[A-Za-z0-9._~\/-]*)?$/;
