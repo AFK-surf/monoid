@@ -2017,11 +2017,11 @@ test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊
   if scrims.length() != 1 { panic("expected one 12 pt sidebar ground fade, got \{scrims.length()}") }
   let f = scrims[0]
   // Tap the blank bottom-padding strip of the foot band (strictly below both controls, inside foot scrim body where fades_ramp >= 0.2)
-  let (tx, ty, tw, th) = collections::opt_unwrap(t.rect_of("Maple 离线"))
-  let (cx, _, _, _) = collections::opt_unwrap(t.rect_of("运行中 1"))
-  let mx = (tx + tw + cx) * 0.5
+  let (cx, cy, cw, ch) = collections::opt_unwrap(t.rect_of("运行中 1"))
+  let (tx, ty, _, th) = collections::opt_unwrap(t.rect_of("Maple 离线"))
+  let mx = (cx + cw + tx) * 0.5
   let my = f[1] + f[3] - 4.0
-  if !(mx > tx + tw && mx < cx && my > ty + th) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1925: blank point must lie strictly outside both foot controls") }
+  if !(mx > cx + cw && mx < tx && my > cy + ch && my > ty + th) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1925: blank point must lie strictly outside both foot controls") }
   if !(mx > f[0] && mx < f[0] + f[2] && my > f[1] && my < f[1] + f[3]) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1926: blank point must lie inside foot scrim") }
   // Confirm (mx, my) does not fall inside any visible Button hit rect (including pill padding)
 

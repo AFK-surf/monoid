@@ -306,7 +306,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]], trouble_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -350,14 +350,31 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
       m.set("features", codec::Json::Object(collections::ordered_map_from_array(feats)))
       return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
     }
-    if name == "chats" && !trouble {
-      match got.value {
-        Some(codec::Json::Object(o)) => {
-          let m = o.copy()
-          m.remove("trouble")
-          return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+    if name == "chats" {
+      match trouble_now {
+        Some(tn) =>
+        match got.value {
+          Some(codec::Json::Object(o)) => {
+            let m = o.copy()
+            match tn.get() {
+              Some(tv) => m.set("trouble", tv)
+              Option::None => m.remove("trouble")
+            }
+            return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+          }
+          _ => ()
         }
-        _ => ()
+        Option::None =>
+        if !trouble {
+          match got.value {
+            Some(codec::Json::Object(o)) => {
+              let m = o.copy()
+              m.remove("trouble")
+              return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(m)) }
+            }
+            _ => ()
+          }
+        }
       }
     }
     got
@@ -416,18 +433,14 @@ test "wide, 收件箱 on, no trouble: 运行中 1 opens its panel from the chip'
 }
 
 ///|
-test "wide, 收件箱 on, with the stations' trouble: the chip at the foot's end opens its panel from its end, inside the sidebar" {
+test "wide, 收件箱 on, with the stations' trouble: 运行中 stays pinned on the left and opens its full 360pt panel from its start, clear of the rail" {
   let t = foot_jobs_tester(foot_long(true), true, true)
   if !(t.find("Maple 离线") is Some(_)) { panic("no trouble on the foot: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   let (chip, pop) = foot_jobs_opened(t)
-  let side = match side_panel(t) {
-    Some(p) => p
-    _ => panic("abort: no sidebar's panel")
-  }
-  let pop_end = pop.x + pop.w
-  let chip_end = chip.0 + chip.2
-  if !((pop_end - chip_end).abs() <= 1.0) { panic("the panel's end at \{dmath::format_double_shortest(pop_end)}, the chip's at \{dmath::format_double_shortest(chip_end)}") }
-  if !(pop_end <= side.x + side.w + 0.5) { panic("the panel's end at \{dmath::format_double_shortest(pop_end)} past the sidebar's at \{dmath::format_double_shortest(side.x + side.w)}") }
+  if !((pop.x - chip.0).abs() <= 1.0) { panic("the panel's left at \{dmath::format_double_shortest(pop.x)}, the chip's at \{dmath::format_double_shortest(chip.0)}") }
+  if !(pop.x >= sfdesk::rail_w) { panic("the panel over the rail: its left at \{dmath::format_double_shortest(pop.x)}") }
+  if !((pop.w - 360.0).abs() <= 1.0) { panic("the panel width \{dmath::format_double_shortest(pop.w)}, want 360") }
+  if !(t.corner_faults() == []) { panic("corner faults with the 运行中 panel open beside trouble") }
 }
 
 ///|
@@ -565,17 +578,21 @@ test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt
       sf::set_comma_look(false)
       panic("comma=\{comma}: trouble y=\{dmath::format_double_shortest(trouble.1)} h=\{dmath::format_double_shortest(trouble.3)}, chip y=\{dmath::format_double_shortest(chip.1)} h=\{dmath::format_double_shortest(chip.3)}, want identical 32pt")
     }
-    let right_m = side.x + side.w - (chip.0 + chip.2)
+    let right_m = side.x + side.w - (trouble.0 + trouble.2)
     let bottom_m = side.y + side.h - (chip.1 + chip.3)
     if !((right_m - 8.0).abs() <= 0.5 && (bottom_m - 8.0).abs() <= 0.5) {
       sf::set_comma_look(false)
       panic("comma=\{comma}: foot margins right=\{dmath::format_double_shortest(right_m)} bottom=\{dmath::format_double_shortest(bottom_m)}, want 8x8")
     }
+    if !(trouble.0 >= chip.0 + chip.2 + 5.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: trouble left \{dmath::format_double_shortest(trouble.0)} overlaps or precedes chip right \{dmath::format_double_shortest(chip.0 + chip.2)}")
+    }
     match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Link && !s.hidden && s.rect.0 >= 40.0 && s.rect.0 < side.x + side.w }) {
       Some(row) => {
-        if !((trouble.0 - row.rect.0).abs() <= 0.5 && ((chip.0 + chip.2) - (row.rect.0 + row.rect.2)).abs() <= 0.5) {
+        if !((chip.0 - row.rect.0).abs() <= 0.5 && ((trouble.0 + trouble.2) - (row.rect.0 + row.rect.2)).abs() <= 0.5) {
           sf::set_comma_look(false)
-          panic("comma=\{comma}: foot edges (\{dmath::format_double_shortest(trouble.0)}..\{dmath::format_double_shortest(chip.0 + chip.2)}) misaligned with sidebar row (\{dmath::format_double_shortest(row.rect.0)}..\{dmath::format_double_shortest(row.rect.0 + row.rect.2)})")
+          panic("comma=\{comma}: foot edges (\{dmath::format_double_shortest(chip.0)}..\{dmath::format_double_shortest(trouble.0 + trouble.2)}) misaligned with sidebar row (\{dmath::format_double_shortest(row.rect.0)}..\{dmath::format_double_shortest(row.rect.0 + row.rect.2)})")
         }
       }
       Option::None => ()
@@ -628,7 +645,86 @@ test "wide: trouble and 运行中 chip share exact 32pt height and symmetric 8pt
       sf::set_comma_look(false)
       panic("comma=\{comma}: chip alone h=\{dmath::format_double_shortest(chip_alone.3)} bottom=\{dmath::format_double_shortest(bottom_alone)}, want h=32 bottom=8")
     }
+    if !((chip.0 - chip_alone.0).abs() <= 0.5 && (chip.1 - chip_alone.1).abs() <= 0.5 && (chip.2 - chip_alone.2).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: 运行中 chip moved when trouble toggled: with=(\{dmath::format_double_shortest(chip.0)},\{dmath::format_double_shortest(chip.1)},\{dmath::format_double_shortest(chip.2)}) without=(\{dmath::format_double_shortest(chip_alone.0)},\{dmath::format_double_shortest(chip_alone.1)},\{dmath::format_double_shortest(chip_alone.2)})")
+    }
     assert_fade_clear(t_alone, chip_alone, "chip-alone")
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "wide: 运行中 chip stays 0px stationary when station trouble appears, overflows, or clears on the right" {
+  let make_trouble = fn(text : String, state : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(text)), ("state", codec::Json::String(state))]))
+  }
+  for comma in [false, true] {
+    let trouble_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let long_sig : signals::Signal[codec::Json] = signals::signal(foot_long(true))
+    let t = foot_jobs_tester(foot_long(true), true, false, comma=comma, long_now=long_sig, trouble_now=trouble_sig)
+    let side = match side_panel(t) {
+      Some(p) => p
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no sidebar's panel (comma=\{comma})")
+      }
+    }
+    let chip0 = match t.query(.Button, label="长时间运行的服务和任务") {
+      Some(s) => s.rect
+      _ => {
+        sf::set_comma_look(false)
+        panic("abort: no 运行中 chip initially (comma=\{comma})")
+      }
+    }
+    // 1. Short trouble appears on the right: chip must stay at identical (x, y, w, h).
+    trouble_sig.set(Some(make_trouble("Maple 离线", "offline")))
+    t.run_for(ui::move_most_ms)
+    let chip1 = collections::opt_unwrap(t.query(.Button, label="长时间运行的服务和任务")).rect
+    let tr1 = collections::opt_unwrap(t.query(.Button, label="Maple 离线")).rect
+    if !((chip1.0 - chip0.0).abs() <= 0.5 && (chip1.1 - chip0.1).abs() <= 0.5 && (chip1.2 - chip0.2).abs() <= 0.5 && (chip1.3 - chip0.3).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: chip moved on short trouble: (\{dmath::format_double_shortest(chip0.0)},\{dmath::format_double_shortest(chip0.1)}) -> (\{dmath::format_double_shortest(chip1.0)},\{dmath::format_double_shortest(chip1.1)})")
+    }
+    if !(tr1.0 >= chip1.0 + chip1.2 + 5.5 && (side.x + side.w - (tr1.0 + tr1.2) - 8.0).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: short trouble not flush right beside chip")
+    }
+    // 2. Very long trouble text appears on the right: chip still stays 0px stationary and trouble truncates cleanly.
+    let long_label = "very-long-tokyo-station-hostname-overflowing 重连中"
+    trouble_sig.set(Some(make_trouble(long_label, "reconnecting")))
+    t.run_for(ui::move_most_ms)
+    let chip2 = collections::opt_unwrap(t.query(.Button, label="长时间运行的服务和任务")).rect
+    let tr2 = collections::opt_unwrap(t.query(.Button, label=long_label)).rect
+    if !((chip2.0 - chip0.0).abs() <= 0.5 && (chip2.1 - chip0.1).abs() <= 0.5 && (chip2.2 - chip0.2).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: chip moved on long trouble")
+    }
+    if !(tr2.0 >= chip2.0 + chip2.2 + 5.5 && (side.x + side.w - (tr2.0 + tr2.2) - 8.0).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: long trouble overflowed chip or sidebar right edge")
+    }
+    if !(t.squeeze_faults() == []) || !(t.corner_faults() == []) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: faults on long trouble")
+    }
+    // 3. Trouble clears again: chip remains at exact original (x, y, w, h).
+    trouble_sig.set(Option::None)
+    t.run_for(ui::move_most_ms)
+    let chip3 = collections::opt_unwrap(t.query(.Button, label="长时间运行的服务和任务")).rect
+    if !((chip3.0 - chip0.0).abs() <= 0.5 && (chip3.1 - chip0.1).abs() <= 0.5 && (chip3.2 - chip0.2).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: chip moved after trouble cleared")
+    }
+    // 4. Trouble alone (jobs == 0) spans from the sidebar's left edge cleanly.
+    trouble_sig.set(Some(make_trouble("Maple 离线", "offline")))
+    long_sig.set(foot_long(false))
+    t.run_for(ui::move_most_ms)
+    let tr_alone = collections::opt_unwrap(t.query(.Button, label="Maple 离线")).rect
+    if !((tr_alone.0 - chip0.0).abs() <= 0.5 && (side.x + side.w - (tr_alone.0 + tr_alone.2) - 8.0).abs() <= 0.5) {
+      sf::set_comma_look(false)
+      panic("comma=\{comma}: trouble alone did not fill full foot row: x=\{dmath::format_double_shortest(tr_alone.0)} want \{dmath::format_double_shortest(chip0.0)}")
+    }
     sf::set_comma_look(false)
   }
 }
