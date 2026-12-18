@@ -1239,7 +1239,7 @@ jobs:
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
               bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-              node --import "$preload" --test --test-reporter=tap --test-concurrency=3 \
+              node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
               "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
             if [ "$rc" -ne 0 ]; then
               cat "$RUNNER_TEMP/e2e.tap" || true
@@ -2098,7 +2098,7 @@ jobs:
           # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
           # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
           # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
-          git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout add \
+          bash scripts/git-sparse-expand.sh add \
             /station/src/ /station/test/ /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
             /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift

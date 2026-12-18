@@ -376,3 +376,67 @@ test "a read and a /v1/events lock overlapping with all they need, H0's answer f
 test "a read and a /v1/events lock overlapping with all they need, H1's answer first: H1 kept, the cloud gone" {
   mr_overlap("mr-overlap-h1", true)
 }
+
+test "moved_return_ok in cc_lock_read_cloud caches old moved chain in lock_writes.verified and reuses on retry" {
+  // Cloud read fallback (`cc_lock_read_cloud::try_moved_return`): clear the cache before `mr_read`. Only
+  // `lock::moved_return_ok` verifies the old moved chain `x.fx.chain` (`read_lock_moved_return_k` checks only the
+  // incoming linear chain `x.g2`), so folding `x.fx.chain` through `verified_lock_crypto()` right after must perform
+  // zero additional signature checks, and retrying once the body arrives must also perform zero additional checks.
+  let x = mr_case("mr-verified-cache", fn(sb : form::Json) -> Array[form::Json] { [sb] }, fn(_sb : form::Json) -> Array[form::Json] { [] })
+  x.w.core.lock_writes.verified.forget_here()
+  mr_must(mr_read(x, mr_cloud(x.g2, x.from, None, None)) == x.from, "waiting for the body")
+  let before_old = x.w.core.lock_writes.verified.count
+  match lock::fold(x.fx.chain, None, x.w.core.verified_lock_crypto()) {
+    Ok(_) => ()
+    Err(_) => panic("old moved chain fold failed")
+  }
+  mr_must(x.w.core.lock_writes.verified.count == before_old, "try_moved_return cached old moved chain in lock_writes.verified")
+  match x.w.core.keep_moved_bodies(LW_WS, [form_to_codec(x.sb)]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let _ = x.w.rt.run_ready()
+  mr_must(mr_held(x) == x.to, "taken as the body was kept")
+  mr_must(x.w.core.lock_writes.verified.count == before_old, "retry and apply hit lock_writes.verified with zero extra verifications")
+}
+
+test "moved_return_ok in cc_lock_return_linear caches new linear chain in lock_writes.verified before replaceMoved" {
+  // Owner-driven return (`cc_lock_return_linear`): clear the cache right before `POST /v1/me/personal-lock` resolves
+  // (after the pre-ask `verified_workspace_chain` on `[first, bind]`, before `lock::moved_return_ok` runs). Then only
+  // `lock::moved_return_ok` verifies the new linear chain before `replaceMoved` is posted, so folding the posted
+  // `entries` through `verified_lock_crypto()` inside the `replaceMoved` handler must perform zero extra checks.
+  let w = rl_world("rl-verified-cache", true)
+  let _ = w.call(1, "lock.returnToLinear", "")
+  let mut checked_swap = false
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 40 {
+    n += 1
+    let (_, m, p, body) = w.cloud.asked[w.cloud.next]
+    if p == PERSONAL_LOCK_PATH && m == "POST" {
+      w.core.lock_writes.verified.forget_here()
+      w.cloud.reply(200, base_codec::json_obj([]))
+    } else if p == PERSONAL_LOCK_PATH {
+      w.cloud.reply(404, base_codec::json_obj([("error", base_codec::json_str("not_found"))]))
+    } else if m == "POST" && body.contains("\"replaceMoved\"") {
+      let parsed = match base_codec::json_parse(body) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => panic(e)
+      }
+      let entries = rl_entries_of(parsed)
+      mr_must(entries.length() == 2, "replaceMoved carries [genesis, person]")
+      let before_new = w.core.lock_writes.verified.count
+      match lock::fold(entries, None, w.core.verified_lock_crypto()) {
+        Ok(_) => ()
+        Err(_) => panic("new linear chain fold failed")
+      }
+      mr_must(w.core.lock_writes.verified.count == before_new, "returnToLinear moved_return_ok cached new chain in lock_writes.verified")
+      checked_swap = true
+      w.cloud.reply(200, base_codec::json_obj([]))
+    } else {
+      w.cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("unavailable"))]))
+    }
+    let _ = w.rt.run_ready()
+  }
+  mr_must(checked_swap, "replaceMoved was checked before reply")
+  mr_must(lw_ok(w.frame(1)), "returnToLinear answered ok: " + lw_err(w.frame(1)))
+}

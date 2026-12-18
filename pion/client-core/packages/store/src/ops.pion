@@ -795,14 +795,28 @@ pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : Str
   }
 }
 
+/// `upsert_workspace` in a burst's transaction, its row caches kept as `put_workspace_pref_in_burst` keeps its own.
+pub fn upsert_workspace_in_burst(b : sql::Burst, id : String, json : String, confirmed : Option[Int64] = None) -> sql::SqlResult[Unit] {
+  run_kept_in_burst(b, "workspace", sql_workspace_put(), [sql::SqlParam::Text(id), sql::SqlParam::Text(json), opt_i64_typed(confirmed)], fn(gen) {
+    row_cache_on_workspace_upsert(b.db, gen, id, json, confirmed)
+  })
+}
+
 /// `delete_workspace_pref` in a burst's transaction, as `put_workspace_pref_in_burst`.
 pub fn delete_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : String) -> sql::SqlResult[Unit] {
   let _ = heard_pending_forget(b.db, workspace, key)
-  let before_gen = b.db.table_generation("workspace_pref")
-  match b.run_typed(sql_pref_delete(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)]) {
+  run_kept_in_burst(b, "workspace_pref", sql_pref_delete(), [sql::SqlParam::Text(workspace), sql::SqlParam::Text(key)], fn(gen) {
+    pref_written_keep(b.db, gen, workspace, key, None)
+  })
+}
+
+/// A write of `table` in a burst, `kept` handed the table's generation before it once it is written.
+fn run_kept_in_burst(b : sql::Burst, table : String, stmt : String, params : Array[sql::SqlParam], kept : (Int64) -> Unit) -> sql::SqlResult[Unit] {
+  let before_gen = b.db.table_generation(table)
+  match b.run_typed(stmt, params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      pref_written_keep(b.db, before_gen, workspace, key, None)
+      kept(before_gen)
       sql::SqlResult::Ok(())
     }
   }

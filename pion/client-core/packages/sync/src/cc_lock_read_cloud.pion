@@ -547,7 +547,7 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
       return MovedTry::Stale
     }
   }
-  let c = native_lock_crypto()
+  let c = self.verified_lock_crypto()
   let logs = match self.moved_logs_of(ws, false) {
     Ok(ls) => ls
     Err(_) => return MovedTry::Waiting

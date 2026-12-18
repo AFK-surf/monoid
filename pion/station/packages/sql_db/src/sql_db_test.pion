@@ -596,6 +596,37 @@ test "thread_project_write_gen tracks threads.project alone with committing barr
   expect(!thread_project_committing() && thread_project_write_gen() == bc + 2, "released after commit")
 }
 
+test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing barrier" {
+  let db = Db::mock_for_test(42L)
+  for sql in [
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+    "UPDATE rig_adds SET body = '{}' WHERE ws = 'w' AND rig = 'r'",
+    "DELETE FROM rig_adds WHERE ws = 'w' AND rig = 'r'",
+    "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))",
+    "DROP TABLE IF EXISTS rig_adds",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "INSERT INTO mesh_announcements (ws, station, body) VALUES ('w', 's', '{}')",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before, "stays: " + sql)
+  }
+  let bc = rig_adds_write_gen()
+  db.begin_rig_adds_commit()
+  expect(rig_adds_committing() && rig_adds_cache_gen() == None && rig_adds_write_gen() == bc + 1, "held while committing")
+  db.end_rig_adds_commit()
+  expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
@@ -1416,6 +1447,139 @@ test "opened_view touches: committing barrier returns None from capture_opened_v
   expect(capture_opened_view_gens() == Some((g0 + 2, s0 + 1)), "gens advanced atomically")
   match opened_view_touched_since(s0) {
     Some(arr) => expect(arr.length() == 1 && ov_touch_eq(arr[0], OpenedViewTouch::Child("c-bar", true)), "touch recorded")
+    None => panic("expected touch recorded")
+  }
+}
+
+fn ja_touch_eq(a : JobAddedTouch, b : JobAddedTouch) -> Bool {
+  match (a, b) {
+    (JobAddedTouch::All, JobAddedTouch::All) => true
+    (JobAddedTouch::Id(x), JobAddedTouch::Id(y)) => x == y
+    _ => false
+  }
+}
+
+fn ja_told(writer : Db, writes : Array[(String, Option[String])]) -> Option[(Int, ImmArray[JobAddedTouch])] {
+  let since = jobs_added_gen()
+  for w in writes {
+    writer.jobs_added_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.jobs_added_touch = None
+  }
+  writer.publish_shared_writes()
+  jobs_added_since(since)
+}
+
+test "jobs_added touches: whitelisted run_job_insert records exact id; UPDATE state/ended_at and DELETE do not advance" {
+  let writer = Db::mock_for_test(37L)
+  let g0 = jobs_added_gen()
+  match jobs_added_since(g0) {
+    Some((cur, arr)) => expect(cur == g0 && arr.length() == 0, "empty since current gen")
+    None => panic("expected empty Some")
+  }
+
+  // UPDATE jobs SET state/ended_at and DELETE FROM jobs do not advance gen
+  writer.note_table_write("UPDATE jobs SET state = 'exited', ended_at = 100 WHERE id = ?1", false)
+  writer.note_table_write("DELETE FROM jobs WHERE id = ?1", false)
+  writer.note_table_write("DELETE FROM job_ends WHERE id = ?1", false)
+  writer.note_table_write("UPDATE job_ends SET state = 'failed' WHERE id = ?1", false)
+  writer.publish_shared_writes()
+  expect(jobs_added_gen() == g0, "UPDATE state/ended_at and DELETE must not advance jobs_added_gen")
+
+  // Whitelisted insert records exact ID
+  match ja_told(writer, [("INSERT INTO jobs(id, state) VALUES(?1, 'running')", Some("j-1"))]) {
+    Some((cur, arr)) => {
+      expect(cur == g0 + 1, "gen advanced by 1")
+      expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-1")), "exact id recorded")
+    }
+    None => panic("expected Some touch")
+  }
+
+  // note_jobs_added_id advances ring and gen
+  let g1 = jobs_added_gen()
+  note_jobs_added_id("j-dev-1")
+  match jobs_added_since(g1) {
+    Some((cur, arr)) => {
+      expect(cur == g1 + 1, "note_jobs_added_id advances gen")
+      expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-dev-1")), "device id recorded")
+    }
+    None => panic("expected device touch")
+  }
+
+  // Raw INSERT / REPLACE / UPDATE id / DDL degrade to All
+  for raw_sql in [
+    "INSERT INTO jobs(id, state) VALUES('j-raw', 'running')",
+    "REPLACE INTO jobs(id, state) VALUES('j-rep', 'running')",
+    "UPDATE jobs SET id = 'j-new' WHERE id = 'j-old'",
+    "CREATE TABLE extra_tbl(x INTEGER)",
+  ] {
+    match ja_told(writer, [(raw_sql, None)]) {
+      Some((_, arr)) => expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::All), "degraded to All: " + raw_sql)
+      None => panic("expected Some([All]) for " + raw_sql)
+    }
+  }
+
+  // SQL validator checks
+  expect(is_job_insert_sql("INSERT INTO jobs (id, state) VALUES (?1, ?2)"), "plain insert values")
+  expect(is_job_insert_sql("INSERT OR IGNORE INTO jobs (id) VALUES (?1)"), "insert or ignore values")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) SELECT id FROM other"), "reject insert select")
+  expect(!is_job_insert_sql("REPLACE INTO jobs (id) VALUES (?1)"), "reject replace")
+  expect(!is_job_insert_sql("UPDATE jobs SET id = ?1 WHERE id = ?2"), "reject update")
+  expect(!is_job_insert_sql("DELETE FROM jobs WHERE id = ?1"), "reject delete")
+  expect(!is_job_insert_sql("INSERT INTO job_ends (id) VALUES (?1)"), "reject non-jobs table")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) VALUES (?1); DELETE FROM jobs"), "reject multi-statement")
+  expect(!is_job_insert_sql("INSERT INTO jobs (id) VALUES (?1) -- comment"), "reject comment")
+}
+
+test "jobs_added touches: >64 in one tx degrades to All and >512 ring overflow returns None" {
+  let writer = Db::mock_for_test(38L)
+  let ok_batch : Array[(String, Option[String])] = []
+  for i in 0..<JOBS_ADDED_MAX_PER_COMMIT {
+    ok_batch.push(("INSERT INTO jobs(id) VALUES(?1)", Some("jb-" + i.to_string())))
+  }
+  match ja_told(writer, ok_batch) {
+    Some((_, arr)) => expect(arr.length() == JOBS_ADDED_MAX_PER_COMMIT, "exact 64 ids kept")
+    None => panic("expected 64 ids kept")
+  }
+  ok_batch.push(("INSERT INTO jobs(id) VALUES(?1)", Some("jb-65")))
+  match ja_told(writer, ok_batch) {
+    Some((_, arr)) => expect(arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::All), "65 ids degrade to All")
+    None => panic("expected Some([All])")
+  }
+
+  let since = jobs_added_gen()
+  for i in 0..<(JOBS_ADDED_RING_MOST + 5) {
+    let _ = ja_told(writer, [("INSERT INTO jobs(id) VALUES(?1)", Some("jr-" + i.to_string()))])
+  }
+  expect(jobs_added_since(since).is_none(), "overflowed since returns None")
+  let now = jobs_added_gen()
+  match jobs_added_since(now - 2) {
+    Some((cur, arr)) => expect(cur == now && arr.length() == 2, "newest 2 entries still available")
+    None => panic("expected newest entries")
+  }
+}
+
+test "jobs_added touches: committing barrier returns None from capture_jobs_added_gen" {
+  let writer = Db::mock_for_test(39L)
+  let g0 = match capture_jobs_added_gen() {
+    Some(g) => g
+    None => panic("expected gen before commit")
+  }
+  writer.jobs_added_touch = Some("j-bar")
+  writer.note_table_write("INSERT INTO jobs(id) VALUES('j-bar')", false)
+  writer.jobs_added_touch = None
+  writer.begin_jobs_added_commit()
+  writer.begin_jobs_added_commit()
+  expect(jobs_added_committing(), "committing flag set")
+  expect(capture_jobs_added_gen() == None, "capture_jobs_added_gen None while committing")
+  writer.publish_shared_writes()
+  expect(capture_jobs_added_gen() == None, "still None until end_jobs_added_commit")
+  writer.end_jobs_added_commit()
+  writer.end_jobs_added_commit()
+  expect(!jobs_added_committing(), "committing cleared")
+  expect(capture_jobs_added_gen() == Some(g0 + 1), "gen advanced atomically")
+  match jobs_added_since(g0) {
+    Some((cur, arr)) => expect(cur == g0 + 1 && arr.length() == 1 && ja_touch_eq(arr[0], JobAddedTouch::Id("j-bar")), "touch recorded")
     None => panic("expected touch recorded")
   }
 }

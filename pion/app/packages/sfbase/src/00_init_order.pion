@@ -3736,6 +3736,7 @@ let words_keys : String =
 "desktop.window.restore\u{1e}" +
 "station.drive.exists\u{1e}" +
 "station.refused.copies.cleanupPending\u{1e}" +
+"station.refused.memory.skillGone\u{1e}" +
 "web-main.act.failed\u{1e}" +
 "web-main.activity.busy\u{1e}" +
 "web-main.activity.lastAt\u{1e}" +
@@ -9012,6 +9013,7 @@ let en_packed : String =
 "Restore\u{1e}" +
 "There's already one with that name\u{1e}" +
 "This S3/R2 target still has pending cleanup ({deletes} deletes, {legacy} legacy items, {compaction} bundles to compact). Run Clean up now first, or force-remove it if the bucket is unreachable (old objects may remain in the bucket)\u{1e}" +
+"This skill is no longer on this station; go back to the skill list\u{1e}" +
 "Couldn't {what}: {error}\u{1e}" +
 "Working\u{1e}" +
 "last progress {time}\u{1e}" +
@@ -14276,6 +14278,7 @@ let ja_packed : String =
 "元に戻す\u{1e}" +
 "同じ名前の項目がすでに存在します\u{1e}" +
 "この S3/R2 ターゲットには未完了のクラウドクリーンアップがあります（削除待ち {deletes} 件、旧形式 {legacy} 件、圧縮待ちパック {compaction} 件）。先に「今すぐ整理」を実行するか、バケットに到達できない場合は強制削除してください（古いオブジェクトが残る場合があります）\u{1e}" +
+"この station にはこの Skill がもうありません。Skill の一覧に戻ってください\u{1e}" +
 "{what}に失敗しました：{error}\u{1e}" +
 "処理中\u{1e}" +
 "最後の進捗 {time}\u{1e}" +
@@ -19540,6 +19543,7 @@ let ko_packed : String =
 "복원\u{1e}" +
 "같은 이름의 항목이 이미 있습니다\u{1e}" +
 "이 S3/R2 대상에 아직 완료되지 않은 클라우드 정리가 남아 있습니다(삭제 대기 {deletes}건, 구형 항목 {legacy}건, 압축 대기 묶음 {compaction}개). 먼저 '지금 정리'를 실행하거나 버킷에 연결할 수 없는 경우 강제 제거하세요(이전 객체가 버킷에 남을 수 있습니다)\u{1e}" +
+"이 station에 이 Skill이 더 이상 없습니다. Skill 목록으로 돌아가세요\u{1e}" +
 "{what} 실패: {error}\u{1e}" +
 "작업 중\u{1e}" +
 "마지막 진행 {time}\u{1e}" +
@@ -24804,6 +24808,7 @@ let zh_packed : String =
 "还原\u{1e}" +
 "已存在同名项\u{1e}" +
 "这个 S3/R2 目标仍有未完成的云端清理（{deletes} 条待删、{legacy} 项旧档、{compaction} 个待压实包）；请先点击「立即清理」，若桶已不可达可强制移除（桶内可能残留旧对象）\u{1e}" +
+"这台 station 上已没有这个 Skill；请返回 Skill 列表\u{1e}" +
 "无法{what}：{error}\u{1e}" +
 "处理中\u{1e}" +
 "最后进展 {time}\u{1e}" +
@@ -30068,6 +30073,7 @@ let zh_tw_packed : String =
 "還原\u{1e}" +
 "已存在同名項目\u{1e}" +
 "這個 S3/R2 目標仍有未完成的雲端清理（{deletes} 條待刪、{legacy} 項舊檔、{compaction} 個待壓實包）；請先點擊「立即清理」，若桶已無法存取可強制移除（桶內可能殘留舊物件）\u{1e}" +
+"這台 station 上已沒有這個 Skill；請返回 Skill 清單\u{1e}" +
 "無法{what}：{error}\u{1e}" +
 "處理中\u{1e}" +
 "最後進展 {time}\u{1e}" +

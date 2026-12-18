@@ -1319,7 +1319,7 @@ fn StationEvents::put_summary_in_burst(
           }
           _ => false
         }
-        store::session_summary_caches_preserved(b.db, before_sess, self.station, [key], owners_unchanged)
+        store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, owners_unchanged)
       }
     }
     match known {

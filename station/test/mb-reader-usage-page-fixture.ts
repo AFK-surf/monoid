@@ -24,7 +24,7 @@ export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b
   const binary = pionBinary();
   assert.ok(binary !== null, "the reader is not built here");
   const data = mkdtempSync(join(tmpdir(), "mb-reader-usage-page-"));
-  const profiles: unknown[] = [
+  const baseProfiles: unknown[] = [
     { id: "cc", name: "  Claude  ", runtime: "claude", access: { kind: "subscription" } },
     { id: "cx", name: "", runtime: "codex", access: { kind: "subscription" } },
     { id: "ds", runtime: "dsh", access: { kind: "subscription" } },
@@ -44,6 +44,7 @@ export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b
     { id: "nobody", access: { kind: "api-provider" } },
     { id: "unknown", access: { kind: "api-provider", provider: "who" } },
   ];
+  const profiles: unknown[] = [...baseProfiles];
   // every provider, at no address, at addresses usable and not, with each protocol
   for (const s of SOURCES) {
     profiles.push({ id: `p-${s.id}`, runtime: "claude", access: { kind: "api-provider", provider: s.id } });
@@ -53,10 +54,8 @@ export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b
         profiles.push({ id: `p-${s.id}-${i}-${protocol}`, access: { kind: "api-provider", provider: s.id, endpoint, protocol } });
     }
   }
-  writeFileSync(join(data, "config.json"), JSON.stringify({
-    profiles,
-    connects: [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }, { id: "fs", kind: "feishu", feishu: { tenant: { name: "Co" } } }],
-  }));
+  const connects = [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }, { id: "fs", kind: "feishu", feishu: { tenant: { name: "Co" } } }];
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles, connects }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "c:T1:C1": { channel: "general" }, "u:T1:U1": { person: { name: "Una", email: "una@x", picture: "https://p/u1" } },
   }));
@@ -170,6 +169,18 @@ export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b
     return out;
   };
   try {
+    // Verify the full SOURCES × endpoints × protocols profile matrix once per (lang, viewer), then switch config.json
+    // to baseProfiles so the 300+ span/tz/history/remoteFrom/mutation queries do not re-serialize 1,800 unused profiles.
+    const fullProfiles = async (r: Readers) => {
+      const out: unknown[] = [];
+      for (const lang of langs)
+        for (const viewer of viewers)
+          out.push(await read(r, "usage", { lang, from: 0, to: I64_MAX, tz: 0, viewer }, lang));
+      return out;
+    };
+    const [fullP, fullW] = await Promise.all([fullProfiles(program), fullProfiles(worker)]);
+    for (let i = 0; i < fullP.length; i++) assert.deepEqual(fullP[i], fullW[i], `full profiles ${i}`);
+    writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: baseProfiles, connects }));
     const [first, second] = await Promise.all([all(program), all(worker)]);
     for (let i = 0; i < first.length; i++) assert.deepEqual(first[i], second[i], `read ${i}`);
     if (runA) {

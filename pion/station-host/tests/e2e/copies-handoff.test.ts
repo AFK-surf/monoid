@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { readBackupConfig } from "../../../../station/src/replica/backup-config.ts";
 import { deleteTargetScope } from "../../../../station/src/replica/catalog-access.ts";
@@ -36,6 +36,7 @@ const keptOn = (data: string, origin: string, chats: number, messages = 2) => {
   return null;
 };
 
+describe("copies-handoff", { concurrency: 2 }, () => {
 test("a chat of a station gone on with on another from its copy, over the member door", { skip, timeout: 150_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-handoff-test" }, models: ["claude-opus-5-5"] }];
   const config = { language: "en", updateChannel: "beta", profiles, maxNudges: 0 };
@@ -227,4 +228,5 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
     await ep.close?.();
     await again?.stop();
   }
+});
 });

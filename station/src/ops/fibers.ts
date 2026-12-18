@@ -117,6 +117,12 @@ export function within<A>(clock: Clock.Clock, ms: number, what: Promise<A>, why:
   );
 }
 
+/// `f` once, `ms` on `clock` from now; the returned function calls it off (`wall.after` on a clock a test moves).
+export function afterOn(clock: Clock.Clock, ms: number, f: () => void): () => void {
+  const fiber = Effect.runFork(clock.sleep(Duration.millis(Math.max(0, ms))).pipe(Effect.andThen(Effect.sync(f))));
+  return () => void Effect.runFork(Fiber.interrupt(fiber));
+}
+
 /// The machine's own time, for what the station shares with other programs or waits on them for (a file's mtime they
 /// compare, a login's or a credential's expiry they read too, a lock's heartbeat; how long a child process, a socket or
 /// a peer is given to answer): Node's own clock and timers, whatever clock a part was given, as theirs are. The one

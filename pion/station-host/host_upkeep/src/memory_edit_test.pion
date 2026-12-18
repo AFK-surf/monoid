@@ -47,9 +47,11 @@ test "a memory edit's refusals carry a code beside their own words" (w : World) 
   let private = mem.edit("w", "MEMORY.md", "x", None)
   debug_assert(private.0 == 403, "private")
   debug_assert(me_key(private.1) == "station.refused.memory.privateFile", private.1)
-  // (the refusals no key names have none)
+  // (a skill gone is coded, its words as before)
   let none = mem.edit("w", "skills/nope/SKILL.md", "x", None)
-  debug_assert(none.1 == "{\"error\":\"no skills here\"}" || none.1 == "{\"error\":\"no such skill\"}", none.1)
+  debug_assert(none.0 == 404 && me_key(none.1) == "station.refused.memory.skillGone", none.1)
+  debug_assert(none.1.starts_with("{\"error\":\"no skills here\",\"errorCode\"") || none.1.starts_with("{\"error\":\"no such skill\",\"errorCode\""), none.1)
+  // (the refusals no key names have none)
   let notfile = mem.edit("w", "NOTES.txt", "x", None)
   debug_assert(notfile.1 == "{\"error\":\"not a file of the memory a person edits\"}", notfile.1)
 }
@@ -69,7 +71,8 @@ test "a team skill made, a copy beside it dropped or taken in, and the skill del
   let again = mem.create("w", "Deploy-Checklist", "x")
   debug_assert(again.0 == 409 && me_key(again.1) == "station.refused.memory.exists", again.1)
   for n in ["", ".hidden", "a/b", "..", "node_modules", "STILLFAIL-CHATS", "con"] {
-    debug_assert(mem.create("w", n, "x").0 == 400, n)
+    let refused = mem.create("w", n, "x")
+    debug_assert(refused.0 == 400 && me_key(refused.1) == "station.refused.memory.badName", n)
   }
   debug_assert(mem.create("w", "big", cc_repeat("x", MEMORY_FILE_MOST + 1)).0 == 413, "too large")
   // A copy kept beside it: a stale read drops nothing; taken in with the version read, the copy goes with it.
@@ -90,7 +93,7 @@ test "a team skill made, a copy beside it dropped or taken in, and the skill del
   let other = "skills/deploy-checklist/SKILL.conflict-work-station.md"
   debug_assert(me_key(mem.remove("w", other, Some(cc_repeat("a", 64))).1) == "station.refused.memory.changed", "stale")
   debug_assert(mem.remove("w", other, Some(sha_hex("older\n".to_bytes()))).0 == 200, "dropped")
-  debug_assert(mem.remove("w", other, None).1 == "{\"error\":\"no such file\"}", "gone")
+  debug_assert(mem.remove("w", other, None).1 == "{\"error\":\"no such file\",\"errorCode\":{\"key\":\"station.refused.memory.fileGone\"}}", "gone")
   for p in ["MEMORY.md", "skills", "skills/stillfail-chats", "skills/deploy-checklist/SKILL.md", "skills/deploy-checklist/notes.md", "skills/a/b/c"] {
     debug_assert(mem.remove("w", p, None).0 == 400, p)
   }
@@ -114,5 +117,5 @@ test "a team skill made, a copy beside it dropped or taken in, and the skill del
   let gone = mem.remove("w", "skills/deploy-checklist", None)
   debug_assert(gone.1 == "{\"ok\":true}", gone.1)
   debug_assert(mem_stat(dir).is_none(), "deleted whole")
-  debug_assert(mem.remove("w", "skills/deploy-checklist", None).1 == "{\"error\":\"no such skill\"}", "404")
+  debug_assert(mem.remove("w", "skills/deploy-checklist", None).1 == "{\"error\":\"no such skill\",\"errorCode\":{\"key\":\"station.refused.memory.skillGone\"}}", "404")
 }

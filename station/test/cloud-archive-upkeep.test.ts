@@ -5,7 +5,7 @@ import { Admin } from "../src/api/admin.ts";
 import { png4k } from "./cas-png.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createCipheriv, createHash, createHmac } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -383,15 +383,9 @@ test("letting a conversation's chat go and bringing it back tell the store's lis
   await r.close();
 });
 
-/// `bytes` that do not compress (a hash chain), the same each run.
+/// `bytes` that do not compress (deterministic AES-CTR keystream), the same each run.
 function incompressible(bytes: number): Buffer {
-  const out = Buffer.alloc(bytes);
-  let h = createHash("sha256").update("seed").digest();
-  for (let at = 0; at < bytes; at += h.length) {
-    h.copy(out, at);
-    h = createHash("sha256").update(h).digest();
-  }
-  return out;
+  return createCipheriv("aes-128-ctr", Buffer.alloc(16, 1), Buffer.alloc(16, 0)).update(Buffer.alloc(bytes));
 }
 
 test("one round seals every conversation it looked at, a batch committed once it reaches 8 MiB and the next begun, never leaving the rest for a pass of the cursor", async () => {

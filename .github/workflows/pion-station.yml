@@ -359,7 +359,7 @@ jobs:
           set -euo pipefail
           expand_sparse() {
             if [ ! -d pion/station/packages ] || [ ! -d station/src ]; then
-              git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+              bash scripts/git-sparse-expand.sh set \
                 .github scripts shared station libs vendor bin cloud client \
                 pion/app/native pion/app/scripts \
                 pion/station pion/station-main pion/station-host pion/station-test-harness \
@@ -441,7 +441,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -d pion/station/packages ] || [ ! -d pion/base/packages ]; then
-            git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+            bash scripts/git-sparse-expand.sh set \
               .github scripts shared station libs vendor bin cloud client \
               pion/app/native pion/app/scripts \
               pion/station pion/station-main pion/station-host pion/station-test-harness \

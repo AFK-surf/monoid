@@ -242,6 +242,12 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if self.pending_thread_project_write && commits {
     self.begin_thread_project_commit()
   }
+  if self.pending_rig_adds_write && commits {
+    self.begin_rig_adds_commit()
+  }
+  if self.pending_jobs_added_write && commits {
+    self.begin_jobs_added_commit()
+  }
   if self.pending_outflow_chats_write && commits {
     self.begin_outflow_commit()
   }

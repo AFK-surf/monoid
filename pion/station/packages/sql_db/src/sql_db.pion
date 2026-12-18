@@ -294,6 +294,13 @@ pub struct Db {
   mut pending_thread_project_write : Bool
   mut committing_thread_project : Bool
   mut read_snap_thread_project_gen : Option[Int]
+  mut pending_rig_adds_write : Bool
+  mut committing_rig_adds : Bool
+  mut pending_jobs_added_write : Bool
+  mut pending_jobs_added_all : Bool
+  pending_jobs_added_ids : Array[String]
+  mut jobs_added_touch : Option[String]
+  mut committing_jobs_added : Bool
   /// What this connection wrote that may change an outflowChats answer and has not told (table_gen.pion
   /// `outflow_chats_touched_since`): every chat, or the threads and sessions its writers named; the thread or session
   /// the statement running names (`run_thread_entry`, `run_outflow_thread`, `run_outflow_session`); a commit of them
@@ -792,6 +799,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_thread_project_write: false,
     committing_thread_project: false,
     read_snap_thread_project_gen: None,
+    pending_rig_adds_write: false,
+    committing_rig_adds: false,
+    pending_jobs_added_write: false,
+    pending_jobs_added_all: false,
+    pending_jobs_added_ids: [],
+    jobs_added_touch: None,
+    committing_jobs_added: false,
     pending_outflow_all: false,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
@@ -894,6 +908,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_thread_project_write: false,
     committing_thread_project: false,
     read_snap_thread_project_gen: None,
+    pending_rig_adds_write: false,
+    committing_rig_adds: false,
+    pending_jobs_added_write: false,
+    pending_jobs_added_all: false,
+    pending_jobs_added_ids: [],
+    jobs_added_touch: None,
+    committing_jobs_added: false,
     pending_outflow_all: false,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
@@ -950,6 +971,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_answers_gen = None
   self.end_thread_project_commit()
   self.read_snap_thread_project_gen = None
+  self.end_rig_adds_commit()
+  self.end_jobs_added_commit()
   self.end_outflow_commit()
   self.read_snap_outflow_gen = None
   self.end_usage_15m_commit()
@@ -1243,6 +1266,16 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if tproj { self.begin_thread_project_commit() }
+    let rig_adds = match sql_write_target_table(sql) {
+      Some(tbl) => tbl == "rig_adds"
+      None => true
+    }
+    if rig_adds { self.begin_rig_adds_commit() }
+    let jobs_added = match sql_write_target_table(sql) {
+      Some(tbl) => jobs_added_write_touches(tbl, sql)
+      None => true
+    }
+    if jobs_added { self.begin_jobs_added_commit() }
     let outflow = match sql_write_target_table(sql) {
       Some(tbl) => outflow_chats_write_touches(tbl, sql)
       None => true
@@ -1262,6 +1295,8 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_thread_project_write { self.begin_thread_project_commit() }
+    if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+    if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
     if self.pending_outflow_chats_write { self.begin_outflow_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
     if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
@@ -1643,6 +1678,23 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
   let out = self.run(sql, params)
   self.usage_range_session = None
   self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a single-statement `INSERT [OR ...] INTO jobs ... VALUES (...)` adding `job_id` alone
+/// (`is_job_insert_sql`). Any non-matching statement runs as `Db::run` (conservative `JobAddedTouch::All`).
+pub fn Db::run_job_insert(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  job_id : String,
+) -> Result[Int, SqlError] {
+  if job_id == "" || !is_job_insert_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.jobs_added_touch = Some(job_id)
+  let out = self.run(sql, params)
+  self.jobs_added_touch = None
   out
 }
 

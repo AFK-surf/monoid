@@ -216,7 +216,7 @@ exec "$REAL_NODE" "$@"
   const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
   assert.ok(body.includes('monitor=(python3 "$progress.py" "$((JOB_END - 10))")'));
   assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 10\)\)"/);
-  assert.match(body, /--test-reporter=tap --test-concurrency=3/);
+  assert.match(body, /--test-reporter=tap --test-concurrency=4/);
   const result = runShell(dir, dir, `
     unset NODE_TEST_CONTEXT
     export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1" FIXTURE="$2"

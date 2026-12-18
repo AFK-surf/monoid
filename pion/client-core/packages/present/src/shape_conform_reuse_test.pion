@@ -144,3 +144,72 @@ test "as_shaped_struct_reuse answers as as_shaped does, walking again only the f
   let words = base_codec::json_str("online")
   if !(as_shaped_struct_reuse("Presence", words, base_codec::json_str("busy"), base_codec::json_obj([])) is base_codec::Json::Null) { panic("a set of words is no struct") }
 }
+
+test "as_shaped_struct_reuse reuses unchanged Vec elements across append, shift, edit, delete, and falls back on dropped or strict errors" {
+  let item = fn(id : String, enabled : Bool) -> base_codec::Json {
+    scr_parse("{\"id\":\"" + id + "\",\"enabled\":" + (if enabled { "true" } else { "false" }) + ",\"extra\":123}")
+  }
+  let a0 = item("a", true)
+  let a1 = item("b", false)
+  let a2 = item("c", true)
+  let a3 = item("d", false)
+  let base = scr_with(scr_view(), "experimentalItems", Some(base_codec::json_arr([a0, a1, a2])))
+  let shaped = as_shaped("PrefsView", base, tolerant=true)
+  let shaped_items = match base_codec::json_get(shaped, "experimentalItems") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("experimentalItems missing")
+  }
+  if shaped_items.length() != 3 { panic("expected 3 items") }
+  // 1. Tail append 1 item
+  let appended = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a0, a1, a2, a3])))
+  let got_app = scr_same_after(base, shaped, appended, "vec tail append")
+  match base_codec::json_get(got_app, "experimentalItems") {
+    Some(base_codec::Json::Arr(xs)) => {
+      if xs.length() != 4 { panic("append len") }
+      for i in 0..<3 {
+        if !physical_equal(xs[i], shaped_items[i]) { panic("append did not reuse item " + i.to_string()) }
+      }
+    }
+    _ => panic("append missing")
+  }
+  // 2. Head sliding window shift (drop first, append last)
+  let shifted = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a1, a2, a3])))
+  let got_shift = scr_same_after(base, shaped, shifted, "vec head shift")
+  match base_codec::json_get(got_shift, "experimentalItems") {
+    Some(base_codec::Json::Arr(xs)) => {
+      if xs.length() != 3 { panic("shift len") }
+      if !physical_equal(xs[0], shaped_items[1]) || !physical_equal(xs[1], shaped_items[2]) { panic("shift did not reuse shifted items") }
+    }
+    _ => panic("shift missing")
+  }
+  // 3. Middle edit 1 item
+  let a1_edit = item("b", true)
+  let edited = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a0, a1_edit, a2])))
+  let got_edit = scr_same_after(base, shaped, edited, "vec middle edit")
+  match base_codec::json_get(got_edit, "experimentalItems") {
+    Some(base_codec::Json::Arr(xs)) => {
+      if !physical_equal(xs[0], shaped_items[0]) || !physical_equal(xs[2], shaped_items[2]) { panic("edit did not reuse neighbors") }
+    }
+    _ => panic("edit missing")
+  }
+  // 4. Delete 1 item (middle)
+  let deleted = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a0, a2])))
+  let got_del = scr_same_after(base, shaped, deleted, "vec delete")
+  match base_codec::json_get(got_del, "experimentalItems") {
+    Some(base_codec::Json::Arr(xs)) => {
+      if xs.length() != 2 || !physical_equal(xs[0], shaped_items[0]) || !physical_equal(xs[1], shaped_items[2]) { panic("delete did not reuse surviving items") }
+    }
+    _ => panic("delete missing")
+  }
+  // 5. Prior list had an invalid element dropped under tolerant=true (pxs.length() != wxs.length()) -> safe fallback
+  let bad_prev = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a0, base_codec::json_int(99), a2])))
+  let bad_shaped = as_shaped("PrefsView", bad_prev, tolerant=true)
+  let _ = scr_same_after(bad_prev, bad_shaped, appended, "vec dropped-item fallback")
+  // 6. Strict mode (tolerant=false) rejects invalid new item identically to as_shaped
+  let invalid_next = scr_with(base, "experimentalItems", Some(base_codec::json_arr([a0, base_codec::json_int(7), a2])))
+  let want_strict = as_shaped("PrefsView", invalid_next, tolerant=false)
+  let got_strict = as_shaped_struct_reuse("PrefsView", invalid_next, base, as_shaped("PrefsView", base, tolerant=false), tolerant=false)
+  if !(want_strict is base_codec::Json::Null) || !(got_strict is base_codec::Json::Null) {
+    panic("strict mode must reject invalid vec item")
+  }
+}

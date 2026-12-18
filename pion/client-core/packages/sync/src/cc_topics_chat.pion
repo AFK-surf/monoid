@@ -715,7 +715,7 @@ fn ClientCore::overview_part_result(self : ClientCore, station : String, column 
   }
   match v {
     base_codec::Json::Null => sql::SqlResult::Ok(None)
-    _ => sql::SqlResult::Ok(Some(self.puts_overview_shown(station, v, whole=column != "part")))
+    _ => sql::SqlResult::Ok(Some(self.puts_overview_shown(station, v, whole=column != "part", connects=column == "connects")))
   }
 }
 

@@ -965,6 +965,7 @@ fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority)
   for i in 0..<bks.length() {
     push_unique_str(all_ws, seen_ws, bks[i])
   }
+  all_ws.sort() // (one order whatever the maps', so the same bindings are written the same across runs)
   let fields : Array[(String, base_codec::Json)] = []
   for i in 0..<all_ws.length() {
     let ws = all_ws[i]
@@ -996,6 +997,7 @@ fn MembershipAuthority::encode_station_bindings_json(self : MembershipAuthority)
   }
   let q_arr : Array[base_codec::Json] = []
   let qks = self.quarantined_bare_stations.keys()
+  qks.sort()
   for i in 0..<qks.length() {
     q_arr.push(base_codec::json_str(qks[i]))
   }
@@ -1053,15 +1055,23 @@ pub fn MembershipAuthority::persist_station_bindings(
 }
 
 /// Persist `(ws -> { canonical, bare })` bindings + quarantined bare aliases inside an existing SQLite `Burst`.
+/// Bindings the same as kept write nothing.
 pub fn MembershipAuthority::persist_station_bindings_in_burst(
   self : MembershipAuthority,
   b : sql::Burst,
 ) -> sql::SqlResult[Unit] {
-  match b.run(store::sql_meta_put(), params=[
-    base_codec::json_str(META_STATION_BINDINGS_KEY),
-    base_codec::json_str(self.encode_station_bindings_json()),
-  ]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  match self.station_bindings_to_write(b.db) {
+    Some(encoded) => store::put_meta_in_burst(b, META_STATION_BINDINGS_KEY, encoded)
+    None => sql::SqlResult::Ok(())
+  }
+}
+
+/// The bindings to write, or none where a writable database keeps them the same.
+pub fn MembershipAuthority::station_bindings_to_write(self : MembershipAuthority, db : sql::Sql) -> Option[String] {
+  let encoded = self.encode_station_bindings_json()
+  if db.is_read_only() || db.is_closed() { return Some(encoded) }
+  match store::get_meta(db, META_STATION_BINDINGS_KEY) {
+    sql::SqlResult::Ok(Some(prev)) if prev == encoded => None
+    _ => Some(encoded)
   }
 }

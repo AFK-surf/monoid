@@ -6,7 +6,7 @@
 // (blackbox-http-vault-elsewhere-peers.test.ts), their `connect.event` answers held or chosen; Feishu and Slack are
 // stand-ins (STILLFAIL_FEISHU_API, STILLFAIL_SLACK_API).
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -66,6 +66,7 @@ async function rig(names: [string, number][], extra: Record<string, unknown>) {
 // saying so of one it gave up on.
 const gaveUp = (station: Launched, id: string) => station.said().includes(`not kept in time; Feishu gives it again: ${id}`);
 
+describe("inbound-taken-routed", { concurrency: 2 }, () => {
 test("a thread's first mention is pinned and marked before its station is handed it; killed meanwhile, the next process hands it again to that station alone", { skip, timeout: 120000 }, async () => {
   const r = await rig([["b", 0], ["c", 5]], { autoStation: true });
   const [b, c] = r.others as [Played, Played];
@@ -302,4 +303,5 @@ test("a Slack message the sessions actor did not take while the reader waited is
   await given("its chat given it", () => prompts().length === 1, next.err);
   assert.equal(prompts().length, 1, "given once");
   await next.stop();
+});
 });
