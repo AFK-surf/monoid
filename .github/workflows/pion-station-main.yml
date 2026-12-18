@@ -1239,7 +1239,7 @@ jobs:
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
               bash scripts/with-timeout.sh "@$((JOB_END - 10))" \
-              node --import "$preload" --test --test-reporter=tap --test-concurrency=3 \
+              node --import "$preload" --test --test-reporter=tap --test-concurrency=4 \
               "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
             if [ "$rc" -ne 0 ]; then
               cat "$RUNNER_TEMP/e2e.tap" || true
