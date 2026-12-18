@@ -158,7 +158,7 @@ pub fn stops_node(parent : view::View, labels : () -> Array[String], chosen : ()
       told(k.0)
       fit(k.2)
     })
-    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.accent, 0.45) }, stops=count, thumb_label=fn(v) {
+    let sl = glass::liquid_slider_node(wrap, fn() { dmax(0.0, shown.get().to_double()) }, fn(v) { pick_it(dmath::round_half_up(v).to_int()) }, fn() { said }, least=0.0, most=last, track_h=10.0, thumb_w_px=40.0, thumb_h_px=thumb_h, track_color=track_glass_ink, fill_color=fn() { alpha(theme().p.text, if theme().dark { 0.24 } else { 0.16 }) }, stops=count, thumb_label=fn(v) {
       let a = shown.get()
       if a < 0 && !dd.pressing() {
         ""
