@@ -200,10 +200,10 @@ fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String)
   let targets = src.topic("stationMove", chat_move_params(r.station)).get()
   guard !targets.kept() && targets.error is None else { return None }
   let ws = settings::workspace_of(r.station)
-  for target in settings::items(targets.value, "targets") {
-    let id = settings::text(Some(target), "station")
+  for target in sfbase::move_targets_of(targets.value) {
+    let id = target.station
     if id != "" && ws + "/" + id == address {
-      return Some((item, id, settings::text(Some(target), "why")))
+      return Some((item, id, target.why))
     }
   }
   None

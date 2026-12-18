@@ -27,8 +27,8 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
     Some(e) => return [Some(sf::menu_item_of(sfbase::error_words(e), fn() { }, disabled=true))]
     Option::None => ()
   }
-  let targets = settings::items(read.value, "targets")
-  if targets.is_empty() {
+  let targets = sfbase::move_targets_of(read.value)
+  if targets.length() == 0 {
     return [Some(sf::menu_item_of(sf::t("web-pages.stations.move.none"), fn() { }, disabled=true))]
   }
   let ws = settings::workspace_of(item.station)
@@ -39,11 +39,12 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
       marks.set(s.address, (s.emoji, s.icon))
     }
   }
-  collections::arr_map(targets, fn(x) {
-    let id = settings::text(Some(x), "station")
-    let name = settings::text(Some(x), "name")
-    let why = settings::text(Some(x), "why")
-    let free = settings::text(Some(x), "free")
+  let out : Array[Option[sf::MenuItem]] = []
+  for x in targets {
+    let id = x.station
+    let name = x.name
+    let why = x.why
+    let free = x.free
     let disabled = why != ""
     let at = ws + "/" + id
     let (emoji, icon) = match collections::ordered_map_get_mapkey(marks, at) {
@@ -57,10 +58,11 @@ fn chat_move_submenu_items(src : sfbase::Source, item : sfbase::ChatItem) -> Arr
     } else {
       name
     }
-    Some(sf::menu_item_of(label, mark=sfbase::station_choice_mark(emoji, icon, address=at, disabled=disabled), disabled=disabled, fn() {
+    out.push(Some(sf::menu_item_of(label, mark=sfbase::station_choice_mark(emoji, icon, address=at, disabled=disabled), disabled=disabled, fn() {
       chat_move_to(src, item, id, name)
-    }))
-  })
+    })))
+  }
+  out
 }
 
 ///|
@@ -81,21 +83,24 @@ fn open_chat_move(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Bes
       }
       Option::None => ()
     }
-    let targets = settings::items(read.value, "targets")
-    if !targets.is_empty() {
+    let targets = sfbase::move_targets_of(read.value)
+    if targets.length() > 0 {
 
       let marks = sfbase::station_marks(src, settings::workspace_of(item.station))
-      let all = collections::arr_map(targets, fn(x) {
-        let id = settings::text(Some(x), "station")
+      let all = []
+      for x in targets {
         // (a station's id here, its address its workspace's and that: topics.ts #moveShown)
-        let at = settings::workspace_of(item.station) + "/" + id
+        let at = settings::workspace_of(item.station) + "/" + x.station
         let (emoji, icon) = sfbase::station_mark_in(marks, at)
-        sfbase::station_choice(id, settings::text(Some(x), "name"), emoji, icon, address=at, note=settings::text(Some(x), "why"), value=settings::text(Some(x), "free"), disabled=settings::text(Some(x), "why") != "")
-      })
+        all.push(sfbase::station_choice(x.station, x.name, emoji, icon, address=at, note=x.why, value=x.free, disabled=x.why != ""))
+      }
       sf::pick(sf::t("web-pages.stations.move.to"), all, "", fn(id) {
-        let name = match collections::arr_iter(targets).find_first(fn(x) { settings::text(Some(x), "station") == id }) {
-          Some(x) => settings::text(Some(x), "name")
-          None => id
+        let mut name = id
+        for x in targets {
+          if x.station == id {
+            name = x.name
+            break
+          }
         }
         chat_move_to(src, item, id, name)
       }, from=from, search=false)
