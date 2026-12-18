@@ -794,7 +794,8 @@ fn cmd_stage(args : Array[String]) -> Int {
     if updater_sys::exists(final_slot_path) {
       let _ = updater_sys::rm_rf(final_slot_path)
     }
-    if !updater_sys::rename(tmp_slot_path, final_slot_path) {
+    if !updater_sys::rename_retry(tmp_slot_path, final_slot_path, 15000L) {
+      log_msg(state_dir, "stage: failed to promote extracted slot into " + final_slot_path)
       let _ = updater_sys::rm_rf(tmp_slot_path)
       let _ = updater_sys::lock_release(commit_h)
       updater_sys::write_stderr("stage: failed to promote extracted slot into " + final_slot_path + "\n")
@@ -912,6 +913,9 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
 
   // Promote `--promote-from <staging_dir>` into `<releases>/<build>` atomically WHILE HOLDING `updater.lock`,
   // eliminating any race with concurrent `launch-slot` GC. Only called AFTER WAL/quarantine rules accept `build`.
+  // Uses `rename_retry` with a 15 s budget on Windows because Defender/AV real-time scanners routinely hold
+  // handles on freshly extracted PE files inside `<build>.staging-<pid>` for several seconds, causing a
+  // single-shot `MoveFileExW` on the directory to fail with `ERROR_ACCESS_DENIED`.
   let promote_into_slot = fn() -> Bool {
     match promote_from_opt {
       None => true
@@ -926,21 +930,27 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         if updater_sys::exists(slot_dir) {
           let backup = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
           let _ = updater_sys::rm_rf(backup)
-          if !updater_sys::rename(slot_dir, backup) {
+          if !updater_sys::rename_retry(slot_dir, backup, 15000L) {
             // Existing slot could not be replaced (e.g. locked by a running process); fail closed rather than
             // claiming a same-build repair succeeded while leaving missing/corrupt sibling files untouched.
+            log_msg(state_dir, "stage-slot: failed to move existing slot aside: " + slot_dir + " -> " + backup)
             let _ = updater_sys::rm_rf(pf)
             return false
           }
-          if !updater_sys::rename(pf, slot_dir) {
-            let _ = updater_sys::rename(backup, slot_dir)
+          if !updater_sys::rename_retry(pf, slot_dir, 15000L) {
+            log_msg(state_dir, "stage-slot: failed to promote staged dir into slot: " + pf + " -> " + slot_dir)
+            let _ = updater_sys::rename_retry(backup, slot_dir, 5000L)
             let _ = updater_sys::rm_rf(pf)
             return false
           }
           let _ = updater_sys::rm_rf(backup)
           return true
         }
-        updater_sys::rename(pf, slot_dir)
+        if !updater_sys::rename_retry(pf, slot_dir, 15000L) {
+          log_msg(state_dir, "stage-slot: failed to promote staged dir into slot: " + pf + " -> " + slot_dir)
+          return false
+        }
+        true
       }
     }
   }
@@ -949,7 +959,11 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
     if !invalidate_run_dir_for_build(root, build, state_dir) {
       return false
     }
-    updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body)
+    let ok = updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body)
+    if !ok {
+      log_msg(state_dir, "stage-slot: failed to write slot verification marker")
+    }
+    ok
   }
 
   match loaded {
