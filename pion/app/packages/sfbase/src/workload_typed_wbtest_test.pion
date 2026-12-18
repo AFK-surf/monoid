@@ -10,7 +10,7 @@ test "workload heads resolve through the host, a value read as JSON alike" {
   chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::UsageWorkload(snap)) } else { Option::None } }
   let plain = workload_buckets_of(Some(tt_codec(value)))
   if plain.length() != 3 || plain[0].mem != None || plain[2].mem != Some(0.0) || plain != workload_buckets_of(Some(head)) { panic("typed and JSON fields") }
-  let last : signals::Ref[(Option[codec::Json], Array[WorkloadBucket])] = signals::ref_new((Option::None, []))
+  let last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
   if workload_buckets_held(last, Some(head)) != plain { panic("held typed") }
   chats_typed_lookup.v = was
   // (its view let go of, the head kept by whoever showed it still reads the buckets read of it)

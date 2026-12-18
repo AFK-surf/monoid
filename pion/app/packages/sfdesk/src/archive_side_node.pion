@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -30,7 +31,7 @@ enum ArchiveLine {
   Waiting
   Said(String)
   Day(String)
-  Row(sfbase::ArchiveItem, Bool)
+  Row(core_bus::TypedArchiveItem, Bool)
   Foot
 }
 
@@ -190,14 +191,8 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     guard ready && !archive_side.landed else { return }
     let v = signals::untracked(view)
     archive_side.landed = true
-    match collections::arr_get(sfbase::archive_days_held(last_days, v), 0) {
-      Some(d) =>
-      match collections::arr_get(d.items, 0) {
-        Some(it) => archive_open(it)
-        Option::None => ()
-      }
-      Option::None => ()
-    }
+    let days = sfbase::archive_days_held(last_days, v)
+    if days.length() > 0 && days[0].items.length() > 0 { archive_open(days[0].items[0]) }
   })
   // (near its end while the core has more: a page more, once for what it answered)
   let more = fn() { settings::flag(view(), "more") && topic().value is Some(_) }
@@ -287,7 +282,7 @@ fn archive_day_side_node(line : view::View, at : sf::ListAt, now : () -> Option[
 ///|
 /// An archived chat's line of the archive (archive_pane_node's) in `line`, its line as it is now (`now`; `first` as it
 /// was made) under its key as it is now (`key`: another's as a line put by is taken for another).
-fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : sfbase::ArchiveItem, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
+fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::TipLayer, at : sf::ListAt, stint : () -> Int, first : core_bus::TypedArchiveItem, now : () -> Option[ArchiveLine], key : () -> String) -> Unit {
   let it = fn() {
     match now() {
       Some(ArchiveLine::Row(i, _)) => i
@@ -339,7 +334,7 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
 /// tip; always to a finger); over its first line's end then, putting it back and deleting it (one under way: turning),
 /// where the native input is a pointer (a finger's are in its menu: @sf.more_held). Pressed, its chat beside the list;
 /// right clicked, or held by a finger, its menu (恢复 and 删除). `more`: another row under it.
-fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> sfbase::ArchiveItem, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
+fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, it : () -> core_bus::TypedArchiveItem, more : () -> Bool, at : sf::ListAt, stint : () -> Int, key? : () -> String) -> Unit {
   let key = match key { Some(v2) => v2, None => fn() { "" } }
 
   let t = fn() { sf::theme() }
@@ -474,7 +469,7 @@ fn archive_key_node(parent : view::View, tips : sf::TipLayer, icon : String, lit
 fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let rows = [(7, 13), (10, 9), (6, 15), (12, 11), (8, 14), (9, 10)]
   for i, n in rows {
-    let it = sfbase::ArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), last: sf::sample_words(n.1), clock: sf::sample_words(3) }
+    let it = core_bus::TypedArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), last: sf::sample_words(n.1), clock: sf::sample_words(3) }
     let more = i + 1 < rows.length()
     archive_row_side_node(s, sfbase::sample_source, tips, fn() { it }, fn() { more }, at, stint)
   }
@@ -483,7 +478,7 @@ fn archive_sample_node(s : view::View, at : sf::ListAt, tips : sf::TipLayer, sti
 ///|
 /// An archived chat's menu (its 恢复 and 删除 as its keys under the pointer) from `from`: right clicked at the pointer,
 /// held by a finger from its row.
-fn archive_menu_from(src : sfbase::Source, it : sfbase::ArchiveItem, from : sf::Beside) -> Unit {
+fn archive_menu_from(src : sfbase::Source, it : core_bus::TypedArchiveItem, from : sf::Beside) -> Unit {
   let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.archive.restore"), icon="retry", fn() { archive_restore(src, it) }))]
   if it.deletable {
     items.push(Some(sf::menu_item_of(sf::t("common.delete"), icon="trash", danger=true, fn() { archive_delete(src, it) })))

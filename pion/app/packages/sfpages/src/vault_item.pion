@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -79,7 +80,12 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   let plain_now = signals::computed(fn(_) { settings::flag(view(), "plain") }, loc="src/sfpages/vault_item.pion@stillfail")
   // (its item, read once for each change of its vault's items and told on only as it changes; none's fields where it
   // has none)
-  let rv_now = signals::computed(fn(_) { collections::arr_iter(sfbase::vault_items_of(list())).find_first(fn(x) { x.id == item }) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault_item.pion@stillfail")
+  let rv_now = signals::computed(fn(_) -> Option[core_bus::TypedVaultItem] {
+    for x in sfbase::vault_items_of(list()) {
+      if x.id == item { return Some(x) }
+    }
+    Option::None
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault_item.pion@stillfail")
   let rv = fn() { rv_now.get() }
   let ri = fn() { rv().unwrap_or(sfbase::vault_empty_item()) }
   let plain = fn() { plain_now.get() }
@@ -127,7 +133,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
   }, loc="src/sfpages/vault_item.pion@stillfail")
   let open = fn(reveal : String, then : (codec::Json) -> Unit) { settings::open_item(inst_id, core, scope_now, active, then, reveal=reveal) }
   // 编辑 and 说明: opened first (its content is what is edited; the rest of it is written as it was by 说明)
-  let opened_then = fn(f : (sfbase::VaultItemRow, codec::Json) -> Unit) {
+  let opened_then = fn(f : (core_bus::TypedVaultItem, codec::Json) -> Unit) {
     guard signals::untracked(active) else { return }
     settings::vault_instance_sync_scope(inst_id, signals::untracked(scope_now))
     let r = signals::untracked(rv)
@@ -268,7 +274,7 @@ pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> setti
 /// What an item's page holds (`rv`, in a library not locked where `plain`), by its blocks' keys: a library not
 /// locked said so ("risk"), what it is for where it says ("about"), its content ("content"), how agents may use it
 /// ("use"), optionally saving into Bitwarden ("bitwarden"), when they used it ("uses").
-fn vault_item_keys(rv : Option[sfbase::VaultItemRow], plain : Bool, bitwarden? : Bool) -> Array[String] {
+fn vault_item_keys(rv : Option[core_bus::TypedVaultItem], plain : Bool, bitwarden? : Bool) -> Array[String] {
   let bitwarden = match bitwarden { Some(v) => v, None => false }
   let out : Array[String] = []
   if plain {
@@ -284,7 +290,7 @@ fn vault_item_keys(rv : Option[sfbase::VaultItemRow], plain : Bool, bitwarden? :
 ///|
 /// An item's block `key` (vault_item_keys') in `b`, page instance `inst_id` (`rv`, in vault `vv`, its uses `uses`, each
 /// as it is now); its content opened by `open`.
-fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[codec::Json], rw : () -> Option[sfbase::VaultItemRow], uses : () -> Option[Array[sfbase::VaultUseRow]], open : (String, (codec::Json) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
+fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, inst_id : Int, vv : () -> Option[codec::Json], rw : () -> Option[core_bus::TypedVaultItem], uses : () -> Option[ImmArray[core_bus::TypedVaultUse]], open : (String, (codec::Json) -> Unit) -> Unit, key : String, save_to_bw? : () -> Unit, bw_unlocked? : () -> Bool) -> Unit {
   let save_to_bw = match save_to_bw { Some(v) => v, None => fn() { () } }
   let bw_unlocked = match bw_unlocked { Some(v) => v, None => fn() { false } }
   let rv = fn() { rw().unwrap_or(sfbase::vault_empty_item()) }
@@ -322,7 +328,7 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
               secret_field_node(row, inst_id, fk, fv)
             }, loc="src/sfpages/vault_item.pion@stillfail")
           } else {
-            let by_key = p.keyed_by(fn() { rv().shut }, fn(f) { f.key })
+            let by_key = p.keyed_by(fn() { rv().shut.to_array() }, fn(f) { f.key })
             p.each(fn() { by_key.keys() }, fn(k) { k }, fn(row, fk) {
               let fk = fk.untracked()
               let fv = fn() { by_key.get(fk) }
@@ -444,14 +450,12 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
 ///|
 /// When agents used an item (`uses`, as they are now) in `b`, each: its chat (opening it), how, when (on its chat's
 /// line, at its end).
-fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses : () -> Array[sfbase::VaultUseRow]) -> Unit {
+fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses : () -> ImmArray[core_bus::TypedVaultUse]) -> Unit {
   sf::record_rows_node(b, fn(l) {
-    l.each(fn() { collections::arr_mapi(uses(), fn(i, _) { i }) }, fn(i) { i }, fn(row, i) {
+    l.each(fn() { collections::arr_mapi(uses().to_array(), fn(i, _) { i }) }, fn(i) { i }, fn(row, i) {
       let uv = fn() {
-        match collections::arr_get(uses(), i.get()) {
-          Some(u) => u
-          Option::None => empty_use()
-        }
+        let us = uses()
+        if i.get() < us.length() { us[i.get()] } else { empty_use() }
       }
       let chat = fn() {
         match uv().chat_title {
@@ -516,21 +520,21 @@ fn item_uses_node(b : view::View, core : settings::Core, ws : () -> String, uses
 ///|
 /// An item made up, for what its page shows while it is read (item_blocks in its bones): two fields, how agents use
 /// it, two uses.
-fn item_sample() -> sfbase::VaultItemRow {
+fn item_sample() -> core_bus::TypedVaultItem {
   let w = fn(n : Int) { sf::sample_words(n) }
-  sfbase::VaultItemRow::{ ..sfbase::vault_empty_item(), listed: true, how_text: w(8), lasts_text: w(6), shut: [sfbase::VaultShutField::{ key: "a", label: w(3), value: w(12) }, sfbase::VaultShutField::{ key: "b", label: w(4), value: w(16) }] }
+  core_bus::TypedVaultItem::{ ..sfbase::vault_empty_item(), listed: true, how_text: w(8), lasts_text: w(6), shut: ImmArray::from_array([core_bus::TypedVaultField::{ key: "a", label: w(3), value: w(12) }, core_bus::TypedVaultField::{ key: "b", label: w(4), value: w(16) }]) }
 }
 
 ///|
-fn empty_use() -> sfbase::VaultUseRow {
-  sfbase::VaultUseRow::{ chat_title: "", session: "", station: "", workspace: "", workspace_name: "", denied: false, how_text: "", has_command: false, at_full: "", at_ago: "" }
+fn empty_use() -> core_bus::TypedVaultUse {
+  core_bus::TypedVaultUse::{ chat_title: "", session: "", station: "", workspace: "", workspace_name: "", denied: false, how_text: "", has_command: false, at_full: "", at_ago: "" }
 }
 
 ///|
-fn uses_sample() -> Array[sfbase::VaultUseRow] {
+fn uses_sample() -> ImmArray[core_bus::TypedVaultUse] {
   collections::arr_map([10, 7], fn(n) {
-    sfbase::VaultUseRow::{ ..empty_use(), chat_title: sf::sample_words(n), how_text: sf::sample_words(14), at_full: sf::sample_words(5) }
-  })
+    core_bus::TypedVaultUse::{ ..empty_use(), chat_title: sf::sample_words(n), how_text: sf::sample_words(14), at_full: sf::sample_words(5) }
+  }).take_imm()
 }
 
 ///|
@@ -552,7 +556,7 @@ fn secret_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Op
 ///|
 /// A field of an item not opened yet (`fv`, as it is now) in `row`: its name over its value as the core masks it, its
 /// eye (opening the item, `open`, this field then shown), a spinner in its place while it opens.
-fn shut_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[sfbase::VaultShutField], open : (String, (codec::Json) -> Unit) -> Unit) -> Unit {
+fn shut_field_node(row : view::View, inst_id : Int, fk : String, fv : () -> Option[core_bus::TypedVaultField], open : (String, (codec::Json) -> Unit) -> Unit) -> Unit {
   sf::secret_value_row_node(row, fn() { collections::opt_map(fv(), fn(f) { f.label }).unwrap_or("") }, fn() { collections::opt_map(fv(), fn(f) { f.value }).unwrap_or("") }, mono=fn() { true }, one_line=true, selectable=false, fn(l) {
     l.pick(fn() { settings::item_opening(inst_id) }, fn(p, opening) {
       // (the spinner in the eye's room while it opens: the line no lower for it)

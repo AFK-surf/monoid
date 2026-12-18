@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -122,7 +123,7 @@ pub struct ArchiveSide {
   pub mut include_subchats : signals::Signal[Bool]
   pub mut filter_ws : String
   pub mut last : Option[codec::Json]
-  pub mut last_days : (Option[codec::Json], Array[sfbase::ArchiveDay])
+  pub mut last_days : (Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])
   pub mut last_ws : String
   pub mut last_ver : signals::Signal[Int]
   pub mut note : signals::Signal[String]

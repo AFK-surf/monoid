@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -1074,7 +1075,7 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[codec::Json], chart
 /// Synchronized 3-row concurrency (`Agent` / `后台任务` / `跨站任务`) + whole-machine CPU + whole-machine memory card
 /// (`usageWorkload`, views/usage-workload.ts): shown on `7 天`, `30 天`, and single-day `15m` drilldown (hidden on `累计`).
 /// Hovering or dragging horizontally across the plot scrubs all three rows in lockstep with zero vertical layout shift.
-fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn usage_workload_node(parent : view::View, wl : () -> Option[codec::Json], buckets_last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], hidden : () -> Bool, page_w : () -> Double, tips? : sf::TipLayer) -> Unit {
   parent.show(fn() {
     let v = wl()
     !hidden() && v is Some(codec::Json::Object(_)) && !settings::flag(v, "empty")
@@ -1101,7 +1102,7 @@ fn wl_head_trailing_below(page_w : Double) -> Bool {
 /// `scrub` and `station`: the page's own, so another page's choice is never this one's. `head_trailing` makes what
 /// stands at the title's line's end (the overview's span and its way to 用量), onto a line of its own where they do not
 /// fit beside it.
-fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, buckets_last~ : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])], head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w : () -> Double, scrub : signals::Signal[Double], station : signals::Signal[String], show_stations : Bool, buckets_last~ : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])], head_trailing? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
   let title_c = signals::computed(fn(_) { settings::text(wl(), "title") }, loc="src/sfpages/usage_node.pion@stillfail")
   let station_sel_c = signals::computed(fn(_) { (settings::text(wl(), "station"), settings::text(wl(), "stationName")) }, loc="src/sfpages/usage_node.pion@stillfail")
   let series_c = signals::computed(fn(_) { settings::strings(wl(), "series") }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1145,12 +1146,12 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     if s_at < 0.0 {
       return -1
     }
-    match collections::arr_search_by(bs, fn(b) { (b.at - s_at).abs() < 1.0 }) {
-      Some(idx) => idx
-      None => -1
+    for i, b in bs {
+      if (b.at - s_at).abs() < 1.0 { return i }
     }
+    -1
   }
-  let active_bucket_c = signals::computed(fn(_) -> Option[sfbase::WorkloadBucket] {
+  let active_bucket_c = signals::computed(fn(_) -> Option[core_bus::TypedWorkloadBucket] {
     let idx = active_idx()
     if idx < 0 {
       return Option::None
@@ -1158,7 +1159,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
     let bs = buckets_c.get()
     if idx < bs.length() { Some(bs[idx]) } else { Option::None }
   }, loc="src/sfpages/usage_node.pion@stillfail")
-  let active_bucket = fn() -> Option[sfbase::WorkloadBucket] { active_bucket_c.get() }
+  let active_bucket = fn() -> Option[core_bus::TypedWorkloadBucket] { active_bucket_c.get() }
   k.owns(fn() {
     chart_ref.v = Option::None
     active_bucket_c.dispose()
@@ -1265,7 +1266,7 @@ fn workload_charts_body(k : view::View, wl : () -> Option[codec::Json], page_w :
       }
     })
     |> ignore
-    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (sfbase::WorkloadBucket) -> String, scrub_short : (sfbase::WorkloadBucket) -> String) {
+    let make_row_head = fn(row_box : view::View, summary_fn : () -> Option[codec::Json], scrub_full : (core_bus::TypedWorkloadBucket) -> String, scrub_short : (core_bus::TypedWorkloadBucket) -> String) {
       row_box.box(fn(hdr) {
         hdr.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         sf::words_node(hdr, fn() { settings::text(summary_fn(), "title") }, fn() { ug_wl_row_title }, loc="src/sfpages/usage_node.pion@stillfail")
@@ -1987,7 +1988,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
   }
   let last_workload : signals::Ref[((String, Int, String, String), Option[codec::Json])] = signals::ref_new((("", 0, "", ""), Option::None))
   // (its buckets read as it comes, while it is still found typed: the charts drawn later of a head kept read these)
-  let wl_buckets : signals::Ref[(Option[codec::Json], Array[sfbase::WorkloadBucket])] = signals::ref_new((Option::None, []))
+  let wl_buckets : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedWorkloadBucket])] = signals::ref_new((Option::None, []))
   let workload = fn() {
     if !(sfbase::usage_workload_enabled.v)() {
       return None
