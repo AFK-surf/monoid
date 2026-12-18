@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -21,10 +22,10 @@ import "view"
 /// folder gone into, a file read, played, previewed or saved), another folder shown under the root (by its path;
 /// `replace`: as the keys go, not a step back each), what is chosen previewed (space), the chosen asked to be deleted.
 pub struct BrowseDoes {
-  pub open : (sfbase::DriveAt, sfbase::DvEntry) -> Unit
+  pub open : (sfbase::DriveAt, core_bus::TypedDriveEntry) -> Unit
   pub go : (String, Bool) -> Unit
-  pub preview : (sfbase::DriveAt, sfbase::DvEntry) -> Unit
-  pub remove : (Array[(sfbase::DriveAt, sfbase::DvEntry)]) -> Unit
+  pub preview : (sfbase::DriveAt, core_bus::TypedDriveEntry) -> Unit
+  pub remove : (Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)]) -> Unit
 }
 
 ///|
@@ -398,7 +399,7 @@ pub fn Browse::arrangement(self : Browse, src : sfbase::Source) -> sfbase::Arran
 
 ///|
 /// The folder `folder`'s entries in the order shown, as the core says them; None while it has not.
-pub fn Browse::arranged(self : Browse, src : sfbase::Source, folder : String) -> Option[Array[sfbase::DvEntry]] {
+pub fn Browse::arranged(self : Browse, src : sfbase::Source, folder : String) -> Option[ImmArray[core_bus::TypedDriveEntry]] {
   let at = (self.at)()
   let entries = sfbase::dv_entries(src, at.station, at.root.unwrap_or(""), folder).unwrap_or([])
   match self.shown(src) {
@@ -445,15 +446,15 @@ pub fn Browse::renaming_now(self : Browse) -> Option[String] {
 
 ///|
 /// A folder's entries as its station said them (held), by its path under the root.
-fn Browse::held(self : Browse, src : sfbase::Source, folder : String) -> Array[sfbase::DvEntry] {
+fn Browse::held(self : Browse, src : sfbase::Source, folder : String) -> ImmArray[core_bus::TypedDriveEntry] {
   let at = (self.at)()
   sfbase::dv_entries(src, at.station, at.root.unwrap_or(""), folder).unwrap_or([])
 }
 
 ///|
-fn Browse::entries_by_name(self : Browse, src : sfbase::Source, folder : String) -> Map[String, sfbase::DvEntry] {
+fn Browse::entries_by_name(self : Browse, src : sfbase::Source, folder : String) -> Map[String, core_bus::TypedDriveEntry] {
   let held = self.held(src, folder)
-  let by_name : Map[String, sfbase::DvEntry] = Map::new()
+  let by_name : Map[String, core_bus::TypedDriveEntry] = Map::new()
   for let mut i = 0; i < held.length(); i = i + 1 {
     let x = held[i]
     if !by_name.contains(x.name) {
@@ -464,7 +465,7 @@ fn Browse::entries_by_name(self : Browse, src : sfbase::Source, folder : String)
 }
 
 ///|
-fn Browse::entry_of(self : Browse, src : sfbase::Source, folder : String, name : String) -> Option[sfbase::DvEntry] {
+fn Browse::entry_of(self : Browse, src : sfbase::Source, folder : String, name : String) -> Option[core_bus::TypedDriveEntry] {
   let held = self.held(src, folder)
   for let mut i = 0; i < held.length(); i = i + 1 {
     if held[i].name == name {
@@ -497,7 +498,7 @@ fn browse_after(src : sfbase::Source, b : Browse, done : codec::Json) -> Unit {
     g if (match g { Some(codec::Json::Object(_)) => true, _ => false }) => (b.does.go)(settings::text(g, "path"), settings::flag(g, "replace"))
     _ => ()
   }
-  let entry = fn(s : Option[codec::Json]) -> Array[(sfbase::DriveAt, sfbase::DvEntry)] {
+  let entry = fn(s : Option[codec::Json]) -> Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] {
     match b.entry_of(src, settings::text(s, "folder"), settings::text(s, "name")) {
       Some(e) => [(b.at_of(settings::text(s, "folder")), e)]
       Option::None => []
@@ -517,9 +518,9 @@ fn browse_after(src : sfbase::Source, b : Browse, done : codec::Json) -> Unit {
   }
   match settings::field(d, "remove") {
     Some(codec::Json::Array(list)) => {
-      let all : Array[(sfbase::DriveAt, sfbase::DvEntry)] = []
+      let all : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] = []
       if list.length() > 1 {
-        let by_folder : Map[String, Map[String, sfbase::DvEntry]] = Map::new()
+        let by_folder : Map[String, Map[String, core_bus::TypedDriveEntry]] = Map::new()
         for s in list {
           let item = Some(s)
           let folder = settings::text(item, "folder")
@@ -591,7 +592,7 @@ pub fn Browse::choose(self : Browse, src : sfbase::Source, folder : String, name
 
 ///|
 /// What is chosen, if `entry` is among it; else `entry` alone (what a menu or a drag of that row is about).
-pub fn Browse::chosen_with(self : Browse, src : sfbase::Source, folder : String, e : sfbase::DvEntry) -> Array[(sfbase::DriveAt, sfbase::DvEntry)] {
+pub fn Browse::chosen_with(self : Browse, src : sfbase::Source, folder : String, e : core_bus::TypedDriveEntry) -> Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] {
   let said = self.chosen(src)
   // (as the core last answered, where its topic has not told anything since)
   let ch = match browse_place(self.key).answered {
@@ -601,7 +602,7 @@ pub fn Browse::chosen_with(self : Browse, src : sfbase::Source, folder : String,
   if ch.folder == folder && ch.names.contains(e.name) && ch.names.length() > 1 {
     let by_name = self.entries_by_name(src, folder)
     let at = self.at_of(folder)
-    let out : Array[(sfbase::DriveAt, sfbase::DvEntry)] = []
+    let out : Array[(sfbase::DriveAt, core_bus::TypedDriveEntry)] = []
     for n in ch.names {
       match by_name.get(n) {
         Some(x) => out.push((at, x))
@@ -667,7 +668,7 @@ fn browse_rename_start(b : Browse, folder : String, name : String, dir : Bool) -
 
 ///|
 /// A row's name changed in place from here (its menu's 重命名): chosen, its field shown.
-pub fn Browse::start_rename(self : Browse, src : sfbase::Source, folder : String, e : sfbase::DvEntry) -> Unit {
+pub fn Browse::start_rename(self : Browse, src : sfbase::Source, folder : String, e : core_bus::TypedDriveEntry) -> Unit {
   browse_send(src, self, ({ let pairs : Array[(String, codec::Json)] = [("act", codec::Json::String("choose")), ("folder", codec::Json::String(folder)), ("name", codec::Json::String(e.name))]; collections::ordered_map_from_array(pairs) }))
   browse_rename_start(self, folder, e.name, e.dir)
 }
@@ -681,7 +682,7 @@ pub fn Browse::rename_field(self : Browse) -> ui::Field {
 ///|
 /// The name being changed done (None: left as it was): the station asked, chosen under its new name as soon as it
 /// has it; what is wrong with the name said.
-pub fn Browse::rename(self : Browse, src : sfbase::Source, folder : String, e : sfbase::DvEntry, to : Option[String]) -> Unit {
+pub fn Browse::rename(self : Browse, src : sfbase::Source, folder : String, e : core_bus::TypedDriveEntry, to : Option[String]) -> Unit {
   let p = browse_place(self.key)
   p.renaming.set(Option::None)
   let name = match to {

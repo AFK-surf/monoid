@@ -45,6 +45,7 @@ test "what a search and the @ menu find read typed agree with their JSON for eve
   let typed = search_view(head)
   let plain = search_view(tt_codec(text))
   if typed != plain || typed.chats.length() != 4 || typed.messages.length() != 3 || typed.groups.length() != 2 { panic("search view") }
+  if !physical_equal(typed.groups, snap.groups) || physical_equal(plain.groups, snap.groups) { panic("typed groups copied") }
   if !typed.chats[0].other_station || typed.chats[0].found != Some("found") || typed.chats[0].marks != [(1, 3), (0, 0), (0, 0)] || !typed.reading || typed.wait_text != Some("W") || !typed.chats_more { panic("fields") }
   if typed.groups[0].items[0].open is Option::None || typed.groups[0].items[1].open is Some(_) || typed.messages[1].chat != plain.messages[1].chat { panic("odd fields") }
   let found = chat_search_items_of(Some(chat_head))
