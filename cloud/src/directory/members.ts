@@ -330,7 +330,12 @@ export class DirectoryMembers {
       if (this.#host.lockMembers(workspace)?.has(target)) fail(409, "lock_member_required");
     }
     if (row!.role === "owner") this.#keepAnOwner(workspace);
-    this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, target);
+    let unnamed = false;
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.run("DELETE FROM members WHERE workspace = ? AND sub = ?", workspace, target);
+      // (an org's policy names no one gone from its workspace: let in again, they start from what everyone has)
+      if (org) unnamed = this.#host.orgUserGoneTx(workspace, target);
+    });
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", target)?.email as string | undefined;
     if (email) this.forgetMailRetry(workspace, email);
     const removedShared = this.#host.rigsGone(workspace, target);
@@ -338,6 +343,7 @@ export class DirectoryMembers {
     const ownerRemoved = row!.role === "owner";
     this.#host.changed(workspace, true, [target], null, "all", removedShared || (ownerRemoved && this.#db.peerWorkspaces(workspace).length > 0));
     if (ownerRemoved) this.#host.notifyStationPeers(workspace);
+    if (unnamed) this.#host.orgWorkspacesTold(org!.id as string);
     await this.#host.delivered();
   }
 
@@ -377,10 +383,10 @@ export class DirectoryMembers {
     }
     const appleTokens: string[] = [];
     let keysRevoked = 0;
-    let leftOrgs: string[] = [];
+    let left: { orgs: string[]; unnamed: string[] } = { orgs: [], unnamed: [] };
     this.#db.ctx.storage.transactionSync(() => {
       keysRevoked = this.#host.revokeAdminKeysOf(sub);
-      leftOrgs = this.#host.orgAccountGoneTx(sub, email ?? null);
+      left = this.#host.orgAccountGoneTx(sub, email ?? null);
       for (const row of this.#db.rows("SELECT refresh_token FROM apple_identities WHERE user_sub = ? AND refresh_token IS NOT NULL", sub)) {
         if (typeof row.refresh_token === "string" && row.refresh_token) appleTokens.push(row.refresh_token);
       }
@@ -400,7 +406,9 @@ export class DirectoryMembers {
     });
     this.#host.resetDevicesSeen({ sub });
     this.#host.tell([sub], LIST);
-    this.#host.orgsTold(leftOrgs);
+    // (the workspaces whose policies named it: what those name now told to their people, as it changed after they left)
+    for (const workspace of left.unnamed) this.#host.changed(workspace, true, [], null, "none");
+    this.#host.orgsTold(left.orgs);
     this.#host.adminChanged("users", "workspaces", "feedback", ...(keysRevoked > 0 ? (["keys"] as const) : []));
     await this.#host.delivered();
     return { appleTokens };

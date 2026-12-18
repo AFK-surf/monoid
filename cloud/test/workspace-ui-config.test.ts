@@ -40,7 +40,8 @@ test("ui_config: the patch is checked whole, merged into what is kept, and none 
   assert.equal(parseUiConfig(""), null);
   assert.equal(parseUiConfig("not json"), null);
   assert.equal(parseUiConfig("[]"), null);
-  assert.equal(parseUiConfig('{"chats_mine_only":false}'), null);
+  assert.deepEqual(parseUiConfig('{"chats_mine_only":false}'), { chats_mine_only: false }, "an org's workspace keeps it off apart from its default");
+  assert.deepEqual(uiConfigOf('{"chats_mine_only":false}'), {});
   assert.deepEqual(parseUiConfig('{"chats_mine_only":true,"later":true}'), { chats_mine_only: true }, "a switch this cloud does not know is not said");
   assert.deepEqual(uiConfigOf(null), {});
   assert.deepEqual(uiConfigOf('{"chats_mine_only":true}'), { ui_config: { chats_mine_only: true } });

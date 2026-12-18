@@ -1,0 +1,397 @@
+// A workspace's client features: what of its people's app is turned off, and for whom (its `ui_config`, the cloud's
+// `WorkspaceUiPolicy`, directory/types.ts `resolveUiConfig`): chats of one's own alone, and each feature shown to
+// everyone, to its managers alone, to departments and people chosen, or to no one. An org's workspace keeps what runs
+// and manages it off and the rest on, and its members to their own chats, until its console says otherwise: what is
+// kept is only what differs from that. Each change sends its one key.
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "codec"
+import "signals"
+import "view"
+
+// What an org's workspace keeps off until it is opened (the cloud's `ORG_DEFAULT_OFF_FEATURES`): its running and
+// managing. The rest is its people's everyday app, shown to everyone until it is narrowed.
+let managed_features : Array[String] = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"]
+let daily_features : Array[String] = ["board", "attention", "archive", "chat_share", "progress", "files", "presets", "memory", "jobs", "tags"]
+
+// Who a feature is shown to: everyone, the workspace's managers alone, those chosen, no one.
+let client_modes : Array[String] = ["all", "managers", "some", "off"]
+
+fn feature_icon(key : String) -> comma_icons::Icon {
+  match key {
+    "usage" => comma_icons::outlined_chart_3
+    "profiles" => comma_icons::outlined_people_circle
+    "stations" => comma_icons::outlined_devices
+    "vault" => comma_icons::outlined_key_2
+    "remote" => comma_icons::outlined_window_cursor
+    "connects" => comma_icons::outlined_api_connection
+    "mcp" => comma_icons::outlined_code_brackets
+    "plugins" => comma_icons::outlined_puzzle
+    "archiving" => comma_icons::outlined_clock
+    "backup" => comma_icons::outlined_cloud_upload
+    "board" => comma_icons::outlined_layout_column
+    "attention" => comma_icons::outlined_bell
+    "archive" => comma_icons::outlined_archive_1
+    "chat_share" => comma_icons::outlined_send
+    "progress" => comma_icons::outlined_gauge
+    "files" => comma_icons::outlined_folder_1
+    "presets" => comma_icons::outlined_settings_slider_three
+    "memory" => comma_icons::outlined_sparkles_two
+    "jobs" => comma_icons::outlined_calendar_repeat
+    _ => comma_icons::outlined_tag
+  }
+}
+
+fn feature_rule(ws : codec::Json, key : String) -> codec::Json { get(get(get(ws, "ui_config"), "features"), key) }
+
+// What a feature is with nothing kept for it (the cloud's `defaultFeatureRule` of an org's workspace).
+fn default_mode(key : String) -> String { if has(managed_features, key) { "off" } else { "all" } }
+
+fn feature_mode(ws : codec::Json, key : String) -> String {
+  match feature_rule(ws, key) {
+    codec::Json::String(s) => if s == "off" || s == "managers" || s == "all" { s } else { default_mode(key) }
+    codec::Json::Object(_) => "some"
+    _ => default_mode(key)
+  }
+}
+
+fn feature_custom(ws : codec::Json, key : String) -> Bool { feature_mode(ws, key) != default_mode(key) }
+
+// (anything apart from the defaults at all, as the groups count it: what restoring them would take back)
+fn client_customized(ws : codec::Json) -> Bool { opened_count(ws) > 0 || narrowed_count(ws) > 0 }
+
+// (on unless turned off: an org's workspace shows its members their own chats alone by default)
+fn mine_only(ws : codec::Json) -> Bool { str(get(ws, "ui_config"), "chats_mine_only") != "false" }
+
+fn opened_count(ws : codec::Json) -> Int {
+  let mut n = 0
+  for k in managed_features { if feature_custom(ws, k) { n += 1 } }
+  n
+}
+
+fn narrowed_count(ws : codec::Json) -> Int {
+  // (the chat switch heads the everyday group: shown every chat is one change of it too)
+  let mut n = if mine_only(ws) { 0 } else { 1 }
+  for k in daily_features { if feature_custom(ws, k) { n += 1 } }
+  n
+}
+
+// Whom an audience names, briefly: its first department (and how many), its people counted, its managers.
+fn audience_summary(a : App, rule : codec::Json) -> String {
+  let parts : Array[String] = []
+  let teams = words_of(rule, "teams")
+  if teams.length() == 1 { parts.push(team_name(a, teams[0])) }
+  else if teams.length() > 1 { parts.push(tr(a, "client.sumTeams").replace("{t}", team_name(a, teams[0])).replace("{n}", teams.length().to_string())) }
+  let users = words_of(rule, "users")
+  if users.length() > 0 { parts.push(tr(a, "client.sumUsers").replace("{n}", users.length().to_string())) }
+  if str(rule, "managers") == "true" { parts.push(tr(a, "client.sumManagers")) }
+  parts.join(tr(a, "client.sep"))
+}
+
+fn client_patch(a : App, ws : String, body : String) -> Unit {
+  write(a, "PATCH", "/workspaces/" + ws, obj([("ui_config", body)]))
+}
+
+// A feature put to everyone, its managers or no one at once; to those chosen, through the audience dialog.
+fn set_feature(a : App, ws : codec::Json, key : String, mode : String) -> Unit {
+  if a.busy || !manages_space(a, ws) { return }
+  if mode == "some" { open_audience(a, ws, key); return }
+  if feature_mode(ws, key) == mode { return }
+  client_patch(a, str(ws, "id"), obj([("features", obj([(key, q(mode))]))]))
+}
+
+fn open_audience(a : App, ws : codec::Json, key : String) -> Unit {
+  if a.busy || !manages_space(a, ws) { return }
+  open_dialog(a, "clientAudience", json(obj([("id", q(str(ws, "id"))), ("key", q(key)), ("rule", feature_rule(ws, key).stringify())])))
+}
+
+fn set_mine_only(a : App, ws : codec::Json, on : Bool) -> Unit {
+  if a.busy || !manages_space(a, ws) || mine_only(ws) == on { return }
+  client_patch(a, str(ws, "id"), obj([("chats_mine_only", on.to_string())]))
+}
+
+// The audience dialog's choice as the cloud keeps it (directory/types.ts `ruleOf`).
+fn audience_body(a : App) -> String {
+  let teams : Array[String] = []
+  for t in a.selected { teams.push(q(t)) }
+  let users : Array[String] = []
+  for u in a.team_added { users.push(q(u)) }
+  obj([("features", obj([(str(a.item, "key"), obj([("teams", list_of(teams)), ("users", list_of(users)), ("managers", a.checked.to_string())]))]))])
+}
+
+fn audience_empty(a : App) -> Bool { a.selected.length() == 0 && a.team_added.length() == 0 && !a.checked }
+
+fn space_client(n : view::View, a : App, layer : comma_ui::Layer, ws : codec::Json) -> Unit {
+  let c = page_colors()
+  let can = manages_space(a, ws)
+  n.box(fn(page) {
+    page.rigid().max_width(880.0).gap(32.0)
+    section_head(page, a, tr(a, "client.title"), tr(a, "client.hint"), fn(k) {
+      // (only where there is something to take back: never a dead button)
+      if can && client_customized(ws) {
+        command(k, a, tr(a, "client.reset"), fn() { if !a.busy && client_customized(current_space(a)) { open_dialog(a, "clientReset", current_space(a)) } })
+      }
+    })
+    let opened = opened_count(ws)
+    feature_group(page, a, layer, ws, "managed", managed_features, can, c, if opened == 0 { tr(a, "client.allClosed") } else { tr(a, "client.openCount").replace("{n}", opened.to_string()).replace("{total}", managed_features.length().to_string()) }, fn(_) { () })
+    let narrowed = narrowed_count(ws)
+    feature_group(page, a, layer, ws, "daily", daily_features, can, c, if narrowed == 0 { "" } else { tr(a, "client.changedCount").replace("{n}", narrowed.to_string()) }, fn(box) {
+      setting_row(box, a, tr(a, "client.mineOnly"), tr(a, "client.mineOnlyHint"), fn(k) {
+        if can {
+          let on = mine_only(ws)
+          comma_ui::toggle_node(k, fn() { on }, fn(v) { set_mine_only(a, current_space(a), v) }, fn() { tr(a, "client.mineOnly") }, disabled=fn() { let _ = a.redraw.get(); a.busy }, under=fn() { surface_ground(a) }, checked_ground=fn() { ink_of(a.dark, false) }, checked_knob_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() }) |> ignore
+        } else {
+          scope_label(k, a, tr(a, if mine_only(ws) { "on" } else { "off" }), !mine_only(ws))
+        }
+      })
+      comma_ui::divider_node(box)
+    })
+  })
+}
+
+// One of the page's two groups: its title, a quiet count of what differs from the defaults at its trailing edge, its
+// hint, and its features' rows (`lead`, rows of its own above them).
+fn feature_group(n : view::View, a : App, layer : comma_ui::Layer, ws : codec::Json, name : String, keys : Array[String], can : Bool, c : comma_tokens::Colors, count : String, lead : (view::View) -> Unit) -> Unit {
+  n.box(fn(sec) {
+    sec.rigid().gap(12.0)
+    sec.box(fn(h) {
+      h.rigid().gap(2.0)
+      h.box(fn(r) {
+        r.rigid().row(true).lines_up(view::Along::Middle).gap(12.0)
+        r.box(fn(t) { t.fill().min_width(0.0); text(t, tr(a, "client.group." + name), c.text_primary, weight=500) })
+        if count != "" { r.box(fn(t) { t.rigid(); single(t, count, c.text_tertiary, small=true) }) }
+      })
+      text(h, tr(a, "client.group." + name + "Hint"), c.text_tertiary, role=small_type)
+    })
+    panel(sec, a, fn(box) {
+      lead(box)
+      for i in 0..<keys.length() {
+        if i > 0 { comma_ui::divider_node(box) }
+        feature_row(box, a, layer, ws, keys[i], can, c)
+      }
+    }) |> ignore
+  })
+}
+
+// A feature's row, one line wide and narrow alike: its icon (in ink where it differs from its default), title, hint and,
+// for those chosen, whom it names; its one scope control at the trailing edge.
+fn feature_row(n : view::View, a : App, layer : comma_ui::Layer, ws : codec::Json, key : String, can : Bool, c : comma_tokens::Colors) -> Unit {
+  let mode = feature_mode(ws, key)
+  let custom = mode != default_mode(key)
+  n.box(fn(r) {
+    r.rigid().row(true).lines_up(view::Along::Middle).pad_xy(if a.narrow { 16.0 } else { 20.0 }, 12.0).gap(if a.narrow { 12.0 } else { 16.0 })
+    r.box(fn(l) {
+      l.fill().min_width(0.0).row(true).lines_up(view::Along::Start).gap(12.0)
+      comma_ui::icon_node(l, feature_icon(key), 16.0, fn() { if custom { c.text_primary } else { c.text_tertiary } }).margin((0.0, 2.0, 0.0, 0.0)) |> ignore
+      l.box(fn(t) {
+        t.fill().min_width(0.0).gap(2.0)
+        text(t, tr(a, "feat." + key), c.text_primary, weight=500)
+        text(t, tr(a, "feat." + key + ".hint"), c.text_tertiary, role=small_type)
+        if mode == "some" {
+          t.box(fn(s) {
+            // (whole on a phone, over as many lines as it takes: whom it names is never cut short there)
+            s.row(true).lines_up(if a.narrow { view::Along::Start } else { view::Along::Middle }).gap(4.0).min_width(0.0).margin((0.0, 2.0, 0.0, 0.0))
+            comma_ui::icon_node(s, comma_icons::outlined_people_group_2, 12.0, fn() { c.text_tertiary }).margin((0.0, if a.narrow { 2.0 } else { 0.0 }, 0.0, 0.0)) |> ignore
+            if a.narrow {
+              s.box(fn(w) { w.fill().min_width(0.0); text(w, audience_summary(a, feature_rule(ws, key)), c.text_secondary, role=small_type) })
+            } else {
+              single(s, audience_summary(a, feature_rule(ws, key)), c.text_secondary, small=true)
+            }
+          })
+        }
+      })
+    })
+    r.box(fn(k) {
+      k.rigid()
+      scope_control(k, a, layer, ws, key, mode, custom, can)
+    })
+  })
+}
+
+// What a mode is called on its control: no one is `closed` among what runs and manages a workspace, `hidden` among the rest.
+fn mode_words(a : App, key : String, mode : String) -> String {
+  if mode == "off" && !has(managed_features, key) { tr(a, "client.state.hidden") } else { tr(a, "client.state." + mode) }
+}
+
+// A feature's scope, one control: at its default it steps back (quiet words); set apart, it stands out in a soft
+// neutral ground, a hairline and ink. Its managers open a menu of the four; whoever else reads sees the same words.
+fn scope_control(n : view::View, a : App, layer : comma_ui::Layer, ws : codec::Json, key : String, mode : String, custom : Bool, can : Bool) -> Unit {
+  let c = page_colors()
+  let title = tr(a, "feat." + key)
+  if !can {
+    scope_label(n, a, mode_words(a, key, mode), custom)
+    return
+  }
+  let open = signals::signal(false)
+  let b = comma_ui::button_node(n, fn() { mode_words(a, key, mode) }, fn() { open.set(!open.get()) }, trailing=comma_icons::outlined_chevron_down_small,
+    hierarchy=comma_ui::Hierarchy::TertiaryGray, size=comma_ui::Size::Xs, height=if a.narrow { 44.0 } else { 32.0 },
+    words_shown=fn() { mode_words(a, key, mode) }, disabled=fn() { let _ = a.redraw.get(); a.busy },
+    rest_ink=fn() { if custom { c.text_primary } else { c.text_tertiary } },
+    rest_ground?=if custom { Some(fn() { scope_ground(a) }) } else { None })
+  b.pad_xy(10.0, 0.0)
+  if custom { b.edge((0.5, c.border_primary)) |> ignore }
+  let label = fn(m : String) -> String { mode_words(a, key, m) }
+  comma_ui::menu_node(layer, b, open, fn() {
+    let def = default_mode(key)
+    [comma_ui::menu_item(label("all"), fn() { set_feature(a, current_space(a), key, "all") }, checked=mode == "all", note=if def == "all" { tr(a, "client.default") } else { "" }),
+      comma_ui::menu_item(label("managers"), fn() { set_feature(a, current_space(a), key, "managers") }, checked=mode == "managers"),
+      comma_ui::menu_item(tr(a, if mode == "some" { "client.menu.editSome" } else { "client.menu.some" }), fn() { open_audience(a, current_space(a), key) }, checked=mode == "some"),
+      comma_ui::menu_item(label("off"), fn() { set_feature(a, current_space(a), key, "off") }, checked=mode == "off", note=if def == "off" { tr(a, "client.default") } else { "" }, divided=true)]
+  }, label=title, along=view::Along::End, width=220.0)
+}
+
+// (the soft neutral ground a scope set apart stands on)
+fn scope_ground(a : App) -> Int64 {
+  let c = page_colors()
+  if a.dark { c.bg_tertiary } else { c.bg_secondary }
+}
+
+// A scope as read alone: the control's words and look, nothing to press.
+fn scope_label(n : view::View, a : App, words : String, custom : Bool) -> Unit {
+  let c = page_colors()
+  n.box(fn(p) {
+    p.rigid().row(true).lines_up(view::Along::Middle).min_height(32.0).pad_xy(10.0, 0.0)
+    if custom { p.ground(scope_ground(a)).edge((0.5, c.border_primary)).radius(comma_tokens::radius_md) |> ignore }
+    single(p, words, if custom { c.text_primary } else { c.text_tertiary }, strong=custom)
+  })
+}
+
+// The audience dialog: the feature it is for, the workspace's managers too or not, and side by side (stacked on a phone)
+// departments (each with those under it, shown as let in through the one checked above them) and people (searched),
+// each in a list of its own height; beneath them, whom the choice comes to.
+fn audience_form(n : view::View, a : App) -> Unit {
+  let c = page_colors()
+  let key = str(a.item, "key")
+  subject(n, a, tr(a, "feat." + key), tr(a, "feat." + key + ".hint"), plain=true)
+  n.box(fn(row) {
+    row.rigid().row(true).lines_up(view::Along::Middle).gap(12.0)
+    row.box(fn(t) {
+      t.fill().min_width(0.0).gap(2.0)
+      text(t, tr(a, "client.withManagers"), c.text_primary, weight=500)
+      text(t, tr(a, "client.withManagersHint"), c.text_tertiary, role=small_type)
+    })
+    comma_ui::toggle_node(row, fn() { let _ = a.form_tick.get(); a.checked }, fn(v) { if !a.busy { a.checked = v; draw(a) } }, fn() { tr(a, "client.withManagers") }, disabled=fn() { let _ = a.form_tick.get(); a.busy }, checked_ground=fn() { ink_of(a.dark, false) }, checked_knob_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() }) |> ignore
+  })
+  comma_ui::divider_node(n)
+  let people = audience_people(a)
+  n.box(fn(cols) {
+    cols.rigid().gap(if a.narrow { 16.0 } else { 20.0 })
+    // (lined up by stretching, the default: the line between the columns as tall as the taller)
+    if !a.narrow { cols.row(true) }
+    audience_column(cols, a, fn(col) {
+      label_head(col, a, "client.teams")
+      text(col, tr(a, "client.teamsHint"), c.text_tertiary, role=small_type)
+    }, fn(list) {
+      if a.teams.length() == 0 {
+        text(list, tr(a, "noTree"), c.text_tertiary)
+      } else {
+        list.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); a.selected.join(",") }, fn(l, _) {
+          l.rigid()
+          for t in a.teams { audience_team(l, a, t) }
+        })
+      }
+    })
+    if !a.narrow { cols.box(fn(d) { d.rigid().width(0.5).ground(c.border_primary) }) }
+    audience_column(cols, a, fn(col) {
+      label_head(col, a, "client.members")
+      entry(col, a, a.fields[0], tr(a, "searchMembers"))
+    }, fn(list) {
+      list.pick(fn() { let _ = a.redraw.get(); ascii_lower(a.fields[0].text().trim()) }, fn(box, query) {
+        box.rigid()
+        let hits : Array[codec::Json] = []
+        // (those checked are always listed, so what is chosen can be seen and taken out; the rest as searched)
+        for m in people { if has(a.team_added, str(m, "sub")) || query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query) { hits.push(m) } }
+        if hits.length() == 0 { text(box, tr(a, "noMatch"), c.text_tertiary); return }
+        for m in hits {
+          let sub = str(m, "sub")
+          let name = str(m, "name")
+          let email = str(m, "email")
+          let label = if name != "" { name } else if email != "" { email } else { sub }
+          option_row(box, a, label, fn() { has(a.team_added, sub) }, fn() { a.team_added = toggle(a.team_added, sub); draw(a) }, hint=if name != "" { email } else { "" })
+        }
+      })
+    })
+  })
+  n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); (audience_empty(a), audience_body(a)) }, fn(box, state) {
+    box.gap(comma_tokens::space_lg)
+    let (empty, _) = state
+    if empty {
+      caution(box, tr(a, "client.needOne"))
+    } else {
+      box.box(fn(p) {
+        p.rigid().row(true).lines_up(view::Along::Middle).gap(6.0)
+        comma_ui::icon_node(p, comma_icons::outlined_people_group_2, 12.0, fn() { c.text_tertiary }) |> ignore
+        single(p, tr(a, "client.preview").replace("{s}", audience_summary(a, audience_rule(a))), c.text_secondary, small=true)
+      })
+    }
+  })
+}
+
+// The rule the dialog holds now, as `audience_summary` reads one.
+fn audience_rule(a : App) -> codec::Json {
+  let teams : Array[String] = []
+  for t in a.selected { teams.push(q(t)) }
+  let users : Array[String] = []
+  for u in a.team_added { users.push(q(u)) }
+  json(obj([("teams", list_of(teams)), ("users", list_of(users)), ("managers", a.checked.to_string())]))
+}
+
+// One of the dialog's two lists: its head, then its rows in a list of its own height on a wide screen (each column
+// seen whole beside the other), in the dialog's own scroll on a phone.
+fn audience_column(n : view::View, a : App, head : (view::View) -> Unit, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(col) {
+    col.min_width(0.0).gap(8.0)
+    if a.narrow { col.rigid() } else { col.fill() }
+    col.box(fn(h) { h.rigid().gap(4.0); head(h) })
+    if a.narrow {
+      col.box(fn(l) { l.rigid(); body(l) })
+    } else {
+      // (a gutter inside its clip, as the dialog's own scroll keeps, so the boxes' shadows are not cut)
+      let gutter = comma_tokens::space_xs
+      comma_ui::scroll_area_node(col, fn(l) { l.pad_xy(0.0, gutter).margin((gutter, 0.0, gutter, 0.0)); body(l) }).margin((-gutter, 0.0, -gutter, 0.0)).grow(0.0).basis(None).max_height(fn() { Some(300.0) }) |> ignore
+    }
+  })
+}
+
+// The nearest department above `t` that is checked, if one is: `t`'s people are in through it already.
+fn checked_above(a : App, t : codec::Json) -> Option[codec::Json] {
+  let path = str(t, "path")
+  let mut best : Option[codec::Json] = None
+  for s in a.selected {
+    let up = team(a, s)
+    let p = str(up, "path")
+    if p == "" || p == path || !path.starts_with(p) { continue }
+    match best { Some(b) => if str(b, "path").length() < p.length() { best = Some(up) }, None => best = Some(up) }
+  }
+  best
+}
+
+fn audience_team(n : view::View, a : App, t : codec::Json) -> Unit {
+  let id = str(t, "id")
+  let on = has(a.selected, id)
+  let above = if on { None } else { checked_above(a, t) }
+  n.box(fn(i) {
+    i.rigid().padding((16.0 * depth_of(t).to_double(), 0.0, 0.0, 0.0))
+    let hint = match above { Some(up) => tr(a, "inheritedFrom").replace("{t}", str(up, "name")), None => "" }
+    let v = comma_ui::check_node(i, fn() { on }, fn(_) { if !a.busy && above is None { a.selected = toggle(a.selected, id); draw(a) } }, fn() { str(t, "name") },
+      show_label=true, hint=hint, mixed=fn() { above is Some(_) }, disabled=fn() { let _ = a.form_tick.get(); a.busy || above is Some(_) },
+      checked_ground=fn() { ink_of(a.dark, false) }, checked_ink=fn() { knob_ink(a) }, focus_ink=fn() { comma_ui::focus_ink_gray() })
+    v.min_height(if a.narrow { 44.0 } else { comma_tokens::space_3xl }).lines_up(view::Along::Start).pad_xy(0.0, 8.0)
+    let kids = v.kids()
+    if kids.length() > 0 && hint == "" { kids[0].margin((0.0, 2.0, 0.0, 0.0)) }
+  })
+}
+
+// Whom the people list offers: those chosen first (one no longer active, or a guest of the workspace, kept so it can
+// be taken out), then the organization's other active people. The order is the one the dialog opened with and stays
+// while it is open: a row ticked or unticked keeps its place under the pointer, and a guest unticked stays to be
+// ticked again, rather than the list jumping or the row going at the click.
+fn audience_people(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for sub in a.team_added {
+    out.push(match find(a.members, "sub", sub) { Some(m) => m, None => json(obj([("sub", q(sub)), ("name", q("")), ("email", q(""))])) })
+  }
+  for m in a.members { if member_status(m) == "active" && !has(a.team_added, str(m, "sub")) { out.push(m) } }
+  out
+}

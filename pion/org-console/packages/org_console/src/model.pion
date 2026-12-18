@@ -965,6 +965,14 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "stationMove" => a.option = ""
     "stationWorkspace" => a.option = str(item, "workspace_id")
     "spaceTeam" => a.option = str(item, "team_id")
+    // (an audience chosen before is shown as it is; a new one lets the workspace's managers in to begin with)
+    "clientAudience" => {
+      let rule = get(item, "rule")
+      match rule {
+        codec::Json::Object(_) => { a.selected = words_of(rule, "teams"); a.team_added = words_of(rule, "users"); a.checked = str(rule, "managers") == "true" }
+        _ => a.checked = true
+      }
+    }
     _ => ()
   }
   draw(a)
