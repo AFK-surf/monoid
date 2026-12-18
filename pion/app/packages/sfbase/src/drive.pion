@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -84,6 +85,27 @@ pub fn dv_entries(src : Source, station : String, root : String, path : String) 
 /// A folder's entries as the core's `drive` topic gives them.
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: dv_entries_read
+
+///|
+/// The typed folder a `drive` value `v` came with (`core::typed_views`; never kept, so never in `last_said`).
+pub fn drive_typed_of(v : codec::Json) -> Option[core_bus::TypedDriveView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Drive(snap)) => Some(snap)
+    _ => Option::None
+  }
+}
+
+///|
+/// A folder's entries: those of its typed folder where it came so, else read of its JSON.
+pub fn dv_entries_of(v : codec::Json) -> Array[DvEntry] {
+  guard drive_typed_of(v) is Some(snap) else { return collections::arr_map(settings::items(Some(v), "entries"), dv_entry) }
+  let out : Array[DvEntry] = Array::with_capacity(snap.entries.length())
+  for i in 0..<snap.entries.length() {
+    let e = snap.entries[i]
+    out.push(DvEntry::{ name: e.name, dir: e.dir, size: e.size, mtime: e.mtime, mime: e.mime, kind: e.kind, size_text: e.size_text, time_text: e.time_text })
+  }
+  out
+}
 
 ///|
 pub fn dv_entry(v : codec::Json) -> DvEntry {

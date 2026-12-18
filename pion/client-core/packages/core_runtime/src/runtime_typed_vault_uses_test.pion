@@ -19,9 +19,14 @@ fn rtv_frames() -> String {
 }
 
 fn rtv_value(name : String) -> base_codec::Json {
+  rtv_value_with(name, "x")
+}
+
+/// A value whose use also says `command` (only whether it says one shows).
+fn rtv_value_with(name : String, command : String) -> base_codec::Json {
   base_codec::json_obj([
     ("item", base_codec::json_str("i")),
-    ("uses", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str(name))])])),
+    ("uses", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str(name)), ("command", base_codec::json_str(command))])])),
   ])
 }
 
@@ -29,8 +34,9 @@ test "runtime: vault uses go whole, skip identical rows and leave no base after 
   let h = Harness::new()
   let sess = rtc_session(h, 1)
   let names = ["a"]
+  let commands = ["x"]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
-    if topic.name == "vaultUses" { Some(protocol::CoreEvent::Value(id, rtv_value(names[0]), None)) } else { None }
+    if topic.name == "vaultUses" { Some(protocol::CoreEvent::Value(id, rtv_value_with(names[0], commands[0]), None)) } else { None }
   })
   let ask = fn() {
     pion_rt_test_emitted_clear()
@@ -47,6 +53,10 @@ test "runtime: vault uses go whole, skip identical rows and leave no base after 
   ask()
   if rtv_frames() != "a" || sess.router_typed.vault_uses.length() != 1 { panic("first vault value: " + emitted_text()) }
   if refresh("a") != "" || refresh("b") != "b" { panic("vault refresh") }
+  // a change of what the page never shows (which command, not whether one) goes as a value the router says, held here
+  commands[0] = "y"
+  if refresh("b") != "" || sess.router_typed.vault_uses.length() != 1 { panic("hidden field") }
+  commands[0] = "x"
   let _ = core_bus::enable(typed=false)
   if refresh("c") != "whole" || sess.router_typed.vault_uses.length() != 0 { panic("typed off") }
   let _ = core_bus::enable(typed=true)
