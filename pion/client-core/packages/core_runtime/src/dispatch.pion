@@ -437,6 +437,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           emit_topic_refresh(sess, followers[i], only=fn(topic) { sess.core.row_may_read_thread(topic, station, thread) })
         } else {
           emit_topic_refresh(sess, followers[i])
+          drop_queued_whole_refresh(sess, followers[i])
         }
       }
     }
