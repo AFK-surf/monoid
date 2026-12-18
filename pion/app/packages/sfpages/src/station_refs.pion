@@ -209,7 +209,8 @@ fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String)
   None
 }
 
-fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, station : () -> Option[sfbase::Station]) -> Unit {
+// `station_at`: the station the composer is on now (a new chat's as another is picked), the one said current.
+fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, station : () -> Option[sfbase::Station]) -> Unit {
   let address = fn() { collections::opt_map(station(), fn(s) { s.address }).unwrap_or("") }
   sfbase::station_mark_at_node(row, address, fn() { collections::opt_map(station(), fn(s) { s.emoji }).unwrap_or("") }, fn() { collections::opt_map(station(), fn(s) { s.icon }).unwrap_or("") }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_refs.pion@stillfail")
   sf::words_node(row, fn() { collections::opt_map(station(), fn(s) { s.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail")
@@ -219,7 +220,7 @@ fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   |> ignore
   row.pick(fn() {
     if address() == "" { return None }
-    if address() == r.station {
+    if address() == station_at() {
       return Some(sf::t("web-main.chatRef.stationCurrent"))
     }
     collections::opt_map(station_ref_move(src, r, address()), fn(m) { m.2 })

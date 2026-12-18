@@ -1075,3 +1075,35 @@ test "a new chat held with no station, then given one: what waited in its draft 
     if !(sfbase::draft_waiting("new:ws1").length() == 0 && t.find("notes.txt") is Some(_)) { panic("assertion failed at newchat_send_wbtest.mbt:1066") }
   })
 }
+
+///|
+/// Whether words `a` and `b` are drawn on one line now (a row of a menu: its name and what it says of it).
+fn on_one_line(t : ui::Tester, a : String, b : String) -> Bool {
+  let seen = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
+  for x in seen(a) {
+    for y in seen(b) {
+      if (x.2 - y.2).abs() < 4.0 {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+test "a new chat's station picked again automatically with its # menu open: the station said current the one it is on now" {
+  let at = signals::signal("st1")
+  let asked : Array[(String, codec::Json)] = []
+  let t = auto_station_core(at, asked)
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("做任何事")
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if !(on_one_line(t, "Willow", "当前设备") && !on_one_line(t, "Maple", "当前设备")) { panic("assertion failed at newchat_send_wbtest.mbt:1098: Willow not the current: \{repr_array(collections::arr_map(t.words(), fn(w) { w.0 }))}") }
+  at.set("st2")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(on_one_line(t, "Maple", "当前设备") && !on_one_line(t, "Willow", "当前设备")) { panic("assertion failed at newchat_send_wbtest.mbt:1102: Maple not the current: \{repr_array(collections::arr_map(t.words(), fn(w) { w.0 }))}") }
+}

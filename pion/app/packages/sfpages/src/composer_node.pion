@@ -3345,6 +3345,7 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
 
   let take = fn() {
     let off_files = signals::untracked(no_files)
+    let station = signals::untracked(station_at)
     if off_files && r.session != "" && sfbase::chat_moving(src, r) {
       if !sfbase::draft_taken(w.key).is_empty() { sfbase::moving_refused_said() }
       return
@@ -3365,11 +3366,11 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
       }
       match g {
         sfbase::Given::Dropped(d) => dropped.push(d)
-        _ => given_into(src, station_at(), w, off_files, g)
+        _ => given_into(src, station, w, off_files, g)
       }
     }
     if !dropped.is_empty() && !off_files {
-      sfbase::writing_drop(src, w, station_at(), collections::arr_map(dropped, dropped_of), drops_as_files(src, w.key))
+      sfbase::writing_drop(src, w, station, collections::arr_map(dropped, dropped_of), drops_as_files(src, w.key))
     }
     // (files not taken in while the composer is locked: said why, and what to do, never let go of with nothing said)
     if refused {
@@ -3796,7 +3797,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       return
     }
     if k.starts_with("station/") {
-      station_ref_row(row, src, r, w, fn() {
+      station_ref_row(row, src, r, station_at, w, fn() {
         match offer() {
           Some(StationRefRow(s)) => Some(s)
           _ => None
