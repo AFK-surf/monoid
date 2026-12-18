@@ -1290,7 +1290,7 @@ export class LoginManager {
           (typeof meta?.verificationUriComplete === "string" && meta.verificationUriComplete !== "" ? meta.verificationUriComplete : null) ??
           (typeof meta?.verificationUri === "string" && meta.verificationUri !== "" ? meta.verificationUri : null);
         if (attemptId === null || url === null) {
-          return this.finish(profile, "failed", "Mistral Vibe did not return a sign-in URL");
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.noSignInUrl"));
         }
         const userCode = typeof meta?.userCode === "string" && meta.userCode !== "" ? meta.userCode : null;
         running.vibe.step = "complete";
@@ -1311,7 +1311,7 @@ export class LoginManager {
         if (errMsg !== null) return this.finish(profile, "failed", errMsg);
         const status = msg?.result?._meta?.["browser-auth-delegated"]?.status;
         if (status !== "completed") {
-          return this.finish(profile, "failed", "Mistral Vibe sign-in did not complete");
+          return this.finish(profile, "failed", tr(running.lang, "station.vibe.signInIncomplete"));
         }
         running.child?.stdin?.end();
         return this.finish(profile, "done", null);

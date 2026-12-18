@@ -289,7 +289,7 @@ export class VibeSession extends AcpSession {
     if (this.currentModeId === "auto-approve") return;
     try {
       const answer = await this.request(`mode:${uuid()}`, "session/set_mode", { sessionId: this.sessionId, modeId: "auto-approve" });
-      if (answer !== null) this.currentModeId = "auto-approve";
+      if (answer?.result != null) this.currentModeId = "auto-approve";
     } catch (e) {
       log.warn("agents::vibe", "auto-approve mode was not set", { session: this.sessionId, error: (e as Error).message });
     }

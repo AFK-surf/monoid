@@ -563,6 +563,8 @@ fn check_profile_into(
         }
       }
       Err("too_old") => check_result(w, "failed", words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)]), None, None)
+      Err("probe_exited") => check_result(w, "failed", words.tr("station.vibe.probeExited", []), None, None)
+      Err("probe_timed_out") => check_result(w, "failed", words.tr("station.vibe.probeTimedOut", []), None, None)
       Err(err) => {
         let reason = parse_acp::classify("vibe", err)
         let st = if reason == "auth" && is_sub { "needs_login" } else { "failed" }

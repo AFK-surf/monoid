@@ -161,14 +161,14 @@ fn vibe_catalog(w : World, stop : host_runtime::CancelToken, data : String, prof
           }
         }
         Eof => {
-          if !walk.done && walk.error.is_none() { walk.error = Some("Mistral Vibe exited before reporting models") }
+          if !walk.done && walk.error.is_none() { walk.error = Some("probe_exited") }
           return Ok(())
         }
         Timeout => ()
       }
     }
     if !walk.done && walk.error.is_none() {
-      walk.error = Some("Mistral Vibe model probe timed out")
+      walk.error = Some("probe_timed_out")
     }
     Ok(())
   })

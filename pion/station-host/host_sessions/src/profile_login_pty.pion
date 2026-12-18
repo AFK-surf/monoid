@@ -123,7 +123,7 @@ fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String
         }
       }
       if attempt_id == "" || url == "" {
-        return (changed, Some("Mistral Vibe did not return a sign-in URL"), false)
+        return (changed, Some(p.words.tr("station.vibe.noSignInUrl", [])), false)
       }
       let uc = field(meta, "userCode")
       st.step = 2
@@ -149,7 +149,7 @@ fn vibe_login_parse_stdout(p : ProfileLogin, st : VibeLoginSteps, chunk : String
       if err_msg != "" { return (changed, Some(err_msg), false) }
       let status = field(prop(prop(prop(msg, "result"), "_meta"), "browser-auth-delegated"), "status")
       if status != "completed" {
-        return (changed, Some("Mistral Vibe sign-in did not complete"), false)
+        return (changed, Some(p.words.tr("station.vibe.signInIncomplete", [])), false)
       }
       return (true, None, true)
     }
