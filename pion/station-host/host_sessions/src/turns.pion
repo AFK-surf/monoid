@@ -831,6 +831,12 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   let target = base_codec::json_str(key)
   let turn_id = new_id(w)
   if turn_id == "" { return Err((500, "cannot allocate turn id")) }
+  // Fail over off a withdrawn, disabled, or spent profile before waiting for a loan or planning launch
+  // (parity with Node actor.ts `prepareTurn` -> `runOn`; covers `profile_retire` -> `switched_go_on` -> `resume_turn`).
+  let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
+  let home = home_workspace(w, owner.data)
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
   if !fail_on_plan_err && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", ParkedResume(key, ResumeInThread(thread, words))) { return Ok(()) }
