@@ -325,8 +325,9 @@ test "long jobs filter: two long jobs and a long terminal among the young read o
   ljf_fixture(core, now, true, true)
   let from = sh.ran.length()
   let shown = ljf_value(core, 1, CH_WS)
-  // (their chats, by job, session and terminal, and the chat one ran from: four keys of 3,544 held)
-  ljf_must(core.job_chats_memo.found.length() == 4, "only the long ones' chats asked, got " + core.job_chats_memo.found.length().to_string())
+  // (their chats, by job, session and terminal, and the chat one ran from: three keys of 3,544 held; the remote task's
+  // owner key names no chat and is neither read nor kept)
+  ljf_must(core.job_chats_memo.found.length() == 3, "only the long ones' chats asked, got " + core.job_chats_memo.found.length().to_string())
   ljf_must(jcm_named_reads(sh, from) == 1 && jcm_agent_reads(sh, from) <= 1, "read together")
   ljf_must(ljf_reads_chat(core, CH_WS) == Some(true), "it read chats")
   ljf_must(shown.contains("T0-5") && shown.contains("T0-7") && shown.contains("T2-11") && shown.contains("long-t"), "their chats and the terminal shown: " + shown)
