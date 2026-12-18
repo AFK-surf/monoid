@@ -32,6 +32,7 @@ pub struct HandoffThreadSpec {
   pub channel : String
   pub thread_ts : String
   pub title : String
+  pub auto_title : String
   pub connect : String
   pub captured_max_n : Int64
 }
@@ -339,10 +340,11 @@ fn handoff_check_eligibility(db : sql_db::Db, data : String, key : String, home_
     return Err("session is restricted to a local profile list")
   }
   let ws_raw = text_column(row, "ws")
+  if handoff_ws_is_inactive(ws_raw) { return Err("session is no longer live") }
   let ws = if ws_raw != "" { ws_raw } else { home_ws }
   if ws == "" { return Err("session has no workspace") }
   let rows = match db.all(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 20",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 20",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs
@@ -370,7 +372,7 @@ fn handoff_check_eligibility(db : sql_db::Db, data : String, key : String, home_
     }
     threads.push(HandoffThreadSpec::{
       thread_id: tid, surface: surf, channel: text_column(r, "channel"), thread_ts: text_column(r, "thread_ts"),
-      title: text_column(r, "title"), connect: cid, captured_max_n: 0L,
+      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid, captured_max_n: 0L,
     })
   }
   Ok(HandoffEligible::{ row, ws, threads, origin_message_count: msg_count })

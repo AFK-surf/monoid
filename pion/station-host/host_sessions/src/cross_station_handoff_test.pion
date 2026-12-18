@@ -126,7 +126,7 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     workspace_path: "/data/ws-a",
     origin_link: "https://still.fail/o/ws-1/station-a/" + key,
     origin_message_count: 25L,
-    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", connect: "feishu-1", captured_max_n: 0L }]),
+    threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_1", ts: "m-25", author: "lin@example.com", text: "go on", attachments: "" }]),
     candidates: ImmArray::from_array(cands),
     now_ms: now_ms,
@@ -720,7 +720,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   let merged = handoff_collect_window_triggers(
     db,
     "s-mem",
-    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", connect: "feishu-1", captured_max_n: 2L }]),
+    ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }]),
     ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_mem", ts: "m-2", author: "lin@example.com", text: "msg 2", attachments: "" }]),
     now + 50L,
   )
@@ -748,7 +748,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
         token: 77L, key: "s-mem", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "sb-1", target_link: "https://app.example.test/o/ws-1/station-b/sb-1",
         handoff_id: "ho-rl-1", error: "",
-        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", connect: "feishu-1", captured_max_n: 3L }]),
+        threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 3L }]),
         triggers: merged,
         turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
       },

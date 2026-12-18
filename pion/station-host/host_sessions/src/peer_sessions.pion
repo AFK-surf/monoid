@@ -425,16 +425,19 @@ fn peer_link_key(cloud : base_codec::Json, ws : String, ref : String) -> Result[
   }
 }
 
-fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : String) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
+// `include_handed`: a read alone (chat_read, session_history, a file of it) also finds a chat this workspace handed to
+// another station (`handed:<ws>`), whose history the agent there reads back here; every write keeps refusing it.
+fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : String, include_handed~ : Bool = false) -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
   let ref = given.split("?")[0]
   let linked = peer_link_key(cloud,ws,ref)?
   let key = linked.unwrap_or(ref)
   let address = linked.is_none() && ref.contains("/")
-  let args = [base_codec::json_str(key),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws)]
+  let handed = if include_handed { base_codec::json_str("handed:"+ws) } else { base_codec::json_null() }
+  let args = [base_codec::json_str(key),base_codec::json_str(field(cloud,"workspace")),base_codec::json_str(ws),handed]
   let sql = if address {
-    "SELECT t.* FROM threads t WHERE t.channel=substr(?1,1,instr(?1,'/')-1) AND t.thread_ts=substr(?1,instr(?1,'/')+1) AND CASE WHEN t.home IS NOT NULL THEN EXISTS (SELECT 1 FROM sessions s WHERE s.key=t.home AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) THEN ?2=?3 ELSE EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND COALESCE(s.ws,?2)=?3) END ORDER BY t.id DESC LIMIT 1"
+    "SELECT t.* FROM threads t WHERE t.channel=substr(?1,1,instr(?1,'/')-1) AND t.thread_ts=substr(?1,instr(?1,'/')+1) AND CASE WHEN t.home IS NOT NULL THEN EXISTS (SELECT 1 FROM sessions s WHERE s.key=t.home AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) THEN ?2=?3 ELSE EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4)) END ORDER BY t.id DESC LIMIT 1"
   } else {
-    "SELECT t.* FROM sessions s JOIN thread_sessions m ON m.session=s.key JOIN threads t ON t.id=m.thread WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) AND (t.home IS NULL OR EXISTS (SELECT 1 FROM sessions h WHERE h.key=t.home AND COALESCE(h.ws,?2)=?3)) ORDER BY (t.home=s.key) DESC,t.id DESC LIMIT 1"
+    "SELECT t.* FROM sessions s JOIN thread_sessions m ON m.session=s.key JOIN threads t ON t.id=m.thread WHERE s.key=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws=?4) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) AND (t.home IS NULL OR EXISTS (SELECT 1 FROM sessions h WHERE h.key=t.home AND (COALESCE(h.ws,?2)=?3 OR h.ws=?4))) ORDER BY (t.home=s.key) DESC,t.id DESC LIMIT 1"
   }
   match db.first(sql,args)? { Some(row) => Ok(row); None => Err(reject("unknown chat in this workspace")) }
 }
