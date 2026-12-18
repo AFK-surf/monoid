@@ -463,7 +463,7 @@ fn Running::steer(self : Running, line : String, now_ms : Int64) -> Bool { self.
 
 fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.try_send(inbound_timed_line(line, now_ms)) }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
   cancel_waiting(owner,key)
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
@@ -480,7 +480,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // login once it is read (`kept`: the opening run it was held under, claude_handed.pion `wait_login_start`), whose
 // input, thread and trigger its caller set go on with the run made now.
 // `login`: its local Claude login as its caller looked at it already (deliver_pending), taken as it is, not read again.
-fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String)], kept : Option[Running], login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
+fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None) -> Result[Unit,String] {
   let row = st.row
   let key = st.key
   let turn = st.turn
@@ -496,7 +496,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let read_back = row_reads_back(db, owner, row, key)
   let profile_id = text_column(row,"profile")
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
-  let (spec,home,instructions) = match preplanned {
+  let (spec, home, instructions, mcp_mounts) = match preplanned {
     Some(p) => p
     None => {
       let taken = match login {
@@ -521,7 +521,9 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
       // (a Kimi sign-in's token due: renewed off this actor first, this start held until it is, claude_handed.pion
       // `kimi_waiting`; actor.ts `keyReady`)
       if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
-      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,plan_row),lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+      let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+      let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+      (spec, home, instructions, mcp_mounts)
     }
   }
   // (the runtime session it is in recorded before a process opens on it: actor.ts `ranIn`)
@@ -585,7 +587,6 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     }
     None => ()
   }
-  let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   // (Codex's app-server too, its profile's: codex_runner.pion)
   let resolved_bin : Option[String] = if is_warm_kind(spec.runtime) || spec.runtime is Codex {
@@ -851,10 +852,12 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
     post_retry_failure_notice(w, db, key, thread, signin)
     return Ok(())
   }
-  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=claude_mcp_servers_for(w, db, owner, plan_row), lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row), console_only=is_console_only_mode(owner.borrow.share)) {
+  let planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+  let (planned_spec, planned_home, planned_instructions) = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row), console_only=is_console_only_mode(owner.borrow.share)) {
     Ok(p) => p
     Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, key, thread, err); return Ok(()) }
   }
+  let planned = (planned_spec, planned_home, planned_instructions, planned_mcp_mounts)
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::int64_to_json(thread))])

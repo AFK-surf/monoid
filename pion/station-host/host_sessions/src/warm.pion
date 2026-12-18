@@ -863,8 +863,8 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
     names.sort()
     fields.push(station_common::json_str_arr(names))
   }
-  // (configured managed/dynamic/remote MCP server set, normalized to `(real, station)` without display or tool counts:
-  // adding or removing a server reopens the warm process on the next turn with `--resume`)
+  // (actually mounted managed/dynamic/remote MCP server set, normalized to sorted `(real, station)` pairs without
+  // display prefixes: adding, removing, or loading a server's tools reopens the warm process on the next turn with `--resume`)
   let norm_mounts = normalize_mcp_mounts(mcp_mounts)
   if norm_mounts.length() > 0 {
     fields.push(base_codec::json_obj([("mcpMounts", station_common::json_str_arr(norm_mounts))]))
