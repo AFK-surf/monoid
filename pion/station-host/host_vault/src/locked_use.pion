@@ -34,18 +34,20 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let key = held_key(caller.workspace, id)
     let (record, until, uses) = match entries.get(key) {
       Some(Granted(g, exp, n)) => (g, exp, n)
-      _ => return Err(Refused(403, "no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)"))
+      _ => return Err(Refused(403, self.handover.missing_grant(db,caller.workspace,id,session,now)))
     }
     if record.session != session { return Err(Refused(403, "another session's grant")) }
     if now >= until {
       entries.remove(key)
       self.unindex_held_grant(key, record.session)
-      return Err(Refused(403, "this grant ran out: ask again"))
+      let why = expired_grant(record.idle_sec,record.fixed_sec)
+      self.handover.ended(key,session,why)
+      return Err(Refused(403, why))
     }
     if record.mode != mode { return Err(Refused(403, "grant mode mismatch")) }
     if browser_resume {
       if mode != "browser" || uses == 0 { return Err(Refused(403, "the browser grant has no use to resume")) }
-    } else if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
+    } else if record.once && uses != 0 { return Err(Refused(403, spent_grant)) }
     let item = match current_listing(db, caller.workspace, record) {
       Ok(i) => i
       Err(e) => {
@@ -117,7 +119,8 @@ pub fn VaultActor::release_locked(self : VaultActor, caller : Caller, home : Str
     let session = authenticate(db, caller, home)?
     let key = held_key(caller.workspace, id)
     match entries.get(key) {
-      Some(Granted(g, _, _)) if g.session == session => {
+      Some(Granted(g, _, uses)) if g.session == session => {
+        if g.once && uses > 0 { self.handover.ended(key,session,spent_grant) }
         entries.remove(key)
         self.unindex_held_grant(key, g.session)
         Ok(true)
@@ -139,6 +142,7 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
     if lease.cross_ws != "" {
       if lease.signer != viewer { return Err(Refused(403, "vault membership required")) }
       entries.remove(key)
+      self.handover.ended(key,lease.session,revoked_grant)
       self.unindex_held_grant(key, lease.session)
       return Ok(true)
     }
@@ -152,6 +156,7 @@ pub fn VaultActor::revoke_locked(self : VaultActor, ws : String, viewer : String
       return Err(Refused(403, "vault membership required"))
     }
     entries.remove(key)
+    self.handover.ended(key,lease.session,revoked_grant)
     self.unindex_held_grant(key, lease.session)
     Ok(true)
   })
@@ -179,6 +184,7 @@ pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[Str
         match entries.get(k) {
           Some(Granted(g, _, _)) if g.session == session => {
             let _ = entries.remove(k)
+            self.handover.ended(k,session,archived_grant)
             forgotten.push(k)
           }
           _ => ()

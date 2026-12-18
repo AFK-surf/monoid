@@ -250,6 +250,7 @@ fn VaultActor::held_for_session(self : VaultActor, session : String, now : Int64
         Some(Granted(g, until, uses)) if g.session == session => {
           if until <= now {
             let _ = entries.remove(k)
+            self.handover.ended(k,g.session,expired_grant(g.idle_sec,g.fixed_sec))
             expired.push(k)
           } else if !(g.once && uses != 0) {
             let (_, id) = split_held_key(k)
@@ -677,6 +678,8 @@ fn VaultActor::recheck_locked(
             }
           }
           if !keep {
+            if until <= now { self.handover.ended(k,g.session,expired_grant(g.idle_sec,g.fixed_sec)) }
+            else if held_session_ended(db,g.session) { self.handover.ended(k,g.session,archived_grant) }
             let _ = entries.remove(k)
             evicted.push((k, g.session))
           }
@@ -766,7 +769,7 @@ fn lease_from_carried(h : base_codec::Json, now : Int64) -> Option[(String, Stri
     exp: integer(grant, "exp").unwrap_or(until),
     mine: base_codec::json_get(grant, "mine") is Some(Bool(true)),
     reused: field(req, "reused"),
-    fixed_sec: mine_fixed_sec(grant),
+    fixed_sec: grant_fixed_sec(grant),
     mine_rev: integer(h, "mineRev").unwrap_or(-1L),
     mine_end: integer(h, "mineEnd").unwrap_or(0L),
     amend_at: integer(h, "amendAt").unwrap_or(0L),
@@ -837,7 +840,11 @@ fn VaultActor::carry_json(
     Some(Arr(held_list)) => {
       self.held.with_lock(fn(entries) {
         for h in held_list {
-          let (ws, id, parsed, until, uses) = match lease_from_carried(h, now) { Some(x) => x; None => continue }
+          let (ws, id, parsed, until, uses) = match lease_from_carried(h, 0L) { Some(x) => x; None => continue }
+          if until <= now {
+            self.handover.ended(held_key(ws,id),parsed.session,expired_grant(parsed.idle_sec,parsed.fixed_sec))
+            continue
+          }
           let req = base_codec::json_get(h, "request").unwrap_or(base_codec::json_null())
           let grant = base_codec::json_get(h, "grant").unwrap_or(base_codec::json_null())
           let mut signer = ""
@@ -1243,7 +1250,7 @@ pub fn VaultDoor::carry_handover(self : VaultDoor, w : World, carried : base_cod
 
 /// Signal that the previous station has exited (`previousGone`), releasing any waiting one-use
 /// grant claims and reconciling carried unsaved saves against current device box certificates.
-pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
+pub fn VaultDoor::finish_handover(self : VaultDoor, w : World, boot : String = "", carried : Bool = false) -> Unit {
   let opened = sql_db::Db::attach(self.actor.path, wait_ms=2000)
   match opened {
     Ok(db) => match self.actor.handover.try_legacy_copy(db, true) {
@@ -1252,6 +1259,7 @@ pub fn VaultDoor::finish_handover(self : VaultDoor, w : World) -> Unit {
     }
     Err(e) => io_eprintln(w, "vault migration: " + e.message)
   }
+  if opened is Ok(db) { self.actor.handover.record_start(db, boot, carried, clock_now_ms(w) / 1000L) }
   self.actor.mark_previous_gone()
   // (what was carried is in `held` by now: imported before the handover is finished, `Launcher::attach_vault`)
   self.actor.mark_settled()

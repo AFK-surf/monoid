@@ -546,12 +546,22 @@ fn Launcher::attach_vault_hooks(self : Launcher, hooks : VaultHandoverHooks) -> 
   }
 }
 
+extern "C" fn host_boot_id(out : Ptr, cap : Int) -> Int
+
+fn boot_id() -> String {
+  let buf = ptr_alloc(128L)
+  let n = host_boot_id(buf,128)
+  let id = if n > 0 { bytes_from_ptr(buf,n).to_string().trim() } else { "" }
+  ptr_free(buf)
+  id
+}
+
 fn Launcher::attach_vault(self : Launcher, w : World, door : host_vault::VaultDoor, on_finish : () -> Unit = fn() -> Unit { () }) -> Unit {
   self.attach_vault_hooks(VaultHandoverHooks::{
     export_carried: fn() -> Option[base_codec::Json] { door.actor.carried_json() },
     import_carried: fn(bj : base_codec::Json) -> Unit { door.carry_handover(w, bj) },
     finish: fn() -> Unit {
-      door.finish_handover(w)
+      door.finish_handover(w, boot_id(), self.handed_over.load() != 0)
       on_finish()
     },
   })

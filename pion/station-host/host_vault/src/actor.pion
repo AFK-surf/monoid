@@ -9,6 +9,7 @@ import "station_store"
 import "station_vault"
 
 pub struct VaultHandover {
+  attribution : Mutex[Attribution]
   held_order : Mutex[Map[String, Int64]]
   next_order : AtomicInt
   by_session : Mutex[Map[String, Array[String]]]
@@ -33,6 +34,7 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true) -> Vau
   let settled_ch : Channel[Bool] = Channel::new(1)
   if settled { settled_ch.close() }
   VaultHandover::{
+    attribution: Mutex::new(Attribution::new()),
     held_order: Mutex::new(Map::new()),
     next_order: AtomicInt::new(0),
     by_session: Mutex::new(Map::new()),

@@ -393,8 +393,8 @@ test "parity(vault-mine): the station keeps its shared grant when the chats that
   vm_archive(w, "s2")
   // Unarchived: nothing of its own comes back.
   let _ = vm_ok(w.db.run("UPDATE sessions SET archived_at=NULL WHERE key IN ('s1','s2')", []), "unarchive")
-  debug_assert(vm_lease(w, source) is None && vm_claim_refused(w, "s1", source, "no such grant"), "s1's own stays gone")
-  debug_assert(vm_lease(w, second.request) is None && vm_claim_refused(w, "s2", second.request, "no such grant"), "s2's own stays gone")
+  debug_assert(vm_lease(w, source) is None && vm_claim_refused(w, "s1", source, "ended with its chat"), "s1's own stays gone")
+  debug_assert(vm_lease(w, second.request) is None && vm_claim_refused(w, "s2", second.request, "ended with its chat"), "s2's own stays gone")
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
   let third = vm_asked(w, "s3", "GitHub")
   debug_assert(third.reused == source, "still from the station's shared grant: " + third.reply)
