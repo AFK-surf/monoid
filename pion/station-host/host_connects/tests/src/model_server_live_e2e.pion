@@ -11,7 +11,7 @@ fn run_tail_e2e_flag(w : World, base : String, args : Array[String]) -> Option[I
   None
 }
 
-fn run_tail_e2e_suite(w : World, base : String) -> Int {
+fn run_tail_e2e_suite(w : World, base : String, include_x11 : Bool = true) -> Int {
   match test_wave10b_r_all(w, base) {
     Ok(_) => io_println(w, "PASS: wave10b_r_all")
     Err(e) => return fail(w, e)
@@ -21,6 +21,22 @@ fn run_tail_e2e_suite(w : World, base : String) -> Int {
     Err(e) => return fail(w, e)
   }
   if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
-  if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
+  if let Err(e) = run_q_parity_all(w, base, include_x11~) { return fail(w, e) }
   0
+}
+
+// (--terminal-hub-core-a leaves out exactly these, in this order)
+fn run_terminal_hub_core_b(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  0
+}
+
+fn run_terminal_hub_tail(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
+  run_tail_e2e_suite(w, base)
 }

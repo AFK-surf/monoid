@@ -116,22 +116,22 @@ test "parity(pending-handed-bounded): 40 vs 4000 backlog vm_steps invariance and
           "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c1',1),(2,'chat','CHAT','c2',1);" +
           "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1),(2,'other','ember',1);",
         )?
-        for i in 1..<(size + 1) {
-          let idx_s = i.to_string()
-          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(i), base_codec::json_str("d." + idx_s)])?
-          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',?1)", [base_codec::json_int(i)])?
-          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(i), base_codec::json_str("ld." + idx_s)])?
-          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',?1)", [base_codec::json_int(i)])?
-          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(i), base_codec::json_str("o." + idx_s)])?
-          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,?1,'other',NULL)", [base_codec::json_int(i)])?
-          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(2,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(i), base_codec::json_str("lo." + idx_s)])?
-          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(2,?1,'other',NULL)", [base_codec::json_int(i)])?
-          let n = size + i
-          let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message',?2,'person','p','hi',?1)", [base_codec::json_int(n), base_codec::json_str("p." + idx_s)])?
-          let _ = t.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',NULL)", [base_codec::json_int(n)])?
-          let _ = t.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,?1,?2,'agent','a','note',?1,'{}')", [base_codec::json_int(n), base_codec::json_str("lp." + idx_s)])?
-          let _ = t.run("INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(1,?1,'s1',NULL)", [base_codec::json_int(n)])?
-        }
+        let sz = size.to_string()
+        let cte = "WITH RECURSIVE cnt(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM cnt WHERE i < " + sz + ") "
+        let _ = t.exec(
+          cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1, i, 'message', 'd.' || i, 'person', 'p', 'hi', i FROM cnt;" +
+          cte + "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1, i, 's1', i FROM cnt;" +
+          cte + "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 1, i, 'ld.' || i, 'agent', 'a', 'note', i, '{}' FROM cnt;" +
+          cte + "INSERT INTO letter_deliveries(thread,n,session,delivered_at) SELECT 1, i, 's1', i FROM cnt;" +
+          cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 2, i, 'message', 'o.' || i, 'person', 'p', 'hi', i FROM cnt;" +
+          cte + "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 2, i, 'other', NULL FROM cnt;" +
+          cte + "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 2, i, 'lo.' || i, 'agent', 'a', 'note', i, '{}' FROM cnt;" +
+          cte + "INSERT INTO letter_deliveries(thread,n,session,delivered_at) SELECT 2, i, 'other', NULL FROM cnt;" +
+          cte + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1, " + sz + " + i, 'message', 'p.' || i, 'person', 'p', 'hi', " + sz + " + i FROM cnt;" +
+          cte + "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT 1, " + sz + " + i, 's1', NULL FROM cnt;" +
+          cte + "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 1, " + sz + " + i, 'lp.' || i, 'agent', 'a', 'note', " + sz + " + i, '{}' FROM cnt;" +
+          cte + "INSERT INTO letter_deliveries(thread,n,session,delivered_at) SELECT 1, " + sz + " + i, 's1', NULL FROM cnt;",
+        )?
         Ok(())
       }).is_ok(),
       "seed backlog",

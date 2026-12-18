@@ -13,6 +13,7 @@ import "net"
 import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
+import "station_store"
 import "station_sys"
 import "host_shim"
 
@@ -403,6 +404,7 @@ fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]
 
 pub fn main(w : World) -> Int {
   host_shim::set_world(w)
+  let _ = station_store::keep_fresh_schemas_in_tests()
   hc_ignore_sigpipe()
   hc_disable_adb_if_unset()
   let args = world_args(w)
@@ -595,7 +597,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     return 0
   }
   if args.length() >= 2 && args[1] == "--tail-only" {
-    return run_tail_e2e_suite(w, base)
+    return run_tail_e2e_suite(w, base, include_x11=!(args.length() >= 3 && args[2] == "--without-x11"))
   }
   if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
     return run_terminal_hub_tail(w, base)
@@ -605,7 +607,9 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--terminal-hub-core-b" {
     return run_terminal_hub_core_b(w, base)
   }
-  let ci_core = args.length() >= 2 && args[1] == "--core-only"
+  let core_part_a = args.length() >= 2 && args[1] == "--core-part-a"
+  let core_part_b = args.length() >= 2 && args[1] == "--core-part-b"
+  let ci_core = (args.length() >= 2 && args[1] == "--core-only") || core_part_a || core_part_b
   let core_a = args.length() >= 2 && args[1] == "--terminal-hub-core-a"
   let core_only = ci_core || core_a || (args.length() >= 2 && args[1] == "--terminal-hub-core")
   let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core" || core_a)
@@ -613,83 +617,86 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if !hub_only && !ci_core {
     if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
   }
-  if !hub_only {
-    match run_profile_reset(w, base) {
-      Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
+  if !core_part_b {
+    if !hub_only {
+      match run_profile_reset(w, base) {
+        Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
+        Err(e) => return fail(w, e)
+      }
+      if shares_only { return 0 }
+    }
+    if !hub_only {
+      match test_terminal_duplex_async_and_cancel(w, base) {
+        Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+        Err(e) => return fail(w, e)
+      }
+      match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
+        Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
+        Err(e) => return fail(w, e)
+      }
+      match test_farview_env_fv_state_dir(w, base) {
+        Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+        Err(e) => return fail(w, e)
+      }
+      match test_signin_sink_and_drive_grant(w, base) {
+        Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_inotify_watch(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_transfers(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_transfers")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_trash(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_trash")
+        Err(e) => return fail(w, e)
+      }
+    }
+    match test_http_hijack_terminal_e2e(w, base) {
+      Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
       Err(e) => return fail(w, e)
     }
-    if shares_only { return 0 }
-  }
-  if !hub_only {
-    match test_terminal_duplex_async_and_cancel(w, base) {
-      Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+    match test_terminal_hub_channel_gate_spectate_and_reconnect(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_channel_gate_spectate_and_reconnect")
       Err(e) => return fail(w, e)
     }
-    match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
-      Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
+    match test_terminal_hub_r4_vt_evict_order_and_cleanup(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
       Err(e) => return fail(w, e)
     }
-    match test_farview_env_fv_state_dir(w, base) {
-      Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+    match test_terminal_hub_typist_behind_is_given_the_screen(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_is_given_the_screen")
       Err(e) => return fail(w, e)
     }
-    match test_signin_sink_and_drive_grant(w, base) {
-      Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
+    match test_terminal_hub_big_screen_and_taken_while_behind(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
       Err(e) => return fail(w, e)
     }
-    match test_drive_inotify_watch(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+    match test_terminal_hub_stream_end_whole_or_cut(w) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
       Err(e) => return fail(w, e)
     }
-    match test_drive_transfers(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_transfers")
+    match test_terminal_hub_typist_behind_told_the_end(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
       Err(e) => return fail(w, e)
     }
-    match test_drive_trash(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_trash")
+    match test_terminal_hub_screen_past_4mib_line_keeps_terminal(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_screen_past_4mib_line_keeps_terminal")
+      Err(e) => return fail(w, e)
+    }
+    match test_terminal_hub_big_screen_then_output(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_then_output")
+      Err(e) => return fail(w, e)
+    }
+    match test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
       Err(e) => return fail(w, e)
     }
   }
-  match test_http_hijack_terminal_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_channel_gate_spectate_and_reconnect(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_channel_gate_spectate_and_reconnect")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_r4_vt_evict_order_and_cleanup(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_typist_behind_is_given_the_screen(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_is_given_the_screen")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_big_screen_and_taken_while_behind(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_stream_end_whole_or_cut(w) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_typist_behind_told_the_end(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_screen_past_4mib_line_keeps_terminal(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_screen_past_4mib_line_keeps_terminal")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_big_screen_then_output(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_then_output")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
-    Err(e) => return fail(w, e)
-  }
+  if core_part_a { return 0 }
   match test_group_fallback_late_ack_preserves_card_raw(w, base) {
     Ok(_) => io_println(w, "PASS: group_fallback_late_ack_preserves_card_raw")
     Err(e) => return fail(w, e)
@@ -747,7 +754,7 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: telegram_call_stop_e2e")
     Err(e) => return fail(w, e)
   }
-  let without_comma_ws = core_a || (args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws")
+  let without_comma_ws = core_a || core_part_b || (args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws")
   if !without_comma_ws {
     if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
   }
@@ -781,20 +788,4 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)
-}
-
-// (--terminal-hub-core-a leaves out exactly these, in this order)
-fn run_terminal_hub_core_b(w : World, base : String) -> Int {
-  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
-  0
-}
-
-fn run_terminal_hub_tail(w : World, base : String) -> Int {
-  if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) { return fail(w, e) }
-  run_tail_e2e_suite(w, base)
 }
