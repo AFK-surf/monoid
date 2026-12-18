@@ -799,6 +799,95 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     assert.equal(station(updates).newer, true);
   });
 
+  const sixHours = 6 * 3600_000;
+
+  async function periodicStation(t: { after: (f: () => unknown) => void }, stationOnly = false) {
+    const dir = temp();
+    const time = testClock();
+    const reads = { feeds: 0, runtimes: 0 };
+    let build: number | null = 1300;
+    const [origin, server] = await serve((path) => {
+      if (path !== "/releases/station.json") return null;
+      reads.feeds++;
+      return build === null ? { status: 503, body: "unavailable" } : { body: JSON.stringify(feedOf(build)) };
+    });
+    t.after(() => server.close());
+    const updates = installed(dir, "1300", null, { origin: () => origin, clock: time.clock, stationOnly });
+    t.after(() => updates.close());
+    const own = updates as unknown as {
+      readRuntime(kind: string): Promise<unknown>;
+      updateStation(): Promise<void>;
+      checking: Promise<void> | null;
+      items: { station: { channel: string | null } };
+      lastCheck: number | null;
+      checkedAt: number | null;
+      look(): Promise<void>;
+    };
+    const readRuntime = own.readRuntime.bind(updates);
+    own.readRuntime = (kind) => ((reads.runtimes += 1), readRuntime(kind));
+    const publish = (next: number | null) => { build = next; };
+    const advance = async (ms: number) => {
+      await time.adjust(ms);
+      await own.checking;
+    };
+    return { dir, updates, own, reads, publish, advance };
+  }
+
+  for (const stationOnly of [false, true]) {
+    test(`six hours without a release notification trigger an automatic update (stationOnly=${stationOnly})`, async (t) => {
+      const { dir, updates, own, reads, publish, advance } = await periodicStation(t, stationOnly);
+      new ConfigFile(dir).update((raw) => (raw.autoUpdate = true));
+      const install = t.mock.method(own, "updateStation", async () => {});
+      updates.start();
+      await advance(0);
+      assert.equal(station(updates).latest, "0.1.1300");
+      const first = reads.runtimes;
+      assert.equal(first > 0, !stationOnly);
+      publish(1310);
+      await advance(sixHours - 1);
+      assert.equal(reads.feeds, 1);
+      assert.equal(install.mock.callCount(), 0);
+      await advance(1);
+      assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+      assert.equal(station(updates).latest, "0.1.1310");
+      assert.equal(station(updates).newer, true);
+      assert.ok(install.mock.callCount() > 0);
+    });
+  }
+
+  test("a periodic feed failure keeps the six-hour schedule and the next check finds the release", async (t) => {
+    const { updates, own, reads, publish, advance } = await periodicStation(t);
+    updates.start();
+    await advance(0);
+    const first = reads.runtimes;
+    assert.ok(first > 0);
+    publish(null);
+    await advance(sixHours);
+    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+    assert.deepEqual([own.lastCheck, own.checkedAt], [sixHours, sixHours]);
+    publish(1310);
+    await advance(60_000);
+    assert.deepEqual(reads, { feeds: 2, runtimes: first * 2 });
+    own.items.station.channel = null;
+    await advance(sixHours - 60_000);
+    assert.deepEqual(reads, { feeds: 3, runtimes: first * 3 });
+    assert.equal(station(updates).latest, "0.1.1310");
+    assert.equal(station(updates).newer, true);
+  });
+
+  test("an early look reads only a missing station feed and keeps the runtime deadline", async (t) => {
+    const { updates, own, reads, advance } = await periodicStation(t);
+    await updates.check();
+    const first = reads.runtimes;
+    await advance(60_000);
+    await own.look();
+    assert.deepEqual(reads, { feeds: 1, runtimes: first });
+    own.items.station.channel = null;
+    await own.look();
+    assert.deepEqual(reads, { feeds: 2, runtimes: first });
+    assert.deepEqual([own.lastCheck, own.checkedAt], [0, 0]);
+  });
+
   /// A station whose runtimes' readings are counted (each `readRuntime`, Codex's host check, the npm registry asked),
   /// on a cloud whose feeds say the release it runs (nothing to update to), each feed asked counted.
   async function countedReadings(t: { after: (f: () => unknown) => void }) {

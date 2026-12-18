@@ -247,15 +247,32 @@ test "parity(updates): a release out, a setting changed and an update's end read
   debug_assert(u.next_due() == 0L, "due at once after it")
   debug_assert(u.due_look(now) == Some((true, false)), "then read, of the station's feed alone")
 
-  // The runtimes' reading when due: the runtimes' alone; the station's feed still unread: the feed alone.
   let _ = u.begin_check(true, false)
   let _ = u.end_check(now)
-  now = u.last_check.unwrap_or(0L) + EVERY_MS
+  let last = now
+  now = last + 60000L
   u.next_look = now
-  debug_assert(u.due_look(now) == Some((false, true)), "due: the runtimes alone")
+  debug_assert(u.due_look(now) is None, "an early look with a known channel skips both reads")
+  debug_assert(u.next_look == last + EVERY_MS, "the full check stays on schedule")
   u.next_look = now
   u.items["station"].channel = None
-  debug_assert(u.due_look(now) == Some((true, false)), "the station's feed not read: it alone")
+  debug_assert(u.due_look(now) == Some((true, false)), "an early look fills in only the missing feed")
+  let _ = u.begin_check(true, false)
+  let _ = u.end_check(now)
+  u.schedule_at(now)
+  debug_assert(u.last_check == Some(last) && u.checked_at == Some(last), "the early read keeps both timestamps")
+
+  // A missed release notification must not leave the station on an old build.
+  for channel in [Some("stable"), None] {
+    u.items["station"].channel = channel
+    now = u.next_look
+    debug_assert(u.due_look(now) == Some((true, true)), "a periodic check reads both the feed and the runtimes")
+    debug_assert(u.begin_check(true, true) is Started, "the periodic check started")
+    let _ = u.end_check(now)
+    u.schedule_at(now)
+    debug_assert(u.last_check == Some(now) && u.checked_at == Some(now), "the periodic check advances both timestamps")
+    debug_assert(u.next_look == now + EVERY_MS, "the next check is six hours away")
+  }
   door.stop()
 }
 

@@ -774,9 +774,7 @@ export const AgentsLive = (control: Control) =>
           },
         }),
       ];
-      // The station's and the runtimes' versions, read at start, the station's again as the cloud says a release is out
-      // and the runtimes' (other registries') every few hours; updated from the pages, or by itself while nothing runs
-      // and nothing is asked of it (auto update), watched or not.
+      // Check the station and its runtimes at startup and every six hours. A release notification reads only the feed.
       const updates = makeUpdates({
         app,
         data,

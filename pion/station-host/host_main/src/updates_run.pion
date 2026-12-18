@@ -124,9 +124,9 @@ fn Updates::timers(self : Updates, w : World, s : Scope) -> Unit {
   match self.due_look(now) { Some((station, runtimes)) => self.check(w, s, station, runtimes, None); None => () }
 }
 
-/// `look`: the check due now, if any, as (the station's feed, the runtimes). An update ended: the station's feed alone,
-/// as soon as no check goes on. Until the runtimes were read (the first reading, or one that failed), all of it; the
-/// station's release not read since, it alone; else the runtimes' alone, EVERY_MS after they were read.
+/// Return (station feed, runtimes) for the next check. Read both at startup and every six hours so a missed
+/// release notification cannot delay an update indefinitely. After an update or on an early look with no
+/// channel, read only the feed.
 fn Updates::due_look(self : Updates, now : Int64) -> Option[(Bool, Bool)] {
   if self.checking { return None }
   if self.station_check_due {
@@ -136,12 +136,14 @@ fn Updates::due_look(self : Updates, now : Int64) -> Option[(Bool, Bool)] {
   if self.next_look < 0L || now < self.next_look { return None }
   self.next_look = -1L
   let every = if self.checked_at is None { FIRST_RETRY_MS } else { EVERY_MS }
-  let need_runtimes = self.last_check is None || self.checked_at is None
-  let station = need_runtimes || self.items.get("station").unwrap_or(empty_item()).channel is None
-  match self.last_check {
-    Some(at) if !station && now - at < every => { self.schedule_at(now); None }
-    _ => Some((station, need_runtimes || !station))
+  let due_all = match self.last_check {
+    None => true
+    Some(at) => self.checked_at is None || now - at >= every
   }
+  if due_all { return Some((true, true)) }
+  if self.items.get("station").unwrap_or(empty_item()).channel is None { return Some((true, false)) }
+  self.schedule_at(now)
+  None
 }
 
 /// The next reading's time (`schedule`): within a minute while none was read, else EVERY_MS after the last; at once
