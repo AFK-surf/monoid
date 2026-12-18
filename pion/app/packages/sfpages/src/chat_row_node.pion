@@ -61,17 +61,40 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let first = signals::untracked(item)
   // (which chat it is: another's as the row is taken for another, a list's rows not made and let go as it is scrolled
   // (View::scrolls_window's reused))
-  let key = fn() { sfbase::row_name(item()) }
+  let key = row_part(fn() { sfbase::row_name(item()) })
   // (made again for its chat, asked back say: whatever swiped it off before is over)
   rows.swiped_off.remove(swiped_key(first))
   let r = fn() { row_ref(item()) }
-  let offline = fn() { item().offline is Some(_) }
-  let menu_ok = fn() { row_menu_offered(item()) }
+  let offline = row_part(fn() { item().offline is Some(_) })
+  let menu_ok = row_part(fn() { row_menu_offered(item()) })
   let sorting = signals::signal(false)
-  let menu_on = fn() { !sorting.get() && row_menu_open(item()) }
+  // (rows.menu_for is no signal: read as ever, as what reads it runs, by the row's name alone)
+  let menu_on = fn() { !sorting.get() && rows.menu_for == key() && sf::presented_drawn_of(rows.menu_serial) }
   // (its title a field in its place, from a mouse's 重命名: rename_node)
   let renaming = fn() { row_renaming.get() == key() }
-  let failed = fn() { row_failed(src, item()) }
+  // (each part of the row reads only what it shows of its chat: row_part; what is kept outside signals (a move asked,
+  // a call's failure, the windows, the menu's row) read as ever where it is used, by the chat's fields it goes by)
+  let where_at = row_part(fn() { (item().station, item().session) })
+  let move_of = row_part(fn() { item().moving })
+  let failed = fn() {
+    let (station, session) = where_at()
+    sfbase::core_failed(src, row_calls, [("station", station), ("session", session)])
+  }
+  let moving_now = fn() {
+    let (station, session) = where_at()
+    move_of() is Some(_) || sfbase::chat_move_asked(station, session)
+  }
+  let move_shown = fn() {
+    let (station, session) = where_at()
+    sfbase::chat_move_shown(station, session, move_of())
+  }
+  let state_text = row_part(fn() { item().state_text })
+  let decision_text = row_part(fn() { item().decision_text })
+  let lead_of = row_part(fn() { sfbase::row_lead(item()) })
+  let unsent = row_part(fn() { item().unsent })
+  let aside_shows = row_part(fn() { row_aside_shows(item(), lead) })
+  let mentioned = row_part(fn() { item().mentioned_seq.unwrap_or(0L) > 0L })
+  let title = row_part(fn() { item().title })
   // (held by a finger a while: its time shows)
   let held : signals::Signal[Bool] = signals::signal(false)
   // (pressed by a finger, shown so once it has stayed tap_indication_ms: one going on to scroll lights nothing)
@@ -221,7 +244,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let hover = fn() { hoverable() && (sf::lit_in_node(hover_in) || menu_on()) }
     // (said by its whole row: shown once that is answered, held meanwhile by what reads it here)
     let shows_time = fn() { (hover() || held.get() || (finger && menu_on())) && sfbase::whole_answered(src, item()) }
-    let archive_key = fn() { !finger && menu_ok() && !row_moving(item()) && hover() && !renaming() && !tray.parked.get() }
+    let archive_key = fn() { !finger && menu_ok() && !moving_now() && hover() && !renaming() && !tray.parked.get() }
     // its ground: a finger's, held or its menu open the ink at 5%, its chat in view the selected one's; a mouse's, the
     // pointer's eased in and out, the selected one's while its chat is in view (nav_ground_by's)
     // a finger's: its chat's page in view, its ground on; gone back from it, the ground stays while the page slides off
@@ -277,7 +300,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     }
     // (in a side column who is in it stands in the row's foot's end corner, placed there by the corner rule; across the
     // whole screen at its second line's end; the row pointed at says when instead)
-    let cornered = fn() { at != .Whole && !shows_time() && row_aside_shows(item(), lead) }
+    let cornered = fn() { at != .Whole && !shows_time() && aside_shows() }
     let face_ground = fn() { sf::over(list_ground(), if lifted() > 0.0 { t().p.raised } else { ground() }) }
     // Indent the content once. Compact rows keep their mark column inside it.
     let kid = in_folder.unwrap_or(fn() { false })
@@ -293,7 +316,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let swap = compact && arc && !finger
     let key_room = fn() {
       if swap {
-        if row_aside_shows(item(), lead) { 0.0 } else { sf::row_keys_room(1) }
+        if aside_shows() { 0.0 } else { sf::row_keys_room(1) }
       } else if archive_key() {
         sf::row_keys_room(1)
       } else {
@@ -305,22 +328,22 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     } else {
       Option::None
     }, corner_shown=cornered, corner_w=fn() { row_aside_w_node(row, item(), lead) }, slotted=true, end_slot=kind_slot_w, corner_end=fn() { row_aside_end_w_node(row, item(), lead) }, fn(h) {
-      let away = fn() {
+      let away = row_part(fn() {
         match (item().offline, item().reconnecting) {
           (Some(why), _) | (None, Some(why)) => why
           _ => ""
         }
-      }
+      })
       // (at work on a station gone offline: a still mark, not one turning)
-      let tone = fn() {
+      let tone = row_part(fn() {
         let t = sfbase::row_tone(item())
         if t == "busy" && item().offline is Some(_) { "stalled" } else { t }
-      }
+      })
       // (the show's own box its slot: a box a part, no box round one)
-      let echoed = fn() {
+      let echoed = row_part(fn() {
         let x = item()
         sfbase::row_lead(x) == "wait" && (x.state_text is Some(_) || x.decision_text is Some(_))
-      }
+      })
       if compact {
         // (a line each: its mark's column there whether it has one or not, so every title of a folder starts in one
         // line, one step past the folder's name)
@@ -333,7 +356,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           col.width(.Is(Some(compact_mark_w_of(finger))), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           // The compact row has no trailing station mark. Give the update its
           // usual column instead of showing a stalled ring or an empty slot.
-          let updating = fn() { item().updating && away() != "" }
+          let updating_now = row_part(fn() { item().updating })
+          let updating = fn() { updating_now() && away() != "" }
           col.show(fn() { updating() && !renaming() }, at_once=true, fn(m) {
             m.says(.By(fn() { Some(view::said(.Image, label=away())) })) |> ignore
             sf::updating_mark_node(m, if finger { 15.0 } else { 12.0 }, fn() { t().p.subtle }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -344,18 +368,17 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           // (no mark of its own: what its second line would lead with (watched, waiting, asking, archived) in its
           // place, as that line has it)
           let lead_now = fn() {
-            let x = item()
-            if sfbase::chat_move_shown(x.station, x.session, x.moving) is Some(_) || (x.state_text is None && x.decision_text is None) {
+            if move_shown() is Some(_) || (state_text() is None && decision_text() is None) {
               ""
             } else {
-              match sfbase::row_lead(x) {
-                "watch" | "wait" | "need" | "archive" => sfbase::row_lead(x)
+              match lead_of() {
+                "watch" | "wait" | "need" | "archive" => lead_of()
                 _ => ""
               }
             }
           }
           col.show(at_once=true, fn() { !updating() && tone() == "" && !renaming() && lead_now() != "" }, fn(m) {
-            lead_mark_node(m, tips, lead_now, fn() { item().state_text.unwrap_or("") }, fn() { item().unsent && sfbase::chat_move_shown(item().station, item().session, item().moving) is None })
+            lead_mark_node(m, tips, lead_now, row_part(fn() { item().state_text.unwrap_or("") }), fn() { unsent() && move_shown() is None })
           }, loc="src/sfpages/chat_row_node.pion@stillfail")
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         |> ignore
@@ -375,13 +398,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           rename_node(n, src, item, at)
           return
         }
-        let said = fn() {
+        let said = row_part(fn() {
           if item().hidden == Some(true) { item().title + " · " + sf::t("web-main.filter.hidden") } else { item().title }
-        }
+        })
+        let unread = row_part(fn() { item().unread })
+        let settled = row_part(fn() { item().settled })
         let words = sf::styled_words(n, said, fn() {
           let look = t().chat_list
-          let title = if item().unread { look.title_unread } else { look.title }
-          if offline() || item().settled {
+          let title = if unread() { look.title_unread } else { look.title }
+          if offline() || settled() {
             title.then(title_dim)
           } else {
             title
@@ -400,7 +425,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
       // (a line each: at its end who is in it, as a row of two shows it in its corner, but while 归档 is offered there)
       if compact {
-        h.show(fn() { item().mentioned_seq.unwrap_or(0L) > 0L }, along_row=true, fn(s) {
+        h.show(fn() { mentioned() }, along_row=true, fn(s) {
           let said = fn() { sf::t("web-main.chatMark.mentioned") }
           sf::style_node_and(s, fn() { kind_slot }, said, fn(label) {
             s.says(.Is(Some(view::said(.Image, label=label))), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
@@ -410,7 +435,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             sf::tip_node(tips, s, said, within=true) |> ignore
           }
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
-        h.show(fn() { !renaming() && (swap || !archive_key()) && row_aside_shows(item(), lead) }, along_row=true, fn(a) {
+        h.show(fn() { !renaming() && (swap || !archive_key()) && aside_shows() }, along_row=true, fn(a) {
           a.shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           // Only the last mark yields its place to the archive button. Neither state changes layout.
           let crowded = fn() {
@@ -426,35 +451,47 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         return
       }
       let windows = ui::windows_here()
+      // (the chat's own of its marks: updating, its connect's, muted, opened by another, its station's)
+      let own_marks = row_part(fn() {
+        let i = item()
+        let station_mark = if !sf::has_station_mark(i.station_emoji, i.station_icon) {
+          ""
+        } else if kind_mark_of(i.station_icon) == kind_glyph {
+          "glyph"
+        } else {
+          "station"
+        }
+        (i.updating, if i.connect { if i.origin_kind == "comma" { "comma" } else { "origin" } } else { "" }, i.muted == Some(true), i.opener is Some(_), station_mark)
+      })
       h.each(fn() {
         let marks : Array[String] = []
         if failed() is Some(_) {
           marks.push("failure")
         }
-        let i = item()
-        if i.mentioned_seq.unwrap_or(0L) > 0L {
+        if mentioned() {
           marks.push("mentioned")
         }
+        let (updating, connect, muted, opener, station_mark) = own_marks()
         if away() != "" {
-          if i.updating {
+          if updating {
             marks.push("updating")
           } else if !(sf::comma_look() && tone() == "stalled") {
             marks.push("offline")
           }
-        } else if i.connect {
-          marks.push(if i.origin_kind == "comma" { "comma" } else { "origin" })
-        } else if i.muted == Some(true) {
+        } else if connect != "" {
+          marks.push(connect)
+        } else if muted {
           marks.push("muted")
         }
         if !renaming() {
-          if i.opener is Some(_) {
+          if opener {
             marks.push("opener")
           }
-          if windows && sfbase::window_has_chat(i.station, i.session) {
+          if windows && sfbase::window_has_chat(where_at().0, where_at().1) {
             marks.push("window")
           }
-          if sf::has_station_mark(i.station_emoji, i.station_icon) {
-            marks.push(if kind_mark_of(i.station_icon) == kind_glyph { "glyph" } else { "station" })
+          if station_mark != "" {
+            marks.push(station_mark)
           }
         }
         marks
@@ -487,35 +524,32 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           "offline" => sf::icon_node(s, "unplug", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "muted" => sf::icon_node(s, "bell-off", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "comma" => sf::drawable_node(s, "comma", kind_mark, tint=fn() { Some(t().p.text) }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          "origin" => sf::origin_mark_node(s, fn() { item().origin_kind }, kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          "origin" => sf::origin_mark_node(s, row_part(fn() { item().origin_kind }), kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "opener" => sf::icon_node(s, "spawned", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           "window" => sf::icon_node(s, "external", kind_glyph, .By(ink), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           _ => {
             s.gone_empty(.Is(true), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
             let size = if which == "glyph" { kind_glyph } else { kind_mark }
-            sf::station_mark_node(s, fn() { item().station_emoji }, fn() { item().station_icon }, size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+            sf::station_mark_node(s, row_part(fn() { item().station_emoji }), row_part(fn() { item().station_icon }), size, fn() { if offline() { t().p.subtle } else { t().p.muted } }, stint, visible_only=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           }
         }
         sf::tip_node(tips, s, said, within=true) |> ignore
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
     }, fn(u) {
       sf::list_row_line_node(u, fn(m) {
-        let moving = fn() {
-          let row = item()
-          sfbase::chat_move_shown(row.station, row.session, row.moving)
-        }
+        let moving = move_shown
         let state = fn() {
-          match (moving(), item().state_text) {
+          match (moving(), state_text()) {
             // (going to another station: that, small, how far it is with it; read only till it is there)
             (Some(m), _) => Some(moving_row_words(m))
             (_, Some(s)) => Some(s)
-            _ => item().decision_text
+            _ => decision_text()
           }
         }
         // (its state or its last message: the one in the other's place at once, the row's line no way of its own)
         let text = fn() { state().unwrap_or("") }
-        let state_lead = fn() { if moving() is Some(_) { "" } else { sfbase::row_lead(item()) } }
-        let prefix = fn() { item().state_lead_text }
+        let state_lead = fn() { if moving() is Some(_) { "" } else { lead_of() } }
+        let prefix = row_part(fn() { item().state_lead_text })
         m.switch_by(fn() {
           if state() is Some(_) { Some(state_line_kind(text, state_lead, prefix)) } else { Option::None }
         }, fn(s, kind) {
@@ -523,9 +557,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           match kind {
             Some(which) => {
               state_at.v = Some(s)
-              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false, out_mark=mark_column)
+              state_line_content(s, which, tips, text, state_lead, prefix, row_part(fn() { item().state_rest }), fn() { unsent() && moving() is Option::None }, fill_w=false, out_mark=mark_column)
             }
-            Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
+            Option::None => sf::styled_words(s, row_part(fn() { item().last.unwrap_or("") }), fn() { t().chat_list.last }) |> ignore
           }
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         // (its day and time while pointed at, held or its menu open; else, across the whole screen, who is in it)
@@ -629,7 +663,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         } else {
           o.padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }
-        sf::action_box_node(o, fn() { sf::t("web-main.chat.archiveNamed", args=[("title", item().title)]) }, fn(_) {
+        sf::action_box_node(o, fn() { sf::t("web-main.chat.archiveNamed", args=[("title", title())]) }, fn(_) {
           then_whole(fn(w) { archive_row(src, w, here=kept is Some(_)) }, fn() { })
         }, fn(k) {
           k
@@ -739,7 +773,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     // pressed: its chat; right clicked, its menu at the pointer; held long by a finger, its menu from the row (its
     // time shown meanwhile); a finger that stays down as long as it takes to show pressed reads its chat ahead then
     row
-    .says(.By(fn() { if tray.parked.get() { Option::None } else { Some(view::said(view::Role::Link, label=item().title)) } }), loc="src/sfpages/chat_row_node.pion@stillfail")
+    .says(.By(fn() { if tray.parked.get() { Option::None } else { Some(view::said(view::Role::Link, label=title())) } }), loc="src/sfpages/chat_row_node.pion@stillfail")
     .on_menu(fn(m) { open_menu(m.wx, m.wy, false) })
     |> ignore
     sf::presses_held_node(row, press, ui::long_press_ms, fn(d) {
@@ -1400,4 +1434,13 @@ fn compact_outer_corner() -> Double {
 ///|
 fn compact_inner_corner() -> Double {
   compact_outer_corner() - compact_row_gap
+}
+
+///|
+/// What `f` works out of the row's chat, as a value of its own: worked out again as the chat changes, what reads it told
+/// only where it comes out otherwise, so a change of the chat's last words runs only the line that shows them, not every
+/// binding of the row (sfapp_realsize's scroll_scale_test).
+fn row_part[T : Eq](f : () -> T) -> () -> T {
+  let c = signals::computed(fn(_) { f() }, loc="src/sfpages/chat_row_node.pion@stillfail")
+  fn() { c.get() }
 }

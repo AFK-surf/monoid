@@ -57,6 +57,9 @@ struct ScrollCost {
   // (the tree's work over the second, and the most of one frame)
   bindings : Int
   bindings_most : Int
+  // (each frame of the second's: the bindings it ran and the core's messages it took)
+  frame_bindings : Array[Int]
+  frame_msgs : Array[Int]
   // (what the signals' writes woke over the second: each write's subscribers told, summed, and the most of one write;
   // a computed told runs again where it is read, so this counts the work bindings alone do not: a list worked out whole)
   notified : Int
@@ -487,10 +490,13 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
     }
   }
   let start = t.time()
+  let frame_bindings : Array[Int] = []
+  let frame_msgs : Array[Int] = []
   if !wheel {
     t.touch_at(0, x, y, start)
   }
   for f in 0..<60 {
+    let (msgs_was, frames_was) = (wire.msgs, t.tree_frames().length())
     for i in 0..<n {
       if (i * 60) / n == f {
         w.station_changed(i)
@@ -507,6 +513,12 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
       t.touch_at(1, x, y, at)
     }
     t.frame_at(at)
+    let mut ran = 0
+    for fr in collections::array_slice_clamp(t.tree_frames(), frames_was, t.tree_frames().length()) {
+      ran += fr.bindings
+    }
+    frame_bindings.push(ran)
+    frame_msgs.push(wire.msgs - msgs_was)
   }
   if !wheel {
     t.touch_at(2, x, y, start + 61.0 * 16.0)
@@ -546,7 +558,7 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
     laid_most = collections::cmp_maximum(laid_most, fr.laid)
   }
   t.run_for(1000.0)
-  ScrollCost::{ screen: screen, scale: w.scale.name, stations: n, profiles: w.scale.profiles, chats: w.scale.chats, msgs: wire.msgs, bytes: wire.bytes, by_topic: wire.by_topic.copy(), held: held, bindings: bindings, bindings_most: bindings_most, notified: notified.v, notified_most: notified_most.v, made: made, made_most: made_most, laid: laid, laid_most: laid_most, frames: frames.length(), moved_px: moved_px }
+  ScrollCost::{ screen: screen, scale: w.scale.name, stations: n, profiles: w.scale.profiles, chats: w.scale.chats, msgs: wire.msgs, bytes: wire.bytes, by_topic: wire.by_topic.copy(), held: held, bindings: bindings, bindings_most: bindings_most, frame_bindings: frame_bindings, frame_msgs: frame_msgs, notified: notified.v, notified_most: notified_most.v, made: made, made_most: made_most, laid: laid, laid_most: laid_most, frames: frames.length(), moved_px: moved_px }
 }
 
 ///|
@@ -560,6 +572,30 @@ fn scroll_cost_line(c : ScrollCost) -> String {
     }
   }
   "SCROLLSCALE \{c.screen} \{c.scale} stations=\{c.stations} profiles=\{c.profiles} chats=\{c.chats} frames=\{c.frames} core_msgs=\{c.msgs} core_bytes=\{c.bytes} bindings=\{c.bindings} bindings_most=\{c.bindings_most} notified=\{c.notified} notified_most=\{c.notified_most} made=\{c.made} made_most=\{c.made_most} laid=\{c.laid} laid_most=\{c.laid_most} moved_px=\{dmath::format_double_shortest(dmath::round_half_up(c.moved_px))} |\{topics.to_string()} | held \{c.held.join(",")}"
+}
+
+///|
+/// Bindings a frame may run for each change of what it shows that it took (a chat's last words on Home: its line's).
+let scroll_change_bindings_most : Int = 9
+
+///|
+/// Where `b` (S10) ran more bindings in a frame of its scroll than `a` (S1) did in the same frame past what the changes
+/// it took may cost (scroll_change_bindings_most each): which frame and by how many, or none. The two scroll the
+/// same, frame for frame: a frame's own work is the same at both, and only the changes it took grow with the workspace.
+/// (Holding the most of a frame equal instead turned on where a change landed: on a frame that made a row at S10, not S1.)
+fn scroll_frames_grew(a : ScrollCost, b : ScrollCost) -> Option[String] {
+  if a.frame_bindings.length() != b.frame_bindings.length() {
+    return Some("\{a.frame_bindings.length()} and \{b.frame_bindings.length()} frames")
+  }
+  for f in 0..<a.frame_bindings.length() {
+    // (each change it took, in this frame or the one before (a list's change worked out in the frame after the one that
+    // took it): the two take theirs in other frames, of other lists, so its own are counted whole)
+    let took = b.frame_msgs[f] + (if f > 0 { b.frame_msgs[f - 1] } else { 0 })
+    if b.frame_bindings[f] > a.frame_bindings[f] + scroll_change_bindings_most * took {
+      return Some("frame \{f}: \{b.frame_bindings[f]} bindings for \{a.frame_bindings[f]}, \{took} changes taken")
+    }
+  }
+  Option::None
 }
 
 ///|
@@ -631,12 +667,12 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
       if c.held.contains(topic) { panic("scroll scale: 关于 \{c.scale} holds \{topic}, 设置 under it put by") }
     }
   }
-  // (what a frame of Home's and of a chat's scroll does is the same at ten times the workspace: the most of a frame's
-  // bindings, nodes made and laid out; what grows is only the changes of what it shows, each its own row's few bindings
-  // (a chat's last words on Home: 9 at most), never the list's)
+  // (what a frame of Home's and of a chat's scroll does is the same at ten times the workspace: nodes made and laid out,
+  // and each frame's bindings but for the changes of what it shows it took, each its own row's few bindings (a chat's
+  // last words on Home: 9 at most), never the list's nor the row's whole: scroll_frames_grew)
   for i in 0..<2 {
     let (a, b) = (s1[i], s10[i])
-    if !(a.bindings_most == b.bindings_most && a.made == b.made && a.laid_most == b.laid_most) {
+    if !(a.made == b.made && a.laid_most == b.laid_most) || scroll_frames_grew(a, b) is Some(_) {
       panic("scroll scale: \{a.screen}'s frames grew with the workspace: " + scroll_cost_line(a) + " / " + scroll_cost_line(b))
     }
     let events = 2 * (b.stations - a.stations)
@@ -644,13 +680,16 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
       panic("scroll scale: \{a.screen} ran \{b.bindings - a.bindings} bindings more for \{events} changes more")
     }
   }
-  // (every screen: the most one frame's bindings run and one write's readers told are no more at ten times the
-  // workspace than at S1; 设置's list told past a watch of its own (settings_parts_held), each change of the stations' or
-  // the accounts' lists tells a few readers, not its every row's (269 at S1, 305 at S10 before))
+  // (every screen: each frame's bindings run are no more at ten times the workspace than at S1 but for the changes it
+  // took, and one write's readers told no more; 设置's list told past a watch of its own (settings_parts_held), each
+  // change of the stations' or the accounts' lists tells a few readers, not its every row's (269 at S1, 305 at S10 before))
   for i in 0..<5 {
     let (a, b) = (s1[i], s10[i])
-    if !(b.bindings_most <= a.bindings_most) {
-      panic("scroll scale: \{a.screen}'s most bindings in a frame grew with the workspace: " + scroll_cost_line(a) + " / " + scroll_cost_line(b))
+    // (its most no more, or each frame no more but for the changes it took: a change landing on the frame that does the
+    // most at S10 and not at S1 is no growth)
+    match scroll_frames_grew(a, b) {
+      Some(why) if b.bindings_most > a.bindings_most => panic("scroll scale: \{a.screen}'s bindings in a frame grew with the workspace (\{why}): " + scroll_cost_line(a) + " / " + scroll_cost_line(b))
+      _ => ()
     }
     if !(b.notified_most <= a.notified_most) {
       panic("scroll scale: \{a.screen}'s most readers told by one write grew with the workspace: " + scroll_cost_line(a) + " / " + scroll_cost_line(b))

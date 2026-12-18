@@ -1265,7 +1265,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     root.show(fn() { pre_sub_ws.get() != "" && root.window().1 > 0.0 }, fn(p) {
       let start_ws = signals::untracked(fn() { pre_sub_ws.get() })
       let own = src.owned_by(p)
-      let narrow = sf::layout(p.window_w()) is sf::Layout::Small && !sf::native_able()
       p.reacts(fn() {
         own.topic("chats", sfbase::chats_asked(start_ws, "all")).get() |> ignore
         // (the Arc list in view: the filter last shown, else all; asked once where it is the list just asked)
@@ -1276,9 +1275,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         }
         own.topic("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(start_ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
         own.topic("doing", collections::ordered_map_new()).get() |> ignore
-        if narrow {
-          own.topic("changelog", sfpages::news_params()).get() |> ignore
-        }
       }, fn(_) { () })
     }, loc="src/sfapp/app.pion@stillfail")
   }
