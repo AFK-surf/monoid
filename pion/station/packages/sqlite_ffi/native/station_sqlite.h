@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+struct sqlite3; // (a connection as SQLite hands it to a hook: `stq_wal_hook_set`)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,6 +39,13 @@ int32_t stq_wal_checkpoint_hard(
     int32_t temp_busy_ms,
     int32_t *out_log,
     int32_t *out_ckpt);
+// The SQLite linked (`sqlite3_libversion_number`), and whether it has VFS `name` (`sqlite3_vfs_find`).
+int32_t stq_libversion_number(void);
+int32_t stq_has_vfs(const char *name);
+// `cb` called on the connection's own thread after each commit to its WAL (`sqlite3_wal_hook`: its db's name and the
+// frames in the WAL), in place of SQLite's own checkpoint after commits (NULL: none). Set it after the connection's
+// last `PRAGMA wal_autocheckpoint`, which replaces it. 0, or STQ_SQLITE_MISUSE for a handle closed or never opened.
+int32_t stq_wal_hook_set(int64_t db, int (*cb)(void *, struct sqlite3 *, const char *, int), void *arg);
 
 int64_t stq_prepare(int64_t db, const char *sql, int32_t sql_len, int32_t *out_rc);
 int32_t stq_finalize(int64_t stmt);
