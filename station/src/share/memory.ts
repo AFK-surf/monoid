@@ -882,7 +882,7 @@ export class MemorySync {
     const dirs = [home, join(home, "skills"), join(home, "skills", skill)];
     for (const [i, d] of dirs.entries()) {
       const st = await lstat(d).catch(() => null);
-      if (st === null) throw new Refused(404, i === dirs.length - 1 ? "no such skill" : "no skills here");
+      if (st === null) throw codedRefusal(404, i === dirs.length - 1 ? "no such skill" : "no skills here", "station.refused.memory.skillGone");
       if (st.isSymbolicLink() || !st.isDirectory()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
     }
     return dirs[2]!;
@@ -951,7 +951,7 @@ export class MemorySync {
   /// other stations have it without waiting for the watch.
   async create(workspace: string | null, name: unknown, text: unknown): Promise<{ path: string; hash: string; size: number }> {
     const ws = this.#pageWorkspace(workspace);
-    if (!skillName(name)) throw new Refused(400, "not a name of a skill a person makes");
+    if (!skillName(name)) throw codedRefusal(400, "not a name of a skill a person makes", "station.refused.memory.badName");
     if (typeof text !== "string") throw new Refused(400, "text must be a string");
     const bytes = Buffer.from(text, "utf8");
     if (bytes.length > FILE_MOST) throw codedRefusal(413, `a file of the memory is at most ${FILE_MOST} bytes`, "station.refused.memory.tooLarge", { most: FILE_MOST });
@@ -1009,7 +1009,7 @@ export class MemorySync {
       } else {
         const full = join(dir, parts[2]!);
         const now = await lstat(full).catch(() => null);
-        if (now === null) throw new Refused(404, "no such file");
+        if (now === null) throw codedRefusal(404, "no such file", "station.refused.memory.fileGone");
         if (now.isSymbolicLink() || !now.isFile()) throw new Refused(403, "not a plain file");
         if (own(now.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
         if (base !== null && !(await sameAs(full, true, base, false))) throw codedRefusal(409, "the file changed since it was read", "station.refused.memory.changed");

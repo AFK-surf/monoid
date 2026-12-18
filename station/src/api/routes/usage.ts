@@ -42,7 +42,7 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill", "skillGone", "fileGone", "badName"].map((k) => `station.refused.memory.${k}`));
 
 /// A page's write of the memory (share/memory.ts `edit`, `create`, `remove`) answered: a Refused with its code only for
 /// this route's own (MEMORY_KEYS), the rest, as `input`'s, text alone.
