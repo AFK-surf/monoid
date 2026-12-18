@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "headless"
 import "motion"
@@ -32,52 +33,71 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
     .min_width(.Is(Some(float_button_side + 2.0 * room)), loc="src/controls/float_button_node.pion@ui")
     |> ignore
     headless::button(made_for=loc, o, label, fn(_) { press() }, disabled=busy.unwrap_or(fn() { false }), fn(b, btn) {
+      let comma_made = comma_look_set.untracked()
       style_node(b, fn() { float_button_look() }, loc="src/controls/float_button_node.pion@ui")
-      hover_ground_node(b, color=fn() {
-        if b.pressed() && !b.glass_solid() {
-          0xFFFFFF2EL
-        } else {
-          ui::tree_theme().color(.Hover)
+      if comma_made {
+        b
+        .ground(.By(panel_ground), loc="src/controls/float_button_node.pion@ui")
+        .edge(.By(fn() { comma_ui::surface_hairline(edge_w=comma_control_edge_w, color=fn() { theme().p.line }) }), loc="src/controls/float_button_node.pion@ui")
+        .shadow(.By(comma_shadow_xs), loc="src/controls/float_button_node.pion@ui")
+        .shadow_outside(.Is(true), loc="src/controls/float_button_node.pion@ui")
+        |> ignore
+        hover_ground_node(b, color=fn() {
+          if b.press_shown() {
+            bar_pill_press_ink(solid=true)
+          } else {
+            theme().p.hover
+          }
+        })
+      } else {
+        hover_ground_node(b, color=fn() {
+          if b.pressed() && !b.glass_solid() {
+            0xFFFFFF2EL
+          } else {
+            ui::tree_theme().color(.Hover)
+          }
+        })
+        let ih = glass::liquid_press_glass_decorate(b, tone=glass::LiquidCapsuleTone::Floating, sharing=true, solid=fn() { glass_floating().solid }, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, with_scale=false)
+        let scale_bound = signals::ref_new(false)
+        let ensure_scale = fn() {
+          if !scale_bound.v {
+            scale_bound.v = true
+            b.scale(.By(fn() {
+              let (_, _, sx, sy) = ih.stretch(b)
+              (sx + sy) / 2.0
+            }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/float_button_node.pion@ui")
+            |> ignore
+          }
         }
-      })
-      let ih = glass::liquid_press_glass_decorate(b, tone=glass::LiquidCapsuleTone::Floating, sharing=true, solid=fn() { glass_floating().solid }, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, with_scale=false)
-      let scale_bound = signals::ref_new(false)
-      let ensure_scale = fn() {
-        if !scale_bound.v {
-          scale_bound.v = true
-          b.scale(.By(fn() {
-            let (_, _, sx, sy) = ih.stretch(b)
-            (sx + sy) / 2.0
-          }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/float_button_node.pion@ui")
-          |> ignore
-        }
+        b
+        .gesture(ui::touch_slop(), press=fn(d) {
+          if !btn.disabled() {
+            ensure_scale()
+            ih.down(d.x, d.y, d.w, d.h)
+          }
+        }, tap=fn(d) {
+          ih.up()
+          if !btn.disabled() && b.finger_target(d.wx, d.wy) {
+            btn.press()
+          }
+        }, drag=fn(d) {
+          match d.kind {
+            view::DragIs::Down | view::DragIs::Moved =>
+            if !btn.disabled() {
+              ih.moved(d.x, d.y)
+            }
+            view::DragIs::Up => {
+              ih.up()
+              if !btn.disabled() && ui::pointing() is .Mouse && b.finger_target(d.wx, d.wy) {
+                btn.press()
+              }
+            }
+            view::DragIs::Off => ih.up()
+          }
+        })
+        |> ignore
       }
       b
-      .gesture(ui::touch_slop(), press=fn(d) {
-        if !btn.disabled() {
-          ensure_scale()
-          ih.down(d.x, d.y, d.w, d.h)
-        }
-      }, tap=fn(d) {
-        ih.up()
-        if !btn.disabled() && b.finger_target(d.wx, d.wy) {
-          btn.press()
-        }
-      }, drag=fn(d) {
-        match d.kind {
-          view::DragIs::Down | view::DragIs::Moved =>
-          if !btn.disabled() {
-            ih.moved(d.x, d.y)
-          }
-          view::DragIs::Up => {
-            ih.up()
-            if !btn.disabled() && ui::pointing() is .Mouse && b.finger_target(d.wx, d.wy) {
-              btn.press()
-            }
-          }
-          view::DragIs::Off => ih.up()
-        }
-      })
       .ring(.By(fn() {
         if b.focus_shown() {
           let t = ui::tree_theme()
@@ -130,18 +150,23 @@ pub fn float_button_node(parent : view::View, icon : String, label : () -> Strin
 /// spinner comes (button_node's way with an icon).
 
 fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : String = "") -> Unit {
+  let comma_made = comma_look_set.untracked()
+  let icon_side = if comma_made { 14.0 } else { float_button_icon }
+  let icon_color = fn() -> Int64 {
+    if comma_made {
+      if lit_node(b) { theme().p.text } else { theme().p.muted }
+    } else {
+      theme().p.text
+    }
+  }
   match busy {
     // (its icon, and over the icon's own square the spinner while it is at work: how far the spinner is in, from
     // where it is as it is made (at work already: in), eased as button_node's; the icon faded and shrunk as it
-    // comes, never the two seen side by side whole, on one 16 square node so a button that may be at work adds no
-    // node to the page's budget and reads no cycle while still)
-    // (its icon, and over the icon's own square the spinner while it is at work: how far the spinner is in, from
-    // where it is as it is made (at work already: in), eased as button_node's; the icon faded and shrunk as it
-    // comes, never the two seen side by side whole, on one 16 square node so a button that may be at work adds no
+    // comes, never the two seen side by side whole, on one square node so a button that may be at work adds no
     // node to the page's budget and reads no cycle while still)
     Some(busy) => {
       let pi = 3.141592653589793
-      let ring = SpinRing::new(float_button_icon, spin_stroke)
+      let ring = SpinRing::new(icon_side, spin_stroke)
       let turning = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
       b.reacts(busy, fn(on) {
         let to = if on { 1.0 } else { 0.0 }
@@ -154,12 +179,12 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
       b.box(made_for=loc, fn(i) {
         let u = fn() { dmin(1.0, dmax(turning.shown(i), 0.0)) }
         i
-        .width(.Is(Some(float_button_icon)), loc="src/controls/float_button_node.pion@ui")
-        .height(.Is(Some(float_button_icon)), loc="src/controls/float_button_node.pion@ui")
+        .width(.Is(Some(icon_side)), loc="src/controls/float_button_node.pion@ui")
+        .height(.Is(Some(icon_side)), loc="src/controls/float_button_node.pion@ui")
         .shapes(.By(fn() {
           if u() <= 0.5 {
             match icon_numbers(icon) {
-              Some(d) => icon_shapes(d, float_button_icon / 24.0, 0x000000FFL)
+              Some(d) => icon_shapes(d, icon_side / 24.0, 0x000000FFL)
               Option::None => []
             }
           } else {
@@ -174,7 +199,7 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
             []
           }
         }), loc="src/controls/float_button_node.pion@ui")
-        .tint(.By(fn() { if u() <= 0.5 { theme().p.text } else { 0L } }), loc="src/controls/float_button_node.pion@ui")
+        .tint(.By(fn() { if u() <= 0.5 { icon_color() } else { 0L } }), loc="src/controls/float_button_node.pion@ui")
         .drawn_as(.By(fn() { if u() <= 0.5 { "/icon/" + icon + "/" } else { "/spinner/" } }), loc="src/controls/float_button_node.pion@ui")
         .alpha(.By(fn() {
           let t = u()
@@ -203,6 +228,6 @@ fn float_icon(b : view::View, icon : String, busy : Option[() -> Bool], loc~ : S
       }, loc="src/controls/float_button_node.pion@ui")
       |> ignore
     }
-    Option::None => icon_node(b, icon, float_button_icon, .By(fn() { theme().p.text }), loc=loc) |> ignore
+    Option::None => icon_node(b, icon, icon_side, .By(icon_color), loc=loc) |> ignore
   }
 }
