@@ -349,12 +349,17 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
     "usage_cache_fill", "usage_counter", "profile_status", "profile_quota_hours",
     "profiles", "transcript_lengths", "mesh_announcements", "outbox",
     "session_recover_waits", "session_recover_turn_stage", "turn_workload_by_id",
-    // Read by no outflowChats statement; of these only `deliveries` has triggers, writing latest_thread_*,
-    // pending_cards, session_first and workspace_activity.
+    // Read by no outflowChats statement, nor written by a trigger of a table one reads.
     "kept_sends", "session_usage", "host_15m", "profile_spent", "sandbox_name_rows", "legacy_agent_build",
     "legacy_agent_times", "legacy_agent_meta", "cut_off_let_be", "card_choices", "dismissed", "muted_chats",
     "session_compactions", "session_read_back", "usage_totals", "usage_compactions", "progress_last_post",
-    "handed_over", "deliveries",
+    "handed_over",
+    // The busiest writes of a station's turns, jobs and indexes.
+    "usage_contexts", "usage_chat_dirty", "usage_chat_stats", "usage_chat_totals", "usage_chat_members", "job_runs",
+    "job_workload_by_id", "turn_workload_ended", "session_dir_rows", "session_work", "session_turns_guard",
+    "sidebar_said", "sidebar_orders", "letters", "letter_deliveries", "card_outbox", "card_outbox_done",
+    "active_other_jobs", "active_watch_jobs", "agent_writers", "attachment_changes", "post_blocks", "vault_requests",
+    "widget_source_changed", "workspace_activity_replaced", "workspace_up_sessions",
   ] {
     for sql in ["INSERT INTO " + table + " VALUES(1)", "UPDATE " + table + " SET x=1", "DELETE FROM " + table] {
       db.note_table_write(sql, false)
@@ -362,8 +367,8 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
     }
   }
   for sql in [
-    "UPDATE threads SET title=1", "UPDATE sessions SET ws=1", "UPDATE turns SET x=1", "UPDATE entries SET x=1",
-    "UPDATE reads SET x=1", "DELETE FROM closed_cards", "DELETE FROM pending_system_cards", "DELETE FROM outflow_chat_order",
+    "UPDATE threads SET title=1", "UPDATE sessions SET ws=1", "UPDATE turns SET outcome='done'", "UPDATE entries SET x=1",
+    "UPDATE reads SET x=1", "INSERT INTO deliveries VALUES(1)", "DELETE FROM closed_cards", "DELETE FROM pending_system_cards", "DELETE FROM outflow_chat_order",
     "UPDATE jobs SET x=1; DELETE FROM usage", "CREATE TABLE x(y)", "DELETE FROM unknown_table",
     "DELETE FROM main.jobs", "DELETE FROM [jobs]", "WITH c AS (SELECT 1) DELETE FROM jobs", "PRAGMA user_version=1",
   ] {
@@ -457,6 +462,28 @@ test "outflowChats and member event joins move only for the columns they read of
     ("INSERT INTO jobs(id) VALUES(?1)", false, false, true),
     ("DELETE FROM jobs WHERE id=?1", false, false, true),
     ("UPDATE thread_sessions SET left_at=1", true, true, false),
+    ("UPDATE turns SET progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?1 AND ended_at IS NULL RETURNING progress_seq", false, false, false),
+    ("UPDATE turns SET state_seq=?1 WHERE id=?2", false, false, false),
+    ("UPDATE turns SET progress_seq=2, state_seq=3 WHERE id=?1", false, false, false),
+    ("UPDATE turns SET person = NULL WHERE session_key = ?", false, false, false),
+    ("UPDATE turns SET profile=?1, thread=?2 WHERE id=?3", false, false, false),
+    ("UPDATE turns SET outcome='done' WHERE id=?1", true, false, false),
+    ("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=21 WHERE id=?1", true, false, false),
+    ("UPDATE turns SET need=?1 WHERE id=?2", true, false, false),
+    ("UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4", true, false, false),
+    ("UPDATE turns SET ended_at=?1, detail=?2 WHERE id=?3", true, false, false),
+    ("UPDATE turns SET wait_for=?1, wait_watch=?2 WHERE id=?3", true, false, false),
+    ("UPDATE turns SET kind=?1", true, false, false),
+    ("UPDATE turns SET started_at=?1", true, false, false),
+    ("UPDATE turns SET session_key=?1", true, false, false),
+    ("UPDATE turns SET id=?1", true, false, false),
+    ("UPDATE turns SET rowid=5", true, false, false),
+    ("INSERT INTO turns(id) VALUES(?1)", true, false, false),
+    ("DELETE FROM turns WHERE id=?1", true, false, false),
+    ("REPLACE INTO turns(id) VALUES(?1)", true, false, false),
+    ("UPDATE OR IGNORE turns SET progress_seq=1", true, false, false),
+    ("UPDATE turns AS t SET progress_seq=1", true, false, false),
+    ("UPDATE turns SET progress_seq=1 -- , outcome=2", true, false, false),
     // not read for certain: taken as touching
     ("UPDATE OR REPLACE sessions SET last_active_at=1", true, true, true),
     ("UPDATE sessions AS s SET last_active_at=1", true, true, true),
@@ -566,9 +593,10 @@ test "outflowChats moves for no write of a Comma index or the store's tables its
     }
   }
   for table in [
-    "letters", "letter_deliveries", "entries", "turns", "reads", "threads", "sessions", "thread_sessions", "thread_state",
+    "entries", "turns", "reads", "threads", "sessions", "thread_sessions", "thread_state", "deliveries",
     "closed_cards", "pending_system_cards", "outflow_chat_order", "outflow_chat_progress", "thread_people",
-    "comma_router_connects", "comma_task_participants",
+    "comma_router_connects", "comma_task_participants", "legacy_edit_meta", "legacy_edit_dirty", "legacy_edit_build",
+    "legacy_edit_targets",
   ] {
     let writer = Db::mock_for_test(2L)
     writer.note_table_write("INSERT INTO " + table + " VALUES(1)", false)
