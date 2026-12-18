@@ -114,9 +114,9 @@ fn or_shown(core : ClientCore, key : String) -> base_codec::Json {
 fn or_setup(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, size : Int, told : Array[String], copies : Bool = true) -> ClientCore {
   let core = or_core(rt, s, name)
   // (as the core hooks them, `wire_station_hooks`: told here too)
-  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool) -> Unit {
+  core.events.rd.on_changed = fn(st : String, counts : Bool, running : Bool, connects : Bool) -> Unit {
     told.push(st)
-    core.overview_readings_changed(st, counts_moved=counts, running_moved=running)
+    core.overview_readings_changed(st, counts_moved=counts, running_moved=running, connects_moved=connects)
   }
   or_overview(core, size, copies=copies)
   core

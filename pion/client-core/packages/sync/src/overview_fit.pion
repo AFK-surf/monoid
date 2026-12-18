@@ -965,6 +965,10 @@ fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Arra
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return []
   }
+  match self.overview_readings.connects_of(self.db.id, station) {
+    Some(base_codec::Json::Arr(xs)) => return xs
+    _ => ()
+  }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
   let raw = match (if scoped { self.overview_cache.connects.get(station) } else { None }) {
