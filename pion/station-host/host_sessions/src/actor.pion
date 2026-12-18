@@ -480,6 +480,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
       let live_pools = [waits, grants, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool]
+      let mut seen_console_only = is_console_only_mode(owner.borrow.share)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))
@@ -495,8 +496,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         for uk in counted { remoting.notify_usage_counted(uk) }
         let url_changed = profile_logins.drain_login_page_urls()
         let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
-        if url_changed || tick_changed {
-          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
+        let now_console_only = is_console_only_mode(owner.borrow.share)
+        let mode_changed = now_console_only != seen_console_only
+        if mode_changed {
+          seen_console_only = now_console_only
+          if now_console_only { retire_withdrawn_profiles_from_disk(w, db, owner) }
+        }
+        if url_changed || tick_changed || mode_changed {
+          publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
         }
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
         profiles.pool_login_publish(owner.borrow.share_events)

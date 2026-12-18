@@ -146,7 +146,7 @@ fn ProfileDoor::on_quota_checked_followups(
 // advancing logical login generations on `self.tokens`.
 fn ProfileDoor::tick_logins(self : ProfileDoor, w : World, logins : ProfileLogins, now : Int64) -> Bool {
   let done : Array[ProfileLogin] = []
-  let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p) }, now)
+  let changed = self.tick_logins_with(logins, fn(p : ProfileLogin) -> Unit { done.push(p); logins.settle_done(w, p, console_only=self.is_console_only()) }, now)
   for p in done { self.signed_in_here(w, p) }
   changed
 }

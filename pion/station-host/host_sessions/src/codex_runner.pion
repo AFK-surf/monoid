@@ -344,7 +344,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   let (_, _, first_row) = turns[0]
   // Only a matching launch may serve new turns. A change to the launch settings does not
   // invalidate the work already accepted by this runner. Finish it on the draining path.
-  let planned = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, first_row, None)
+  let planned = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, first_row, None, console_only=is_console_only_mode(owner.borrow.share))
   let (home, draining, digest) = match planned {
     Ok((spec, dir, _)) => (dir, owner.accounts.contains(profile) || !runs_as(runners, id, spec, ""), identity_digest(spec, ""))
     Err(why) => {

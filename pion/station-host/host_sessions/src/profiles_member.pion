@@ -425,6 +425,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let words = host_upkeep::config_lang(w,self.data)
   let body = ask.json()
   if ask.method == "POST" && path == "/profiles/claude-token" {
+    if self.is_console_only() { return Some(Some(console_managed_refusal(profile_login_words(words,ask)))) }
     // (what is no token at all is refused before Anthropic is asked)
     if claude_token_of(field(body,"token")).is_none() { return Some(Some(said_json(400,words.tr("station.claudeToken.notToken",[])))) }
     return Some(self.later(NewToken(field(body,"token"),field(body,"login")),ask))
@@ -434,9 +435,11 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
   let id = http::url_decode(parts[2].replace("+","%2B"))
   let action = parts[3]
   if action == "login-browser" && parts.length() == 4 && ask.method == "POST" {
+    if self.is_console_only() { return Some(Some(console_managed_refusal(profile_login_words(words,ask)))) }
     return Some(self.profile_login_page(w,id,ask,true))
   }
   if action == "login-code" && ask.method == "POST" {
+    if self.is_console_only() { return Some(Some(console_managed_refusal(profile_login_words(words,ask)))) }
     match self.logins.pending.get(id) {
       Some(pl) if !profile_login_same_workspace(pl,ask.viewer.workspace) => {
         return Some(Some(said_json(403,"cannot submit a code for a login started by another workspace")))
@@ -448,12 +451,16 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     return Some(Some(r))
   }
   if action == "login" && ask.method == "POST" {
+    if self.is_console_only() { return Some(Some(console_managed_refusal(profile_login_words(words,ask)))) }
     let r = self.login_profile(id,profile_login_words(words,ask),workspace=ask.viewer.workspace)
     if r.status == 200 { publish() }
     return Some(Some(r))
   }
   if parts.length() != 4 || ask.method != "POST" { return None }
   if action != "login-token" && action != "check" && action != "quota" && action != "reset-quota" && action != "share" { return None }
+  if (action == "login-token" || action == "share") && self.is_console_only() {
+    return Some(Some(console_managed_refusal(profile_login_words(words,ask))))
+  }
   let p = match config_profile(w,self.data,id) { Some(p) => p; None => return Some(Some(said_json(404,"unknown profile " + id))) }
   match action {
     // (in Node's order: not a Claude subscription, a machine's, borrowed, then the token's form)
@@ -767,7 +774,7 @@ fn ProfileDoor::after_sign_in_for(self : ProfileDoor, id : String, profile : Opt
 // existing (or newly created) profile finishes signing in successfully.
 fn ProfileDoor::handle_login_sys(self : ProfileDoor, w : World, logins : ProfileLogins, event_id : Int64, bytes : Bytes) -> (Bool, Bool) {
   let mut done : Option[ProfileLogin] = None
-  let out = self.handle_login_sys_with(logins, fn(p : ProfileLogin) -> Unit { done = Some(p); logins.settle_done(w, p) }, event_id, bytes)
+  let out = self.handle_login_sys_with(logins, fn(p : ProfileLogin) -> Unit { done = Some(p); logins.settle_done(w, p, console_only=self.is_console_only()) }, event_id, bytes)
   match done { Some(p) => self.signed_in_here(w, p); None => () }
   out
 }
@@ -1300,5 +1307,8 @@ fn ProfileDoor::pool_hosts_route_with(self : ProfileDoor, ask : host_mesh::Membe
 
 fn ProfileDoor::pool_hosts_route(self : ProfileDoor, w : World, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
   let words = host_upkeep::config_lang(w,self.data)
+  if (ask.method == "PUT" || ask.method == "DELETE") && self.is_console_only() {
+    return Some(Some(console_managed_refusal(profile_login_words(words, ask))))
+  }
   self.pool_hosts_route_with(ask, path, self.share.is_some(), words.tr("station.share.managersOnly",[]))
 }

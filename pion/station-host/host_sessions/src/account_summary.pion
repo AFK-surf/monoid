@@ -260,11 +260,13 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
   let snap = ProfileStatusSnapshot::load(db)
   let loads = account_loads(snap,cfg,owner.data,active,view)
   let out : Array[UsableAccount] = []
+  let console_only = view.get("pool:profile_mode") == Some("console_only") || is_console_only_mode(owner.borrow.share)
   let profiles = values(prop(cfg,"profiles"))
   let positions = Some(first_profile_positions(profiles))
   for entry in profiles {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
+    if console_only && !is_pool_borrowed_profile(entry) { continue }
     let explicit_rt = field(entry,"runtime")
     let explicit_rts = string_items(prop(entry,"runtimes"))
     for runtime in resolved_profile_runtimes(entry) {
@@ -302,17 +304,18 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
 }
 
 // Those of `usable` that serve workspace `ws`.
-fn usable_in(usable : Array[UsableAccount], cfg : base_codec::Json, data : String, home : Option[String], ws : String) -> Array[UsableAccount] {
+fn usable_in(usable : Array[UsableAccount], cfg : base_codec::Json, data : String, home : Option[String], ws : String, console_only~ : Bool = false) -> Array[UsableAccount] {
   let out : Array[UsableAccount] = []
   for a in usable {
-    if profile_allowed_in(a.entry,a.prof,Some(ws),home) && failover_borrowed_serves(None,cfg,data,a.prof.id,Some(ws),home) { out.push(a) }
+    if profile_allowed_in(a.entry,a.prof,Some(ws),home,console_only~) && failover_borrowed_serves(None,cfg,data,a.prof.id,Some(ws),home) { out.push(a) }
   }
   out
 }
 
 // The usable accounts of workspace `ws` on this station now.
 fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64) -> Array[UsableAccount] {
-  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms),cfg,owner.data,home,ws)
+  let console_only = is_console_only_mode(owner.borrow.share)
+  usable_in(usable_profiles(db,owner,cfg,active,owner.borrow.slots_snapshot(),now_ms),cfg,owner.data,home,ws,console_only~)
 }
 
 // The sessions under way here by account (config.json's profile id).
