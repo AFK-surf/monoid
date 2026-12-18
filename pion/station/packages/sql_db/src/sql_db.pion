@@ -294,7 +294,12 @@ pub struct Db {
   mut committing_usage_15m : Bool
   /// Past usage groups' generation as a read snapshot began on it, none once anything was written in it or it ended
   /// (`usage_15m_cache_gen`).
-  mut read_snap_usage_gen : Option[Int]
+  mut read_snap_usage_gen : Option[(Int, Int)]
+  /// The sessions made through `run_usage_session` this connection wrote and has not told (table_gen.pion
+  /// `usage_15m_sessions_since`), with nothing else that may change past usage groups; a commit of them under way
+  /// (`begin_usage_15m_sess_commit`): the process's `usage_15m_committing` held up till they are told.
+  pending_usage_15m_sessions : Array[String]
+  mut committing_usage_15m_sess : Bool
   /// The statement running is a call added or grown (`run_usage_monotonic`): it moves no past usage groups' generation.
   mut usage_monotonic : Bool
   /// What this connection wrote that may change usage's quarters and is not told yet (table_gen.pion `USAGE_RANGE_*`,
@@ -766,6 +771,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
+    pending_usage_15m_sessions: [],
+    committing_usage_15m_sess: false,
     usage_monotonic: false,
     pending_usage_range: 0,
     pending_usage_lo: 0L,
@@ -853,6 +860,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
+    pending_usage_15m_sessions: [],
+    committing_usage_15m_sess: false,
     usage_monotonic: false,
     pending_usage_range: 0,
     pending_usage_lo: 0L,
@@ -896,6 +905,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_answers_commit()
   self.read_snap_answers_gen = None
   self.end_usage_15m_commit()
+  self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
   self.read_snap_usage_gen = None
 }
@@ -935,14 +945,23 @@ pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
 /// Past usage groups' generation (`usage_15m_hist_gen`) a cache of them may be read or kept under on this connection
 /// now, none as for `opened_view_cache_gen`.
 pub fn Db::usage_15m_cache_gen(self : Db) -> Option[Int] {
+  match self.usage_15m_cache_gens() {
+    Some((h, _)) => Some(h)
+    None => None
+  }
+}
+
+/// Past usage groups' generation and that of the sessions made since (`usage_15m_sess_gen`) a cache of them may be
+/// read or kept under on this connection now, none as for `opened_view_cache_gen`.
+pub fn Db::usage_15m_cache_gens(self : Db) -> Option[(Int, Int)] {
   if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
     return None
   }
   if self.raw.autocommit() {
-    return capture_usage_15m_gen()
+    return capture_usage_15m_gens()
   }
   match self.read_snap_usage_gen {
-    Some(g) => if !usage_15m_committing() && usage_15m_hist_gen() == g { Some(g) } else { None }
+    Some((h, g)) => if !usage_15m_committing() && usage_15m_hist_gen() == h && usage_15m_sess_gen() == g { Some((h, g)) } else { None }
     None => None
   }
 }
@@ -1145,6 +1164,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
     if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
+    if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
     if self.has_pending_usage_range() { self.begin_usage_range_commit() }
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
@@ -2012,7 +2032,7 @@ pub fn Db::read_snapshot_err[T, E](
 ) -> Result[T, E] {
   let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
   let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
-  let usage_gen = if self.raw.autocommit() { capture_usage_15m_gen() } else { None }
+  let usage_gen = if self.raw.autocommit() { capture_usage_15m_gens() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
@@ -2273,7 +2293,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let t0 = clock_monotonic_us()
   let snap_gen = capture_opened_view_gen()
   let answers_gen = capture_answers_gen()
-  let usage_gen = capture_usage_15m_gen()
+  let usage_gen = capture_usage_15m_gens()
   self.arm(b)
   match self.exec("BEGIN") {
     Ok(_) => ()

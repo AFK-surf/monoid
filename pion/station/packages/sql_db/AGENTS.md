@@ -29,7 +29,10 @@
   only its named target.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
-  grown, a call's timing) goes through `Db::run_usage_monotonic`; every other write to `usage` goes through `Db::run`.
+  grown, a call's timing) goes through `Db::run_usage_monotonic`, and a session made goes through
+  `Db::run_usage_session` (its key alone, `usage_15m_sessions_since`, moves `usage_15m_sess_gen` rather than
+  `usage_15m_hist_gen`: the reader checks whether any of those keys has a past-day row in `usage_15m` before reusing
+  scoped days); every other write to `usage` or `sessions` goes through `Db::run`.
 - What is kept of past quarters by `usage_range_touched` (host_sessions' pace read) is told every write to `usage`, the
   15-minute tables, the cache statistic's tables or a session's `key`/`ws`, with every quarter, but a call added, grown or
   timed through `Db::run_usage_monotonic_at` (its row's own `at`: never moved by these writes), a write of the

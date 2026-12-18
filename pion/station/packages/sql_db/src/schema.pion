@@ -238,6 +238,9 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   if self.pending_usage_15m_hist_write && commits {
     self.begin_usage_15m_commit()
   }
+  if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 && commits {
+    self.begin_usage_15m_sess_commit()
+  }
   if self.has_pending_usage_range() && commits {
     self.begin_usage_range_commit()
   }

@@ -1022,3 +1022,109 @@ test "answers: a commit held as committing moves answers_write_gen before and af
   expect(answers_write_gen() == g + 2 && !answers_committing() && capture_answers_gen() == Some(g + 2), "let go once")
   expect(answers_touched_since(since) == Some((since + 1, [7L])), "thread 7")
 }
+
+test "usage_15m_sessions: a session made through run_usage_session is told by its key alone and moves no usage_15m_hist_gen" {
+  let writer = Db::mock_for_test(21L)
+  let made = fn(keys : Array[String]) -> Unit {
+    for k in keys {
+      writer.usage_range_session = Some(k)
+      writer.note_table_write("INSERT INTO sessions (key, ws) VALUES (?1, ?2)", false)
+      writer.usage_range_session = None
+    }
+  }
+  let h = usage_15m_hist_gen()
+  let s = usage_15m_sess_gen()
+  made(["chat:a", "chat:b", "chat:a"])
+  expect(!writer.pending_usage_15m_hist_write && writer.pending_usage_15m_sessions.length() == 2, "pending by key")
+  expect(usage_15m_sess_gen() == s, "not told before it lands")
+  writer.publish_shared_writes()
+  expect(usage_15m_hist_gen() == h, "no past usage groups' generation moved")
+  expect(usage_15m_sess_gen() == s + 1, "told once")
+  match usage_15m_sessions_since(s) {
+    Some(keys) => expect(keys.length() == 2 && keys[0] == "chat:a" && keys[1] == "chat:b", "the two made")
+    None => panic("named")
+  }
+  expect(usage_15m_sessions_since(s + 1) == Some([]), "none after")
+  // (a plain insert of sessions not through run_usage_session: every past usage group)
+  let h1 = usage_15m_hist_gen()
+  writer.note_table_write("INSERT INTO sessions (key, ws) VALUES (?1, ?2)", false)
+  writer.publish_shared_writes()
+  expect(usage_15m_hist_gen() == h1 + 1, "a bare insert moves usage_15m_hist_gen")
+}
+
+test "usage_15m_sessions: a session made beside any other write of usage, or past the most a commit names, moves usage_15m_hist_gen" {
+  let writer = Db::mock_for_test(22L)
+  let made = fn(keys : Array[String]) -> Unit {
+    for k in keys {
+      writer.usage_range_session = Some(k)
+      writer.note_table_write("INSERT INTO sessions (key, ws) VALUES (?1, ?2)", false)
+      writer.usage_range_session = None
+    }
+  }
+  for sql in ["INSERT INTO usage (id) VALUES (?1)", "UPDATE sessions SET ws = ?1 WHERE key = ?2", "DELETE FROM sessions WHERE key = ?1", "UPDATE usage_15m SET scope = 'w'", "ROLLBACK"] {
+    for first in [true, false] {
+      let h = usage_15m_hist_gen()
+      let s = usage_15m_sess_gen()
+      if first { writer.note_table_write(sql, sql == "ROLLBACK") }
+      made(["chat:c"])
+      if !first { writer.note_table_write(sql, sql == "ROLLBACK") }
+      expect(writer.pending_usage_15m_hist_write && writer.pending_usage_15m_sessions.length() == 0, "every group: " + sql)
+      writer.publish_shared_writes()
+      expect(usage_15m_hist_gen() == h + 1 && usage_15m_sess_gen() == s, "moved as before: " + sql)
+    }
+  }
+  let h2 = usage_15m_hist_gen()
+  let many : Array[String] = []
+  for i in 0..<(USAGE_15M_SESSIONS_PER_COMMIT + 1) { many.push("chat:m" + i.to_string()) }
+  made(many)
+  writer.publish_shared_writes()
+  expect(usage_15m_hist_gen() == h2 + 1, "past the most in one commit")
+  // (more than the most across commits: none named)
+  let s3 = usage_15m_sess_gen()
+  for i in 0..<(USAGE_15M_SESSIONS_PER_COMMIT + 1) {
+    made(["chat:n" + i.to_string()])
+    writer.publish_shared_writes()
+  }
+  expect(usage_15m_sessions_since(s3) == None, "past the most across commits")
+}
+
+test "usage_15m_sessions: what is asked of since before the kept commits is none" {
+  let writer = Db::mock_for_test(23L)
+  let s = usage_15m_sess_gen()
+  for i in 0..<(USAGE_15M_SESSIONS_MOST + 1) {
+    writer.usage_range_session = Some("chat:r" + i.to_string())
+    writer.note_table_write("INSERT INTO sessions (key) VALUES (?1)", false)
+    writer.usage_range_session = None
+    writer.publish_shared_writes()
+  }
+  expect(usage_15m_sess_gen() == s + USAGE_15M_SESSIONS_MOST + 1, "each told")
+  expect(usage_15m_sessions_since(s) == None, "the first let go of")
+  match usage_15m_sessions_since(s + 1) {
+    Some(keys) => expect(keys.length() == USAGE_15M_SESSIONS_MOST, "the kept ones")
+    None => expect(USAGE_15M_SESSIONS_MOST > USAGE_15M_SESSIONS_PER_COMMIT, "or more than are named")
+  }
+  match usage_15m_sessions_since(usage_15m_sess_gen() - 1) {
+    Some(keys) => expect(keys.length() == 1 && keys[0] == "chat:r" + USAGE_15M_SESSIONS_MOST.to_string(), "the newest")
+    None => panic("kept")
+  }
+}
+
+test "usage_15m_sessions: a commit of sessions made is held as committing until told, moving no usage_15m_hist_gen" {
+  let writer = Db::mock_for_test(24L)
+  let h = usage_15m_hist_gen()
+  let s = usage_15m_sess_gen()
+  expect(capture_usage_15m_gens() == Some((h, s)), "still")
+  writer.usage_range_session = Some("chat:x")
+  writer.note_table_write("INSERT INTO sessions (key) VALUES (?1)", false)
+  writer.usage_range_session = None
+  writer.begin_usage_15m_sess_commit()
+  writer.begin_usage_15m_sess_commit()
+  expect(usage_15m_committing() && usage_15m_hist_gen() == h && usage_15m_sess_gen() == s, "held as it commits")
+  expect(capture_usage_15m_gens() == None && capture_usage_15m_gen() == None, "nothing captured while committing")
+  writer.publish_shared_writes()
+  expect(usage_15m_committing() && usage_15m_sess_gen() == s + 1, "told while still held")
+  writer.end_usage_15m_sess_commit()
+  writer.end_usage_15m_sess_commit()
+  expect(!usage_15m_committing() && usage_15m_hist_gen() == h, "let go once")
+  expect(capture_usage_15m_gens() == Some((h, s + 1)), "captured again")
+}

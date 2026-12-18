@@ -2,12 +2,15 @@
 // (every workspace, one with the home one's, or one alone) and the offset they were read at, and filled as asked: a
 // day read is kept with what it gave (`[]` too), so a later ask of the same days reads only what is past them and one
 // of more reads only the days not read yet. What is past the day of the newest quarter of `usage_15m` (today, as calls
-// come) and what is before a read's first whole day are always read. What is kept stands while
+// come) and what is before a read's first whole day are always read; a read of more days than are kept begins at the
+// day of the oldest quarter the viewer sees (none is before it). What is kept stands while
 // `sql_db::usage_15m_hist_gen` stays (this process's commits that may change past days move it, before and after they
-// land: all but a call added or grown, `Db::run_usage_monotonic`) and while the calls and tokens of every quarter
+// land: all but a call added or grown, `Db::run_usage_monotonic`, and sessions made, `Db::run_usage_session`, whose
+// keys `sql_db::usage_15m_sessions_since` names: where the viewer reads scopes, kept days stand only if no row of
+// theirs is before today, as their triggers take those to the new session's workspace) and while the calls and tokens of every quarter
 // before today's (the scope's totals less today's quarters'), with `usage_15m_meta`'s `since`, are as they were: any
 // call added, grown, taken away or moved of a past day, by this process or another, moves them. Nothing is kept or
-// read from here where `sql_db::Db::usage_15m_cache_gen` says none: within a transaction but a read snapshot with
+// read from here where `sql_db::Db::usage_15m_cache_gens` says none: within a transaction but a read snapshot with
 // nothing written, of a store with no file of its own, or while a commit that may change past days is under way.
 import "base_codec"
 import "readops_core"
@@ -15,7 +18,7 @@ import "sql_db"
 
 let USAGE_KEPT_MAX_ENTRIES : Int = 16
 
-let USAGE_KEPT_MAX_DAYS : Int = 64
+let USAGE_KEPT_MAX_DAYS : Int = 128
 
 let USAGE_KEPT_MAX_ROWS : Int = 16384
 
@@ -51,6 +54,8 @@ struct HistSig {
 
 struct UsageKept {
   gen : Int
+  /// The sessions made's generation it was kept or last checked at (`sql_db::usage_15m_sess_gen`).
+  sess_gen : Int
   sig : HistSig
   /// By local day read, its groups in `usage_order` (`[]`: none).
   days : Map[Int64, Array[KeptGroup]]
@@ -71,6 +76,13 @@ let USAGE_KEPT_FILLS : AtomicInt = AtomicInt::new(0)
 let USAGE_KEPT_FILLED_DAYS : AtomicInt = AtomicInt::new(0)
 
 let USAGE_KEPT_HITS : AtomicInt = AtomicInt::new(0)
+
+let USAGE_KEPT_PROBES : AtomicInt = AtomicInt::new(0)
+
+/// How many looks up of sessions made (`sessions_stand`) ran since the process began (tests).
+pub fn usage_groups_cache_probes() -> Int {
+  USAGE_KEPT_PROBES.load()
+}
 
 /// Lets go of everything kept (tests).
 pub fn clear_usage_groups_cache() -> Unit {
@@ -145,6 +157,45 @@ fn newest_quarter(conn : sql_db::Db, viewer : Option[Viewer]) -> Result[Option[I
   let mut out : Option[Int64] = None
   conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out = cur.opt_i64(0) })?
   Ok(out)
+}
+
+/// The oldest quarter of `usage_15m` the viewer sees (none: no call).
+fn oldest_quarter(conn : sql_db::Db, viewer : Option[Viewer]) -> Result[Option[Int64], sql_db::SqlError] {
+  let (sql, params) = match viewer {
+    None => ("SELECT MIN(quarter) FROM usage_15m INDEXED BY usage_15m_quarter", [])
+    Some(v) =>
+    if v.home {
+      (
+        "SELECT MIN(q) FROM (SELECT MIN(quarter) AS q FROM usage_15m WHERE scope = ?1 UNION ALL SELECT MIN(quarter) AS q FROM usage_15m WHERE scope = '')",
+        [base_codec::json_str(v.workspace)],
+      )
+    } else {
+      ("SELECT MIN(quarter) FROM usage_15m WHERE scope = ?1", [base_codec::json_str(v.workspace)])
+    }
+  }
+  let mut out : Option[Int64] = None
+  conn.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { out = cur.opt_i64(0) })?
+  Ok(out)
+}
+
+/// Whether what was kept at sessions made's generation `since` stands for `viewer` now (`sess0`): no session made
+/// since, a read of no scope (whose groups no session's workspace changes), or none of those made has a row of
+/// `usage_15m` before `tail_q0`, which its insert's trigger would have taken to its workspace.
+fn sessions_stand(conn : sql_db::Db, viewer : Option[Viewer], since : Int, sess0 : Int, tail_q0 : Int64) -> Result[Bool, sql_db::SqlError] {
+  if since == sess0 { return Ok(true) }
+  let keys = match sql_db::usage_15m_sessions_since(since) {
+    Some(ks) => ks
+    None => return Ok(false)
+  }
+  if keys.length() == 0 || viewer is None { return Ok(true) }
+  let mut found = false
+  let _ = USAGE_KEPT_PROBES.fetch_add(1)
+  conn.each_row(
+    "SELECT 1 FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM usage_15m WHERE session = j.value AND quarter < ?2) LIMIT 1",
+    [readops_core::key_set_json(keys), i64_json(tail_q0)],
+    fn(_ : sql_db::RowCursor) -> Unit { found = true },
+  )?
+  Ok(!found)
 }
 
 /// The viewer's calls and tokens of every quarter before `tail_q0`, and `since` (`HistSig`).
@@ -228,7 +279,7 @@ struct KeptRead {
 
 /// `usage_groups` with its whole past days from what is kept where it stands; none where nothing may be kept for this
 /// ask (no whole local day in it, an offset not of whole quarters, a span before the epoch, a connection
-/// `usage_15m_cache_gen` says none of) or any statement failed: the caller reads it all.
+/// `usage_15m_cache_gens` says none of) or any statement failed: the caller reads it all.
 fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]) -> Option[Array[Group]] {
   if USAGE_KEPT_OFF.load() != 0 || from >= to || from < 0L || offset % 15L != 0L || offset < -1440L || offset > 1440L {
     return None
@@ -242,8 +293,8 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
   if d_lo >= d_hi_req {
     return None
   }
-  let gen0 = match db.usage_15m_cache_gen() {
-    Some(g) => g
+  let (gen0, sess0) = match db.usage_15m_cache_gens() {
+    Some(p) => p
     None => return None
   }
   let own_snapshot = db.autocommit()
@@ -260,8 +311,9 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
       Some(q) => q
       None => return whole(conn)
     }
-    // (the snapshot begun with the read above: no commit of this process that may change past days since `gen0`)
-    if sql_db::usage_15m_committing() || sql_db::usage_15m_hist_gen() != gen0 || (!own_snapshot && conn.usage_15m_cache_gen() != Some(gen0)) {
+    // (the snapshot begun with the read above: no commit of this process that may change past days since `gen0`,
+    // nor sessions made since `sess0`)
+    if sql_db::usage_15m_committing() || sql_db::usage_15m_hist_gen() != gen0 || sql_db::usage_15m_sess_gen() != sess0 || (!own_snapshot && conn.usage_15m_cache_gens() != Some((gen0, sess0))) {
       return whole(conn)
     }
     let tail_day = floor_div(max_q + off_q, 96L)
@@ -269,14 +321,32 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     if d_lo >= d_hi {
       return whole(conn)
     }
+    // More days than are kept (all time): from the day of the oldest quarter the viewer sees, none before it.
+    let mut d_lo = d_lo
+    let mut clamped = false
+    if d_hi - d_lo > USAGE_KEPT_MAX_DAYS.to_int64() {
+      let min_q = match oldest_quarter(conn, viewer)? {
+        Some(q) => q
+        None => return whole(conn)
+      }
+      let min_day = floor_div(min_q + off_q, 96L)
+      if min_day > d_lo {
+        d_lo = min_day
+        clamped = true
+      }
+      if d_lo >= d_hi || d_hi - d_lo > USAGE_KEPT_MAX_DAYS.to_int64() {
+        return whole(conn)
+      }
+    }
     let sig = hist_sig(conn, viewer, day_ms(tail_day, off_q) / qms)?
     let mut was : Option[UsageKept] = None
     USAGE_KEPT.with_lock(fn(m : Map[String, UsageKept]) -> Unit { was = m.get(key) })
     // What is kept stands as it was, or (a day later) for the days before the day it was kept up to.
     let base : Option[UsageKept] = match was {
-      Some(k) if k.gen == gen0 && sig_same(k.sig, sig) => Some(k)
+      Some(k) if k.gen == gen0 && sig_same(k.sig, sig) =>
+      if sessions_stand(conn, viewer, k.sess_gen, sess0, sig.tail_q0)? { Some(k) } else { None }
       Some(k) if k.gen == gen0 && k.sig.tail_q0 < sig.tail_q0 =>
-      if sig_same(hist_sig(conn, viewer, k.sig.tail_q0)?, k.sig) { Some(k) } else { None }
+      if sig_same(hist_sig(conn, viewer, k.sig.tail_q0)?, k.sig) && sessions_stand(conn, viewer, k.sess_gen, sess0, sig.tail_q0)? { Some(k) } else { None }
       _ => None
     }
     let days : Map[Int64, Array[KeptGroup]] = Map::new()
@@ -323,7 +393,8 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     }
     let lo_ms = day_ms(d_lo, off_q)
     let hi_ms = day_ms(d_hi, off_q)
-    let leading = if from < lo_ms { usage_totals_span(conn, from, lo_ms, offset, viewer)? } else { [] }
+    // (none before the oldest quarter where the read begins there)
+    let leading = if !clamped && from < lo_ms { usage_totals_span(conn, from, lo_ms, offset, viewer)? } else { [] }
     let trailing = if hi_ms < to { usage_totals_span(conn, hi_ms, to, offset, viewer)? } else { [] }
     // Days past SQLite's dates are "" and sort first: only the trailing span holds any.
     let out : Array[Group] = []
@@ -359,7 +430,7 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
       if mine.length() <= USAGE_KEPT_MAX_DAYS && n <= USAGE_KEPT_MAX_ROWS { Some((mine, n)) } else { None }
     }
     let keep = match keep_days {
-      Some((kd, n)) => Some(UsageKept::{ gen: gen0, sig: sig, days: kd, rows: n, seq: USAGE_KEPT_SEQ.fetch_add(1) })
+      Some((kd, n)) => Some(UsageKept::{ gen: gen0, sess_gen: sess0, sig: sig, days: kd, rows: n, seq: USAGE_KEPT_SEQ.fetch_add(1) })
       None => None
     }
     Ok(KeptRead::{ out: out, keep: keep })
@@ -373,8 +444,9 @@ fn usage_groups_kept(db : sql_db::Db, from : Int64, to : Int64, offset : Int64, 
     Err(_) => None
     Ok(r) => {
       match r.keep {
-        // (kept only if no commit that may change past days began since `gen0`, the snapshot read since then)
-        Some(k) => if db.usage_15m_cache_gen() == Some(gen0) { usage_kept_put(key, k) }
+        // (kept only if no commit that may change past days began since `gen0` nor sessions were made since `sess0`,
+        // the snapshot read since then)
+        Some(k) => if db.usage_15m_cache_gens() == Some((gen0, sess0)) { usage_kept_put(key, k) }
         None => ()
       }
       Some(r.out)

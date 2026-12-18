@@ -219,6 +219,122 @@ fn capture_usage_15m_gen() -> Option[Int] {
   if !usage_15m_committing() && usage_15m_hist_gen() == g0 { Some(g0) } else { None }
 }
 
+/// Past usage groups' generation and the sessions made's (`usage_15m_sess_gen`), none while a commit that may change
+/// them is under way.
+fn capture_usage_15m_gens() -> Option[(Int, Int)] {
+  let h0 = usage_15m_hist_gen()
+  let s0 = usage_15m_sess_gen()
+  if !usage_15m_committing() && usage_15m_hist_gen() == h0 && usage_15m_sess_gen() == s0 { Some((h0, s0)) } else { None }
+}
+
+// The sessions made through `Db::run_usage_session` by this process's commits that changed nothing else of past usage
+// groups: such a commit moves no `usage_15m_hist_gen`, only this generation, told with its keys once it landed (held as
+// committing from before SQLite commits it until then). A session made takes to its workspace the rows of `usage_15m`
+// of its key (`usage_15m_session_add`): the reader looks those up (`usage_15m_sessions_since`). Kept apart from
+// `SHARED_USAGE_RANGES`, which every call added tells, so the few sessions made stay known for hours. Only the last
+// `USAGE_15M_SESSIONS_MOST` commits are kept.
+let USAGE_15M_SESSIONS_MOST : Int = 256
+/// How many sessions one commit, or what is asked of since a generation, names at most: past them, every past usage
+/// group is taken as moved.
+pub let USAGE_15M_SESSIONS_PER_COMMIT : Int = 64
+
+struct Usage15mSessions {
+  /// (generation, the sessions made in it, each after a NUL), oldest first.
+  told : Array[(Int, String)]
+  /// The newest generation let go of (none told at or before it is known).
+  mut dropped : Int
+}
+
+let SHARED_USAGE_15M_SESS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_USAGE_15M_SESSIONS : Mutex[Usage15mSessions] = Mutex::new(Usage15mSessions::{ told: [], dropped: 0 })
+
+/// The generation of the last sessions made told (`usage_15m_sessions_since` asks of those after one).
+pub fn usage_15m_sess_gen() -> Int { SHARED_USAGE_15M_SESS_GEN.load() }
+
+/// The sessions made by the commits told after generation `since`: none where one told after `since` is no longer
+/// kept or they are more than `USAGE_15M_SESSIONS_PER_COMMIT`, `[]` where none was told.
+pub fn usage_15m_sessions_since(since : Int) -> Option[Array[String]] {
+  let mut out : Option[Array[String]] = None
+  SHARED_USAGE_15M_SESSIONS.with_lock(fn(r : Usage15mSessions) -> Unit {
+    if since < r.dropped { return }
+    let keys : Array[String] = []
+    let seen : Map[String, Bool] = Map::new()
+    for e in r.told {
+      let (g, made) = e
+      if g <= since { continue }
+      let mut at = 0
+      while at < made.length() {
+        // (each key after a NUL, which no session key holds)
+        let mut end = at + 1
+        while end < made.length() && made.code_unit_at(end) != 0 { end += 1 }
+        let k = schema_own_str(made.slice(at + 1, end))
+        if !seen.contains(k) {
+          seen.set(k, true)
+          keys.push(k)
+        }
+        at = end
+      }
+      if keys.length() > USAGE_15M_SESSIONS_PER_COMMIT { return }
+    }
+    out = Some(keys)
+  })
+  out
+}
+
+/// A write that may change past usage groups: the session `run_usage_session` makes alone (its key told, while the
+/// commit names at most `USAGE_15M_SESSIONS_PER_COMMIT` and nothing else), or else all of them.
+fn Db::note_usage_15m_hist(self : Db, tbl : String) -> Unit {
+  if !self.pending_usage_15m_hist_write && tbl == "sessions" {
+    match self.usage_range_session {
+      Some(k) => {
+        if !self.pending_usage_15m_sessions.contains(k) { self.pending_usage_15m_sessions.push(k) }
+        if self.pending_usage_15m_sessions.length() <= USAGE_15M_SESSIONS_PER_COMMIT { return }
+      }
+      None => ()
+    }
+  }
+  self.pending_usage_15m_hist_write = true
+  self.pending_usage_15m_sessions.clear()
+}
+
+/// Before SQLite commits sessions made alone: held as committing until they are told (no generation moved yet).
+fn Db::begin_usage_15m_sess_commit(self : Db) -> Unit {
+  if !self.committing_usage_15m_sess {
+    self.committing_usage_15m_sess = true
+    let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): no longer held.
+fn Db::end_usage_15m_sess_commit(self : Db) -> Unit {
+  if self.committing_usage_15m_sess {
+    let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(-1)
+    self.committing_usage_15m_sess = false
+  }
+}
+
+/// The sessions made this connection wrote told (a new generation, kept with the newest `USAGE_15M_SESSIONS_MOST`):
+/// kept before the generation moves, so a reader that sees it finds them.
+fn Db::publish_usage_15m_sessions(self : Db) -> Unit {
+  if self.pending_usage_15m_sessions.length() == 0 { return }
+  let sb = StringBuilder::new()
+  for k in self.pending_usage_15m_sessions {
+    sb.write_string("\u{0}")
+    sb.write_string(k)
+  }
+  let made = sb.to_string()
+  self.pending_usage_15m_sessions.clear()
+  SHARED_USAGE_15M_SESSIONS.with_lock(fn(r : Usage15mSessions) -> Unit {
+    let g = SHARED_USAGE_15M_SESS_GEN.load() + 1
+    r.told.push((g, made))
+    if r.told.length() > USAGE_15M_SESSIONS_MOST {
+      let (old, _) = r.told.remove(0)
+      r.dropped = old
+    }
+    let _ = SHARED_USAGE_15M_SESS_GEN.fetch_add(1)
+  })
+}
+
 // The quarters of usage this process's commits may have changed (`usage_range_touched`), for what is kept of past
 // quarters (host_sessions profiles_pace_cache.pion): each commit that may change `usage`, the 15-minute tables, the cache
 // statistic's tables or a session's attribution is told once it landed, with what it may have changed (`USAGE_RANGE_*`)
@@ -566,12 +682,13 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
   self.end_usage_15m_commit()
+  self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
 }
 
@@ -702,6 +819,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_usage_15m_hist_write = false
     if !self.committing_usage_15m { let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1) }
   }
+  self.publish_usage_15m_sessions()
   self.publish_usage_range()
   self.publish_answers()
 }
@@ -715,6 +833,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_opened_view_write = true
   self.pending_usage_15m_hist_write = true
+  self.pending_usage_15m_sessions.clear()
   self.pending_answers_all = true
   self.pending_answers_threads.clear()
   // (every quarter of every kind, whatever the statement named)
@@ -751,7 +870,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
-      if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.pending_usage_15m_hist_write = true }
+      if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }
       self.note_usage_range(usage_range_kinds(tbl, sql))
     }
     None => {
