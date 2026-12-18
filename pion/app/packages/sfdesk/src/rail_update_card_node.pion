@@ -1,0 +1,387 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "view"
+
+// The card the rail's update key opens as the pointer rests on it (rail_node.pion rail_update_node): how the update
+// stands said once each, in its own place, never run together. Its head the stage (its mark on the stage's soft
+// ground, what is happening, a tag of how far or what is wanted); under it the version it goes from and to on one line
+// that never wraps (the bar of its download under that while it comes); what it brings (two lines of it at most);
+// what happens by itself, quiet; and what the person can do now, the button pressing what the key presses. The
+// stations' newer releases alone: those stations, their versions, and the key's press.
+
+///|
+/// What the card says now, each part once (rail_card_now): its stage's `tone` (0 the accent, 1 green, 2 red, 3
+/// neutral), its `title`, its tag (`tag`, "" none) in `tag_tone` (a tone, as `tone`: 4 amber), the version line
+/// (`from`, `to`, `ahead` builds newer: 0 not said; `size` beside it while it comes), the bar's (`going`: Some of how
+/// far, Some(None) under way, None none), what it brings (`news`, the more not shown `more`), the quiet line (`note`,
+/// red where `alarm`), another line of the stations' (`also`), the stations listed (`stations`: name, from, to),
+/// the button's words (`act`, "" none) and whether it is the main one (`main`), whether the mark is the alert's
+/// (`failed`) and turns (`busy`).
+#derive(Eq)
+struct RailCardNow {
+  tone : Int
+  title : String
+  tag : String
+  tag_tone : Int
+  from : String
+  to : String
+  ahead : Int
+  size : String
+  going : Option[Option[Double]]
+  news : Array[String]
+  more : Int
+  note : String
+  alarm : Bool
+  also : String
+  stations : Array[(String, String, String)]
+  act : String
+  main : Bool
+  failed : Bool
+  busy : Bool
+}
+
+///|
+/// How many lines of what a newer build brings the card shows, and how many stations.
+let rail_card_news_most : Int = 2
+
+///|
+let rail_card_stations_most : Int = 3
+
+///|
+/// The card's least and most width, how far in its words are and apart, its mark's square, round and glyph, the
+/// version line's arrow, and the wells' round (within the panel's, as far in as they are).
+let rail_card_least : Double = 248.0
+
+///|
+let rail_card_most : Double = 276.0
+
+///|
+let rail_card_pad : Double = 8.0
+
+///|
+let rail_card_gap : Double = 10.0
+
+///|
+let rail_card_mark : Double = 24.0
+
+///|
+let rail_card_mark_round : Double = 6.0
+
+///|
+let rail_card_glyph : Double = 14.0
+
+///|
+let rail_card_arrow : Double = 12.0
+
+///|
+let rail_card_well_round : Double = 7.0
+
+///|
+let rail_card_capsule : Double = 1000.0
+
+///|
+/// The head's tag's height, the builds-newer figure's height and round, and the button's height.
+let rail_card_tag_h : Double = 20.0
+
+///|
+let rail_card_ahead_h : Double = 18.0
+
+///|
+let rail_card_ahead_round : Double = 4.0
+
+///|
+let rail_card_button_h : Double = 30.0
+
+///|
+/// A card's tone's ground and ink (the tags' colours: sf's state tags).
+fn rail_card_colours(tone : Int) -> (Int64, Int64) {
+  let p = sf::theme().p
+  match tone {
+    1 => (p.green_bg, p.green_ink)
+    2 => (p.red_bg, p.red)
+    3 => (p.neutral_bg, p.muted)
+    4 => (p.amber_bg, p.warn_ink)
+    _ => (p.accent_bg, p.accent_text)
+  }
+}
+
+///|
+/// How the update the rail's key offers stands, as the card says it (RailCardNow).
+fn rail_card_now(src : sfbase::Source) -> RailCardNow {
+  let app = ("app", sf::product())
+  let stations_said = rail_station_updates_said(src)
+  let blank = RailCardNow::{ tone: 0, title: "", tag: "", tag_tone: 0, from: "", to: "", ahead: 0, size: "", going: Option::None, news: [], more: 0, note: "", alarm: false, also: "", stations: [], act: "", main: true, failed: false, busy: false }
+  if !rail_app_update_shown() {
+    // (the stations' alone: what their key says, the first few of them, the key's press)
+    return RailCardNow::{ ..blank, title: stations_said, stations: rail_card_stations(src), act: sf::t("android-misc.updates.card.review") }
+  }
+  let facts = sfbase::update_facts()
+  let also = if stations_said == "" { "" } else { sf::t("android-misc.updates.card.alsoStations", args=[("what", stations_said)]) }
+  let news = facts.news
+  let shown_news = collections::arr_filter(collections::arr_mapi(news, fn(i, l) { (i, l) }), fn(x) { x.0 < rail_card_news_most }) |> collections::arr_map(fn(x) { x.1 })
+  let base = RailCardNow::{ ..blank, from: facts.from, to: facts.to, ahead: facts.ahead, news: shown_news, more: news.length() - shown_news.length(), also: also }
+  match sfbase::update_now() {
+    .Ready(_, away) =>
+    RailCardNow::{ ..base, tone: 1, title: sf::t("android-misc.updates.card.ready"), tag: sf::t("android-misc.updates.card.downloaded"), tag_tone: 1, note: sf::t(if away { "android-misc.updates.card.awayNote" } else { "android-misc.updates.card.quitNote" }, args=[app]), act: sf::t("android-misc.updates.card.restartNow") }
+    .Coming(_, part) => {
+      let tag = if facts.retrying {
+        sf::t("android-misc.updates.card.reconnecting")
+      } else {
+        match part {
+          Some(p) => "\{(p * 100.0).floor().to_int()}%"
+          Option::None => ""
+        }
+      }
+      RailCardNow::{ ..base, title: sf::t("android-misc.updates.card.coming"), tag: tag, tag_tone: if facts.retrying { 4 } else { 0 }, ahead: 0, size: if facts.size > 0.0 { sf::file_size(facts.size) } else { "" }, going: Some(part), act: sf::t("android-misc.updates.card.seeDownload"), main: false }
+    }
+    .Offered(_, waiting) =>
+    RailCardNow::{ ..base, title: sf::t("android-misc.updates.card.offered"), tag: if facts.size > 0.0 { sf::file_size(facts.size) } else { sf::t("android-misc.updates.card.downloadable") }, note: if waiting { sf::t("android-misc.updates.card.wifiNote") } else { "" }, act: sf::t("android-misc.updates.card.downloadNow") }
+    sfbase::UpdateNow::Failed(_, why) =>
+    RailCardNow::{ ..base, tone: 2, title: sf::t("android-misc.updates.card.failed"), tag: sf::t("android-misc.updates.card.retryNeeded"), tag_tone: 2, note: why, alarm: true, act: sf::t("android-misc.updates.card.downloadAgain"), failed: true }
+    .Allow(_) =>
+    RailCardNow::{ ..base, title: sf::t("android-misc.updates.allow"), note: sf::t("android-misc.updates.allowWhy", args=[app]), act: sf::t("android-misc.updates.allow") }
+    .Installing(_) =>
+    RailCardNow::{ ..base, tone: 3, title: sf::t("android-misc.updates.card.installing"), going: Some(Option::None), news: [], more: 0, busy: true }
+    .Checking => RailCardNow::{ ..base, tone: 3, title: sf::t("android-misc.updates.checking"), news: [], more: 0, busy: true }
+    // (a build too old with none newer known: what the key says, its press)
+    _ => RailCardNow::{ ..blank, title: rail_update_said(src).0, also: also, act: sf::t("android-misc.updates.card.review") }
+  }
+}
+
+///|
+/// The first few stations with a newer release waiting for the workspace in view (those the key counts: one already
+/// updating not), each one's name, the version it runs and the one waiting for it.
+fn rail_card_stations(src : sfbase::Source) -> Array[(String, String, String)] {
+  match sfbase::workspace_in_view(src).0 {
+    Some(w) if (src.asks_station_updates)() => {
+      let items = settings::items(sfpages::station_updates_now(sfbase::settings_core(src, w), w.id), "items")
+      let out : Array[(String, String, String)] = []
+      for it in items {
+        if out.length() < rail_card_stations_most && settings::text(Some(it), "state") != "updating" {
+          let said = settings::text(Some(it), "versionText")
+          let at = said.index_of(" → ")
+          let (from, to) = if at < 0 { ("", said) } else { (said.slice(0, at), said.slice(at + " → ".length(), said.length())) }
+          out.push((settings::text(Some(it), "name"), from, to))
+        }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+///|
+/// Words of `size` and `weight`, a line `line` high, on one line where `one`, figures each as wide (`tabular`).
+fn rail_card_look(size : Double, line : Double, weight : Int, one : Bool, lines? : Int) -> view::WordsLook {
+  view::WordsLook::{ size: size, weight: weight, line: line, wrap: !one, tracking: view::letters_own, balance: false, max_lines: lines.unwrap_or(0), diagonal_fractions: false, tabular: Some(true) }
+}
+
+///|
+/// Words in `parent`: `words` in `ink` as `look` says.
+fn rail_card_words(parent : view::View, words : () -> String, ink : () -> Int64, look : () -> view::WordsLook) -> view::View {
+  parent.box(fn(w) {
+    w.words(.By(words), loc="src/sfdesk/rail_update_card_node.pion@stillfail").words_look(.By(look), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ink(.By(ink), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+}
+
+///|
+/// The card of the rail's update key in node `c` (hover_card_node's, unpadded): as the file's head says. `go`: the
+/// key's press, the card closed first.
+fn rail_update_card_node(c : view::View, src : sfbase::Source, go : () -> Unit) -> Unit {
+  let now : signals::Computed[RailCardNow] = signals::computed(fn(_) { rail_card_now(src) })
+  let n = fn() { now.get() }
+  let t = fn() { sf::theme() }
+  let tone_of = fn(i : Int) { rail_card_colours(i) }
+  c.min_width(.Is(Some(rail_card_least)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").max_width(.Is(Some(rail_card_most)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").padding(.Is((rail_card_pad, rail_card_pad, rail_card_pad, rail_card_pad)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(rail_card_gap), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+  // (its head: the mark on its stage's ground, what is happening, its tag)
+  c.box(fn(h) {
+    h.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(8.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+    h.box(fn(m) {
+      // (as round as the card's corner less how far in it stands)
+      sf::concentric_radius_node(m, fn() { rail_card_mark_round }, extra_inset=fn() { rail_card_pad }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      m
+      .width(.Is(Some(rail_card_mark)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .height(.Is(Some(rail_card_mark)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .ground(.By(fn() { tone_of(n().tone).0 }), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      |> ignore
+      let ink = fn() { tone_of(n().tone).1 }
+      m.pick(fn() { n().failed }, fn(g, failed) {
+        if failed {
+          sf::icon_node(g, "exclamation-triangle", rail_card_glyph, .By(ink), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        } else {
+          g.box(fn(k) {
+            sf::update_mark_node(k, rail_card_glyph, ink, fn() { n().busy }, fn() { if n().busy { Option::None } else { n().going } }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+          }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    |> ignore
+    rail_card_words(h, fn() { n().title }, fn() { t().p.text }, fn() { rail_card_look(t().t.ui, t().t.ui_line, 600, true) })
+    .grow(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    |> ignore
+    h.show(fn() { n().tag != "" }, at_once=true, fn(g) {
+      // (a capsule of its stage's soft ground, no edge: green's with a dot before its words)
+      g.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(5.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail").height(.Is(Some(rail_card_tag_h)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").padding(.Is((7.0, 0.0, 7.0, 0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").radius(.Is(rail_card_capsule), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() { tone_of(n().tag_tone).0 }), loc="src/sfdesk/rail_update_card_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      g.show(fn() { n().tag_tone == 1 }, at_once=true, fn(d) {
+        d.width(.Is(Some(5.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").height(.Is(Some(5.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").radius(.Is(2.5), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() { t().p.green }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      rail_card_words(g, fn() { n().tag }, fn() { tone_of(n().tag_tone).1 }, fn() { rail_card_look(t().t.caption, t().t.caption, 500, true) }) |> ignore
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  |> ignore
+  // (where it goes from and to, on one line, in a well; how far it has come under that)
+  c.show(fn() { n().to != "" }, at_once=true, fn(well) {
+    sf::concentric_radius_node(well, fn() { rail_card_well_round }, extra_inset=fn() { rail_card_pad }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    well
+    .padding(.Is((10.0, 7.0, 10.0, 7.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .ground(.By(fn() { sf::alpha(t().p.text, if t().dark { 0.06 } else { 0.038 }) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .edge(.By(fn() { (0.5, t().p.line) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .gap(.Is(6.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    |> ignore
+    well.box(fn(line) {
+      line.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      line.show(fn() { n().from != "" }, at_once=true, fn(f) {
+        f.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        rail_card_words(f, fn() { n().from }, fn() { t().p.muted }, fn() { rail_card_look(t().t.meta, t().t.meta_line, 400, true) }) |> ignore
+        sf::icon_node(f, "arrow-right", rail_card_arrow, .By(fn() { t().p.subtle }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      rail_card_words(line, fn() { n().to }, fn() { t().p.text }, fn() { rail_card_look(t().t.meta, t().t.meta_line, 600, true) }) |> ignore
+      line.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      line.show(fn() { n().size != "" }, at_once=true, fn(s) {
+        rail_card_words(s, fn() { n().size }, fn() { t().p.muted }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, true) }) |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      line.show(fn() { n().ahead > 0 && n().size == "" }, at_once=true, fn(a) {
+        // (how many builds newer: a quiet figure, the stage's colour left to the head)
+        sf::concentric_radius_node(a, fn() { rail_card_ahead_round }, extra_inset=fn() { rail_card_pad + 10.0 }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+        a.height(.Is(Some(rail_card_ahead_h)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").padding(.Is((5.0, 0.0, 5.0, 0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() { sf::alpha(t().p.text, if t().dark { 0.09 } else { 0.06 }) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        rail_card_words(a, fn() { "+\{n().ahead}" }, fn() { t().p.muted }, fn() { rail_card_look(t().t.caption, t().t.caption, 600, true) }) |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    |> ignore
+    well.show(fn() { n().going is Some(_) }, at_once=true, fn(b) {
+      sf::progress_node(b, fn() { n().going.unwrap_or(Option::None) }, fn() { sf::alpha(t().p.text, 0.08) }, fn() { tone_of(if n().busy { 3 } else { 0 }).1 }, loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  // (the stations' newer releases, theirs alone: each one's name and its versions, on a line)
+  c.show(fn() { !n().stations.is_empty() }, at_once=true, fn(well) {
+    sf::concentric_radius_node(well, fn() { rail_card_well_round }, extra_inset=fn() { rail_card_pad }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    well
+    .padding(.Is((10.0, 7.0, 10.0, 7.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .ground(.By(fn() { sf::alpha(t().p.text, if t().dark { 0.06 } else { 0.038 }) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .edge(.By(fn() { (0.5, t().p.line) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    .gap(.Is(4.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    |> ignore
+    well.each(fn() { n().stations }, fn(s) { s.0 }, fn(row, s) {
+      row.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(8.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      rail_card_words(row, fn() { s.get().0 }, fn() { t().p.text }, fn() { rail_card_look(t().t.meta, t().t.meta_line, 500, true) })
+      .grow(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      |> ignore
+      // (its versions as the app's line says them: where from quiet, the arrow quieter, where to stronger)
+      row.show(fn() { s.get().1 != "" }, at_once=true, fn(f) {
+        f.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(4.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        rail_card_words(f, fn() { s.get().1 }, fn() { t().p.muted }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, true) }) |> ignore
+        sf::icon_node(f, "arrow-right", rail_card_glyph - 4.0, .By(fn() { t().p.subtle }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      rail_card_words(row, fn() { s.get().2 }, fn() { t().p.text }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 600, true) }) |> ignore
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  // (what it brings: its first two, a quiet dot before each, and how many more)
+  c.show(fn() { !n().news.is_empty() }, at_once=true, fn(col) {
+    col.gap(.Is(4.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+    col.each(fn() { collections::arr_mapi(n().news, fn(i, l) { (i, l) }) }, fn(x) { x.0 }, fn(row, x) {
+      row.row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      // (the dot on the first line's middle: as high as that line)
+      row.box(fn(d) {
+        d.height(.By(fn() { Some(t().t.caption_line) }), loc="src/sfdesk/rail_update_card_node.pion@stillfail").row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        d.box(fn(dot) {
+          dot.width(.Is(Some(4.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").height(.Is(Some(4.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").radius(.Is(2.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() { t().p.subtle }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      |> ignore
+      rail_card_words(row, fn() { x.get().1 }, fn() { t().p.muted }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, false, lines=2) })
+      .grow(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    col.show(fn() { n().more > 0 }, at_once=true, fn(more) {
+      more.padding(.Is((10.0, 0.0, 0.0, 0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      rail_card_words(more, fn() { sf::t("android-settings.changelog.more", args=[("n", n().more.to_string())]) }, fn() { t().p.subtle }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, true) }) |> ignore
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  // (a hairline between what it brings and what is said under it, where both are)
+  c.show(fn() { !n().news.is_empty() && (n().note != "" || n().also != "") }, at_once=true, fn(r) {
+    r.height(.Is(Some(0.5)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() { t().p.line }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  // (what happens by itself, and the stations beside it)
+  c.show(fn() { n().note != "" }, at_once=true, fn(w) {
+    rail_card_words(w, fn() { n().note }, fn() { if n().alarm { t().p.red } else { t().p.muted } }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, false) }) |> ignore
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  c.show(fn() { n().also != "" }, at_once=true, fn(w) {
+    rail_card_words(w, fn() { n().also }, fn() { t().p.muted }, fn() { rail_card_look(t().t.caption, t().t.caption_line, 400, false) }) |> ignore
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  // (what the person can do now: what the key does)
+  c.show(fn() { n().act != "" }, at_once=true, fn(foot) {
+    foot.padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+    rail_card_button_node(foot, n, go)
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+}
+
+///|
+/// The card's button in `foot`: its mark and words (`now`'s `act`) in its middle, as wide as the card, a compact height,
+/// as round as the card less how far in it stands; the main one the primary's ground, the other a quiet one with a
+/// hairline; under the hand a step deeper. Read out and pressed as a button (`go`), by the keyboard too.
+fn rail_card_button_node(foot : view::View, now : () -> RailCardNow, go : () -> Unit) -> Unit {
+  let t = fn() { sf::theme() }
+  sf::ripple_button_node(foot, fn() { now().act }, go, fn(b, state) {
+    let lit = fn() { state.hovered() || state.pressed() }
+    sf::concentric_radius_node(b, fn() { rail_card_well_round }, extra_inset=fn() { rail_card_pad }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    b.focus_ring_theme(loc="src/sfdesk/rail_update_card_node.pion@stillfail").row(.Is(true), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/rail_update_card_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/rail_update_card_node.pion@stillfail").height(.Is(Some(rail_card_button_h)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").cursor(.Is(Some(.Hand)), loc="src/sfdesk/rail_update_card_node.pion@stillfail").ground(.By(fn() {
+      let p = t().p
+      if now().main {
+        if lit() { p.primary_hover } else { p.primary }
+      } else if lit() {
+        p.hover
+      } else {
+        sf::alpha(p.text, 0.04)
+      }
+    }), loc="src/sfdesk/rail_update_card_node.pion@stillfail").edge(.By(fn() { if now().main { (0.0, 0L) } else { (0.5, t().p.line) } }), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+    let ink = fn() { if now().main { t().p.on_primary } else { t().p.text } }
+    b.pick(fn() { rail_card_button_mark(now()) }, fn(m, mark) {
+      if mark != "" {
+        sf::icon_node(m, mark, 13.0, .By(ink), loc="src/sfdesk/rail_update_card_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+    rail_card_words(b, fn() { now().act }, ink, fn() { rail_card_look(12.5, 16.0, 600, true) }) |> ignore
+    .By(fn() { rail_card_well_round })
+  }, loc="src/sfdesk/rail_update_card_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The mark before the card's button's words, by what it does: restart, download, download again, look further.
+fn rail_card_button_mark(now : RailCardNow) -> String {
+  if now.failed {
+    "retry"
+  } else if now.tone == 1 {
+    "refresh"
+  } else if now.going is Some(_) || !now.stations.is_empty() || !now.main {
+    "arrow-up-right"
+  } else if now.to != "" {
+    "download"
+  } else {
+    "arrow-up-right"
+  }
+}

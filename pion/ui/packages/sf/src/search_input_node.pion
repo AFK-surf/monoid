@@ -18,6 +18,10 @@ enum SearchInputKind {
 }
 
 ///|
+/// How far a list-top field's clear key stands in from the field's top, bottom and end in Comma's look.
+let search_clear_inset : Double = 4.0
+
+///|
 /// Shared body for list-top (`search_input_node`) and panel (`panel_search_input_node`) search fields.
 
 fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : () -> String, kind : SearchInputKind, shorter : Array[String], edited : Option[(String) -> Unit], submitted : Option[(String) -> Unit], escape : Option[() -> Bool], step : Option[(Int) -> Bool], step_can : () -> Bool, cleared : () -> Unit, end : Option[(view::View) -> Unit], loc~ : String = "") -> view::View {
@@ -80,13 +84,16 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
       .ListTop(at) => {
         // (its end the clear key's while it holds words: a capsule as tall as the ground at the ground's very end, so
         // the two round ends are one (a circle moved in by less than its own corner stands off the end's curve), wide
-        // enough that its cross stands as far in from the end as the search mark from the start)
+        // enough that its cross stands as far in from the end as the search mark from the start; in Comma's look a square
+        // inside the field's rim instead)
         style_node(g, fn() {
           let l = theme().chat_list
           let pad = band_pad_in(at)
-          let end_room = if held() { room_of(0.0) } else { room_of(pad) }
           // (made again as the look is told: search_field_ground)
-          comma_look() |> ignore
+          let comma = comma_look()
+          // (in Comma's look the field is a rounded rect in its rim, not a capsule: its clear key a square inside it,
+          // as far in from its top, bottom and end alike (search_clear_inset))
+          let end_room = if held() { room_of(if comma { search_clear_inset } else { 0.0 }) } else { room_of(pad) }
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
         search_field_rim(g)
@@ -95,9 +102,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           // them)
           let l = signals::untracked(fn() { theme().chat_list })
           let pad = signals::untracked(fn() { band_pad_in(at) })
-          let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
-          let up = (l.band_h - l.band_icon) / 2.0
-          icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, fn() {
+          let clear = fn() {
             field.set("")
             cleared()
             match edited {
@@ -105,10 +110,20 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
               Option::None => ()
             }
             typed.ask_focus() |> ignore
-          }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
-          .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
-          .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
+          }
+          if comma_look_set.untracked() {
+            // (Comma's look: a square key search_clear_inset in from the field's top, bottom and end, its corners the
+            // field's moved in as far (concentric), so its ground as it is pointed at stays inside the field's rim)
+            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h - 2.0 * search_clear_inset, icon_size=dmin(14.0, l.band_icon - 2.0), radius=fn() { comma_control_corner - search_clear_inset }, loc="src/controls/search_input_node.pion@ui")
+            |> ignore
+          } else {
+            let side = dmax((l.band_h - l.band_icon) / 2.0, pad)
+            let up = (l.band_h - l.band_icon) / 2.0
+            icon_button_node(k, "close", fn() { t("android-misc.drive.pick.filterClear") }, clear, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
+            .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
+            .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
+            |> ignore
+          }
         }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
