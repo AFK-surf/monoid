@@ -22,6 +22,9 @@ pub let SESSION_COMPACTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_c
 // counted only while their runtime session is none: few and brief, kept beside `sessions` rather than widening it.
 pub let SESSION_READ_BACK_DDL : String = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;"
 
+// Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS sessions (" +
@@ -119,6 +122,7 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS muted_chats (" +
   "  viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread)" +
   ");" +
+  THREAD_MENTIONS_DDL +
   "CREATE TABLE IF NOT EXISTS profile_status (" +
   "  profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER" +
   ");" +

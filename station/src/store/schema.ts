@@ -271,6 +271,14 @@ CREATE TABLE IF NOT EXISTS muted_chats (
   thread INTEGER NOT NULL,
   PRIMARY KEY (viewer, thread)
 );
+-- Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
+CREATE TABLE IF NOT EXISTS thread_mentions (
+  viewer TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (viewer, thread)
+);
 CREATE TABLE IF NOT EXISTS profile_status (
   profile TEXT PRIMARY KEY,
   check_json TEXT, checked_at INTEGER,

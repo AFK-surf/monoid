@@ -316,7 +316,7 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
     ("home", base_codec::json_bool(false)),
   ])
 
-  // chatMarks own=true: exact 7 fields, only ws-a (sa / thread 1), never ws-b (sb / thread 2)
+  // chatMarks own=true: exact 8 fields, only ws-a (sa / thread 1), never ws-b (sb / thread 2)
   let own_raw = mb_views_ok(db, "chatMarks", base_codec::json_obj([
     ("viewer", viewer_a),
     ("scope", base_codec::json_null()),
@@ -324,7 +324,7 @@ test "mb-reader-changed: changed filters runtimes/digests and chatMarks own=1 re
   ]))
   let own_j = match base_codec::json_parse(own_raw) { Ok(j) => j; Err(e) => panic(e) }
   match own_j {
-    Obj(fs) => debug_assert(fs.length() == 7, "own=true returns exactly 7 fields, got " + fs.length().to_string())
+    Obj(fs) => debug_assert(fs.length() == 8, "own=true returns exactly 8 fields, got " + fs.length().to_string())
     _ => panic("expected object")
   }
   debug_assert(own_raw.contains("\"sa\"") && !own_raw.contains("\"sb\""), "own=true pins isolated to ws-a: " + own_raw)

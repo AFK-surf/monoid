@@ -505,8 +505,9 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const reads = Object.fromEntries(store.readsOf(s, viewer.email, ids));
   const hidden = [...store.hiddenChats(s, viewer.email, hideIds)];
   const muted = [...store.mutedChats(s, viewer.email, ids)];
+  const mentioned = Object.fromEntries(store.mentionedOf(s, viewer.email, ids));
   if (ownOnly) {
-    return { kept, hidden, muted, pins, selves, dismissed: [...dismissed], reads, ...extra };
+    return { kept, hidden, muted, mentioned, pins, selves, dismissed: [...dismissed], reads, ...extra };
   }
   const listed = new Set(keys);
   const listedOne = (key: string) => {
@@ -564,7 +565,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   stage("rest");
   const ms = Math.round(performance.now() - started);
   if (ms >= 1_000) log.warn("readers", "a chat marks read's stages", { ms, chats: own.length, scoped: scope !== null, ...(scope !== null ? { sessions: scope.sessions.length, threads: scope.threads.length } : {}), ...stages });
-  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads, ...extra };
+  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, mentioned, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads, ...extra };
 }
 
 /// The viewer's sidebar: one kind of item, an agent (a shown session) merged with its internal chat. An agent in an
@@ -602,6 +603,7 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
     kept: store.keptChats(s, viewer.email, scope?.threads ?? null),
     hidden: store.hiddenChats(s, viewer.email, hideThreads),
     muted: store.mutedChats(s, viewer.email, threads),
+    mentioned: store.mentionedOf(s, viewer.email, threads),
     // When the viewer pinned each to the top of their list.
     pins: (() => {
       const m = new Map<string, number>();

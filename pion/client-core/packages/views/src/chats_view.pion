@@ -497,12 +497,9 @@ fn build_listed_chat(
   }
   push_opt_bool(out, "hidden", hidden)
   // (silenced by the viewer: said on its row only where it is, `views.ts` `#listRow`)
-  if j_bool(raw, "muted") {
-    out.push(("muted", base_codec::json_bool(true)))
-  }
-  if stood.settled {
-    out.push(("settled", base_codec::json_bool(true)))
-  }
+  if j_bool(raw, "muted") { out.push(("muted", base_codec::json_bool(true))) }
+  if visible_mentioned_seq(raw, station_brief.address, thread, marks, db_unread) is Some(ms) { out.push(("mentionedSeq", base_codec::json_int64(ms))) }
+  if stood.settled { out.push(("settled", base_codec::json_bool(true))) }
   push_opt_str(out, "tone", stood.tone)
   push_opt_str(out, "state", stood.state)
   push_opt_str(out, "connect", j_opt_str(raw, "connect"))

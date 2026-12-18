@@ -35,6 +35,7 @@ pub fn restore_order() -> Array[String] {
     "opened_chats",
     // (last: a restorer from before passes over a table it does not know, the others keep their numbers)
     "shown_chats",
+    "thread_mentions",
   ]
 }
 
@@ -43,7 +44,7 @@ pub fn former_own_names() -> Array[String] {
 }
 
 pub fn own_log_tables() -> Array[String] {
-  ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "dismissed", "reads"]
+  ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "dismissed", "reads", "thread_mentions"]
 }
 
 pub fn thread_of_col(table : String) -> Option[String] {
@@ -60,6 +61,7 @@ pub fn thread_of_col(table : String) -> Option[String] {
   table == "hidden_chats" ||
   table == "shown_chats" ||
   table == "muted_chats" ||
+  table == "thread_mentions" ||
   table == "kept_chats" ||
   table == "dismissed" {
     Some("thread")
@@ -69,7 +71,7 @@ pub fn thread_of_col(table : String) -> Option[String] {
 }
 
 pub fn thread_of_tbls() -> Array[Int] {
-  [0, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18]
+  [0, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19]
 }
 
 pub fn thread_column_of(table : String) -> Option[String] {
@@ -84,6 +86,7 @@ pub fn thread_column_of(table : String) -> Option[String] {
   table == "hidden_chats" ||
   table == "shown_chats" ||
   table == "muted_chats" ||
+  table == "thread_mentions" ||
   table == "kept_chats" ||
   table == "dismissed" {
     Some("thread")
@@ -135,7 +138,7 @@ pub fn key_columns(table : String) -> Result[Array[String], String] {
     Ok(["thread", "n", "file_id"])
   } else if table == "runtime_sessions" {
     Ok(["session_key", "id"])
-  } else if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
+  } else if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "thread_mentions" || table == "kept_chats" {
     Ok(["viewer", "thread"])
   } else if table == "dismissed" {
     Ok(["viewer", "thread", "n"])

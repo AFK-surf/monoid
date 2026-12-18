@@ -66,6 +66,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "CREATE TABLE hidden_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE shown_chats(viewer TEXT, thread INTEGER);" +
   "CREATE TABLE muted_chats(viewer TEXT, thread INTEGER);" +
+  "CREATE TABLE thread_mentions(viewer TEXT, thread INTEGER, n INTEGER, at INTEGER, PRIMARY KEY(viewer, thread));" +
   "CREATE TABLE pins(viewer TEXT, session TEXT, at INTEGER);" +
   "CREATE TABLE identities(viewer TEXT, slack_user TEXT, at INTEGER);" +
   "CREATE TABLE jobs(id TEXT PRIMARY KEY, session_key TEXT, name TEXT, state TEXT, watch INTEGER DEFAULT 0, port INTEGER, started_at INTEGER);" +
@@ -1088,6 +1089,7 @@ fn rch_run_chats_selftest_inner(temp_dir : String) -> Result[Int, String] {
     kept: own_kept,
     hidden: Map::new(),
     muted: own_muted,
+    mentioned: Map::new(),
     pins: own_pins,
     pin_folders: Map::new(),
   }

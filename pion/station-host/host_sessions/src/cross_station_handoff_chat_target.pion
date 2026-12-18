@@ -2,6 +2,7 @@
 // Handles `session.handoff.chat.prepare`, paginated `session.handoff.chat.rows`, `session.handoff.chat.activate`,
 // bounce-back (`wasHanded`) abort restoration, and orphan `prepared` verification via `session.handoff.chat.status`.
 import "base_codec"
+import "jscase"
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -60,6 +61,18 @@ fn handoff_chat_insert_row_in_tx(
     )
     "hidden_chats" => t.run("INSERT OR IGNORE INTO hidden_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
     "muted_chats" => t.run("INSERT OR IGNORE INTO muted_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
+    "thread_mentions" => {
+      let v_low = jscase::lower(match g("viewer") { Str(s) => s; _ => "" })
+      if v_low == "" {
+        Ok(0)
+      } else {
+        let vj = base_codec::json_str(v_low)
+        t.run(
+          "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=excluded.n, at=excluded.at WHERE excluded.n > thread_mentions.n",
+          [vj, tid_j, g("n"), g("at")],
+        )
+      }
+    }
     "kept_chats" => t.run("INSERT OR IGNORE INTO kept_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
     "dismissed" => t.run(
       "INSERT OR IGNORE INTO dismissed(viewer,thread,n,at) VALUES(?1,?2,?3,?4)",
@@ -672,7 +685,7 @@ fn handoff_chat_cleanup_prepared(
         _ => false
       }
       if !still_used {
-        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "muted_chats", "kept_chats", "dismissed"] {
+        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"] {
           let _ = t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j])
         }
         let _ = t.run("DELETE FROM threads WHERE id=?1", [tid_j])

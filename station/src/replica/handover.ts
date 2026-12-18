@@ -35,7 +35,7 @@ import { log } from "../ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../ops/previous.ts";
 import { knownOf } from "../connects/remote.ts";
 import type { Described, Known } from "../connects/remote.ts";
-import { CHAT_TABLES, BY_N, LET_BE, MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
+import { CHAT_TABLES, BY_N, LET_BE, MARKS, MENTION_MARKS, SHOWN_MARKS, USAGE_TABLES, type ChatTable, type Counts, type HandedUsage, type ImportCtx, afterOf, handedStations, handedWithUsage, hasUsage, importHandedUsage, newCtx, threadOfRef, threadRefs, type ThreadRef } from "../store/handover.ts";
 import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -67,7 +67,7 @@ export const ROWS_MOST = 500;
 
 /// What a chat's station sends after it was shown where it went: what was said there meanwhile, and what its agents
 /// were counted to have spent as it went (the usage counter reads a transcript a while after its turn ended).
-const AFTER_SHOWN: readonly ChatTable[] = ["entries", "letters", "deferred_files", "deliveries", ...USAGE_TABLES];
+const AFTER_SHOWN: readonly ChatTable[] = ["entries", "letters", "deferred_files", "reads", "thread_mentions", "deliveries", ...USAGE_TABLES];
 
 /// Why a chat cannot go to station `name`: a chat of its key is live there (`keys`), one that went on there apart from
 /// this one (the copy a retirement taken back left there, 2026-11-14): never merged into, whichever had more.
@@ -166,6 +166,8 @@ export type Out = {
   deferredFiles?: boolean;
   /// The station it goes to keeps a viewer's showing of a chat its connect hid (`handover.begin`'s `shownChats`).
   shownChats?: boolean;
+  /// The station it goes to keeps unread `@`-mention marks (`handover.begin`'s `threadMentions`).
+  threadMentions?: boolean;
   /// The station it goes to keeps a person's letting be of a chat a restart cut off (`handover.begin`'s `cutOffLetBe`).
   cutOffLetBe?: boolean;
   /// Other names of this station's data directory its sessions' rooms go by (`linkedRooms`: the data directory reached
@@ -1159,6 +1161,7 @@ export class Handover {
         o.projects = begun?.projects === true;
         o.deferredFiles = begun?.deferredFiles === true;
         o.shownChats = begun?.shownChats === true;
+        o.threadMentions = begun?.threadMentions === true;
         o.cutOffLetBe = begun?.cutOffLetBe === true;
         if (!o.projects) {
           let hasClassificationOrProposal = false;
@@ -1518,9 +1521,14 @@ export class Handover {
         const lastL = await pages("letters", t, from === null ? null : was.letters);
         o.sent[String(t)] = { entries: Math.max(was.entries, Number(lastE?.n ?? 0)), letters: Math.max(was.letters, Number(lastL?.n ?? 0)) };
         if (from === null) {
-          for (const table of [...BY_N.filter((x) => x === "closed_cards" || ((x === "entry_proposals" || x === "proposal_outcomes") && o.projects === true) || (x === "deferred_files" && o.deferredFiles === true)), ...MARKS, ...(o.shownChats === true ? SHOWN_MARKS : [])]) await pages(table, t);
-        } else if (o.deferredFiles === true) {
-          await pages("deferred_files", t, was.entries);
+          for (const table of [...BY_N.filter((x) => x === "closed_cards" || ((x === "entry_proposals" || x === "proposal_outcomes") && o.projects === true) || (x === "deferred_files" && o.deferredFiles === true)), ...MARKS, ...(o.shownChats === true ? SHOWN_MARKS : []), ...(o.threadMentions === true ? MENTION_MARKS : [])]) await pages(table, t);
+        } else {
+          if (o.deferredFiles === true) await pages("deferred_files", t, was.entries);
+          // B8 catch-up: re-send reads and thread_mentions so mentions added or cleared between round 1 and show converge.
+          if (o.threadMentions === true) {
+            await pages("reads", t);
+            await pages("thread_mentions", t);
+          }
         }
       }
       if (threads.length < 200) break;
@@ -2022,7 +2030,7 @@ export class Handover {
     await this.#saveIn(i);
     const [room, git] = await Promise.all([(this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null, total: null })), (this.#d.hasGit ?? (async () => true))().catch(() => false)]);
     // (`usage`: its calls are taken with its rows, and a chat's handed before as `handover.usage` brings them)
-    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}) };
+    return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true, shownChats: true, threadMentions: true, cutOffLetBe: true, ...(hubConnectors ? { hubConnectors } : {}) };
   }
 
   #storeRuntimeSessions(keys: readonly string[]): { key: string; runtime: string; id: string; profile: string | null }[] {

@@ -39,6 +39,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["kept", opt("bool"), { doc: "The viewer kept it (`chat.keep`): never offered for archiving, nor archived on its own; `chat.keep {kept: false}` lets it go. Absent otherwise." }],
   ["hidden", opt("bool"), { doc: "The viewer hid this chat from their list; false when visible, absent on stations before hiding." }],
   ["muted", opt("bool"), { doc: "The viewer silenced notifications for this chat; false when heard, absent on stations before muting." }],
+  ["mentionedSeq", opt("i64"), { client: opt("I54"), doc: "Highest @-mention message sequence for the viewer when strictly greater than their read position; absent otherwise or on older stations." }],
   ["stateText", opt("String"), { said: true, doc: "Where it stands, in words, for its second line, its agents' states first: 要你帮忙：…, 出问题：…; then 待处理 · … (a\ncard waiting for the viewer, even while an agent works; 等 周 处理：… where a colleague decides it); then 在等：…, 做完了(：…). Absent while it is at work with\nno card waiting, or with nothing to say." }],
   ["stateLead", opt("StateLead"), { doc: "What leads `stateText`, for a client to say as a mark of its own (a bell, a check, the waiting arc, the radar;\n待处理 · …'s word in bold), not read back out of its words. Absent when nothing does (an agent's failure, an unsent message)." }],
   ["stateLeadText", opt("String"), { doc: "A card's line's lead word (待处理, Needs attention), drawn in bold before the rest of `stateText`. Absent otherwise." }],
@@ -80,7 +81,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
-  "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted",
+  "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted", "mentionedSeq",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinFolder", "pinFolderAt", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",

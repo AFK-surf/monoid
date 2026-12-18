@@ -586,8 +586,12 @@ fn post_state_core(
             }
           }
           let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
-          let (n,_) = station_store::insert_message_in_tx(t,msg)?
+          let mentioned_viewers : Array[String] = []
+          let (n,_) = station_store::insert_message_in_tx(t,msg,mentioned_out=Some(mentioned_viewers))?
           posted.push(agent_post_change(msg, n))
+          for mv in mentioned_viewers {
+            posted.push(mentioned_change_json(mv, post_num, n))
+          }
           thread = post_tid
           number = sql_db::int64_to_json(n)
           stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
@@ -710,6 +714,7 @@ fn post_state_core(
         match owner_opt {
           Some(owner) => {
             match owner.told { Some(tell) => tell(posted); None => () }
+            forward_mentioned_to_copies(owner.copies, posted)
             cloud_notify_agent_posted(None, db, owner_data, owner, posted, now_ms)
           }
           // (off the actor: told by it once it has the state written, `StateWriteRetryJob`)

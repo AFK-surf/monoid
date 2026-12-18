@@ -1243,12 +1243,12 @@ fn ClientCore::sync_viewer_marks_from_payload(
 ) -> Unit {
   let prefix = station + ":"
   let marks = self.viewer_marks
-  let before : Map[Int, (Option[Int], Bool, Bool, Bool)] = Map::new()
+  let before : Map[Int, (Option[Int], Bool, Bool, Bool, Option[Int])] = Map::new()
   let pins : Map[String, Option[Int64]] = Map::new()
   let order : Array[ViewerMarkTarget] = []
-  let value = fn(tid : Int) -> (Option[Int], Bool, Bool, Bool) {
+  let value = fn(tid : Int) -> (Option[Int], Bool, Bool, Bool, Option[Int]) {
     let key = prefix + tid.to_string()
-    (marks.reads.get(key), marks.kept.contains(key), marks.hidden.contains(key), marks.muted.contains(key))
+    (marks.reads.get(key), marks.kept.contains(key), marks.hidden.contains(key), marks.muted.contains(key), marks.mentioned.get(key))
   }
   let remember = fn(tid : Int) -> Unit {
     if !before.contains(tid) { before.set(tid, value(tid)) }
@@ -1292,7 +1292,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
   let flags = [("kept", marks.kept), ("hidden", marks.hidden), ("muted", marks.muted)]
   if is_whole {
     // Every writer keys thread marks by prefix + tid.to_string().
-    for keys in [marks.reads.keys(), marks.kept.keys(), marks.hidden.keys(), marks.muted.keys()] {
+    for keys in [marks.reads.keys(), marks.kept.keys(), marks.hidden.keys(), marks.muted.keys(), marks.mentioned.keys()] {
       for k in keys {
         if k.starts_with(prefix) && base_codec::parse_int64_str(k.slice(prefix.length(), k.length())) is Some(tid) {
           remember(tid.to_int())
@@ -1304,10 +1304,12 @@ fn ClientCore::sync_viewer_marks_from_payload(
     }
   }
   self.note_confirmed_marks_payload(station, payload, is_whole, scoped_threads)
+  let mentioned_known = base_codec::json_get(payload, "mentioned") is Some(base_codec::Json::Obj(_))
   if is_whole {
     for tid in before.keys() {
       let key = prefix + tid.to_string()
       marks.reads.remove(key)
+      if mentioned_known { marks.mentioned.remove(key) }
       for field in flags { field.1.remove(key) }
     }
     for id in pins.keys() { marks.pins.remove(prefix + id) }
@@ -1358,6 +1360,22 @@ fn ClientCore::sync_viewer_marks_from_payload(
   for row in overlays {
     touch(row.0)
     marks.set_read(station, row.0, row.1)
+  }
+  match base_codec::json_get(payload, "mentioned") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (th_s, val_j) = fs[i]
+        match (base_codec::parse_int64_str(th_s), val_j) {
+          (Some(th_i64), base_codec::Json::Num(n, _)) => {
+            let tid = th_i64.to_int()
+            touch(tid)
+            marks.set_mentioned(station, tid, n.to_int())
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
   }
   match base_codec::json_get(payload, "pins") {
     Some(base_codec::Json::Obj(fs)) => {

@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql"
 import "shell"
+import "store"
 
 /// Apply a real `GET /chats?marks=1&own=1` payload atomically into SQLite `shared_mark`
 /// (and patch matching `chat`/`thread` rows in the same `sql::Burst` transaction),
@@ -123,6 +124,30 @@ pub fn StationEvents::apply_marks_to_db(
                     }
                     push_unique_str(affected, seen, "thread:" + th_i64.to_string())
                   }
+                  None => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_get(payload, "mentioned") {
+        Some(base_codec::Json::Obj(fs)) => {
+          for i in 0..<fs.length() {
+            let (th_s, val_j) = fs[i]
+            match val_j {
+              base_codec::Json::Num(n, _) => {
+                let mn = n.to_int64()
+                let prev_m = base_codec::parse_int64_str(read_shared_mark_in_burst(b, self.station, "mentioned", th_s).unwrap_or("")).unwrap_or(0L)
+                let eff_m = if mn > prev_m { mn } else { prev_m }
+                match upsert_shared_mark_in_burst(b, self.station, "mentioned", th_s, Some(eff_m.to_string())) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(_) => ()
+                }
+                match base_codec::parse_int64_str(th_s) {
+                  Some(th_i64) => push_unique_str(affected, seen, "thread:" + th_i64.to_string())
                   None => ()
                 }
               }
@@ -334,4 +359,73 @@ pub fn StationEvents::apply_marks_to_db(
       sql::SqlResult::Ok(affected)
     }
   }
+}
+
+fn merge_mention_watermarks(merged : base_codec::Json, prev_opt : Option[base_codec::Json]) -> base_codec::Json {
+  let prev_j = match prev_opt { Some(p) => p; None => return merged }
+  let mut out = merged
+  let prev_m = j_opt_int64(prev_j, "mentionedSeq").unwrap_or(0L)
+  let cur_m = j_opt_int64(out, "mentionedSeq").unwrap_or(0L)
+  if prev_m > cur_m { out = j_set_field(out, "mentionedSeq", base_codec::json_int64(prev_m)) }
+  if prev_m > 0L || cur_m > 0L {
+    let prev_r = j_opt_int64(prev_j, "readSeq").unwrap_or(0L)
+    let cur_r = j_opt_int64(out, "readSeq").unwrap_or(0L)
+    if prev_r > cur_r { out = j_set_field(out, "readSeq", base_codec::json_int64(prev_r)) }
+  }
+  out
+}
+
+/// Monotonically raise `mentionedSeq` / `readSeq` on all `chat` rows of `(station, thread)`.
+/// When `tell_observer` is true, merges each changed unarchived row into `self.rows_told` via `tell_row`
+/// so `NoticesHeard` sees standalone `mentioned` SSE events and same-burst `chat-shared` + `mentioned` merges.
+fn StationEvents::patch_chats_for_thread_mention_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  thread : Int,
+  min_mention : Int64,
+  min_read : Int64,
+  tell_observer : Bool,
+) -> sql::SqlResult[Array[String]] {
+  let changed : Array[String] = []
+  match store::rows_typed(b.db, "SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, String, Option[Int64]) {
+    (r.col_int(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        let (arch, cid, json, unread) = rows[i]
+        match base_codec::json_parse(json) {
+          base_codec::JsonParseResult::Ok(cj) => {
+            let old_m = j_opt_int64(cj, "mentionedSeq").unwrap_or(0L)
+            let old_r = j_opt_int64(cj, "readSeq").unwrap_or(0L)
+            let next_m = if min_mention > old_m { min_mention } else { old_m }
+            let next_r = if min_read > old_r { min_read } else { old_r }
+            if next_m <= 0L { continue }
+            let r_same = if next_r > 0L { next_r == old_r && j_has(cj, "readSeq") } else { !j_has(cj, "readSeq") }
+            if next_m == old_m && r_same { continue }
+            let mut updated = j_set_field(cj, "mentionedSeq", base_codec::json_int64(next_m))
+            if next_r > 0L { updated = j_set_field(updated, "readSeq", base_codec::json_int64(next_r)) }
+            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
+              sql::SqlParam::Text(self.station),
+              sql::SqlParam::Int(arch),
+              sql::SqlParam::Text(cid),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => {
+                self.note_untracked_chat_write(1L)
+                if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 {
+                  let before_held = match unread { Some(u) => j_set_field(cj, "unread", base_codec::json_bool(u == 1L)); None => cj }
+                  let after_held = match unread { Some(u) => j_set_field(updated, "unread", base_codec::json_bool(u == 1L)); None => updated }
+                  self.tell_row(cid, Some(before_held), Some(after_held), None)
+                }
+                changed.push(cid)
+              }
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(changed)
 }

@@ -102,6 +102,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     kept: t.kept,
     hidden: t.hidden,
     muted: t.muted,
+    mentioned_seq: t.mentioned_seq,
     client_key: t.client_key,
     opener: match t.opener {
       Some(o) => Some(Opener::{

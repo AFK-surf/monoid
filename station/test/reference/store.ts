@@ -884,6 +884,14 @@ export function mutedChats(s: Store, viewer: string, threads: number[]): Set<num
   return new Set(all(s, "SELECT thread FROM muted_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))", viewer.toLowerCase(), JSON.stringify(threads)).map((r) => r.thread));
 }
 
+/// A viewer's monotonic `@`-mention watermarks (keyed by lowercased email).
+export function mentionedOf(s: Store, viewer: string, threads: number[]): Map<number, number> {
+  const out = new Map<number, number>();
+  if (threads.length === 0) return out;
+  for (const r of all(s, "SELECT thread, n FROM thread_mentions WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))", viewer.toLowerCase(), JSON.stringify(threads))) out.set(r.thread, r.n);
+  return out;
+}
+
 export function mutedViewers(s: Store, thread: number, viewers: string[]): Set<string> {
   if (viewers.length === 0) return new Set();
   return new Set(all(s, "SELECT viewer FROM muted_chats WHERE viewer IN (SELECT value FROM json_each(?1)) AND thread = ?2", JSON.stringify(viewers), thread).map((r) => r.viewer));

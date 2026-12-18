@@ -138,7 +138,7 @@ pub fn project_chat_row_with_source(
 pub fn row_record_taken(row : base_codec::Json, raw : base_codec::Json) -> base_codec::Json {
   let mut out = row
   match out { base_codec::Json::Obj(_) => (); _ => return out }
-  for k in ["kept", "muted"] {
+  for k in ["kept", "muted", "mentionedSeq"] {
     match base_codec::json_get(raw, k) {
       Some(v) => out = nv_set(out, k, v)
       None => ()
