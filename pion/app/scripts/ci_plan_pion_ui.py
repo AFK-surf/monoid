@@ -952,6 +952,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
     "scripts/option-digits.py",
+    "scripts/org-console-words.allow",
     "scripts/pion-app-words.allow",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.json",

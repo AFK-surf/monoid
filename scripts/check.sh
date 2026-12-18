@@ -734,9 +734,9 @@ if part ts; then
     step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
-  # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages or
-  # pion/ui/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui}-words.allow), which only falls; a person's words go through the
+  # web/src, pion/client-core/packages, pion/station-main/packages, pion/station-host, pion/app/packages,
+  # pion/ui/packages or pion/org-console/packages beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host,pion-app,pion-ui,org-console}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -783,6 +783,13 @@ if part ts; then
   if touches '^pion/ui/packages/|^scripts/i18n-words\.ts$|^scripts/pion-ui-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion ui words: no Chinese literal in pion/ui/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-ui $words_args
+  fi
+  if touches '^pion/org-console/packages/|^scripts/i18n-words\.ts$|^scripts/org-console-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "org console words: no Chinese literal in pion/org-console/packages beyond the list that only falls" node scripts/i18n-words.ts --target org-console $words_args
+  fi
+  if touches '^client/i18n/catalog/[^/]+/org\.json$|^pion/org-console/'; then
+    step "org console words.pion is what the catalog generates" python3 pion/org-console/scripts/words.py --check
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
