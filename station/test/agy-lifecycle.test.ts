@@ -53,15 +53,16 @@ const signedInBefore = (home: string, fields: Record<string, unknown>) => {
 };
 
 test("signed in again over a sign-in there is (a person's and a company's): `agy` runs in an empty HOME of its own, so it asks how to sign in; the new sign-in replaces the old once done, and the empty HOME goes", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
-  for (const enterprise of [false, true]) {
+  await Promise.all(([false, true] as const).map(async (enterprise) => {
     const home = join(data, `again-${enterprise}`);
     const dump = join(data, `again-${enterprise}-dump`);
     const env = { ...process.env, PATH: fake, FAKE_DUMP: dump, ...(enterprise ? { FAKE_AGY_LICENSES: "1" } : {}) } as Record<string, string>;
     signedInBefore(home, { token: { access_token: "ya29.old", token_type: "Bearer" }, auth_method: enterprise ? "gcp" : "oauth", id_token_email: "before@x.test", ...(enterprise ? { project_id: "old-project" } : {}) });
     const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
-    const wait = async (state: LoginState) => until(() => logins.get("a")?.state === state);
+    const id = enterprise ? "a-ent" : "a-per";
+    const wait = async (state: LoginState) => until(() => logins.get(id)?.state === state);
     try {
-      await logins.start({ id: "a", runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
+      await logins.start({ id, runtime: "agy", home, ...(enterprise ? { enterprise } : {}) }, "en");
       await wait("needs_code");
       const run = JSON.parse(readFileSync(dump, "utf8").trim().split("\n").at(-1)!);
       assert.equal(run.unifiedLogin, "0");
@@ -70,7 +71,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
       assert.ok(run.home.startsWith(join(data, "run", "agy-login")), run.home);
       // The old one untouched while the new is under way.
       assert.equal(JSON.parse(readFileSync(agyToken(home), "utf8")).token.access_token, "ya29.old");
-      await logins.submitCode("a", "4/0Ab-again", "en");
+      await logins.submitCode(id, "4/0Ab-again", "en");
       await wait("done");
       const file = JSON.parse(readFileSync(agyToken(home), "utf8"));
       assert.equal(file.token.access_token, "ya29.4/0Ab-again");
@@ -80,7 +81,7 @@ test("signed in again over a sign-in there is (a person's and a company's): `agy
     } finally {
       await logins.close();
     }
-  }
+  }));
 });
 
 test("a sign-in again given up or failed leaves the sign-in there as it was", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
@@ -217,12 +218,12 @@ test("a sign-in menu this station does not answer (`agy`'s unified one, or a pla
   const left = join(data, "run", "agy-login");
   const stages = (id: string) => (existsSync(left) ? readdirSync(left).filter((n) => n.startsWith(`${id}-`)) : []);
   const [prefix, suffix] = tr("en", "station.login.agyUnsupportedMenu", { screen: "\u0000" }).split("\u0000");
-  for (const [id, mode, enterprise, shown] of [
+  await Promise.all(([
     ["um", "menu", false, /Sign in to your account.*Continue with Google.*Use enterprise SSO/],
     ["ue", "menu", true, /Sign in to your account.*Use enterprise SSO/],
     ["up", "plan", false, /Select a plan:/],
     ["uf", "plan-for", false, /Select a plan for lin@example\.com:/],
-  ] as const) {
+  ] as const).map(async ([id, mode, enterprise, shown]) => {
     const env = { ...process.env, PATH: fake, FAKE_DUMP: join(data, `${id}-dump`), FAKE_AGY_UNIFIED: mode } as Record<string, string>;
     const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env, time.clock);
     try {
@@ -243,7 +244,7 @@ test("a sign-in menu this station does not answer (`agy`'s unified one, or a pla
     } finally {
       await logins.close();
     }
-  }
+  }));
 });
 
 test("a Google account's tier, as people know its plan; a sign-in's file whole only with a company's licence or project; renewed and lent with what it holds", async () => {
