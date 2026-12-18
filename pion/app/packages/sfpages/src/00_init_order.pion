@@ -742,16 +742,10 @@ let lane_title_look : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 // origin: board_node.mbt:3021:1:39:39
 let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
-// origin: changelog.mbt:8:1:42:64
-let news_gone : signals::Signal[Option[core_bus::TypedChangelogNews]] = signals::signal(Option::None)
-
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
 let monoid_mixed_gone : signals::Signal[Bool] = signals::signal(false)
-
-// origin: changelog.mbt:40:1:29:29
-let news_lines_most : Int = 3
 
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30

@@ -8,61 +8,9 @@ import "signals"
 import "ui"
 import "view"
 
-// What the last update brought and what the update wants of the person (changelog.mbt's) as nodes of the window's
-// tree, made once at the top of a chats' list: the cards the old frame drew there, laid out as it laid them out, what
-// they say bound to the core's `changelog` topic and the update's state as they change.
-
-///|
-/// The news card in `parent`, while there is news: the build it is now and its first changes, a
-/// press opens the changelog; its × (its tip in `tips`) lets it go at once and tells the core.
-pub fn changelog_news_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
-  let news = fn() { news_of(src) }
-  let lines = fn() {
-    match news() {
-      Some(n) => n.lines
-      Option::None => [].take_imm()
-    }
-  }
-  // PageParts.kt ChangelogNews: clickable, cut to the card's corners, read out as the old frame's box was (all it says)
-  sf::news_card_node(parent, "sparks", fn() { news_title_now(news()) }, fn() {
-    let said = [news_title_now(news())]
-    let ls = lines()
-    for i in 0..<collections::cmp_minimum(news_lines_most, ls.length()) {
-      said.push(ls[i])
-    }
-
-    if lines().length() > news_lines_most {
-      said.push(sf::t("android-settings.changelog.more", args=[("n", (lines().length() - news_lines_most).to_string())]))
-    }
-    said.join(" ")
-  }, fn() { sfbase::open_page(.Setting(settings::Route::Changelog)) }, fn(words) {
-    for i in 0..<news_lines_most {
-      words.show(fn() { i < lines().length() }, fn(l) {
-        sf::words_node(l, fn() {
-          let ls = lines()
-          if i < ls.length() { ls[i] } else { "" }
-        }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/news_node.pion@stillfail")
-    }
-    words.show(fn() { lines().length() > news_lines_most }, fn(l) {
-      sf::words_node(l, fn() { sf::t("android-settings.changelog.more", args=[("n", (lines().length() - news_lines_most).to_string())]) }, fn() { sf::news_card_line }, loc="src/sfpages/news_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/news_node.pion@stillfail")
-  }, close=(tips, fn() { sf::t("android-settings.changelog.dismiss") }, fn() {
-    news_gone.set(signals::untracked(news))
-    (src.call)("changelog.seen", codec::Json::Object(collections::ordered_map_new()), sfbase::answer_unread)
-  }), loc="src/sfpages/news_node.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// The news's title: the build it brought, where it says one.
-fn news_title_now(news : Option[core_bus::TypedChangelogNews]) -> String {
-  match (match news { Some(n) => n.build; Option::None => Option::None }) {
-    Some(b) => sf::t("android-settings.changelog.updatedTo", args=[("build", b)])
-    Option::None => sf::t("android-settings.changelog.updated")
-  }
-}
+// What the update wants of the person as nodes of the window's tree, made once at the top of a chats' list: the cards
+// the old frame drew there, laid out as it laid them out, what they say bound to the update's state as it changes. What
+// an update brought is never said there: the changelog page (设置 › 更新日志) alone says it.
 
 ///|
 /// The update's card in `parent`: 允许安装更新 and why; a press does it (@sfbase.update_go). No ×: it
@@ -79,7 +27,7 @@ pub fn update_card_node(parent : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 /// The over-7-day upgrade prompt card in `parent` (Small, Medium, and Large), drawn with the canonical
-/// `@sf.news_card_node` (same compact list-top card as `changelog_news_node` and `update_card_node`):
+/// `@sf.news_card_node` (same compact list-top card as `update_card_node`):
 /// action title on the head line, concise platform-specific note underneath flush with the icon, optional
 /// progress bar while checking/downloading/installing, and the whole card clickable with zero dead ends.
 pub fn stale_build_card_node(parent : view::View, src : sfbase::Source) -> Unit {
