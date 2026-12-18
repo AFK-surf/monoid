@@ -603,6 +603,15 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
       }
       return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
+    if provider == "command-code" {
+      let base = command_code_api_origin(env_get(w, "STILLFAIL_COMMAND_CODE_API"))
+      return check_command_code_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String), String] {
+        match profile_http_request(w, stop, data, m, u, h, b, t) {
+          Ok((st, body, _)) => Ok((st, body))
+          Err(e) => Err(e)
+        }
+      })
+    }
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 
