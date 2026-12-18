@@ -113,6 +113,46 @@ fn LinkedMetaKept::put_key(self : LinkedMetaKept, k : String, v : Option[store::
   self.keys.set(k, v)
 }
 
+/// Carries what is held over targets `written` of station `st` put by this core alone between `gen_before` and
+/// `gen_after` (nothing let go of, no deferred commit lost): a station held whole takes them (held by key from then on
+/// where they take it past `store::LINKED_META_STATION_MOST`), one held by key or not held whole takes those held of
+/// it; every other station and target stays held. Nothing carried where what is held is not of that span.
+fn LinkedMetaKept::advance_over_put(
+  self : LinkedMetaKept,
+  db : sql::Sql,
+  st : String,
+  written : Array[(String, store::ChatLinkedMeta)],
+  gen_before : Int64,
+  gen_after : Int64,
+  losses : Int64,
+) -> Unit {
+  if self.db_id != db.id || self.gen != gen_before || self.losses != losses || gen_after <= gen_before {
+    return
+  }
+  match self.stations.get(st) {
+    Some(Some(of)) => {
+      for w in written { of.set(w.0, w.1) }
+      if of.length() > store::LINKED_META_STATION_MOST {
+        self.stations.set(st, None)
+        // (none held by key of it from before it was held whole may stand beside what was just written)
+        let prefix = st + "\u{1}"
+        let stale : Array[String] = []
+        for k in self.keys.keys() { if k.starts_with(prefix) { stale.push(k) } }
+        for k in stale { let _ = self.keys.remove(k) }
+        for w in written { self.put_key(prefix + w.0, Some(w.1)) }
+      }
+    }
+    Some(None) => { for w in written { self.put_key(st + "\u{1}" + w.0, Some(w.1)) } }
+    None => {
+      for w in written {
+        let k = st + "\u{1}" + w.0
+        if self.keys.contains(k) { self.put_key(k, Some(w.1)) }
+      }
+    }
+  }
+  self.gen = gen_after
+}
+
 /// Of `ask`, what `chat_linked_meta` keeps (by `station \u{1} req_id`, none where it keeps nothing), of what is held
 /// and the rest read in one statement (stations not held whole read so, where they keep few); none where it could not
 /// be read.
@@ -421,6 +461,10 @@ fn ClientCore::linked_meta_fetched(
   if db.is_read_only() || db.is_closed() || !db.verified_tables.contains(store::CHAT_LINKED_META) {
     return
   }
+  // (what is held carried over this write alone, where it let nothing go and no deferred commit was lost meanwhile)
+  let gen_before = db.table_generation(store::CHAT_LINKED_META)
+  let losses_before = db.soon_rollback_count()
+  let written : Array[(String, store::ChatLinkedMeta)] = []
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for id in ids {
       let m = match linked_meta_row_of(rows, id) {
@@ -429,13 +473,16 @@ fn ClientCore::linked_meta_fetched(
       }
       match store::put_linked_meta_in_burst(b, st, id, m) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(_) => written.push((id, m))
       }
     }
     store::trim_linked_meta_in_burst(b, now)
   })
   match res {
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(trimmed) => {
+      if trimmed == 0 && !db.is_read_only() && store::row_cache_trusted(db) && losses_before == db.soon_rollback_count() {
+        self.linked_meta_asks.kept.advance_over_put(db, st, written, gen_before, db.table_generation(store::CHAT_LINKED_META), losses_before)
+      }
       for id in ids { self.linked_meta_asks.failed.remove(st + "\u{1}" + id) }
       self.linked_meta_redraw(st, ids)
     }
