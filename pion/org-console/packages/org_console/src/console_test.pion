@@ -868,7 +868,8 @@ test "an export cut short says so, and goes on from where it stopped in the same
   t.click(view::Role::Button, label=tr(a, "exportMore"))
   t.frame(ms=16.0)
   // (a second click while the batch is in flight never fires a duplicate request)
-  let _ = t.query(view::Role::Button, label=tr(a, "exportMore"))
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
   if sent.length() != before_click + 1 { panic("duplicate click") }
   let query = get(last(sent), "query")
   if str(last(sent), "path") != "/v1/orgs/org_demo/audit/export" || str(query, "cursor") != "123.id" || str(query, "format") != "csv" { panic(query.stringify()) }

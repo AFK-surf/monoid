@@ -1318,17 +1318,25 @@ export class DirectoryOrgs {
       stations.set(r.workspace as string, { stations: r.stations as number, rigs: r.rigs as number });
     }
     const agents = new Map<string, string>();
+    const agentSet = new Map<string, Set<string>>();
     for (const r of this.#db.rows(`SELECT s.workspace_id, s.station FROM org_stations s JOIN workspaces w ON w.id = s.workspace_id WHERE s.org = ? AND s.mode = 'agent'${pick} ORDER BY s.enrolled_at, s.station`, ...args)) {
-      if (!agents.has(r.workspace_id as string)) agents.set(r.workspace_id as string, r.station as string);
+      const w = r.workspace_id as string;
+      const st = r.station as string;
+      if (!agents.has(w)) agents.set(w, st);
+      let set = agentSet.get(w);
+      if (!set) { set = new Set(); agentSet.set(w, set); }
+      set.add(st);
     }
     const pools = new Map<string, { id: string; allow_vault_inject: boolean }[]>();
     for (const r of this.#db.rows(`SELECT pw.workspace, pw.pool_id, pw.allow_vault_inject FROM org_pool_workspaces pw JOIN workspaces w ON w.id = pw.workspace WHERE pw.org = ?${pick} ORDER BY pw.created_at, pw.pool_id`, ...args)) {
       pools.set(r.workspace as string, [...(pools.get(r.workspace as string) ?? []), { id: r.pool_id as string, allow_vault_inject: r.allow_vault_inject === 1 }]);
     }
     const nullable = (v: unknown) => (v === null || v === undefined ? null : v === 1);
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.allow_guests_override, w.allow_external_xshare_override
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.team_id, w.max_members, w.max_stations, w.hub_enabled, w.allow_guests_override, w.allow_external_xshare_override, w.agent_station
       FROM workspaces w WHERE w.org = ?${pick} ORDER BY w.created_at, w.id`, ...args).map((w) => {
       const ws = w.id as string;
+      const chosen = (w.agent_station as string | null) ?? null;
+      const primary = chosen && agentSet.get(ws)?.has(chosen) ? chosen : agents.get(ws) ?? null;
       return {
         id: ws, name: w.name as string, created_at: w.created_at as number, team_id: (w.team_id as string | null) ?? null,
         members: people.get(ws)?.members ?? 0, guests: people.get(ws)?.guests ?? 0,
@@ -1336,7 +1344,7 @@ export class DirectoryOrgs {
         max_members: (w.max_members as number | null) ?? null, max_stations: (w.max_stations as number | null) ?? null,
         hub_enabled: w.hub_enabled === 1,
         allow_guests_override: nullable(w.allow_guests_override), allow_external_xshare_override: nullable(w.allow_external_xshare_override),
-        agent_station: agents.get(ws) ?? null, pools: pools.get(ws) ?? [],
+        agent_station: primary, pools: pools.get(ws) ?? [],
       };
     });
   }
@@ -1890,6 +1898,14 @@ export class DirectoryOrgs {
     this.#mayPlace(c, s.mode === "compute" ? { workspace: null, pool: s.pool_id as string } : { workspace: (s.workspace_id as string | null) ?? null, pool: null });
   }
 
+  /** The agent station the workspace shows as its primary: its explicit `agent_station` when still serving it, else the
+   * oldest by `(enrolled_at, station)` — shared by `orgWorkspaces` and `updateOrgStation` CAS. */
+  #primaryAgent(id: string, ws: string): string | null {
+    const chosen = (this.#db.one("SELECT agent_station FROM workspaces WHERE id = ? AND org = ?", ws, id)?.agent_station as string | null | undefined) ?? null;
+    if (chosen && this.#db.one("SELECT 1 AS x FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' AND station = ?", id, ws, chosen)) return chosen;
+    return (this.#db.one("SELECT station FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' ORDER BY enrolled_at, station LIMIT 1", id, ws)?.station as string | undefined) ?? null;
+  }
+
   /**
    * A station of the org renamed, an agent station given the one workspace it serves (`workspace`: null, none) in place
    * of the one before, a compute node moved to another pool: by one who manages where it serves now and where it would.
@@ -1926,15 +1942,15 @@ export class DirectoryOrgs {
         const fresh = this.#db.one("SELECT workspace_id FROM org_stations WHERE station = ? AND org = ?", station, id);
         const nowAt = (fresh?.workspace_id as string | null | undefined) ?? null;
         if (nowAt !== null && nowAt !== ws) fail(409, "station_changed");
-        // (same order as `orgWorkspaces`'s `agent_station` so CAS always compares against the station the console shows)
-        const current = this.#db.one("SELECT station FROM org_stations WHERE org = ? AND workspace_id = ? AND mode = 'agent' ORDER BY enrolled_at, station LIMIT 1", id, ws!);
-        if (((current?.station as string | undefined) ?? null) !== replace) fail(409, "station_changed");
+        // (same primary-station rule as `orgWorkspaces` so CAS always compares against the station the console shows)
+        if (this.#primaryAgent(id, ws!) !== replace) fail(409, "station_changed");
       }
       // (the one swapped out leaves first, so a workspace at its cap can still swap)
       if (ws && ws !== before && ((this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", ws)!.n as number) - (swapped !== null ? 1 : 0) >= this.#host.stationCap(ws))) fail(429, "too_many_stations");
       if (swapped !== null) {
         this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", ws!, swapped);
         this.#db.run("UPDATE org_stations SET workspace_id = NULL WHERE station = ?", swapped);
+        this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE id = ? AND agent_station = ?", ws!, swapped);
         touched.stations.add(swapped);
         touched.workspaces.add(ws!);
       }
@@ -1943,12 +1959,18 @@ export class DirectoryOrgs {
         this.#db.run("UPDATE station_members SET name = ? WHERE station = ?", name, station);
       }
       if (ws !== undefined && ws !== before) {
-        if (before !== null) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", before, station);
+        if (before !== null) {
+          this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", before, station);
+          this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE id = ? AND agent_station = ?", before, station);
+        }
         if (ws !== null) this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, access) VALUES (?, ?, ?, ?, ?, NULL, NULL)
           ON CONFLICT (workspace, station) DO UPDATE SET rig = NULL, access = NULL, enrolled_by = excluded.enrolled_by`, ws, station, label, nowSeconds(), orgActor(id));
         this.#db.run("UPDATE org_stations SET workspace_id = ? WHERE station = ?", ws, station);
         for (const w of [before, ws]) if (w !== null) touched.workspaces.add(w);
         touched.stations.add(station);
+      }
+      if (replace !== undefined && ws) {
+        this.#db.run("UPDATE workspaces SET agent_station = ? WHERE id = ?", station, ws);
       }
       if (pool !== undefined && pool.id !== s.pool_id) {
         this.#db.run("UPDATE org_stations SET pool_id = ? WHERE station = ?", pool.id, station);
@@ -1972,6 +1994,7 @@ export class DirectoryOrgs {
     const touched = this.#db.rows("SELECT m.workspace FROM station_members m JOIN workspaces w ON w.id = m.workspace WHERE m.station = ? AND w.org = ?", station, id).map((r) => r.workspace as string);
     this.#db.ctx.storage.transactionSync(() => {
       for (const ws of touched) this.#db.run("DELETE FROM station_members WHERE workspace = ? AND station = ?", ws, station);
+      this.#db.run("UPDATE workspaces SET agent_station = NULL WHERE org = ? AND agent_station = ?", id, station);
       this.#db.run("DELETE FROM org_stations WHERE station = ?", station);
       if (this.#db.memberships(station).length === 0) this.#db.run("DELETE FROM stations WHERE id = ?", station);
       this.#audit(id, sub, "org.station.remove", { kind: "station", id: station, label: s.name as string }, { workspaces: touched });

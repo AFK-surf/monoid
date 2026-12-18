@@ -83,15 +83,20 @@ test("a workspace's agent station is swapped in one transaction, or nothing chan
     assert.equal((await enroll(h, hi, (await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "hi" }))).token)).status, 200);
     await later(h, 10);
     assert.equal((await enroll(h, lo, (await json(olga("POST", `/v1/orgs/${org}/stations/enrollments`, { name: "lo" }))).token)).status, 200);
+    await later(h, 10);
     const x3 = await agentStation(h, olga, org, "x3");
     await json(olga("PATCH", `/v1/orgs/${org}/stations/${hi.id}`, { workspace: ws4 }));
     await json(olga("PATCH", `/v1/orgs/${org}/stations/${lo.id}`, { workspace: ws4 }));
-    const shown = (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((w: { id: string }) => w.id === ws4).agent_station;
+    const wsAgent = async () => (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((w: { id: string }) => w.id === ws4).agent_station;
+    const shown = await wsAgent();
     assert.equal(shown, hi.id);
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: lo.id })), [409, "station_changed"]);
     await json(olga("PATCH", `/v1/orgs/${org}/stations/${x3.id}`, { workspace: ws4, replace: shown }));
     assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", hi.id))[0]!.workspace_id, null);
     assert.equal((await rows(h, "SELECT workspace_id FROM org_stations WHERE station = ?", x3.id))[0]!.workspace_id, ws4);
+    // Even with `lo` enrolled earlier than `x3`, GET after the swap shows the chosen primary `x3` and keeps `lo`.
+    assert.equal(await wsAgent(), x3.id);
+    assert.deepEqual((await servingOf(h, ws4)).sort(), [lo.id, x3.id].sort());
   } finally {
     await h.close();
   }
