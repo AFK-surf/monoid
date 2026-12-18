@@ -1191,9 +1191,9 @@ fn vaults_sample() -> codec::Json {
 
 ///|
 /// A vault's items made up, for what is shown while they are read: their names, kinds and lines as long as theirs.
-fn vault_sample_items() -> Array[collections::OrderedMap[String, codec::Json]] {
+fn vault_sample_items() -> Array[sfbase::VaultItemRow] {
   collections::arr_mapi([(6, 14), (9, 11), (5, 16)], fn(i, n) {
-    ({ let pairs = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(n.0))), ("kindText", codec::Json::String(sf::sample_words(2))), ("lineText", codec::Json::String(sf::sample_words(n.1))), ("agentText", codec::Json::String(sf::sample_words(n.1)))]; collections::ordered_map_from_array(pairs) })
+    sfbase::VaultItemRow::{ ..sfbase::vault_empty_item(), id: "sample" + i.to_string(), has_name: true, name: Some(sf::sample_words(n.0)), kind_text: sf::sample_words(2), line_text: sf::sample_words(n.1), agent_text: sf::sample_words(n.1) }
   })
 }
 
@@ -1671,18 +1671,17 @@ fn vault_reset() -> Unit {
 /// them, what is said of them, whether it is keyed). Of its vault only what the row shows: a change of the vault's
 /// own row (how many it holds, an item added) changes no secret's row.
 enum VaultRow {
-  Secret(String, String, codec::Json, Bool, Bool)
+  Secret(String, String, sfbase::VaultItemRow, Bool, Bool)
   Hidden(String, String, Bool)
 }
 
 ///|
-/// The same row: of the same JSON (the core's deltas keep what they do not touch: one comparison of two references, a
-/// row whose JSON changed read whole), as said the same.
+/// The same row: as said the same, field for field.
 impl Eq for VaultRow {
   fn equal(a : VaultRow, b : VaultRow) -> Bool {
     match (a, b) {
       (Secret(v, n, i, m, k), Secret(v2, n2, i2, m2, k2)) =>
-      v == v2 && n == n2 && m == m2 && k == k2 && (physical_equal(i, i2) || i == i2)
+      v == v2 && n == n2 && m == m2 && k == k2 && i == i2
       (Hidden(i, w, k), Hidden(i2, w2, k2)) => i == i2 && w == w2 && k == k2
       _ => false
     }
@@ -1757,17 +1756,16 @@ fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[co
       if listed is None {
         continue
       }
-      let list = settings::items(listed, "items")
+      let list = sfbase::vault_items_of(listed)
       let keyed = plain || settings::flag(rv, "keyed")
       for it in list {
-        let iv = Some(it)
-        if settings::has(iv, "name") && shows([settings::text(iv, "name"), settings::text(iv, "kindText"), settings::text(iv, "lineText"), settings::text(iv, "howText")]) {
-          out.push(("it/" + settings::text(rv, "id") + "/" + settings::text(iv, "id"), VaultRow::Secret(settings::text(rv, "id"), settings::text(rv, "name"), it, many, keyed)))
+        if it.has_name && shows([it.name.unwrap_or(""), it.kind_text, it.line_text, it.how_text]) {
+          out.push(("it/" + settings::text(rv, "id") + "/" + it.id, VaultRow::Secret(settings::text(rv, "id"), settings::text(rv, "name"), it, many, keyed)))
         }
       }
-      let hidden = collections::arr_filter(list, fn(x) { !settings::has(Some(x), "name") })
+      let hidden = collections::arr_filter(list, fn(x) { !x.has_name })
       if hidden.length() > 0 {
-        unnamed.push(("hidden/" + settings::text(rv, "id"), VaultRow::Hidden(settings::text(Some(hidden[0]), "id"), sf::t("web-pages.vault.hidden", args=[("n", hidden.length().to_string())]), keyed)))
+        unnamed.push(("hidden/" + settings::text(rv, "id"), VaultRow::Hidden(hidden[0].id, sf::t("web-pages.vault.hidden", args=[("n", hidden.length().to_string())]), keyed)))
       }
     }
     collections::arr_concat(out, unnamed)
@@ -1868,7 +1866,7 @@ fn vault_all_said_node(p : view::View, core : settings::Core, ws : () -> String,
     sf::waiting_node(p, fn(w) {
       sf::group_node(w, fn(g) {
         for x in vault_sample_items() {
-          vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", codec::Json::Object(x), false, true) })
+          vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", x, false, true) })
         }
       }, loc="src/sfpages/vault.pion@stillfail")
     }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/vault.pion@stillfail")
@@ -1982,21 +1980,21 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
       0 | 1 => {
         let parts = fn() {
           match r() {
-            VaultRow::Secret(vault, vault_name, i, many, _) => (vault, vault_name, Some(i), many)
-            _ => ("", "", None, false)
+            VaultRow::Secret(vault, vault_name, i, many, _) => (vault, vault_name, i, many)
+            _ => ("", "", sfbase::vault_empty_item(), false)
           }
         }
         let keyed = how == 0
-        sf::link_row_node(p, fn() { settings::text(parts().2, "name") }, fn() {
+        sf::link_row_node(p, fn() { parts().2.name.unwrap_or("") }, fn() {
           let (vault, _, iv, _) = signals::untracked(parts)
-          (core.push)(.VaultItem(vault, settings::text(iv, "id")))
+          (core.push)(.VaultItem(vault, iv.id))
         }, note=fn() {
           let (_, vault_name, iv, many) = parts()
 
-          collections::arr_filter([settings::text(iv, "kindText"), if many { vault_name } else { "" }, if keyed { settings::text(iv, "lineText") } else { settings::text(iv, "agentText") }], fn(w) { w != "" })
+          collections::arr_filter([iv.kind_text, if many { vault_name } else { "" }, if keyed { iv.line_text } else { iv.agent_text }], fn(w) { w != "" })
           .join(" · ")
         }, lead=.LeadMade(fn(l) {
-          l.pick(fn() { settings::kind_icon(settings::text(parts().2, "kind")) }, fn(m, icon) {
+          l.pick(fn() { settings::kind_icon(parts().2.kind) }, fn(m, icon) {
             sf::icon_node(m, icon, vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.pion@stillfail") |> ignore
           }, loc="src/sfpages/vault.pion@stillfail")
         }), goes=keyed, loc="src/sfpages/vault.pion@stillfail")
@@ -2044,7 +2042,8 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
 /// rows of made-up ones in their bones.
 fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
   let topic = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(pairs) })).get() }
-  let list = fn() { settings::items(topic().value, "items") }
+  let items = signals::computed(fn(_) { sfbase::vault_items_of(topic().value) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let list = fn() { items.get() }
   sf::section_node(b, fn() { settings::text(rv(), "name") }, fn(s) {
     s.pick(fn() {
       if list().length() > 0 {
@@ -2064,7 +2063,7 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
         // (read the first time: rows' shapes where its card's rows will be)
         _ =>
         sf::waiting_node(p, fn(w) {
-          sf::group_node(w, fn(g) { named_rows_node(g, fn() { collections::arr_map(vault_sample_items(), codec::Json::object) }) }, loc="src/sfpages/vault.pion@stillfail")
+          sf::group_node(w, fn(g) { named_rows_node(g, vault_sample_items) }, loc="src/sfpages/vault.pion@stillfail")
         }, loc="src/sfpages/vault.pion@stillfail")
       }
     }, loc="src/sfpages/vault.pion@stillfail")
@@ -2074,10 +2073,9 @@ fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv
 ///|
 /// A vault's items known by their names only (`list`, as it is now), on a group's card `g`: each item's name (locked,
 /// that it is), how agents may ask for it under it, a green dot at its end where agents are told of it.
-fn named_rows_node(g : view::View, list : () -> Array[codec::Json]) -> Unit {
-  g.each(list, vault_id, fn(row, x) {
-    let iv = fn() { Some(x.get()) }
-    sf::link_row_node(row, fn() { settings::opt_text(iv(), "name").unwrap_or(sf::t("android-settings.vault.lockedItem")) }, fn() { }, note=fn() { settings::text(iv(), "agentText") }, goes=false, tail=fn(e) { sf::state_dot_node(e, fn() { "up" }, size=vt_listed_side, loc="src/sfpages/vault.pion@stillfail") }, tail_shown=fn() { settings::flag(iv(), "listed") }, loc="src/sfpages/vault.pion@stillfail")
+fn named_rows_node(g : view::View, list : () -> Array[sfbase::VaultItemRow]) -> Unit {
+  g.each(list, fn(x) { x.id }, fn(row, x) {
+    sf::link_row_node(row, fn() { x.get().name.unwrap_or(sf::t("android-settings.vault.lockedItem")) }, fn() { }, note=fn() { x.get().agent_text }, goes=false, tail=fn(e) { sf::state_dot_node(e, fn() { "up" }, size=vt_listed_side, loc="src/sfpages/vault.pion@stillfail") }, tail_shown=fn() { x.get().listed }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
 }
 

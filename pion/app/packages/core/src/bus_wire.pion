@@ -375,6 +375,38 @@ fn typed_prune(most : Int) -> Unit {
   typed_heads.extend(rest)
 }
 
+/// Whether typed view `view` is of a sensitive topic (`vaultUses`, `vaultItems`): never kept past what holds it.
+fn typed_view_sensitive(view : core_bus::TypedView) -> Bool {
+  match view {
+    core_bus::TypedView::VaultUses(_) | core_bus::TypedView::VaultItems(_) => true
+    _ => false
+  }
+}
+
+/// Whether typed view entry `e` is sensitive and nothing holds its value: no subscription, nor the message left parsed
+/// for its frame (`parsed_left`).
+fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView, Option[ChatSizes])) -> Bool {
+  typed_view_sensitive(e.1) && !client.holds_value(e.0) &&
+  !(parsed_left.v is Some((_, codec::Json::Object(m), _)) && collections::ordered_map_get_mapkey(m, "value") is Some(v) && physical_equal(v, e.0))
+}
+
+/// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns.
+fn typed_prune_sensitive() -> Unit {
+  if !collections::arr_iter(typed_heads).any(typed_sensitive_loose) {
+    return
+  }
+  let rest : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
+  for e in typed_heads {
+    if typed_sensitive_loose(e) {
+      core_bus::release_view(e.1)
+    } else {
+      rest.push(e)
+    }
+  }
+  typed_heads.clear()
+  typed_heads.extend(rest)
+}
+
 /// The typed view value `was` came with found by `now` from now on (a value made of it: its previews read beside it,
 /// inline_preview_wire's preview_frame), never by `was` again.
 fn typed_rekey(was : codec::Json, now : codec::Json) -> Unit {
@@ -472,6 +504,7 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
         // (a job's output: its lines found by it, sfbase's job_output_of)
         core_bus::TypedView::JobLog(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::VaultUses(snap) => (bus_json_sized(snap.head, n), None)
+        core_bus::TypedView::VaultItems(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::Drive(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::UsageWorkload(snap) => (bus_json_sized(snap.head, n), None)
         core_bus::TypedView::WsRecords(snap) => (bus_json_sized(snap.head, n), None)
