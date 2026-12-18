@@ -7322,6 +7322,12 @@ let words_keys : String =
 "web-pages.settings.provisionKeys.newName\u{1e}" +
 "web-pages.settings.provisionKeys.none\u{1e}" +
 "web-pages.settings.provisionKeys.onceNotice\u{1e}" +
+"web-pages.settings.provisionKeys.operatorEnabled\u{1e}" +
+"web-pages.settings.provisionKeys.operatorLead\u{1e}" +
+"web-pages.settings.provisionKeys.operatorOff\u{1e}" +
+"web-pages.settings.provisionKeys.operatorOffConfirm\u{1e}" +
+"web-pages.settings.provisionKeys.operatorOffDone\u{1e}" +
+"web-pages.settings.provisionKeys.operatorTitle\u{1e}" +
 "web-pages.settings.provisionKeys.prefix\u{1e}" +
 "web-pages.settings.provisionKeys.revoke\u{1e}" +
 "web-pages.settings.provisionKeys.revokeConfirm\u{1e}" +
@@ -12538,6 +12544,12 @@ let en_packed : String =
 "New key name\u{1e}" +
 "None\u{1e}" +
 "Copy this key now. It won't be shown again.\u{1e}" +
+"On\u{1e}" +
+"Platform operators can create provisioning keys for this workspace without being its owner.\u{1e}" +
+"Turn off operator provisioning\u{1e}" +
+"Platform operators will no longer be able to create new keys for this workspace. Keys already created keep working until you revoke them below.\u{1e}" +
+"Operator provisioning turned off\u{1e}" +
+"Operator provisioning\u{1e}" +
 "Prefix\u{1e}" +
 "Revoke\u{1e}" +
 "This key stops enrolling new stations immediately. Existing stations stay connected.\u{1e}" +
@@ -17742,6 +17754,12 @@ let ja_packed : String =
 "新しいキーの名前\u{1e}" +
 "なし\u{1e}" +
 "このキーは今だけ表示されます。閉じた後は再表示できません。\u{1e}" +
+"オン\u{1e}" +
+"運用担当者はオーナーでなくても、このワークスペースのプロビジョニングキーを発行できます。\u{1e}" +
+"運用担当者によるプロビジョニングをオフにする\u{1e}" +
+"オフにすると、運用担当者はこのワークスペースの新しいキーを発行できなくなります。発行済みのキーは引き続き有効で、下でいつでも失効できます。\u{1e}" +
+"運用担当者によるプロビジョニングをオフにしました\u{1e}" +
+"運用担当者によるプロビジョニング\u{1e}" +
 "プレフィックス\u{1e}" +
 "失効\u{1e}" +
 "このキーは直ちに無効になり、新しい station を登録できなくなります。既存の station はそのまま維持されます。\u{1e}" +
@@ -22946,6 +22964,12 @@ let ko_packed : String =
 "새 키 이름\u{1e}" +
 "없음\u{1e}" +
 "지금 이 키를 복사하세요. 창을 닫으면 다시 표시되지 않습니다.\u{1e}" +
+"켜짐\u{1e}" +
+"플랫폼 운영자가 소유자가 아니어도 이 워크스페이스의 프로비저닝 키를 발급할 수 있습니다.\u{1e}" +
+"운영자 프로비저닝 끄기\u{1e}" +
+"끄면 플랫폼 운영자가 이 워크스페이스의 새 키를 더 이상 발급할 수 없습니다. 이미 발급된 키는 계속 유효하며 아래에서 언제든지 철회할 수 있습니다.\u{1e}" +
+"운영자 프로비저닝을 껐습니다\u{1e}" +
+"운영자 프로비저닝\u{1e}" +
 "접두사\u{1e}" +
 "철회\u{1e}" +
 "철회 즉시 이 키로는 새 station을 등록할 수 없습니다. 이미 등록된 station은 유지됩니다.\u{1e}" +
@@ -28150,6 +28174,12 @@ let zh_packed : String =
 "新建密钥名称\u{1e}" +
 "无\u{1e}" +
 "请立即复制此密钥，关闭后将不再显示明文。\u{1e}" +
+"已开启\u{1e}" +
+"平台运维无需成为 Owner 即可为此工作区签发配置密钥。\u{1e}" +
+"关闭运维预配\u{1e}" +
+"关闭后，平台运维将无法再为此工作区签发新密钥。已签发的密钥继续有效，可在下方随时吊销。\u{1e}" +
+"已关闭运维预配\u{1e}" +
+"运维预配\u{1e}" +
 "前缀\u{1e}" +
 "吊销\u{1e}" +
 "吊销后该密钥将立即失效，无法再用于入组新 station，已入组的 station 不受影响。\u{1e}" +
@@ -33354,6 +33384,12 @@ let zh_tw_packed : String =
 "新增金鑰名稱\u{1e}" +
 "無\u{1e}" +
 "請立即複製此金鑰，關閉後將不再顯示明文。\u{1e}" +
+"已開啟\u{1e}" +
+"平台維運無須成為擁有者，即可為此工作區簽發配置金鑰。\u{1e}" +
+"關閉維運預配\u{1e}" +
+"關閉後，平台維運將無法再為此工作區簽發新的配置金鑰。已簽發的金鑰仍然有效，可在下方隨時撤銷。\u{1e}" +
+"已關閉維運預配\u{1e}" +
+"維運預配\u{1e}" +
 "前綴\u{1e}" +
 "撤銷\u{1e}" +
 "撤銷後此金鑰將立即失效，無法再用於入組新 station，已入組的 station 不受影響。\u{1e}" +

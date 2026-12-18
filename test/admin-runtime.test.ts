@@ -1358,6 +1358,21 @@ test("a workspace made with provision_key is not taken for made without its key 
   await store.settledForTests();
 });
 
+test("a workspace made with operator provisioning sends the switch, and one without sends none", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const made = { id: "01WS", joined: [], added: ["lin@example.com"] };
+  const base = { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64 };
+  for (const input of [{ ...base, operator_provision: true }, base]) {
+    store.resetStoreForTests();
+    calls = [];
+    answer = (c) => (c.method === "POST" ? json(made) : json({ workspaces: [] }));
+    assert.equal((await api.admin.createWorkspace("op", input)).id, "01WS");
+    assert.deepEqual(calls.find((c) => c.method === "POST")?.body, input);
+  }
+  await store.settledForTests();
+});
+
 test("a write answers once a read begun after it is done, not the one under way as it was told", async () => {
   const { idb } = browser();
   const { store, api } = await signedIn(idb, [account()]);

@@ -134,8 +134,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
   // a company. max_stations is its full station cap (its rigs keep the shared one). ui_config: what the operator turned
-  // off of its members' app (JSON of `WorkspaceUiConfig`), NULL for none.
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT"]) {
+  // off of its members' app (JSON of `WorkspaceUiConfig`), NULL for none. operator_provision: 1 when the admin made it
+  // letting platform operators make its provisioning keys without being its owners (stations.ts), NULL when not or
+  // once its owners turned that off.
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT", "operator_provision INTEGER"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   db.ctx.storage.sql.exec(`

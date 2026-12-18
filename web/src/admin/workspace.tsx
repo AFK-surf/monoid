@@ -64,6 +64,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
         {w.rigCount !== undefined && <><dt>Rig</dt><dd>{w.rigCount}</dd></>}
+        {w.operatorProvision && <><dt>{t("web-pages.admin.ws.operatorProvision")}</dt><dd>{t("web-pages.admin.ws.operatorProvisionOn")}</dd></>}
       </dl>
       {w.l4es && <dl className={css.kv}>
         <dt>{t("web-pages.settings.l4es.title")}</dt><dd>{w.l4es.org_name}</dd>
@@ -159,8 +160,8 @@ function LimitFields({ members, setMembers, stations, setStations, submit }: { m
 }
 
 /**
- * Makes a workspace for a company: its name, its owners by email, its limits, and (when asked, off by default) its
- * first provisioning key; opens its page. A key made is shown here once, the dialog kept open until it is closed.
+ * Makes a workspace for a company: its name, its owners by email, its limits, and (when asked, off by default) whether
+ * platform operators may make its provisioning keys without being its owners; opens its page.
  */
 export function NewWorkspaceDialog({ account, search, onClose }: { account: Account; search: string; onClose(): void }) {
   const toast = useToast();
@@ -169,7 +170,7 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
   const [owners, setOwners] = useState("");
   const [members, setMembers] = useState("20");
   const [stations, setStations] = useState(String(STATIONS_PER_WORKSPACE));
-  const [issueKey, setIssueKey] = useState(false);
+  const [operatorProvision, setOperatorProvision] = useState(false);
   const emails = emailsIn(owners);
   const cap = limit(members, MAX.members);
   const stationCap = limit(stations, MAX.stations);
@@ -177,24 +178,12 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
     navigate(`${PATH.workspaces}/${encodeURIComponent(id)}${search}`);
     onClose();
   };
-  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap!, ...(issueKey ? { provision_key: true } : {}) }), (made) => {
-    // (a key made is shown in this dialog, titled as the toast would be: no toast besides)
-    if (made.provision_key) return;
+  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap!, ...(operatorProvision ? { operator_provision: true } : {}) }), (made) => {
     toast(t("web-pages.admin.ws.created"));
     open(made.id);
   });
-  const made = create.result?.provision_key ? { id: create.result.id, key: create.result.provision_key.key } : null;
   const ready = name.trim() !== "" && emails.length > 0 && cap !== null && stationCap !== null && !create.busy;
   const submit = () => { if (ready) create.run(); };
-  if (made) {
-    const done = () => open(made.id);
-    return (
-      <Dialog open onClose={done} wide title={t("web-pages.admin.ws.created")} description={t("web-pages.admin.ws.provisionKeyOnceLead")}
-        footer={<Button variant="primary" onClick={done}>{t("common.done")}</Button>}>
-        <Field label={t("web-pages.settings.provisionKeys.secret")}><div className={css.command}><CopyCommand text={made.key} /></div></Field>
-      </Dialog>
-    );
-  }
   return (
     <Dialog open onClose={onClose} title={t("web-pages.admin.ws.new")} description={t("web-pages.admin.ws.newLead", { rigs: RIGS_PER_WORKSPACE })}
       footer={<>
@@ -210,8 +199,8 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) submit(); }} />
       </Field>
       <LimitFields members={members} setMembers={setMembers} stations={stations} setStations={setStations} submit={submit} />
-      <SwitchRow title={t("web-pages.admin.ws.issueProvisionKey")} description={t("web-pages.admin.ws.issueProvisionKeyHint")} label={t("web-pages.admin.ws.issueProvisionKey")}
-        checked={issueKey} disabled={create.busy} onChange={setIssueKey} />
+      <SwitchRow title={t("web-pages.admin.ws.operatorProvisionSwitch")} description={t("web-pages.admin.ws.operatorProvisionHint")} label={t("web-pages.admin.ws.operatorProvisionSwitch")}
+        checked={operatorProvision} disabled={create.busy} onChange={setOperatorProvision} />
       {create.error && <ErrorLine>{create.error.message}</ErrorLine>}
     </Dialog>
   );

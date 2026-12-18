@@ -706,6 +706,15 @@ test("a full client metrics week fits in the topic budget", () => {
   if (process.env.TOPIC_BYTES_PRINT === "1") console.log(`adminClientMetrics: ${bytes} bytes`);
 });
 
+test("a_workspaces_page_says_operator_provisioning_only_when_the_cloud_says_it_is_on", () => {
+  const input = workspaces();
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, undefined, "a cloud from before says nothing");
+  input.workspaces[0].operator_provision = false;
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, undefined, "off shows nothing");
+  input.workspaces[0].operator_provision = true;
+  assert.equal(workspace("w1", input, users(), NOW).operatorProvision, true);
+});
+
 test("a_workspaces_page_says_whether_its_chat_lists_show_only_each_members_own_chats_and_the_change_is_said_in_words", () => {
   const input = workspaces();
   assert.equal(workspace("w1", input, users(), NOW).uiConfig, undefined, "a cloud from before (no hub_enabled) shows no switch");
