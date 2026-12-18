@@ -12,13 +12,20 @@ pub fn schema_version() -> Int { 1 }
 
 /// Forward-only migrations taking a database from version `i` to `i + 1` (schema.ts `MIGRATIONS`).
 pub fn migrations() -> Array[String] {
-  account_migrations(false)
+  ACCOUNT_MIGRATIONS_BASE.copy()
 }
+
+fn account_migrations(whole : Bool) -> Array[String] {
+  if whole { ACCOUNT_MIGRATIONS_WHOLE } else { ACCOUNT_MIGRATIONS_BASE }
+}
+
+let ACCOUNT_MIGRATIONS_BASE : Array[String] = build_account_migrations(false)
+let ACCOUNT_MIGRATIONS_WHOLE : Array[String] = build_account_migrations(true)
 
 // On account open, create new tables with the columns that the same open adds to older tables.
 // SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
 // need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
-fn account_migrations(whole : Bool) -> Array[String] {
+fn build_account_migrations(whole : Bool) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +

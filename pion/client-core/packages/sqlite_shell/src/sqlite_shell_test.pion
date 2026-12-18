@@ -361,6 +361,8 @@ test "a reused write counts each run after a meter take and obeys both budgets" 
   one_write(db, q, [base_codec::json_int(20)])
   must(out_by(db.run_within(b, q, [base_codec::json_int(100)])) == "refused:in_transaction", "kept the transaction")
   match db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  must(sqlite_ffi::table_use().2 == before + 2L, "rollback kept the idle writes")
+  match db.exec("CREATE TEMP TABLE _t (x INT)") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
   must(sqlite_ffi::table_use().2 == before, "exec cleared the idle writes")
   match db.all("SELECT n FROM t") {
     sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == 10, "interrupts and rollback left no changes")
@@ -376,14 +378,15 @@ test "idle writes use exact SQL, stay on one connection and release their slots 
   let other = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
   let q = "INSERT INTO t VALUES (?, 0)"
   one_write(other, q, [base_codec::json_str("other")])
-  // All nine statements have the same normalized text.
-  for i in 0..<9 {
+  // All IDLE_MOST + 1 statements have the same normalized text.
+  for i in 0..<(IDLE_MOST + 1) {
     one_write(db, "INSERT INTO t VALUES (?, " + i.to_string() + ")", [base_codec::json_str(i.to_string())])
-    let kept = if i < 8 { i + 1 } else { 8 }
+    let kept = if i < IDLE_MOST { i + 1 } else { IDLE_MOST }
     must(sqlite_ffi::table_use().2 == before.2 + 1L + kept.to_int64(), "idle statements at " + i.to_string())
   }
+  let want_sum = IDLE_MOST * (IDLE_MOST + 1) / 2
   match other.all("SELECT sum(n) FROM t") {
-    sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == 36, "each literal used its own SQL")
+    sql::SqlResult::Ok(rows) => must(sql::col_int(rows[0], 0) == want_sum, "each literal used its own SQL")
     sql::SqlResult::Err(e) => panic(e.message)
   }
   match db.run("DROP TABLE t") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }

@@ -72,7 +72,7 @@ fn ww_open(r : Rig, name : String) -> (sql::Sql, Int64) {
 
 /// Whether another process reads `path` (Python's SQLite, its default VFS): 0 it reads, 1 the database is locked.
 fn ww_other_reads(path : String) -> Int {
-  let cmd = "python3 -c \"import sqlite3,sys\ntry:\n sqlite3.connect(sys.argv[1]).execute('select count(*) from t').fetchall()\nexcept sqlite3.OperationalError as e:\n sys.exit(1 if 'locked' in str(e) else 2)\" '" + path + "'"
+  let cmd = "python3 -c \"import sqlite3,sys\ntry:\n sqlite3.connect(sys.argv[1], timeout=0).execute('select count(*) from t').fetchall()\nexcept sqlite3.OperationalError as e:\n sys.exit(1 if 'locked' in str(e) else 2)\" '" + path + "'"
   let rc = ww_system(cmd.as_cstr())
   let _ = cmd.length()
   rc / 256
