@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -132,7 +133,7 @@ test "Astra P2-4: narrow open_found for non-service job opens that job sheet ins
   let src = sffixture::fixture("chat-subchats-jobs")
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp_pages_test/prb_app_flows_test.pion@stillfail")
   t.frame()
-  let job_item = sfbase::FoundItem::{
+  let job_item = core_bus::TypedFoundItem::{
     kind: "job",
     key: "j-ci",
     station: "ws1/st1",
@@ -145,7 +146,7 @@ test "Astra P2-4: narrow open_found for non-service job opens that job sheet ins
     chat_title: "Chat 1",
     dir: false,
     ago: "1m",
-    open: Some(sfbase::FoundOpen::{
+    open: Some(core_bus::TypedFoundOpen::{
       to: "task",
       station: "ws1/st1",
       chat: Some("s-c1"),

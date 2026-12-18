@@ -1,3 +1,4 @@
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
@@ -21,7 +22,7 @@ test "远程: a bookmark let go before one gone from its folder writes nothing" 
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) { held.v = Some(root) }, w=400.0, h=400.0, platform=0, loc="src/sfpages/remote_drop_wbtest_test.pion@stillfail")
   t.frame()
   guard held.v is Some(node) else { panic("no node") }
-  let y = sfbase::RemoteItem::{ realm: "personal", id: "i-y", rank: "Z", folder: "f-a", title: "Y", station_name: "", kind: "screen", station: "st1", screen: "s", cwd: "" }
+  let y = core_bus::TypedRemoteItem::{ realm: "personal", id: "i-y", rank: "Z", folder: "f-a", title: "Y", station_name: "", kind: "screen", station: "st1", screen: "s", cwd: "" }
   let gone = RTarget::{ node, key: "k", kind: "item", realm: "personal", folder: "f-a", before: "i-gone", src, ws: fn() { "ws1" }, win: 0 }
   if rtarget_now(gone) is Some(_) { panic("a bookmark gone still a place") }
   rdrag_drop(RDragged::Item("ws1", y), gone)
