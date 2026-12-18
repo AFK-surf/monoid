@@ -81,9 +81,87 @@ pub fn slim_profiles_batch(db : sql::Sql, addresses : Array[String]) -> sql::Sql
   }
 }
 
-/// Profile `?3`'s slot of `t`'s part kept slim (`cold_slim_one`): its first of that id, none where it is not JSON.
-fn slim_profile_of(t : String) -> String {
-  "(SELECT CASE WHEN json_valid(sp.json) THEN json(sp.json) END FROM station_profile sp WHERE sp.address=" + t + ".address AND sp.pid=?3 ORDER BY sp.ord LIMIT 1)"
+/// Profile `pid`'s slot of the station `address` names, its part kept slim (`cold_slim_one`): its first of that id, none
+/// where it is not JSON. Sought by `station_profile_pid` alone (its key carries `ord`, so nothing is sorted): SQLite
+/// would otherwise walk the station's slots by the primary key, their JSON inline, as far as that id (all of them for
+/// an id none has).
+fn slim_profile_of(address : String, pid : String = "?3") -> String {
+  "(SELECT CASE WHEN json_valid(sp.json) THEN json(sp.json) END FROM station_profile sp INDEXED BY station_profile_pid WHERE sp.address=" + address +
+  " AND sp.pid=" + pid + " AND sp.pid IS NOT NULL ORDER BY sp.ord LIMIT 1)"
+}
+
+/// Profile `?3`'s part of station `?1`'s `station_part_profiles` (path `?2`): whether its `profiles` is kept whole, that
+/// profile of it, whether it is kept slim with its slots standing (`cold_slim_one`, none where it is kept whole or has
+/// no revision), that profile's slot where it is, and the count its `profiled` names. Each asked once: the part's
+/// `profiled` validated and its count read once, its slots' bounds sought once of that count, never again for the
+/// slot (`OFFSET` keeps SQLite from folding either step into the next, which would ask them once a use).
+fn slim_profile_part_sql() -> String {
+  let at = fn(cond : String) -> String { "EXISTS (SELECT 1 FROM station_profile spb WHERE spb.address=?1 AND " + cond + ")" }
+  let bounds = "CASE WHEN n=0 THEN NOT " + at("1") + " WHEN n>0 THEN " + at("spb.ord=0") + " AND " + at("spb.ord=n-1") + " AND NOT " +
+  at("spb.ord>=n") + " ELSE 0 END"
+  let read = "SELECT profiles IS NOT NULL AS h, profiles -> ?2 AS v, profiles IS NULL AND profiles_rev IS NOT NULL AS c, CASE WHEN " +
+  "profiles IS NULL AND profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
+  " THEN json_extract(station_part_profiles.profiled,'$.profiles') END END AS n FROM station_part_profiles WHERE address = ?1 LIMIT 1 OFFSET 0"
+  "SELECT h, v, ok, CASE WHEN ok THEN " + slim_profile_of("?1") + " END, n FROM (SELECT h, v, n, CASE WHEN c THEN coalesce(" + bounds +
+  ",0) END AS ok FROM (" + read + ") LIMIT 1 OFFSET 0)"
+}
+
+/// Where the stations whose profiles' part was last read kept slim with its slots standing (`cold_slim_one`) are held,
+/// by address: the count its `profiled` names, under what could have moved any of that since (`part_slim_stamp`). A
+/// profile of one held is read of its slot alone (`slim_profile_one`), never of its part again.
+let PART_SLIM_OK : String = "station_part_slim_ok"
+
+/// What a station's part kept slim is held under: what the overview's triggers may have written of it (its `made` too),
+/// and its `profiles` and `profiled` columns' generations, which every write to the part but this writer's own moves,
+/// and every write to `station_profile` but this writer's own slots (`parts_gen`), a rollback, DDL or a read-only toggle.
+fn part_slim_stamp(db : sql::Sql, address : String) -> String {
+  station_part_trig_gen_sync(db, address).to_string() + ":" + station_part_col_gen_sync(db, address, "profiles").to_string() + ":" +
+  station_part_col_gen_sync(db, address, "profiled").to_string()
+}
+
+/// The count `address`'s part kept slim names, where it was read so (or kept so by the split writer) and nothing that
+/// could have moved it moved since: none on a handle that holds nothing.
+fn part_slim_known(db : sql::Sql, address : String) -> Option[Int64] {
+  if db.is_read_only() || !row_cache_trusted(db) { return None }
+  match db.row_caches.get(PART_SLIM_OK) {
+    Some((_, map)) => match map.get(address) {
+      Some((Some(n), stamp)) if stamp == part_slim_stamp(db, address) => Some(n)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Hold `address`'s part as kept slim naming `n` profiles, its slots standing, as of now.
+fn part_slim_keep(db : sql::Sql, address : String, n : Int64) -> Unit {
+  if db.is_read_only() || !row_cache_trusted(db) { return }
+  let value = (Some(n), part_slim_stamp(db, address))
+  match db.row_caches.get(PART_SLIM_OK) {
+    Some((_, map)) => row_cache_bounded_set(map, address, value)
+    None => {
+      let map : Map[String, (Option[Int64], String)] = Map::new()
+      map.set(address, value)
+      db.row_caches.set(PART_SLIM_OK, (0L, map))
+    }
+  }
+}
+
+/// Let go of `address`'s part held kept slim (an overview written by another writer than the split one, its `made`
+/// moved where no generation says so).
+fn part_slim_forget(db : sql::Sql, address : String) -> Unit {
+  match db.row_caches.get(PART_SLIM_OK) {
+    Some((_, map)) => { let _ = map.remove(address) }
+    None => ()
+  }
+}
+
+/// Profile `id`'s slot of `address`'s part held kept slim (`part_slim_known`), as `slim_profile_part_sql` reads it
+/// (`""` where it has none or it is not JSON); none where it could not be read, for the part to be read again.
+fn slim_profile_one(db : sql::Sql, address : String, id : String) -> Option[String] {
+  match row_typed(db, "SELECT " + slim_profile_of("?1", pid="?2"), [sql::SqlParam::Text(address), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(Some(text)) => Some(text)
+    _ => None
+  }
 }
 
 /// A part's `profiled` as read whole: one kept slim (its count where its profiles stand) with the profiles' text
@@ -105,7 +183,7 @@ fn profile_part_kept(t : String) -> String {
 /// since, a slot gone), as `station_part_source` reads it.
 fn profile_of_part(db : sql::Sql, t : String) -> String {
   if !db.verified_tables.contains("station_profile") { return t + ".profiles -> ?2" }
-  "CASE WHEN " + t + ".profiles IS NOT NULL THEN " + t + ".profiles -> ?2 WHEN " + profile_part_kept(t) + " THEN " + slim_profile_of(t) +
+  "CASE WHEN " + t + ".profiles IS NOT NULL THEN " + t + ".profiles -> ?2 WHEN " + profile_part_kept(t) + " THEN " + slim_profile_of(t + ".address") +
   " WHEN json_valid(s.json) THEN (" + part_of("profiles", overview_source(db)) + ") -> ?2 END"
 }
 

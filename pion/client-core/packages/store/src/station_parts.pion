@@ -443,15 +443,14 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   // (a part kept slim (`profiled` naming its profiles' count, `profiles` none) read of `station_profile` beside it,
   // where that is known made: `SimAccountDb` knows neither)
   let slim = cold && db.verified_tables.contains("station_profile")
-  let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
-  (if slim { match (column, profile) {
-    ("profiles", Some(_)) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_one("station_part_profiles") +
-    " END, CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim_one("station_part_profiles") + " THEN " +
-    slim_profile_of("station_part_profiles") + " END END"
-    ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
-    ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
-    _ => ""
-  } } else { "" }) + " FROM " + parts_table(cold) + " WHERE address = ?1"
+  // (a profile of a part kept slim: `slim_profile_part_sql`, each of its steps asked once)
+  let slim_one = slim && column == "profiles" && profile.is_some()
+  let kept = if slim_one { slim_profile_part_sql() } else { "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
+    (if slim { match (column, profile) {
+      ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
+      ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
+      _ => ""
+    } } else { "" }) + " FROM " + parts_table(cold) + " WHERE address = ?1" }
   let held = if !db.is_read_only() && row_cache_trusted(db) {
     let trig_gen = station_part_trig_gen_sync(db, station)
     let part_gen = match profile {
@@ -476,6 +475,18 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   } else {
     None
   }
+  // (a part read kept slim, its slots standing, since nothing that could move that moved: its slot alone)
+  match (held, profile) {
+    (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
+    match slim_profile_one(db, station, id) {
+      Some(t) => {
+        station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
+        return sql::SqlResult::Ok((Some(t), true))
+      }
+      None => ()
+    }
+    _ => ()
+  }
   let kept_params = match profile {
     Some(id) if slim && column == "profiles" => [params[0], params[1], sql::SqlParam::Text(id)]
     _ => params
@@ -484,7 +495,12 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     if !slim { return (r.col_int(0) == 1, if column == "origin" { r.col_opt_text(1) } else { Some(r.col_text(1)) }) }
     match (column, profile) {
       // (a profile of a part kept slim: its slot, none where it has none)
-      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else { (r.col_opt_int64(2) == Some(1L), Some(r.col_text(3))) }
+      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else {
+        let ok = r.col_opt_int64(2) == Some(1L)
+        // (held kept slim where this handle holds what it reads: its next profile read of its slot alone)
+        match (ok, held, r.col_opt_int64(4)) { (true, Some(_), Some(n)) => part_slim_keep(db, station, n); _ => () }
+        (ok, Some(r.col_text(3)))
+      }
       ("profiles", None) => match r.col_opt_text(2) { Some(map) => (true, Some(map)); None => (r.col_int(0) == 1, Some(r.col_text(1))) }
       ("profiled", None) => match (r.col_int(0) == 1, r.col_opt_text(1)) {
         (true, Some(text)) => match slim_profiled_whole(text, r.col_opt_text(2)) { Some(t) => (true, Some(t)); None => (false, None) }

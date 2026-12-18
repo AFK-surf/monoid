@@ -619,9 +619,13 @@ pub fn upsert_overview_with_parts(
   skip_primary : Bool = false,
 ) -> sql::SqlResult[Int] {
   let args = [sql::SqlParam::Text(station), sql::SqlParam::Text(json_text)]
+  // (a part held kept slim (`part_slim_known`): let go of where this write is another writer's, `made` moved by it
+  // where no generation says so; kept where the split writer keeps as many profiles, as it keeps the part and slots)
   if !b.db.verified_tables.contains("station_part_made") || !(value is base_codec::Json::Obj(_)) {
+    part_slim_forget(b.db, station)
     return b.run_typed(fallback, params=args)
   }
+  let slim_held = if split { part_slim_known(b.db, station) } else { part_slim_forget(b.db, station); None }
   let made = if split { "2" } else { "1" }
   let stmt = "INSERT INTO station (address, kind, json, confirmed, made) VALUES (?, 'overview', ?, NULL, " + made + ") " +
   "ON CONFLICT (address, kind) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed), " +
@@ -710,6 +714,11 @@ pub fn upsert_overview_with_parts(
   match write_parts(b, station, value, true, edits, texts, prev=prev_cold, cold_proven=exact, reordered=order_changed, slim~).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => {
+      // (its part still slim, `made` the split writer's, its slots as many as its `profiled` names, as they were)
+      match part_get(value, "profiles") {
+        base_codec::Json::Arr(xs) if slim_held == Some(xs.length().to_int64()) => part_slim_keep(b.db, station, xs.length().to_int64())
+        _ => ()
+      }
       // (its `profiles` part written or found as it projects, in this write: said where asked)
       match (profiles_checked, edits) {
         (Some(out), None) => out.push(true)
