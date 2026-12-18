@@ -3,10 +3,15 @@
 // whose rules let each member in, and which stations are the org's own, said to its people and to nobody else's.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CLIENT_FEATURE_KEYS } from "../src/types.ts";
-import { namesTeams, parseUiPolicy, policyWithoutTeam, policyWithoutUser, resolveUiConfig, roleReader, validateOrgUiPatch, validateUiConfigPatch } from "../src/directory/types.ts";
+import { CLIENT_FEATURE_KEYS, ORG_DEFAULT_OFF_FEATURES } from "../src/types.ts";
+import { defaultFeatureRule, namesTeams, orgPolicyOf, parseUiPolicy, policyWithoutTeam, policyWithoutUser, resolveUiConfig, roleReader, validateOrgUiPatch, validateUiConfigPatch } from "../src/directory/types.ts";
 import { enroll, json, orgSetUp, orgWorkspace, refused, rows, stationKey, team, type Harness } from "./org-fixture.ts";
 import { harness } from "./harness.ts";
+
+/** What an org's workspace keeps off with nothing kept, in `CLIENT_FEATURE_KEYS`' order. */
+const OFF = CLIENT_FEATURE_KEYS.filter((k) => (ORG_DEFAULT_OFF_FEATURES as readonly string[]).includes(k));
+/** What an org's workspace hides for one: its defaults, with `off` hidden too and `on` shown. */
+const hidden = (off: string[], on: string[] = []) => CLIENT_FEATURE_KEYS.filter((k) => off.includes(k) || (OFF.includes(k) && !on.includes(k)));
 
 const upgrade = (protocols: string) => ({ upgrade: "websocket", "sec-websocket-protocol": protocols });
 
@@ -30,17 +35,23 @@ async function listen(h: Harness, token: string) {
   };
 }
 
-test("ui policy: rules are kept normalized, refused whole when wrong, and resolved for each reader", () => {
+test("ui policy: rules are kept normalized and apart from the org's defaults, refused whole when wrong, and resolved for each reader", () => {
   assert.equal(CLIENT_FEATURE_KEYS.length, 20);
+  assert.deepEqual([...ORG_DEFAULT_OFF_FEATURES].sort(), ["archiving", "backup", "connects", "mcp", "plugins", "profiles", "remote", "stations", "usage", "vault"]);
+  assert.deepEqual([defaultFeatureRule("stations", true), defaultFeatureRule("board", true), defaultFeatureRule("stations", false)], ["off", "all", "all"]);
+  // What is its default is kept as nothing: an org's workspace shows its members their own chats, keeps what runs and
+  // manages it off and the rest on; what an org's console opens (`all`) is kept.
   const { next, teams, users } = validateOrgUiPatch({ chats_mine_only: true, features: {
     board: "all", usage: { teams: ["t2", "t1", "t2"], users: ["u1"], managers: false }, progress: { teams: [], users: [], managers: true },
-    files: { teams: [], users: [] }, vault: "managers", backup: "off", memory: null,
+    files: { teams: [], users: [] }, vault: "managers", backup: "off", stations: "all", memory: null,
   } }, null);
-  assert.deepEqual(next, { chats_mine_only: true, features: { usage: { teams: ["t1", "t2"], users: ["u1"] }, progress: "managers", files: "off", vault: "managers", backup: "off" } });
+  assert.deepEqual(next, { features: { usage: { teams: ["t1", "t2"], users: ["u1"] }, progress: "managers", files: "off", vault: "managers", stations: "all" } });
   assert.deepEqual([teams, users], [["t1", "t2"], ["u1"]]);
-  // A patch is merged: one key back to everyone, the others kept; the operator's switch kept too.
-  assert.deepEqual(validateOrgUiPatch({ features: { usage: "all", files: null } }, next).next, { chats_mine_only: true, features: { progress: "managers", vault: "managers", backup: "off" } });
-  assert.deepEqual(validateOrgUiPatch({ chats_mine_only: false, features: { progress: "all", vault: "all", backup: "all" } }, { features: { progress: "managers", vault: "managers", backup: "off" } }).next, null);
+  // A patch is merged: one key back to its default, the others kept.
+  assert.deepEqual(validateOrgUiPatch({ features: { usage: "all", files: null, stations: "off" } }, next).next, { features: { usage: "all", progress: "managers", vault: "managers" } });
+  assert.deepEqual(validateOrgUiPatch({ chats_mine_only: false, features: { progress: "all", vault: "off", backup: "off" } }, { features: { progress: "managers", vault: "managers", backup: "off" } }).next, { chats_mine_only: false });
+  assert.equal(validateOrgUiPatch({ chats_mine_only: null }, { chats_mine_only: false }).next, null);
+  assert.equal(validateOrgUiPatch({ chats_mine_only: true }, { chats_mine_only: false }).next, null);
   assert.equal(validateOrgUiPatch(null, next).next, null);
   for (const bad of [[], "off", 1, {}, { other: true }, { chats_mine_only: "yes" }, { features: {} }, { features: [] }, { features: { nope: "off" } },
     { features: { usage: "sometimes" } }, { features: { usage: { teams: "t1" } } }, { features: { usage: { teams: [1] } } }, { features: { usage: { roles: [] } } },
@@ -50,41 +61,56 @@ test("ui policy: rules are kept normalized, refused whole when wrong, and resolv
   }
   assert.equal(validateOrgUiPatch({ features: { usage: { teams: Array.from({ length: 200 }, (_, i) => `t${i}`) } } }, null).teams.length, 200);
   // Only what a change brings into an audience is asked about: what was named before, or under another key, is not.
-  const kept = { chats_mine_only: true as const, features: { usage: { teams: ["t1"], users: ["gone"] }, mcp: { users: ["left"] } } };
+  const kept = { chats_mine_only: false, features: { usage: { teams: ["t1"], users: ["gone"] }, mcp: { users: ["left"] } } };
   assert.deepEqual(validateOrgUiPatch({ features: { board: "off" } }, kept), { next: { ...kept, features: { ...kept.features, board: "off" } }, teams: [], users: [] });
-  assert.deepEqual(validateOrgUiPatch({ chats_mine_only: false }, kept).users, []);
+  assert.deepEqual(validateOrgUiPatch({ chats_mine_only: true }, kept).users, []);
   const more = validateOrgUiPatch({ features: { usage: { teams: ["t1", "t3"], users: ["gone", "new"] }, jobs: { users: ["gone"] } } }, kept);
   assert.deepEqual([more.teams, more.users], [["t3"], ["new", "gone"]]);
 
-  // The operator's switch changes the switch alone.
+  // The operator's switch changes the switch alone, kept where it differs from the workspace's default.
   assert.deepEqual(validateUiConfigPatch({ chats_mine_only: false }, { chats_mine_only: true, features: { backup: "off" } }), { features: { backup: "off" } });
   assert.deepEqual(validateUiConfigPatch({ chats_mine_only: true }, { features: { backup: "off" } }), { chats_mine_only: true, features: { backup: "off" } });
-  // What a later cloud kept that this one does not know is not said.
+  assert.deepEqual(validateUiConfigPatch({ chats_mine_only: false }, null, true), { chats_mine_only: false });
+  assert.deepEqual(validateUiConfigPatch({ chats_mine_only: true }, { chats_mine_only: false, features: { usage: "all" } }, true), { features: { usage: "all" } });
+  assert.equal(validateUiConfigPatch({ chats_mine_only: null }, { chats_mine_only: false }, true), null);
+  // What a later cloud kept that this one does not know is not said; what is kept apart from the defaults is.
   assert.deepEqual(parseUiPolicy('{"features":{"backup":"off","later":"off","usage":"weird","vault":{"teams":[]}}}'), { features: { backup: "off", vault: "off" } });
+  assert.deepEqual(parseUiPolicy('{"chats_mine_only":false,"features":{"stations":"all"}}'), { chats_mine_only: false, features: { stations: "all" } });
   assert.equal(parseUiPolicy('{"features":{}}'), null);
 
   const policy = next!;
   const byId = new Map([["t1", "/t1/"], ["t2", "/t1/t2/"]]);
-  const reader = (manager: boolean, sub: string, teamPaths: string[]) => ({ manager, sub, teamPaths, teamPathById: byId });
-  assert.deepEqual(resolveUiConfig(policy, reader(false, "x", [])), { chats_mine_only: true, hidden: ["usage", "progress", "files", "vault", "backup"] });
-  assert.deepEqual(resolveUiConfig(policy, reader(true, "x", [])), { hidden: ["usage", "files", "backup"] });
-  assert.deepEqual(resolveUiConfig(policy, reader(false, "u1", [])), { chats_mine_only: true, hidden: ["progress", "files", "vault", "backup"] });
-  // (a department under one named is in it; one beside it, its path beginning alike, is not)
-  assert.deepEqual(resolveUiConfig({ features: { usage: { teams: ["t1"] } } }, reader(false, "x", ["/t1/t9/"])), null);
-  assert.deepEqual(resolveUiConfig({ features: { usage: { teams: ["t1"] } } }, reader(false, "x", ["/t10/"])), { hidden: ["usage"] });
-  assert.deepEqual(resolveUiConfig({ features: { usage: { teams: ["gone"] } } }, reader(false, "x", ["/t1/"])), { hidden: ["usage"] });
-  assert.deepEqual(resolveUiConfig({ features: { usage: { users: ["u1"], managers: true } } }, roleReader(true)), null);
-  assert.equal(resolveUiConfig({ chats_mine_only: true }, roleReader(true)), null);
+  const reader = (manager: boolean, sub: string, teamPaths: string[], org = true) => ({ manager, sub, teamPaths, teamPathById: byId, org });
+  // An org's workspace with nothing kept: its members their own chats alone, what runs and manages it off for everyone.
+  const OFF = ["usage", "remote", "stations", "profiles", "connects", "vault", "mcp", "plugins", "archiving", "backup"];
+  assert.deepEqual(resolveUiConfig(null, roleReader(false, true)), { chats_mine_only: true, hidden: OFF });
+  assert.deepEqual(resolveUiConfig(null, roleReader(true, true)), { hidden: OFF });
+  assert.deepEqual(resolveUiConfig({ chats_mine_only: false, features: { stations: "all", board: "off" } }, roleReader(false, true)), { hidden: ["board", ...OFF.filter((k) => k !== "stations")] });
+  assert.deepEqual(resolveUiConfig(policy, reader(false, "x", [])), { chats_mine_only: true, hidden: ["usage", "progress", "files", "remote", "profiles", "connects", "vault", "mcp", "plugins", "archiving", "backup"] });
+  assert.deepEqual(resolveUiConfig(policy, reader(true, "x", [])), { hidden: ["usage", "files", "remote", "profiles", "connects", "mcp", "plugins", "archiving", "backup"] });
+  assert.deepEqual(resolveUiConfig(policy, reader(false, "u1", [])), { chats_mine_only: true, hidden: ["progress", "files", "remote", "profiles", "connects", "vault", "mcp", "plugins", "archiving", "backup"] });
+  // A workspace of no org: nothing kept is nothing turned off.
+  assert.deepEqual(resolveUiConfig(policy, reader(false, "x", [], false)), { hidden: ["usage", "progress", "files", "vault"] });
   assert.equal(resolveUiConfig(null, roleReader(false)), null);
+  assert.equal(resolveUiConfig({ chats_mine_only: true }, roleReader(true)), null);
+  // (a department under one named is in it; one beside it, its path beginning alike, is not)
+  const usageFor = (rule: object, teamPaths: string[]) => resolveUiConfig({ features: { usage: rule as never } }, reader(false, "x", teamPaths, false));
+  assert.equal(usageFor({ teams: ["t1"] }, ["/t1/t9/"]), null);
+  assert.deepEqual(usageFor({ teams: ["t1"] }, ["/t10/"]), { hidden: ["usage"] });
+  assert.deepEqual(usageFor({ teams: ["gone"] }, ["/t1/"]), { hidden: ["usage"] });
+  assert.equal(resolveUiConfig({ features: { usage: { users: ["u1"], managers: true } } }, roleReader(true)), null);
   assert.equal(namesTeams(policy), true);
   assert.equal(namesTeams({ features: { usage: { users: ["u1"] } } }), false);
 
-  // A department deleted: out of every audience, one naming no one else off or its managers'.
-  assert.deepEqual(policyWithoutTeam({ features: { usage: { teams: ["t1"] }, memory: { teams: ["t1"], managers: true }, mcp: { teams: ["t1", "t2"] }, backup: "off" } }, "t1"),
-    { features: { usage: "off", memory: "managers", mcp: { teams: ["t2"] }, backup: "off" } });
+  // A department deleted: out of every audience, one naming no one else off (kept as nothing where that is the
+  // default) or its managers'; a policy left with nothing apart from the defaults none.
+  assert.deepEqual(policyWithoutTeam({ features: { usage: { teams: ["t1"] }, memory: { teams: ["t1"], managers: true }, mcp: { teams: ["t1", "t2"] }, board: { teams: ["t1"] }, backup: "all" } }, "t1"),
+    { features: { memory: "managers", mcp: { teams: ["t2"] }, board: "off", backup: "all" } });
+  assert.equal(policyWithoutTeam({ features: { usage: { teams: ["t1"] } } }, "t1"), null);
+  assert.deepEqual(policyWithoutTeam({ chats_mine_only: false, features: { usage: { teams: ["t1"] } } }, "t1"), { chats_mine_only: false });
   assert.equal(policyWithoutTeam({ features: { usage: { teams: ["t2"] } } }, "t1"), undefined);
-  assert.deepEqual(policyWithoutUser({ chats_mine_only: true, features: { usage: { users: ["u1"] }, mcp: { users: ["u1"], managers: true }, jobs: { teams: ["t1"], users: ["u1", "u2"] } } }, "u1"),
-    { chats_mine_only: true, features: { usage: "off", mcp: "managers", jobs: { teams: ["t1"], users: ["u2"] } } });
+  assert.deepEqual(policyWithoutUser({ chats_mine_only: false, features: { usage: { users: ["u1"] }, mcp: { users: ["u1"], managers: true }, jobs: { teams: ["t1"], users: ["u1", "u2"] } } }, "u1"),
+    { chats_mine_only: false, features: { mcp: "managers", jobs: { teams: ["t1"], users: ["u2"] } } });
   assert.equal(policyWithoutUser({ features: { usage: { users: ["u2"] } } }, "u1"), undefined);
   assert.equal(policyWithoutTeam(null, "t1"), undefined);
 });
@@ -92,8 +118,7 @@ test("ui policy: rules are kept normalized, refused whole when wrong, and resolv
 test("ui policy: the org's console turns features off for its workspace's people, each told what it is for them alone", async () => {
   const h = await harness();
   try {
-    const { org, sub, operator, olga, adam, aud, mia, max, gus } = await orgSetUp(h);
-    const tokens = { mia: await h.login("mia"), max: await h.login("max"), gus: await h.login("gus") };
+    const { org, sub, operator, olga, adam, aud, mia, max, gus, signedIn: tokens } = await orgSetUp(h);
     const eng = await team(olga, org, "Engineering");
     const client = await team(olga, org, "Client", eng);
     await json(olga("PUT", `/v1/orgs/${org}/teams/${client}/members/${sub.mia}`));
@@ -109,7 +134,9 @@ test("ui policy: the org's console turns features off for its workspace's people
     const listed = async (who: typeof mia) => (await json(who("GET", "/v1/me"))).workspaces.find((x: any) => x.id === ws);
     const view = async (who: typeof mia) => json(who("GET", `/v1/workspaces/${ws}`));
     const orgRow = async () => (await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((x: any) => x.id === ws);
-    assert.equal("ui_config" in (await listed(mia)), false);
+    // With nothing kept: its members their own chats alone, and what runs and manages it off for everyone.
+    assert.deepEqual((await listed(mia)).ui_config, { chats_mine_only: true, hidden: OFF });
+    assert.deepEqual((await view(adam)).ui_config, { hidden: OFF });
     assert.equal((await orgRow()).ui_config, null);
 
     const onMia = await listen(h, tokens.mia.access_token);
@@ -126,22 +153,23 @@ test("ui policy: the org's console turns features off for its workspace's people
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { nope: "off" } } })), [400, "invalid_request"]);
     // (a guest of the workspace may be named)
     await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { mcp: { users: [sub.gus] } } } }));
-    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { mcp: "all" } } }));
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { mcp: null } } }));
     assert.equal((await orgRow()).ui_config, null);
     await h.settled();
     await onMia.take();
     await onGus.take();
 
     const saved = await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: patch }));
-    assert.deepEqual(saved.ui_config, { chats_mine_only: true, features: { usage: { teams: [eng] }, progress: { users: [sub.max], managers: true }, files: "off", vault: "managers", backup: "off" } });
+    // (what is the org's default is kept as nothing: its members' own chats, `backup` off, `board` on)
+    assert.deepEqual(saved.ui_config, { features: { usage: { teams: [eng] }, progress: { users: [sub.max], managers: true }, files: "off", vault: "managers" } });
     assert.deepEqual((await orgRow()).ui_config, saved.ui_config);
     await h.settled();
 
     const want = {
-      adam: { hidden: ["usage", "files", "backup"] },
-      mia: { chats_mine_only: true, hidden: ["progress", "files", "vault", "backup"] },
-      max: { chats_mine_only: true, hidden: ["usage", "files", "vault", "backup"] },
-      gus: { chats_mine_only: true, hidden: ["usage", "progress", "files", "vault", "backup"] },
+      adam: { hidden: hidden(["files"], ["vault"]) },
+      mia: { chats_mine_only: true, hidden: hidden(["progress", "files"], ["usage"]) },
+      max: { chats_mine_only: true, hidden: hidden(["files"]) },
+      gus: { chats_mine_only: true, hidden: hidden(["progress", "files"]) },
     };
     for (const [name, who] of [["adam", adam], ["mia", mia], ["max", max], ["gus", gus]] as const) {
       assert.deepEqual((await listed(who)).ui_config, want[name], `${name}'s list`);
@@ -171,20 +199,47 @@ test("ui policy: the org's console turns features off for its workspace's people
     await json(olga("PUT", `/v1/orgs/${org}/teams/${client}/members/${sub.max}`));
     await h.settled();
     assert.ok((await onMax.take()).some((e) => e.type === "workspace" && e.id === ws), "max told to read the workspace again");
-    assert.deepEqual((await listed(max)).ui_config, { chats_mine_only: true, hidden: ["files", "vault", "backup"] });
-    assert.deepEqual((await view(max)).ui_config, { chats_mine_only: true, hidden: ["files", "vault", "backup"] });
+    assert.deepEqual((await listed(max)).ui_config, { chats_mine_only: true, hidden: hidden(["files"], ["usage"]) });
+    assert.deepEqual((await view(max)).ui_config, { chats_mine_only: true, hidden: hidden(["files"], ["usage"]) });
     await json(olga("DELETE", `/v1/orgs/${org}/teams/${client}/members/${sub.max}`));
     await h.settled();
     assert.ok((await onMax.take()).some((e) => e.type === "workspace" && e.id === ws), "and out of it");
     assert.deepEqual((await listed(max)).ui_config, want.max);
 
-    // The operator's switch off keeps what the org's console turned off.
+    // The operator's switch off keeps what the org's console turned off; on again, the org's default, kept as nothing.
+    // Each change told to the org's console at once (its workspaces' list), one of a workspace of no org not.
+    const onOlga = await listen(h, tokens.olga.access_token);
+    const orgTold = async () => (await onOlga.take()).some((e) => e.type === "org" && e.id === org && e.lists?.includes("workspaces"));
+    await h.settled();
+    await onOlga.take();
     const off = await json(operator("POST", `/v1/admin/workspaces/${ws}/ui-config`, { chats_mine_only: false }));
-    assert.deepEqual(off.ui_config, { features: saved.ui_config.features });
-    assert.deepEqual((await orgRow()).ui_config, { features: saved.ui_config.features });
+    assert.deepEqual(off.ui_config, { chats_mine_only: false, features: saved.ui_config.features });
+    await h.settled();
+    assert.equal(await orgTold(), true, "told as the operator turns it off");
+    assert.deepEqual((await orgRow()).ui_config, { chats_mine_only: false, features: saved.ui_config.features });
     assert.deepEqual((await listed(mia)).ui_config, { hidden: want.mia.hidden });
-    await json(operator("POST", `/v1/admin/workspaces/${ws}/ui-config`, { chats_mine_only: true }));
+    await json(operator("POST", `/v1/admin/workspaces/${ws}/ui-config`, { chats_mine_only: null }));
+    await h.settled();
+    assert.equal(await orgTold(), true, "and back to the default");
     assert.deepEqual((await orgRow()).ui_config, saved.ui_config);
+    const own = (await json(adam("POST", "/v1/workspaces", { name: "Side" }))).id;
+    await h.settled();
+    await onOlga.take();
+    await json(operator("POST", `/v1/admin/workspaces/${own}/ui-config`, { chats_mine_only: true }));
+    await h.settled();
+    assert.equal(await orgTold(), false, "a workspace of no org tells no org");
+    // A row kept before the org's defaults (its members to their own chats, said as on) reads as nothing kept, and a
+    // change of one feature writes none of it back.
+    await rows(h, "UPDATE workspaces SET ui_config = ? WHERE id = ?", JSON.stringify({ chats_mine_only: true, features: saved.ui_config.features }), ws);
+    assert.deepEqual((await orgRow()).ui_config, saved.ui_config);
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { board: "off" } } }));
+    const written = JSON.parse((await rows(h, "SELECT ui_config FROM workspaces WHERE id = ?", ws))[0]!.ui_config as string);
+    assert.equal("chats_mine_only" in written, false);
+    assert.equal(written.features.board, "off");
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { board: null } } }));
+    await rows(h, "UPDATE workspaces SET ui_config = ? WHERE id = ?", JSON.stringify({ chats_mine_only: true }), ws);
+    assert.equal((await orgRow()).ui_config, null);
+    await rows(h, "UPDATE workspaces SET ui_config = ? WHERE id = ?", JSON.stringify(saved.ui_config), ws);
 
     // A department deleted leaves no policy naming it: an audience of it alone off, or its managers'.
     const tmp = await team(olga, org, "Temp");
@@ -200,7 +255,25 @@ test("ui policy: the org's console turns features off for its workspace's people
     assert.equal((await view(mia)).ui_config.hidden.includes("memory"), true);
     const after = (await orgRow()).ui_config;
     assert.deepEqual([after.features.memory, after.features.mcp, after.features.jobs], ["off", "managers", { teams: [eng] }]);
-    assert.deepEqual((await listed(adam)).ui_config, { hidden: ["usage", "files", "memory", "jobs", "backup"] });
+    assert.deepEqual((await listed(adam)).ui_config, { hidden: hidden(["files", "memory", "jobs"], ["vault", "mcp"]) });
+
+    // What runs and manages it opened to everyone is kept so; off again, or back to its default, kept as nothing.
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: null }));
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { stations: "all" } } }));
+    assert.deepEqual((await orgRow()).ui_config, { features: { stations: "all" } });
+    for (const who of [mia, adam, gus]) assert.equal((await view(who)).ui_config.hidden.includes("stations"), false);
+    for (const back of ["off", null]) {
+      await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { stations: "all" } } }));
+      await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { stations: back } } }));
+      assert.equal((await orgRow()).ui_config, null);
+      assert.deepEqual((await view(mia)).ui_config, { chats_mine_only: true, hidden: OFF });
+    }
+    // Its members shown every chat, kept apart from the default; back to it as it was.
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { chats_mine_only: false } }));
+    assert.deepEqual((await orgRow()).ui_config, { chats_mine_only: false });
+    assert.deepEqual((await view(mia)).ui_config, { hidden: OFF });
+    await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { chats_mine_only: true } }));
+    assert.equal((await orgRow()).ui_config, null);
 
     // A guest named, then let go: no policy names them after; and one named that is gone holds up no other change.
     await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { usage: { teams: [eng], users: [sub.gus] } } } }));
@@ -217,8 +290,8 @@ test("ui policy: the org's console turns features off for its workspace's people
     // All back to everyone at once.
     await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: null }));
     assert.equal((await orgRow()).ui_config, null);
-    assert.equal("ui_config" in (await listed(mia)), false);
-    assert.equal("ui_config" in (await view(max)), false);
+    assert.deepEqual((await listed(mia)).ui_config, { chats_mine_only: true, hidden: OFF });
+    assert.deepEqual((await view(max)).ui_config, { chats_mine_only: true, hidden: OFF });
     const audit = (await json(olga("GET", `/v1/orgs/${org}/audit?limit=200`))).events as any[];
     assert.ok(audit.some((e) => e.action === "org.workspace.update" && JSON.parse(e.detail).ui_config === null));
   } finally {
@@ -267,6 +340,8 @@ test("org workspaces say what their guardrails let them do, whose rules let each
     assert.equal((await enroll(h, key, (await json(adam("POST", `/v1/workspaces/${own}/enrollments`, { name: "home" }))).token)).status, 200);
     const mine = await json(adam("GET", `/v1/workspaces/${own}`));
     assert.equal("org" in mine, false);
+    assert.equal("ui_config" in mine, false);
+    assert.equal("ui_config" in (await json(mia("GET", `/v1/workspaces/${own}`))), false);
     assert.equal(mine.members.some((m: any) => "source" in m), false);
     assert.equal(mine.stations.length, 1);
     assert.equal("managed" in mine.stations[0], false);
@@ -287,14 +362,15 @@ test("ui policy: guests an override not set no longer lets in go, named by no po
     const guests = async () => (await rows(h, "SELECT sub FROM members WHERE workspace = ? AND source = 'guest'", ws)).map((r) => r.sub);
     const on = await listen(h, (await h.login("mia")).access_token);
     const letGo = async (change: () => Promise<unknown>) => {
-      await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { usage: { users: [sub.gus] } } } }));
+      await json(olga("PATCH", `/v1/orgs/${org}/workspaces/${ws}`, { ui_config: { features: { usage: { users: [sub.gus] }, board: { users: [sub.gus] } } } }));
       assert.deepEqual(await guests(), [sub.gus]);
       await h.settled();
       await on.take();
       await change();
       await h.settled();
       assert.deepEqual(await guests(), [], "the guest is let go");
-      assert.equal((await orgRow()).ui_config.features.usage, "off", "and named no more");
+      // (named no more: `usage` back to its default, off, kept as nothing; `board`, on by default, kept off)
+      assert.deepEqual((await orgRow()).ui_config, { features: { board: "off" } }, "and named no more");
       const told = await on.take();
       assert.equal(told.find((e) => e.type === "workspace" && e.id === ws)?.set?.org?.allow_guests, false);
       assert.equal(told.find((e) => e.type === "workspaces")?.entry?.org?.allow_guests, false);
@@ -354,39 +430,65 @@ test("ui policy: one gone for good is named by no policy after, one suspended st
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.adam, role: "admin" }));
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.max, role: "member" }));
     await json(olga("PATCH", `/v1/orgs/${org}`, { guests_policy: "allow" }));
-    const policy = async (w: string) => (await rows(h, "SELECT ui_config FROM workspaces WHERE id = ?", w))[0]!.ui_config as string | null;
+    const policy = async (w: string) => ((await rows(h, "SELECT ui_config FROM workspaces WHERE id = ?", w))[0]!.ui_config as string | null) ?? "";
     const name = (w: string, users: string[]) => json(olga("PATCH", `/v1/orgs/${org}/workspaces/${w}`, { ui_config: { features: { usage: { users } } } }));
 
     // A guest leaving, and one a manager takes out: invited again, nothing it was let see comes back.
     await json(adam("POST", `/v1/workspaces/${ws}/members`, { emails: ["gus@example.test"] }));
     await name(ws, [sub.gus]);
     assert.equal((await gus("DELETE", `/v1/workspaces/${ws}/members/${sub.gus}`)).status, 200);
-    assert.equal((await policy(ws))!.includes(sub.gus), false);
+    assert.equal((await policy(ws)).includes(sub.gus), false);
     await json(adam("POST", `/v1/workspaces/${ws}/members`, { emails: ["gus@example.test"] }));
-    assert.equal((await policy(ws))!.includes(sub.gus), false);
+    assert.equal((await policy(ws)).includes(sub.gus), false);
     await name(ws, [sub.gus]);
     assert.equal((await adam("DELETE", `/v1/workspaces/${ws}/members/${sub.gus}`)).status, 200);
-    assert.equal((await policy(ws))!.includes(sub.gus), false);
+    assert.equal((await policy(ws)).includes(sub.gus), false);
 
     // A guest of the org's workspaces alone deleting its account.
     await json(adam("POST", `/v1/workspaces/${ws}/members`, { emails: ["gus@example.test"] }));
     await name(ws, [sub.gus]);
     assert.equal((await gus("DELETE", "/v1/me")).status, 200);
     await h.settled();
-    assert.equal((await policy(ws))!.includes(sub.gus), false);
+    assert.equal((await policy(ws)).includes(sub.gus), false);
 
     // One of the org named where it is and where it never joined: suspended, still named; let go for good, nowhere.
     await name(ws, [sub.max]);
     await name(other, [sub.max]);
     await json(olga("POST", `/v1/orgs/${org}/members/${sub.max}/offboard`, { mode: "suspend" }));
-    assert.equal((await policy(ws))!.includes(sub.max), true);
-    assert.equal((await policy(other))!.includes(sub.max), true);
+    assert.equal((await policy(ws)).includes(sub.max), true);
+    assert.equal((await policy(other)).includes(sub.max), true);
     await json(olga("POST", `/v1/orgs/${org}/members/${sub.max}/offboard`, { mode: "remove" }));
-    assert.equal((await policy(ws))!.includes(sub.max), false);
-    assert.equal((await policy(other))!.includes(sub.max), false);
+    assert.equal((await policy(ws)).includes(sub.max), false);
+    assert.equal((await policy(other)).includes(sub.max), false);
     const audit = (await json(olga("GET", `/v1/orgs/${org}/audit?limit=200`))).events as any[];
     const offboards = audit.filter((e) => e.action === "org.member.offboard").map((e) => JSON.parse(e.detail));
     assert.deepEqual(offboards.map((d) => [d.mode, d.ui_config_workspaces?.sort() ?? null]).sort(), [["remove", [ws, other].sort()], ["suspend", null]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ui policy: a workspace of no org taken into one tells its people the org's defaults at once", async () => {
+  const h = await harness();
+  try {
+    const { org, operator, olga, adam, mia } = await orgSetUp(h);
+    const ws = (await json(adam("POST", "/v1/workspaces", { name: "Side project" }))).id;
+    await json(adam("POST", `/v1/workspaces/${ws}/members`, { emails: ["mia@example.test"] }));
+    // (the operator showed its members their own chats before: the org's default once in it, kept as nothing)
+    await json(operator("POST", `/v1/admin/workspaces/${ws}/ui-config`, { chats_mine_only: true }));
+    await h.settled();
+    assert.deepEqual((await json(mia("GET", `/v1/workspaces/${ws}`))).ui_config, { chats_mine_only: true });
+    const on = await listen(h, (await h.login("mia")).access_token);
+    await on.take();
+    assert.equal((await json(adam("POST", `/v1/orgs/${org}/workspaces/adopt`, { workspace: ws }))).adopted, true);
+    await h.settled();
+    const told = await on.take();
+    assert.deepEqual(told.find((e) => e.type === "workspace" && e.id === ws && e.set)?.set?.ui_config, { chats_mine_only: true, hidden: OFF }, JSON.stringify(told));
+    assert.deepEqual((await json(mia("GET", `/v1/workspaces/${ws}`))).ui_config, { chats_mine_only: true, hidden: OFF });
+    assert.deepEqual((await json(mia("GET", "/v1/me"))).workspaces.find((x: any) => x.id === ws).ui_config, { chats_mine_only: true, hidden: OFF });
+    assert.deepEqual((await json(adam("GET", `/v1/workspaces/${ws}`))).ui_config, { hidden: OFF });
+    assert.equal((await json(olga("GET", `/v1/orgs/${org}/workspaces`))).workspaces.find((x: any) => x.id === ws).ui_config, null);
+    assert.equal(orgPolicyOf({ chats_mine_only: true, features: { stations: "off", board: "all", usage: "all" } })?.features?.usage, "all");
   } finally {
     await h.close();
   }

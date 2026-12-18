@@ -23,15 +23,21 @@ export const CLIENT_FEATURE_KEYS = [
   "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
 ] as const;
 export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
+/** What an org's workspace keeps from its people's app until its console opens it (`directory/types.ts`
+ * `defaultFeatureRule`): its running and managing. The rest is shown to everyone until it is narrowed. */
+export const ORG_DEFAULT_OFF_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
 /** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
  * under it), these accounts, and with `managers` the workspace's owners and admins. */
 export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
-/** `all` (everyone: never kept), `off` (no one), `managers` (its owners and admins alone), or an audience. */
+/** `all` (everyone), `off` (no one), `managers` (its owners and admins alone), or an audience. Only what differs from
+ * the workspace's default (`directory/types.ts` `defaultFeatureRule`) is kept. */
 export type ClientFeatureRule = "all" | "off" | "managers" | ClientFeatureAudience;
-/** A workspace's `ui_config` as it is kept: what the operator (`chats_mine_only`) and the org's console (`features`, each
- * feature not shown to everyone) turned off. Read by the org's console alone; a member is told what it comes to for
- * them (`WorkspaceUiConfig`), never whom it names. */
-export interface WorkspaceUiPolicy { chats_mine_only?: true; features?: Partial<Record<ClientFeatureKey, Exclude<ClientFeatureRule, "all">>> }
+/** A workspace's `ui_config` as it is kept: what the operator and the org's console (`chats_mine_only`) and the org's
+ * console (`features`) set apart from the workspace's defaults. A workspace of no org shows every chat and feature; an
+ * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and keeps
+ * `ORG_DEFAULT_OFF_FEATURES` off. Read by the org's console alone; a member is told what it comes to for them
+ * (`WorkspaceUiConfig`), never whom it names. */
+export interface WorkspaceUiPolicy { chats_mine_only?: boolean; features?: Partial<Record<ClientFeatureKey, ClientFeatureRule>> }
 
 /** What is turned off of a workspace's app for the one reading it (`WorkspaceUiPolicy` as it holds them:
  * `directory/types.ts` `resolveUiConfig`). Only keys turned on are said, and none at all with none: clients from before

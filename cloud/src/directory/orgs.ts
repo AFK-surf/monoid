@@ -3,7 +3,7 @@ import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import type { OrgAccessReview, OrgAccessRuleView, OrgAuditEvent, OrgBindingView, OrgControlRole, OrgGrantView, OrgIsolation, OrgList, OrgMemberView, OrgPerm, OrgPolicyMode, OrgPoolView, OrgProvisionKeyView, OrgRoleView, OrgStationMode, OrgStationView, OrgStatus, OrgSummary, OrgTeamView, OrgView, OrgWorkspaceView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { BUILTIN_ROLES, MAX_TEAM_DEPTH, ORG_PERMS, PERM_SCOPES, UNDER, WORKSPACE_ROLES, accessOf, can, controlHolders, controlOf, controlRole, customRole, iamTargets, legacyRole, lineage, maxExpiry, pathEnd, permissionsOf, roleOf, workspacesNaming, workspacesOfSub, type Control, type RoleDef, type ScopeType } from "./org-iam";
-import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseUiPolicy, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
+import { DirectoryError, ENROLLMENT_TTL_SEC, LIST, cleanName, emailsOf, fail, namesTeams, parseUiPolicy, orgPolicyOf, policyWithoutTeam, policyWithoutUsers, validateOrgUiPatch, type OrgCaps, type Row } from "./types";
 
 // ── enterprise orgs (RFD v4.1) ───────────────────────────────────────────
 // An org is a tenant above workspaces: its people (org_members, and emails invited before they signed in, org_invited),
@@ -494,7 +494,7 @@ export class DirectoryOrgs {
     for (const r of rows) {
       const next = policyWithoutUsers(parseUiPolicy(r.ui_config), subs);
       if (next === undefined) continue;
-      this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", JSON.stringify(next), r.id);
+      this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", next ? JSON.stringify(next) : null, r.id);
       out.push(r.id as string);
     }
     return out;
@@ -1607,7 +1607,8 @@ export class DirectoryOrgs {
         hub_enabled: w.hub_enabled === 1,
         allow_guests_override: nullable(w.allow_guests_override), allow_external_xshare_override: nullable(w.allow_external_xshare_override),
         agent_station: primary, pools: pools.get(ws) ?? [],
-        ui_config: parseUiPolicy(w.ui_config),
+        // (one kept before the org's defaults said what matches them read without it)
+        ui_config: orgPolicyOf(parseUiPolicy(w.ui_config)),
       };
     });
   }
@@ -1672,7 +1673,7 @@ export class DirectoryOrgs {
     if (guests === 1 && row.guests_policy !== "by_workspace") fail(409, "org_policy_locked");
     if (xshare === 1 && row.xshare_policy !== "by_workspace") fail(409, "org_policy_locked");
     // (what of its members' app is turned off: each department and account its audiences name the org's, or in it)
-    const ui = input.ui_config === undefined ? undefined : validateOrgUiPatch(input.ui_config, parseUiPolicy(w.ui_config));
+    const ui = input.ui_config === undefined ? undefined : validateOrgUiPatch(input.ui_config, orgPolicyOf(parseUiPolicy(w.ui_config)));
     if (ui) {
       if (ui.teams.length > 0) {
         const known = new Set(this.#db.rows("SELECT id FROM org_teams WHERE org = ? AND id IN (SELECT value FROM json_each(?))", id, JSON.stringify(ui.teams)).map((r) => r.id as string));
@@ -1748,7 +1749,7 @@ export class DirectoryOrgs {
     this.#need(c, "workspaces.manage", team?.path ?? null);
     const caller = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws, sub) ?? fail(404, "workspace_not_found");
     if (caller.role !== "owner") fail(403, "workspace_owner_required");
-    const w = this.#db.one("SELECT id, name, org FROM workspaces WHERE id = ?", ws) ?? fail(404, "workspace_not_found");
+    const w = this.#db.one("SELECT id, name, org, ui_config FROM workspaces WHERE id = ?", ws) ?? fail(404, "workspace_not_found");
     if (w.org === id) fail(409, "already_in_org");
     if (w.org !== null) fail(409, "workspace_in_other_org");
     if (this.#host.locked(ws)) fail(409, "locked_workspace_must_unlock_first");
@@ -1783,6 +1784,11 @@ export class DirectoryOrgs {
     const lowered: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("UPDATE workspaces SET org = ?, team_id = ?, allow_guests_override = ? WHERE id = ? AND org IS NULL", id, team?.id ?? null, guests.length > 0 && row.guests_policy === "by_workspace" ? 1 : null, ws);
+      // (what the operator turned on that the org does by default is kept as nothing: an org's keeps what differs alone)
+      if (w.ui_config !== null) {
+        const policy = orgPolicyOf(parseUiPolicy(w.ui_config));
+        this.#db.run("UPDATE workspaces SET ui_config = ? WHERE id = ?", policy ? JSON.stringify(policy) : null, ws);
+      }
       for (const m of members) {
         if (people.has(m.sub)) {
           this.#db.run("INSERT INTO org_role_bindings (id, org, principal_type, principal_id, role_id, scope_type, scope_id, granted_by, reason, created_at) VALUES (?, ?, 'user', ?, ?, 'workspace', ?, ?, 'adopted', ?)",

@@ -713,7 +713,7 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
   n.reacts(fn(){opened.get()},fn(on){ if !on { dismiss() } },at_start=false)
   picker_layer.v = Some(menus)
   comma_ui::dialog_node(layer,opened,fn(){tr(a,dialog_title(key))},owner=n,
-    width=if a.narrow {460.0} else if key=="once" {524.0} else if key=="roleNew" || key=="roleEdit" {680.0} else {460.0},
+    width=if a.narrow {460.0} else if key=="once" {524.0} else if key=="roleNew" || key=="roleEdit" {680.0} else if key=="clientAudience" {640.0} else {460.0},
     dismiss_while=fn(){ !a.writing },
     body=fn(group){
       group.takes_back(dismiss)

@@ -85,7 +85,8 @@ export class DirectoryWorkspaces {
         const manager = MANAGERS.includes(role);
         const patch = same && !(membershipsChanged && manager);
         const reader = readerOf(sub, manager);
-        const ui = { prev: resolveUiConfig(policies[0], reader), next: resolveUiConfig(policies[1], reader) };
+        // (each as an org's workspace or not as it was and is: one taken into an org is told its defaults at once)
+        const ui = { prev: resolveUiConfig(policies[0], { ...reader, org: Boolean(told.before?.org) }), next: resolveUiConfig(policies[1], { ...reader, org: Boolean(told.now.org) }) };
         into(`${role}|${patch}|${JSON.stringify(ui.prev)}|${JSON.stringify(ui.next)}`, sub, () => [...(list ? [{ type: "workspaces", entry: told.entry(role, ui.next) } as AccountEvent] : []), patch ? { type: "workspace", id: workspace, rev: told.rev, ...told.change(manager, ui) } : plain]);
       }
     } catch (error) {
@@ -484,7 +485,7 @@ export class DirectoryWorkspaces {
     const workspaces = rows.map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ui_config: _, org: __, org_name: ___, org_guests: _g, org_xshare: _x, org_byod: _b, ws_guests: _wg, ws_xshare: _wx, ...w }, i) => {
         const hubUrl = this.#host.hubUrlFor(hub_enabled);
         const org = orgRefOf(rows[i]!);
-        const ui = resolveUiConfig(policies[i], { manager: MANAGERS.includes(w.role as Role), sub, teamPaths: teams.paths, teamPathById: teams.byId });
+        const ui = resolveUiConfig(policies[i], { manager: MANAGERS.includes(w.role as Role), sub, teamPaths: teams.paths, teamPathById: teams.byId, org: Boolean(rows[i]!.org) });
         // (`org` only for a workspace of one: clients from before orgs know no such field)
         return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(org ? { org } : {}), ...(ui ? { ui_config: ui } : {}) };
       }) as unknown as WorkspaceSummary[];
@@ -613,7 +614,7 @@ export class DirectoryWorkspaces {
     const { rigs, invitations, added, l4es, provision_keys, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
     const teams = now.org && namesTeams(policy) ? this.#readerTeams(sub, [now.org.id]) : null;
-    const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map() });
+    const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map(), org: Boolean(now.org) });
     const rev = kept?.rev ?? (this.#db.one("SELECT rev FROM told WHERE workspace = ?", id)?.rev as number | undefined);
     return {
       ...(rev !== undefined ? { rev } : {}),
