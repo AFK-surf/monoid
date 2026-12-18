@@ -1,0 +1,65 @@
+// The native apps' way to the 2026 Christmas recap (christmas_recap_from_core): nothing carried, fetched through the
+// core's `fonts.share` as it is opened, one fetch at a time, a failure said and asked again at the next opening.
+
+import "codec"
+import "collections"
+import "settings"
+
+fn recap_fetch_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+/// `<html>recap</html>` gzipped.
+fn recap_fetch_gz() -> Bytes {
+  let xs = [
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 40, 201, 205, 177, 43, 74, 77, 78, 44, 176, 209, 7, 179, 1, 241, 241,
+    72, 219, 18, 0, 0, 0,
+  ]
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i].to_byte()
+  }
+  b
+}
+
+test "christmas recap: fetched through the core once at a time, a failure asked again, then shown" {
+  register_christmas_recap_html(empty_app_bytes)
+  let asked : Array[String] = []
+  let answers : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
+  let src = Source::{ ..made_source(), read_bytes: fn(name, p, done) {
+    recap_fetch_must(name == "fonts.share", "asks fonts.share, not " + name)
+    asked.push(settings::text(Some(p), "file"))
+    answers.push(done)
+  } }
+  christmas_recap_from_core(src)
+  recap_fetch_must(!has_christmas_recap_html(), "nothing carried")
+  recap_fetch_must(!christmas_recap_failed(), "not failed before asked")
+
+  request_christmas_recap_html()
+  recap_fetch_must(asked == ["2026/christmas-recap.html.gz"], "one fonts.share of the site's file")
+  request_christmas_recap_html()
+  recap_fetch_must(asked.length() == 1, "asked once while one is on its way")
+
+  (answers[0])(Err(codec::Json::Object(collections::ordered_map_new())))
+  recap_fetch_must(christmas_recap_failed(), "a failure is said")
+  recap_fetch_must(!has_christmas_recap_html(), "nothing shown after a failure")
+
+  request_christmas_recap_html()
+  recap_fetch_must(asked.length() == 2, "asked again at the next opening")
+  recap_fetch_must(!christmas_recap_failed(), "no longer failed while asked again")
+  (answers[1])(Ok((codec::Json::Null, "".to_bytes())))
+  recap_fetch_must(christmas_recap_failed(), "an empty answer is a failure")
+
+  request_christmas_recap_html()
+  recap_fetch_must(asked.length() == 3, "asked a third time")
+  (answers[2])(Ok((codec::Json::Null, recap_fetch_gz())))
+  recap_fetch_must(christmas_recap_html() == Some("<html>recap</html>"), "the fetched recap is shown")
+  recap_fetch_must(!christmas_recap_failed(), "not failed once had")
+
+  request_christmas_recap_html()
+  recap_fetch_must(asked.length() == 3, "nothing asked once had")
+  register_christmas_recap_request(no_recap_request)
+  register_christmas_recap_html(empty_app_bytes)
+}

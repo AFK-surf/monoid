@@ -389,6 +389,8 @@ fn main() -> Unit {
   // (a browser's tab keeps the workspace it shows apart from the site's other tabs: sfbase's TabWorkspace)
   sfbase::tab_workspace_given(tab_workspace())
   sfbase::use_core_markdown(core_source)
+  // (the 2026 Christmas recap, fetched as it is first opened: the native apps carry none of it)
+  register_native_recap_request(core_source)
   // the faces the app carries (code's JetBrains Mono, as Android's): before its first frame
   sf::give_faces()
   sfapp::host_setup()

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Build script for the embedded 2026 Christmas Recap HTML asset.
+// Build script for the 2026 Christmas Recap HTML asset, a file of the site's share looks
+// (web/public/share-looks/2026/) the apps fetch on demand.
 // Applies Monoid host bridge, strips the unused 95 KB desktop screenshot backdrop,
 // injects visual polish CSS, and enables real data injection via
 // `window.__MONOID_RECAP_DATA__` / `window.__MONOID_RECAP_IS_EXAMPLE__`.
@@ -17,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../..");
 const defaultOutGz = path.join(
   repoRoot,
-  "pion/app/packages/sfapp_assets_native/src/christmas_recap_2026.html.gz",
+  "web/public/share-looks/2026/christmas-recap.html.gz",
 );
 
 const args = process.argv.slice(2);

@@ -49,3 +49,9 @@ fn host_detail(what : String) -> String {
 fn tab_workspace() -> Option[sfbase::TabWorkspace] {
   None
 }
+
+/// The 2026 Christmas recap, which no native app carries: fetched through the core as it is opened (sfbase's
+/// christmas_recap_from_core).
+fn register_native_recap_request(src : sfbase::Source) -> Unit {
+  sfbase::christmas_recap_from_core(src)
+}
