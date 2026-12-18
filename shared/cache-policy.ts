@@ -2,8 +2,8 @@
 // Costs are estimates in USD at the model's API list price; zero means every expired cache, priced or not.
 
 export const DEFAULT_AFRESH_ABOVE = 1;
-/** Compactions after which a session goes on afresh at its next idle turn unless its station says otherwise; 0 there turns it off. */
-export const DEFAULT_AFRESH_AFTER_COMPACTIONS = 8;
+/** Compactions after which a session goes on afresh at its next idle turn: 0 by default (off); a station's positive count turns it on. */
+export const DEFAULT_AFRESH_AFTER_COMPACTIONS = 0;
 const COLD_FROM = 50_000;
 
 /** Is the cold context worth offering a choice for? An explicit or unconditional fresh choice is always worth showing. */

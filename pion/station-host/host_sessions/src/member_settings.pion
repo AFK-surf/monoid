@@ -277,9 +277,9 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
-// Compactions after which a session goes on afresh at its next idle turn where config.json says none; 0 there turns it
-// off (cache-policy.ts `DEFAULT_AFRESH_AFTER_COMPACTIONS`).
-let DEFAULT_AFRESH_AFTER_COMPACTIONS : Int = 8
+// Compactions after which a session goes on afresh at its next idle turn where config.json says none: 0, off; a positive
+// count there turns it on (cache-policy.ts `DEFAULT_AFRESH_AFTER_COMPACTIONS`).
+let DEFAULT_AFRESH_AFTER_COMPACTIONS : Int = 0
 
 fn afresh_after_compactions_of(v : base_codec::Json) -> Int {
   match v {
