@@ -757,7 +757,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("arcSidebar", false), ("christmasRecap", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("christmasRecap", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -1138,7 +1138,6 @@ pub let fx_projects_on : signals::Ref[Bool] = signals::ref_new(false)
 pub let fx_projects_writable : signals::Ref[Bool] = signals::ref_new(true)
 
 // origin: projects_fixture.mbt:18:1:44:63
-let fx_list_groups : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: projects_fixture.mbt:22:1:48:67
 let fx_group_collapsed : collections::OrderedMap[String, String] = collections::ordered_map_new()
@@ -1258,6 +1257,9 @@ pub let fx_arc_on : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: folders_fixture.pion
 pub let fx_arc_zero : signals::Ref[Bool] = signals::ref_new(false)
+
+// (the unclassified group said with no words, as a core may: projects-arc-bare-mine)
+let fx_arc_bare : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: folders_fixture.pion
 let fx_arc_folders : collections::OrderedMap[String, String] = collections::ordered_map_new()

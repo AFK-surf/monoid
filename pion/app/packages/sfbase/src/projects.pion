@@ -112,11 +112,11 @@ pub fn projects_reset() -> Unit {
   folders_reset()
 }
 
-/// Whether the list is the Arc sidebar (实验性功能's `arcSidebar`): its pinned chats and its folders mixed at its top,
-/// what is not sorted yet below them (`groupBy: "arc"`), in place of the list grouped or not.
-pub fn arc_sidebar_on(src : Source) -> Bool {
-  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
-  settings::feature_from(prefs, "arcSidebar")
+///|
+/// The Arc sidebar's list of `filter`: its pinned chats and its folders mixed at its top, what is not sorted yet below
+/// them (`groupBy: "arc"`), the one list the sidebar and Home show.
+pub fn arc_list_query(filter : String) -> ListQuery {
+  ListQuery::{ ..default_list_query(filter), group_by: "arc" }
 }
 
 ///|
@@ -262,7 +262,8 @@ pub fn has_active_list_filters(ws : String) -> Bool {
 }
 
 pub fn pane_list_query(src : Source, ws : String, filter : String) -> ListQuery {
-  ListQuery::{ ..default_list_query(filter), group_by: if arc_sidebar_on(src) { "arc" } else { "" }, tag: tag_filter_of(ws), unread: unread_filter_of(ws) }
+  let _ = src
+  ListQuery::{ ..arc_list_query(filter), tag: tag_filter_of(ws), unread: unread_filter_of(ws) }
 }
 
 /// Active `ListQuery` for workspace `ws`'s chat list (sidebar / Home).

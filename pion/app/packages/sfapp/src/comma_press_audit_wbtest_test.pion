@@ -126,6 +126,14 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     let (maker, caller) = if at_rest.length() > 0 { tree.source_of(at_rest[0].id) } else { ("", "") }
     // (by what draws it and who asked for it: one helper's key for two callers two keys)
     let kind = "\{s.label}|\{w}x\{h}|\{maker}|\{caller}"
+    // (a row under a phone's bar, the bar's capsule wholly over it: no shape of the row's, and a press there the bar's)
+    let bar_file = "stillfail/src/sfapp/bar_node.pion"
+    let under_bar = collections::arr_iter(tree.drawn()).any(fn(d) {
+      d.alpha > 0.0 && d.w >= w * 0.6 && d.h >= h * 0.6 && d.x >= x - 0.5 && d.y >= y - 0.5 && d.x + d.w <= x + w + 0.5 && d.y + d.h <= y + h + 0.5 && tree.source_of(d.id).0 == bar_file
+    })
+    if under_bar {
+      continue
+    }
     let shapes : Array[view::Drawn] = []
     for d in at_rest { shapes.push(d) }
     // (one of a kind already looked at: the pointer on it only for the keys it shows then, its frames' looks checked with

@@ -1396,25 +1396,34 @@ fn arc_place_of(src : sfbase::Source, title : String) -> Int {
 }
 
 ///|
-test "folders: the Arc sidebar off: the time list without 分组方式, nothing of the top's" {
+test "folders: with no prefs said, the list and frame 0 are the Arc sidebar's; no Arc switch under 实验性功能" {
   new_run()
   let src = fixture_app("projects-sticky")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:2000@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  if sfbase::arc_sidebar_on(src) { panic("off by default") }
-  if sfbase::pane_list_query(src, "ws1", "all").group_by == "arc" { panic("not the Arc sidebar") }
-  if t.query(.Button, label="一键整理") is Some(_) { panic("no 一键整理") }
-  if t.find("已固定") is Some(_) { panic("no top section") }
+  if sfbase::pane_list_query(src, "ws1", "all").group_by != "arc" { panic("the Arc list by default") }
+  if sfbase::pane_list_query(src, "ws1", "mine").group_by != "arc" { panic("each filter's list the Arc one") }
+  // (frame 0 asks the list in view: all's Arc list where nothing was kept, the filter kept's Arc list else)
+  if sfbase::cached_list_query_for("ws1") is Some(_) { panic("all is asked at once, nothing kept for it") }
+  sfbase::cached_list_query.v = "ws1|mine|"
+  if sfbase::cached_list_query_for("ws1") != Some(sfbase::arc_list_query("mine")) { panic("an earlier run's list is the Arc one") }
+  sfbase::cached_list_query.v = "ws1|watching|arc"
+  if sfbase::cached_list_query_for("ws1") != Some(sfbase::arc_list_query("watching")) { panic("watching kept") }
+  sfbase::cached_list_query.v = "ws1|all|arc"
+  if sfbase::cached_list_query_for("ws1") is Some(_) { panic("all asked at once") }
+  sfbase::cached_list_query.v = ""
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  if settings::experimental_items_from(prefs).length() == 0 { panic("实验性功能 listed") }
+  for item in settings::experimental_items_from(prefs) { if item.0 == "arcSidebar" { panic("no Arc switch under 实验性功能") } }
   t.click(.Button, label="筛选会话：全部")
   t.run_for(ui::move_most_ms)
-  if t.find("分组方式") is Some(_) { panic("legacy grouping") }
+  if t.find("分组方式") is Some(_) { panic("no grouping to choose") }
   if t.find("显示模式") is None { panic("显示模式 as ever") }
 }
 
 ///|
 test "folders: the Arc sidebar on: its list in place of the list grouped or not, 显示模式 alone in its filter" {
   let (t, src) = folder_desk("projects-arc")
-  if !sfbase::arc_sidebar_on(src) { panic("on in Arc's modes") }
   if sfbase::pane_list_query(src, "ws1", "all").group_by != "arc" { panic("groupBy arc") }
   t.click(.Button, label="筛选会话：全部")
   t.run_for(ui::move_most_ms)

@@ -115,6 +115,7 @@ fn with_rail_view(v : Option[codec::Json]) -> Option[codec::Json] {
 pub fn use_recorded_summaries(r : core::Replay) -> Unit {
   legacy_chat_jobs.v = !r.has_jobs_summary()
   legacy_workspace_marks.v = !r.has_marks_summary()
+  legacy_chats_arc.v = !r.has_arc_chats()
 }
 
 ///|
@@ -134,6 +135,10 @@ fn replay_topic_params(name : String, params : collections::OrderedMap[String, c
   let out = sfbase::core_topic_params(name, params)
   if name == "chatJobs" && legacy_chat_jobs.v {
     out.remove("summary")
+  }
+  // (a run from before the Arc sidebar was the one list: its lists asked as it asked them, flat)
+  if name == "chats" && legacy_chats_arc.v {
+    out.remove("groupBy")
   }
   out
 }
@@ -507,6 +512,9 @@ pub fn source() -> sfbase::Source {
         follow_connects(name, params)
       } else if profiles_whole() && name == "profiles" {
         follow_profiles(name, params)
+      } else if legacy_chats_arc.v && name == "chats" {
+        // (a run from before the Arc sidebar: its Arc list and the flat list it was read as are one of the run's)
+        follow_whole("chats", replay_topic_params(name, params), name, params)
       } else {
         core::follow_topic(name, params=replay_topic_params(name, params))
       }
@@ -572,6 +580,15 @@ pub fn source() -> sfbase::Source {
       // (a list's window, which a run from before it never told: nothing asked of the run, answered nothing)
       if name == "chats.window" && !chats_windowed() {
         return
+      }
+      // (a list's window of a run from before the Arc sidebar: told of its list as the run asked it, flat)
+      let params = match params {
+        codec::Json::Object(m) if name == "chats.window" && legacy_chats_arc.v && m.contains("groupBy") => {
+          let flat = m.copy()
+          flat.remove("groupBy")
+          codec::Json::Object(flat)
+        }
+        _ => params
       }
       // (one whose answer nobody reads: asked as the app asks it, none given to the core, @sfbase.answer_unread)
       if sfbase::unread_answer(done) {
@@ -690,6 +707,11 @@ pub fn source() -> sfbase::Source {
       // (one account, or the accounts whole it is read out of: left once none of them holds those)
       if profiles_whole() && (name == "profile" || name == "profiles") {
         leave_whole("profiles", profiles_params(params), name, params)
+        return
+      }
+      // (the run's one list, left once none of the app's lists read out of it holds it)
+      if legacy_chats_arc.v && name == "chats" {
+        leave_whole("chats", replay_topic_params(name, params), name, params)
         return
       }
       core::leave_topic(name, params=replay_topic_params(name, params)) },

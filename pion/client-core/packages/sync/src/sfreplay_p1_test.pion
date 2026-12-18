@@ -748,38 +748,15 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   sfreplay_p1_must(unclassified.contains("chat-empty") && unclassified.contains("chat-2") && !unclassified.contains("chat-alpha") && !unclassified.contains("chat-beta"), "unclassified keeps no project and \"\": " + unclassified.join(","))
   let empty = filtered(423L, ("project", base_codec::json_str("")))
   sfreplay_p1_must(empty.join(",") == unclassified.join(","), "project \"\" is the unclassified: " + empty.join(",") + " vs " + unclassified.join(","))
-  let _ = sf_call_ok(core_restarted, 4240L, "chats.window", base_codec::json_obj([
-    ("scope", base_codec::json_str("ws-1")),
-    ("groupBy", base_codec::json_str("project")),
-    ("rows", base_codec::json_int(20)),
-    ("group", base_codec::json_str("unclassified")),
-    ("groupRows", base_codec::json_int(20)),
-  ]))
-  let _ = sf_call_ok(core_restarted, 4241L, "chats.window", base_codec::json_obj([
-    ("scope", base_codec::json_str("ws-1")),
-    ("groupBy", base_codec::json_str("project")),
-    ("rows", base_codec::json_int(20)),
-    ("group", base_codec::json_str("project:proj-alpha")),
-    ("groupRows", base_codec::json_int(20)),
-  ]))
-  let grouped = sf_sub_val(core_restarted, 424L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
-  sfreplay_p1_must(arr_of(grouped, "days").length() == 0, "groupBy project leaves no days")
-  let groups = arr_of(grouped, "groups")
-  let keys : Array[String] = []
-  for g in groups {
-    match base_codec::json_get(g, "key") {
-      Some(base_codec::Json::Str(k)) => keys.push(k)
-      _ => ()
-    }
+  // (the Arc sidebar the one list grouped: `project` and `time` retired with the lists they made, none asked flat)
+  for g in ["day", "project", "time", ""] {
+    let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str(g))])
+    sfreplay_p1_must(protocol::parse_topic(bogus).is_none(), "groupBy " + g + " refused by the protocol")
   }
-  sfreplay_p1_must(keys.join(",") == "project:proj-alpha,project:proj-beta,unclassified", "groups: projects by name, then the unclassified last: " + keys.join(","))
-  sfreplay_p1_must(ids_of([groups[0]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
-  match base_codec::json_get(groups[2], "chatCount") {
-    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[2]]).length(), "unclassified header counts its rows")
-    _ => sfreplay_p1_must(false, "unclassified group without chatCount")
-  }
-  let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("day"))])
-  sfreplay_p1_must(protocol::parse_topic(bogus).is_none(), "groupBy other than time or project refused by the protocol")
+  let arc = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("arc"))])
+  sfreplay_p1_must(protocol::parse_topic(arc).is_some(), "groupBy arc taken")
+  let flat = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1"))])
+  sfreplay_p1_must(protocol::parse_topic(flat).is_some(), "no groupBy taken: the flat list")
   // Clearing via `seq: null` deletes the persisted place row.
   let _ = sf_call_ok(core_restarted, 412L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
@@ -959,7 +936,7 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
   }
 }
 
-test "filtered empty chats list stays empty when another station is unreachable, and grouped non-empty sets any" {
+test "filtered empty chats list stays empty when another station is unreachable, and a non-empty list sets any" {
   let (core, db, _) = open_sf_p1_core("sf-p1-filtered-empty-note")
   let _ = store::upsert_workspace(
     db,
@@ -986,13 +963,13 @@ test "filtered empty chats list stays empty when another station is unreachable,
   let trouble_s = base_codec::json_stringify(base_codec::json_get(unread_v, "trouble").unwrap_or(base_codec::Json::Null))
   sfreplay_p1_must(trouble_s.contains("Station 2"), "trouble must still report Station 2: " + trouble_s)
 
-  // Project-grouped non-empty list with no `more` still counts as having rows (`any == true`).
-  let grouped_v = sf_sub_val(core, 511L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
+  // A non-empty list with no `more` still counts as having rows (`any == true`).
+  let grouped_v = sf_sub_val(core, 511L, "chats", [("scope", base_codec::json_str("ws-1"))])
   let grouped_note = base_codec::json_get(grouped_v, "note").unwrap_or(base_codec::Json::Null)
   sf_expect_bool(grouped_note, "empty", false)
   sf_expect_bool(grouped_note, "reading", false)
   match base_codec::json_get(grouped_note, "failing") {
-    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "grouped non-empty note must have no failing peers")
+    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "non-empty note must have no failing peers")
     _ => sfreplay_p1_must(false, "expected failing array")
   }
 }

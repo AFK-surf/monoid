@@ -93,7 +93,7 @@ test "dispatch: a prefs call makes again only the followers reading what it chan
     }
   }
   // (what no follower reads: none)
-  for key in ["sidebars", "appearance", "fonts", "typography", "listGroups", "groupCollapsed", "rail", "screenQuality", "terminalZoom", "keys"] {
+  for key in ["sidebars", "appearance", "fonts", "typography", "groupCollapsed", "rail", "screenQuality", "terminalZoom", "keys"] {
     must_hold(pfn_needed(pfn_set([(key, v)])).length() == 0, "prefs.set " + key)
   }
   must_hold(pfn_needed(pfn_set([("sidebars", v), ("appearance", v)])).length() == 0, "sidebars with appearance")

@@ -243,10 +243,10 @@ pub fn note_workspace_pref(ws : String) -> Unit {
 // moved to 00_init_order.pion: told_list_query_pref
 
 ///|
-/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or default `"all"` + `""`) and
-/// forwards changes to `on_list_query_pref` once.
+/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or the default `"all"`, which
+/// frame 0 always asks) and forwards changes to `on_list_query_pref` once.
 pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> Unit {
-  let encoded = if ws == "" || (filter == "all" && group_by == "") {
+  let encoded = if ws == "" || filter == "all" {
     ""
   } else {
     ws + "|" + filter + "|" + group_by
@@ -263,8 +263,9 @@ pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> 
 }
 
 ///|
-/// Parses `cached_list_query` for workspace `ws`, returning `Some(ListQuery)` only when `ws` matches, `filter` and
-/// `group_by` are allowlisted, and the query differs from the default `"all"` time-mode list.
+/// Parses `cached_list_query` for workspace `ws`, returning the Arc list of its `filter` only when `ws` matches, `filter`
+/// is allowlisted and not the default `"all"` (frame 0 asks that one always), and `group_by` is `"arc"` (or `""`, an
+/// earlier run's list, which is the Arc sidebar's now).
 pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   if ws == "" || cached_list_query.v == "" {
     return Option::None
@@ -277,10 +278,10 @@ pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   let group_by = parts[2]
   let valid_filter = filter == "all" || filter == "mine" || filter == "watching" || filter == "hidden"
   let valid_group = group_by == "" || group_by == "arc"
-  if !valid_filter || !valid_group || (filter == "all" && group_by != "arc") {
+  if !valid_filter || !valid_group || filter == "all" {
     return Option::None
   }
-  Some(ListQuery::{ filter: filter, group_by: group_by, tag: None, unread: false })
+  Some(arc_list_query(filter))
 }
 
 ///|

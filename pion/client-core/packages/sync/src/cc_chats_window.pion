@@ -98,7 +98,6 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     cw_str_or_null(list, "tag"),
     base_codec::json_str(
       match list.param("groupBy") {
-        Some(base_codec::Json::Str("project")) => "project"
         Some(base_codec::Json::Str("arc")) => "arc"
         _ => "time"
       },
@@ -292,7 +291,7 @@ fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String, open_onl
 fn grouped_lists(workspaces : Array[String]) -> (protocol::Topic) -> Bool {
   fn(t : protocol::Topic) -> Bool {
     let gb = topic_text(t, "groupBy")
-    if t.name != "chats" || (gb != "project" && gb != "arc") { return false }
+    if t.name != "chats" || gb != "arc" { return false }
     let ws_scope = topic_text(t, "scope")
     ws_scope == "" || workspaces.contains("") || workspaces.contains(ws_scope)
   }

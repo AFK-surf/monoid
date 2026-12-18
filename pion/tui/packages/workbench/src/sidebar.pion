@@ -8,7 +8,7 @@ fn Workbench::chat_scope(self : Workbench) -> Array[(String, codec::Json)] {
   if self.filter is Filter::Unread { params.push(("unread", bool(true))) }
   if self.filter is Filter::Mine { params.push(("mine", bool(true))) }
   if self.filter is Filter::Watching { params.push(("watching", bool(true))) }
-  if self.grouping is Grouping::Projects { params.push(("groupBy", str("project"))) }
+  if self.grouping is Grouping::Projects { params.push(("groupBy", str("arc"))) }
   if self.filter is Filter::Project && words(self.menu_row, "project") != "" {
     params.push(("project", field(self.menu_row, "project")))
   }

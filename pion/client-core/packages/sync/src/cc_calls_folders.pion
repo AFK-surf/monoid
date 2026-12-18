@@ -18,6 +18,15 @@ fn live_folder(doc : b::Json,fid : String) -> Bool {
   j_has(row,"name") && !j_bool(row,"gone")
 }
 
+fn has_live_folder(doc : b::Json) -> Bool {
+  if shared_field(doc,"folders") is Obj(rows) {
+    for pair in rows {
+      if j_has(pair.1,"name") && !j_bool(pair.1,"gone") { return true }
+    }
+  }
+  false
+}
+
 fn folder_create_allowed(doc : b::Json) -> Bool {
   let mut count = 0
   if shared_field(doc,"folders") is Obj(rows) {

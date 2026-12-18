@@ -247,7 +247,7 @@ fn ba_weigh(g : Budgets,world : World,label : String,frame : base_codec::Json,li
 /// real-size first frames, subscribed changes, and kept subscriptions fit their wire budgets
 fn budget_corpus_frames(g : Budgets, world : World) -> Result[Unit, String] {
   let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-fixture.json.gz")?
-  let c = ba_expand(decoded(data.to_string())?)?
+  let c = ba_expand(decoded(arc_asked(data.to_string()))?)?
   g.corpus = c
   let asked = ba_get(c,"asked")
   let values = ba_arr(c,"values")

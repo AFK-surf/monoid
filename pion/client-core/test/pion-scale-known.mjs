@@ -27,12 +27,7 @@ export const KNOWN_TEN = {
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
 };
 
-export const GROWS_RUN = {
-  "chats grouped | chats | 967896b2b77edf30 | steps": 1216,
-  "chats grouped | chats | 967896b2b77edf30 | stepsMax": 1216,
-  "chats grouped | stations | 967896b2b77edf30 | steps": 1216,
-  "chats grouped | stations | 967896b2b77edf30 | stepsMax": 1216,
-};
+export const GROWS_RUN = {};
 
 export const FULLSCAN = {};
 
@@ -54,6 +49,4 @@ export const WHY = {
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "a8d3780a0d8bd51c":
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
-  "967896b2b77edf30":
-    "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 572 steps. At 3× the first folder fills the window with 26 rows outside the memo, costing 1216 steps (20 + 46 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
 };

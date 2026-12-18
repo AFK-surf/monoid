@@ -107,8 +107,9 @@ fn mf_rings() -> Int {
   let mut n = 0
   for e in collections::opt_unwrap(ui::view_tree()).drawn_held() {
     let (d, _, _) = e
-    // (the list's alone: under a wide page's bar, whose agents' tiles ring their own)
-    if d.y > 100.0 && d.alpha > 0.01 && d.lines.length() >= 8 {
+    // (the list's alone: under a wide page's bar, whose agents' tiles ring their own; not the sidebar's rows' 10-point
+    // rings of a chat at work)
+    if d.y > 100.0 && d.alpha > 0.01 && d.lines.length() >= 8 && d.w > 12.0 {
       n = n + 1
     }
   }

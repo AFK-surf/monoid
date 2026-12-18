@@ -923,23 +923,6 @@ fn folder_place_of(src : sfbase::Source, item : sfbase::ChatItem) -> (Int, Array
 }
 
 ///|
-/// Whether chat `item` can go up (`by` -1) or down (1) among its folder's chats as its list shows them (a finger's menu:
-/// 上移, 下移), its folder holding more than it.
-pub fn folder_move_offered(src : sfbase::Source, item : sfbase::ChatItem, by : Int) -> Bool {
-  let (at, items) = folder_place_of(src, item)
-  items.length() > 1 && at >= 0 && at + by >= 0 && at + by < items.length()
-}
-
-///|
-/// Chat `item` up (`by` -1) or down (1) among its folder's chats: put before the one over it, or after the one under it
-/// (`folder.reorder`, by `station/id`, the clientKeys it was said by let go of), the list making its way (its rows'
-/// own moves).
-pub fn folder_move(src : sfbase::Source, item : sfbase::ChatItem, by : Int) -> Unit {
-  let (at, items) = folder_place_of(src, item)
-  folder_move_to(src, items, at, at + by, fn(_) { })
-}
-
-///|
 /// Keep the anchor on the far side of the last row passed, also for a multi-row drag.
 fn folder_move_to(src : sfbase::Source, items : Array[sfbase::ChatItem], at : Int, to : Int, done : (Bool) -> Unit) -> Unit {
   guard at >= 0 && at < items.length() && to >= 0 && to < items.length() && at != to else { return done(false) }

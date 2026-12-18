@@ -344,9 +344,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
       // Removing either kind of pin returns the chat to the timeline.
-      if sfbase::arc_sidebar_on(src) {
-        flip_arm_pin(item, !p)
-      }
+      flip_arm_pin(item, !p)
       let acted = sfbase::acted_here_row("pin", r, fn(x) { if p { !sfbase::pinned_any(x) } else { x.pinned == Some(true) } }, absent=p)
       sfbase::chat_pin(src, item, !p, on_done=fn(ok) { sfbase::acted_here_done(acted, ok) })
     }),))
@@ -452,22 +450,14 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     if can_tag {
       organize.push(Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })))
     }
-    // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
+    // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: its folder's order sheet)
     if can_file && !sf::pointer_rests() && signals::untracked(fn() {
       if item.pin_folder.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
       else { folder_place_of(src, item).1.length() > 1 }
     }) {
-      if sfbase::arc_sidebar_on(src) {
-        organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
-          match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
-        })))
-      } else {
-        for by in [-1, 1] {
-          let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
-          organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
-            disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
-        }
-      }
+      organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+        match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
+      })))
     }
     group("web-main.chat.organize", "folder", organize)
   }

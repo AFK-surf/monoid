@@ -21,7 +21,7 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   // (its window told first, `WINDOWS`)
   "chats": { topic: "chats", scope: "ws", mine: false },
   "chats mine": { topic: "chats", scope: "ws", mine: true },
-  "chats grouped": { topic: "chats", scope: "ws", mine: false, groupBy: "project" },
+  "chats grouped": { topic: "chats", scope: "ws", mine: false, groupBy: "arc" },
   "projects": { topic: "projects", scope: "ws" },
   "project": { topic: "project", scope: "ws", name: "monoid" },
   "tags": { topic: "tags", scope: "ws" },
