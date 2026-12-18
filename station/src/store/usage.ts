@@ -109,8 +109,11 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
        ${compact ? "" : `ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), ${GEN_GROWN}`}`,
     );
     const known = db.prepare("SELECT output, gen_ms FROM usage WHERE id = ?");
-    const grow = compact ? db.prepare(`UPDATE usage SET output = MAX(output, ?1), ${GEN_GROWN.replaceAll("excluded.output", "?1").replaceAll("excluded.gen_ms", "?3")}
-      WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)`) : null;
+    // A call recorded before grows in place on every store: an upsert's INSERT would run usage_cache_dirty_replace
+    // (BEFORE INSERT, before its conflict is found) and note the session to be made again whole for columns the cache
+    // statistic never reads (usage-cache.ts).
+    const grow = db.prepare(`UPDATE usage SET output = MAX(output, ?1), ${GEN_GROWN.replaceAll("excluded.output", "?1").replaceAll("excluded.gen_ms", "?3")}
+      WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)`);
     for (const [c, of] of calls) {
       const was = known.get(c.id) as { output: number; gen_ms: number } | undefined;
       const genMs = c.genMs ?? 0;
@@ -124,7 +127,7 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
         seeded = true;
         if (usageTotalsComplete(db, file.session)) snapshot = seedCompactContext(db, file.session);
       }
-      if (was !== undefined && grow !== null) grow.run(c.output, c.id, genMs);
+      if (was !== undefined) grow.run(c.output, c.id, genMs);
       else insert.run(
         c.id, c.at, file.session, of.turn, of.thread, of.person, of.profile, runtime, c.model, c.subagent ? 1 : 0, c.fast ? 1 : 0,
         c.input, c.cacheRead, c.cacheWrite, c.cacheWriteLong, c.output, c.calls, c.context, c.window, genMs,
