@@ -122,6 +122,9 @@ struct App {
   mut recent : Array[codec::Json]
   mut events : Array[codec::Json]
   mut cursor : String
+  // Where an export cut to a batch goes on (`x-next-cursor`), and in which format; empty once all of it is out.
+  mut export_cursor : String
+  mut export_format : String
   mut applied_filters : Array[(String, String)]
   mut audit_action : String
   mut filter : Array[ui::Field]
@@ -131,6 +134,8 @@ struct App {
   mut role : String
   mut fields : Array[ui::Field]
   mut selected : Array[String]
+  // Members already confirmed added in an open `teamAddMembers` dialog after a partial refusal (hidden from retry).
+  mut team_added : Array[String]
   // A dialog's other choices: how long a rule lasts, and the scope of a delegation.
   mut span : String
   mut reach : String
@@ -162,7 +167,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, mode: "", option: "", redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, reload_pending: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), teams: [], members: [], roles: [], bindings: [], spaces: [], pools: [], stations: [], keys: [], rules: [], review: json("{}"), recent: [], events: [], cursor: "", export_cursor: "", export_format: "", applied_filters: [], audit_action: "", filter: inputs(), dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), selected: [], team_added: [], span: "", reach: "", pending: fn(_) { () }, on_refusal: fn() { () }, auth_afk: false, auth_afk_name: "AFK", auth_other: true, auth_password: false, me: json("{}"), mine: [], subview: "", sub_id: "", sub_tab: "", status_filter: "", team_filter: "", collapsed_teams: [], nav_collapsed: false, tree_collapsed: false, range: "", edit: ui::Field::new()}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -497,6 +502,7 @@ fn close(a : App) -> Unit {
   a.fields = inputs()
   a.checked = false
   a.selected = []
+  a.team_added = []
   a.error = ""
   a.role = "member"
   a.span = ""
@@ -532,6 +538,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "roleNew" => {
       a.reach = "both"
       a.selected = []
+      a.team_added = []
       if str(item, "id") != "" {
         a.fields[0].set(tr(a, "copyOf").replace("{n}", role_name(a, str(item, "id"))))
         a.fields[1].set(role_hint(a, item))
@@ -668,7 +675,9 @@ fn receive(a : App, raw : String) -> Unit {
     let message = tr(a, key)
     a.error = if key != "err." && message != key { message } else { tr(a, "failed") }
   } else if status != "200" && status != "201" && status != "204" {
-    a.error = refusal(a, status, str(data, "error"))
+    let err_code = str(data, "error")
+    if err_code == "invalid_cursor" { a.export_cursor = ""; a.export_format = "" }
+    a.error = refusal(a, status, err_code)
     let tidy = a.on_refusal
     a.on_refusal = fn() { () }
     tidy()
@@ -777,7 +786,8 @@ fn local_day(wall : Int64) -> Int64 {
   wall - ui::utc_offset_min(first.to_double() * 1000.0).to_int64() * 60L
 }
 
-fn audit(a : App, more : Bool, format : String) -> Unit {
+// A page of the log (`more`: the next), or the log as a file in `format` (`next`: the batch after the last one cut).
+fn audit(a : App, more : Bool, format : String, next~ : Bool = false) -> Unit {
   let filters = if more || format != "" {
     if a.events.length() == 0 || more && a.cursor == "" { return }
     a.applied_filters.copy()
@@ -798,8 +808,9 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
     filters
   }
   if more { filters.push(("cursor", q(a.cursor))) }
+  if format != "" && next && a.export_cursor != "" { filters.push(("cursor", q(a.export_cursor))) }
   if format != "" { filters.push(("format", q(format))) }
-  if !more && format == "" { a.changed = "" }
+  if !more && format == "" { a.changed = ""; a.export_cursor = ""; a.export_format = "" }
   let suffix = if format == "" { "/audit" } else { "/audit/export" }
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix)), ("query", obj(filters)), ("format", q(format))], fn(data) {
     if format == "" {
@@ -812,8 +823,13 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
       else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
     } else {
-      // (an export of more than the cloud gives at once says so: `x-truncated`, the newest kept)
-      a.feedback = tr(a, if str(data, "truncated") == "true" { "truncated" } else { "exported" })
+      // (an export of more than the cloud gives at once says so, `x-truncated`, and where the next batch begins;
+      // an older server without `x-next-cursor` keeps telling the reader to narrow the range instead)
+      let truncated = str(data, "truncated") == "true"
+      let cut = truncated && str(data, "next_cursor") != ""
+      a.export_cursor = if cut { str(data, "next_cursor") } else { "" }
+      a.export_format = if cut { format } else { "" }
+      a.feedback = tr(a, if cut { "truncated" } else if truncated { "truncatedNarrow" } else { "exported" })
     }
   })
 }

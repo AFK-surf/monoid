@@ -454,9 +454,20 @@ test "a workspace's one agent station is handed over, never shared" {
   open_dialog(a, "agentPick", a.spaces[0])
   a.option = "st_a5"
   submit(a)
-  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a1" || get(get(last(sent), "body"), "workspace") != codec::Json::Null { panic("old one first") }
+  // (one write: the new one in, the old one as the caller saw it swapped out with it)
+  let swap = get(last(sent), "body")
+  if str(last(sent), "method") != "PATCH" || str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" || str(swap, "workspace") != "ws1" || str(swap, "replace") != "st_a1" { panic(swap.stringify()) }
+  let n = sent.length()
   ok(a, "{}")
-  if str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" || str(get(last(sent), "body"), "workspace") != "ws1" { panic("new one") }
+  if str(last(sent), "path") == "/v1/orgs/org_demo/stations/st_a1" || sent.length() - n > 3 { panic("a second write") }
+  // (a workspace with no agent station yet names `replace: null`, so a concurrent first pick also stops with 409)
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "agentPick", json("{\"id\":\"ws2\",\"name\":\"Empty\",\"agent_station\":null}"))
+  a.option = "st_a5"
+  submit(a)
+  let first = get(last(sent), "body")
+  if str(first, "workspace") != "ws2" || get(first, "replace") != codec::Json::Null { panic(first.stringify()) }
 }
 
 test "a shared OS pool never takes a workspace's secrets, a sandboxed one only when asked" {
@@ -675,7 +686,7 @@ test "a member's drawer: name and state on one line, roles given them before the
   let direct = in_drawer(t, tr(a, "directRoles"))
   let inherited = in_drawer(t, tr(a, "inheritedRoles"))
   if !(direct.1 < org.1 && team.1 < inherited.1 && inherited.1 < via.1) { panic("role groups") }
-  let _ = in_drawer(t, tr(a, "readOnly"))
+  let _ = in_drawer(t, tr(a, "manageRole"))
   // (the demo's clock fixed: the compliance role a day off, the director's through 客户端 a week)
   let ends : Array[String] = []
   for b in roles_held(a, a.members[1]) { match expiry_info(a, b) { Some(e) => ends.push(e.0), None => () } }
@@ -693,6 +704,103 @@ test "a member's drawer: name and state on one line, roles given them before the
       u.dispose()
     }
   }
+}
+
+test "an inherited role leads to its role's drawer, where taking it back from the team is offered" {
+  let a = sample("members_drawer", false)
+  a.lang = "zh"
+  stage(a, "members_drawer")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(a, "viewRole")).is_some() { panic("viewing what the caller may change") }
+  let _ = in_drawer(t, tr(a, "inheritedRoles"))
+  t.click(view::Role::Button, label=tr(a, "manageRole"))
+  t.frame(ms=250.0)
+  if a.page != "policies" || policy_tab(a) != "roles" || a.detail != "roles" || str(a.record, "id") != "r_rd_director" { panic(a.page + "|" + a.detail + "|" + str(a.record, "id")) }
+  if !t.find(tr(a, "roleHolders")).is_some() { panic("no role drawer") }
+  if !t.query(view::Role::Button, label=tr(a, "revokeRole")).is_some() { panic("no take back in the role's drawer") }
+  // (the roles read again keep the drawer on the role)
+  refresh_record(a, "roles")
+  if a.detail != "roles" || str(a.record, "id") != "r_rd_director" { panic("the drawer let go") }
+  t.dispose()
+  // One who may not take it back is offered a look at it.
+  let b = sample("members_drawer", false)
+  b.lang = "zh"
+  stage(b, "members_drawer")
+  b.info = sample("hrView", false).info
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if u.query(view::Role::Button, label=tr(b, "manageRole")).is_some() { panic("changing what the caller may not") }
+  u.click(view::Role::Button, label=tr(b, "viewRole"))
+  u.frame(ms=250.0)
+  if b.page != "policies" || b.detail != "roles" || str(b.record, "id") != "r_rd_director" { panic("view the role") }
+  u.dispose()
+  // A role the console does not have stays read-only.
+  let c = sample("members_drawer", false)
+  c.lang = "zh"
+  stage(c, "members_drawer")
+  c.roles = []
+  let v = ui::Tester::tree(fn(root) { render(root, c) }, w=1440.0, h=900.0)
+  v.frame(ms=250.0)
+  let _ = in_drawer(v, tr(c, "readOnly"))
+  v.dispose()
+}
+
+fn times(s : String, n : Int) -> String {
+  let b = StringBuilder::new()
+  for _ in 0..<n { b.write_string(s) }
+  b.to_string()
+}
+
+test "a reason or a description past 500 characters is refused before it is sent, what was typed kept" {
+  if points("😀中a") != 3 || points("") != 0 { panic("code points: " + points("😀中a").to_string()) }
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("workspace_detail", false)
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  a.lang = "zh"
+  let at_most = times("😀", 250) + times("中", 250)
+  let past = at_most + "😀"
+  open_dialog(a, "intervene", a.spaces[0])
+  a.span = "7190"
+  a.fields[0].set(past)
+  let n = sent.length()
+  submit(a)
+  if sent.length() != n || a.error != tr(a, "tooLong").replace("{n}", "500") || a.fields[0].text() != past || a.dialog != "intervene" { panic("a long reason sent: " + a.error) }
+  a.fields[0].set(at_most)
+  submit(a)
+  if sent.length() != n + 1 || str(get(last(sent), "body"), "reason") != at_most { panic("500 refused") }
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  // (ECMAScript whitespace — fullwidth space U+3000, NBSP U+00A0, BOM U+FEFF — trimmed alike on frontend and cloud)
+  let padded = "\u{feff}\u{3000}\u{00a0}" + at_most + "\u{3000}\u{00a0}"
+  if trim_text(padded) != at_most || points(trim_text(padded)) != 500 { panic("unicode trim") }
+  open_dialog(a, "intervene", a.spaces[0])
+  a.span = "7190"
+  a.fields[0].set(padded)
+  let k = sent.length()
+  submit(a)
+  if sent.length() != k + 1 || str(get(last(sent), "body"), "reason") != at_most { panic("padded 500 refused") }
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "roleNew", json("{}"))
+  a.fields[0].set("值班负责人")
+  a.fields[1].set(past)
+  a.selected = ["people.manage"]
+  a.reach = "team"
+  let m = sent.length()
+  submit(a)
+  if sent.length() != m || a.error != tr(a, "tooLong").replace("{n}", "500") || a.fields[1].text() != past { panic("a long description sent") }
+  a.fields[1].set(at_most)
+  submit(a)
+  if sent.length() != m + 1 || str(get(last(sent), "body"), "description") != at_most { panic("500 refused") }
+  // (the cloud's own refusals told in words)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{\"error\":\"description_too_long\"}")]))
+  if a.error != tr(a, "err.description_too_long") { panic(a.error) }
 }
 
 test "the guardrails: owners alone change them, three-way modes say deny, per workspace or allow" {
@@ -742,21 +850,64 @@ test "keys and enrollments point at one workspace or one pool" {
   if a.dialog != "once" || str(a.item, "key") != "sfopk_x" { panic("key shown once") }
 }
 
-test "an export cut short says so" {
+test "an export cut short says so, and goes on from where it stopped in the same format" {
   let sent : Array[String] = []
   let a = owner_app(sent)
   a.events = [json("{}")]
+  a.page = "audit"
+  // Mount the live tree BEFORE exporting so the reactive pick proves `exportMore` appears and disappears while
+  // `events.length()` stays unchanged, and clicking twice while busy sends only one request.
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore before truncation") }
   audit(a, false, "csv")
-  ok(a, "{\"truncated\":\"true\"}")
-  if a.feedback != tr(a, "truncated") { panic("truncation unsaid") }
-  audit(a, false, "jsonl")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"123.id\"}")
+  if a.feedback != tr(a, "truncated") || a.export_cursor != "123.id" || a.export_format != "csv" { panic("truncation unsaid") }
+  t.frame(ms=16.0)
+  let before_click = sent.length()
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  // (a second click while the batch is in flight never fires a duplicate request)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  if sent.length() != before_click + 1 { panic("duplicate click") }
+  let query = get(last(sent), "query")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/audit/export" || str(query, "cursor") != "123.id" || str(query, "format") != "csv" { panic(query.stringify()) }
+  // (a transient network failure keeps the cursor so the user can retry)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "0"), ("data", "{}")]))
+  if a.export_cursor != "123.id" || a.export_format != "csv" { panic("network error dropped cursor") }
+  t.frame(ms=16.0)
+  // (an invalid_cursor refusal clears the stale cursor and explains in words)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
+  t.frame(ms=16.0)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "400"), ("data", "{\"error\":\"invalid_cursor\"}")]))
+  if a.export_cursor != "" || a.export_format != "" || a.error != tr(a, "err.invalid_cursor") { panic("invalid_cursor kept stale state") }
+  t.frame(ms=16.0)
+  if t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after invalid_cursor") }
+  // (full batch-to-finish flow: exportMore appears then vanishes on the last batch)
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"124.id\"}")
+  t.frame(ms=16.0)
+  t.click(view::Role::Button, label=tr(a, "exportMore"))
   ok(a, "{}")
-  if a.feedback != tr(a, "exported") { panic("export unsaid") }
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "exported") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("exportMore stuck after final batch") }
+  // (an older server that sends x-truncated without x-next-cursor tells the user to narrow the range, with no button)
+  audit(a, false, "jsonl")
+  ok(a, "{\"truncated\":\"true\"}")
+  t.frame(ms=16.0)
+  if a.feedback != tr(a, "truncatedNarrow") || a.export_cursor != "" || t.query(view::Role::Button, label=tr(a, "exportMore")).is_some() { panic("legacy truncation wording") }
+  // (a new query starts over: no batch of the last one goes on)
+  audit(a, false, "csv")
+  ok(a, "{\"truncated\":\"true\",\"next_cursor\":\"9.z\"}")
+  audit(a, false, "")
+  if a.export_cursor != "" { panic("a stale batch") }
+  t.dispose()
 }
 
 test "new refusals are told in every language, never as their code" {
   for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
-    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org"] {
+    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long", "invalid_cursor"] {
       let w = word(lang, "err." + code)
       if w == "err." + code || w.contains("_") { panic(lang + " " + code) }
     }
@@ -916,7 +1067,7 @@ test "deleting the team the roster is narrowed to lets the narrowing go" {
   if a.team_filter != "" { panic("narrowed to a team that is gone") }
 }
 
-test "a handover refused part way says the old station is let go and asks only for the new one" {
+test "a handover another manager got to first changes nothing and says so" {
   let sent : Array[String] = []
   let a = owner_app(sent)
   let s = sample("workspace_infra", false)
@@ -926,12 +1077,9 @@ test "a handover refused part way says the old station is let go and asks only f
   open_dialog(a, "agentPick", a.spaces[0])
   a.option = "st_a5"
   submit(a)
-  ok(a, "{}")
-  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"agent_station_single_workspace\"}")]))
-  if a.dialog != "agentPick" || str(a.item, "agent_station") != "" || !a.error.contains(tr(a, "agentPickPartial")) || a.changed != "workspaces" { panic(a.error) }
   let n = sent.length()
-  submit(a)
-  if sent.length() != n + 1 || str(last(sent), "path") != "/v1/orgs/org_demo/stations/st_a5" { panic("the old station let go again") }
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{\"error\":\"station_changed\"}")]))
+  if a.dialog != "agentPick" || str(a.item, "agent_station") != "st_a1" || a.error != tr(a, "err.station_changed") || sent.length() != n { panic(a.error) }
 }
 
 test "every page's column begins at the top bar's left edge" {
@@ -1099,16 +1247,26 @@ test "adding members to a department: the active not of it yet, searched without
   if sent.length() != before + 2 { panic("one write each") }
   let first = json(sent[before])
   if str(first, "method") != "PUT" || str(first, "path") != "/v1/orgs/org_demo/teams/t_client/members/lin" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_client/members/ivy" { panic(last(sent).stringify()) }
-  // A refusal part way leaves the page to read what stands.
+  // A refusal part way says who went in, who was refused and why, and how many were not sent, and leaves only those
+  // not in yet chosen.
   ok(a, "{}")
   for _ in 0..<2 { ok(a, "{}") }
+  a.lang = "zh"
   open_dialog(a, "teamAddMembers", team(a, "t_client"))
   a.page = "teams"
-  a.selected = ["maya", "sam"]
+  a.selected = ["maya", "sam", "kai"]
   submit(a)
   ok(a, "{}")
   receive(a, obj([("id", a.seq.to_string()), ("status", "403"), ("data", "{}")]))
-  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.error == "" { panic("a refusal part way") }
+  if a.dialog != "teamAddMembers" || a.changed != "teams" || a.selected.join(",") != "sam,kai" || a.team_added.join(",") != "maya" { panic("a refusal part way: " + a.selected.join(",") + "|" + a.team_added.join(",")) }
+  for w in [tr(a, "teamAddDone").replace("{n}", "1"), person_name(a, "sam"), tr(a, "forbidden"), tr(a, "teamAddLeft").replace("{n}", "1")] {
+    if !a.error.contains(w) { panic(a.error + " lacks " + w) }
+  }
+  // (refused at the first: who, and nothing to read again)
+  a.changed = ""
+  submit(a)
+  receive(a, obj([("id", a.seq.to_string()), ("status", "409"), ("data", "{}")]))
+  if a.selected.join(",") != "sam,kai" || !a.error.contains(person_name(a, "sam")) || a.error.contains(tr(a, "teamAddDone").replace("{n}", "0")) || a.changed != "" { panic(a.error) }
   // Every active member already in it: said so, nothing to add.
   let only = owner_app(sent)
   only.members = [s.members[0]]

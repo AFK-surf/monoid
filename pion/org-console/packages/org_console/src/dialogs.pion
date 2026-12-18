@@ -350,10 +350,11 @@ fn form(n : view::View, a : App) -> Unit {
       } else {
         // (a search once the list is longer than a glance; what is checked stays checked while it hides)
         if pool.length() > 6 { entry(n, a, a.fields[0], tr(a, "searchMembers")) }
-        n.pick(fn() { ascii_lower(a.fields[0].text().trim()) }, fn(box, query) {
+        n.pick(fn() { let _ = a.redraw.get(); (ascii_lower(a.fields[0].text().trim()), a.team_added.length()) }, fn(box, state) {
+          let (query, _) = state
           box.gap(comma_tokens::space_lg)
           let hits : Array[codec::Json] = []
-          for m in pool { if query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query) { hits.push(m) } }
+          for m in pool { if !has(a.team_added, str(m, "sub")) && (query == "" || ascii_lower(str(m, "name") + " " + str(m, "email")).contains(query)) { hits.push(m) } }
           if hits.length() == 0 { text(box, tr(a, "noMatch"), c.text_tertiary); return }
           box.box(fn(list) {
             list.rigid()

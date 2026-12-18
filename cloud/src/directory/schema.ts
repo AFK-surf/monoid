@@ -275,7 +275,7 @@ export function migrateOrgs(db: DirectoryDb): void {
     const kept = has(table);
     for (const column of columns) if (!kept.has(column.split(" ")[0]!)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column}`);
   };
-  add("workspaces", ["org TEXT", "team_id TEXT", "allow_guests_override INTEGER", "allow_external_xshare_override INTEGER"]);
+  add("workspaces", ["org TEXT", "team_id TEXT", "allow_guests_override INTEGER", "allow_external_xshare_override INTEGER", "agent_station TEXT"]);
   add("station_members", ["access TEXT"]);
   add("members", ["source TEXT NOT NULL DEFAULT 'direct'"]);
   // (each step may be run again: one cut short is finished by the next start, before anything of the new model is kept)
