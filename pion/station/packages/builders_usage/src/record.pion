@@ -868,7 +868,8 @@ pub fn record_calls(
           None => false
         }
         if is_existing {
-          match db.run(
+          // (grows a call: past days' totals tell it, `sql_db::usage_15m_hist_gen` stays)
+          match db.run_usage_monotonic(
             UPDATE_GROWN_SQL,
             [base_codec::json_num(c.output), base_codec::json_str(c.id), base_codec::json_num(c.gen_ms)],
           ) {
@@ -876,7 +877,8 @@ pub fn record_calls(
             Err(e) => return Err(e.message)
           }
         } else {
-          match db.run(
+          // (adds a call of calls > 0: past days' totals tell it)
+          match db.run_usage_monotonic(
             insert_sql,
             [
               base_codec::json_str(c.id),
@@ -1119,7 +1121,8 @@ pub fn record_timed(
         let mut batch_earliest = 1.0 / 0.0
         for k in 0..<list.length() {
           let (id, at, gen_ms) = timed[list[k]]
-          let changed = match tx_db.run(
+          // (its timing alone, which no usage group reads)
+          let changed = match tx_db.run_usage_monotonic(
             "UPDATE usage SET gen_ms = ?2, gen_output = CASE WHEN ?2 > 0 THEN output ELSE 0 END WHERE id = ?1 AND gen_ms < ?2",
             [base_codec::json_str(id), base_codec::json_num(gen_ms)],
           ) {

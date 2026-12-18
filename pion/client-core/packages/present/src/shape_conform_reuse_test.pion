@@ -1,0 +1,146 @@
+import "base_codec"
+import "views"
+
+fn scr_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad JSON: " + e)
+  }
+}
+
+/// `obj` with `k` put as `v` in its place (or after), every other field the very value it was; `None`: taken out.
+fn scr_with(obj : base_codec::Json, k : String, v : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut put = false
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == k {
+          match v {
+            Some(x) => out.push((k, x))
+            None => ()
+          }
+          put = true
+        } else {
+          out.push(f)
+        }
+      }
+    }
+    _ => ()
+  }
+  match v {
+    Some(x) => if !put { out.push((k, x)) }
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+/// A `prefs` view as the core makes it, with a field of each kind there (its dear parts made as `project_prefs` makes
+/// them).
+fn scr_view() -> base_codec::Json {
+  let fonts = scr_parse("{\"ui\":\"inter\",\"uiCjk\":\"lxgw-wenkai\"}")
+  let device = scr_parse("{\"app\":\"android\",\"phone\":true,\"handoff\":false}")
+  base_codec::json_obj([
+    ("onlyMine", base_codec::json_bool(false)),
+    ("listFilter", scr_parse("{\"w1\":{\"scope\":\"mine\"}}")),
+    ("appearance", base_codec::json_str("system")),
+    ("lang", base_codec::json_str("en")),
+    ("keys", scr_parse("{\"send\":[\"Mod+Enter\"]}")),
+    ("lastChat", base_codec::json_obj([])),
+    ("openChat", scr_parse("{\"w1\":{\"station\":\"w1/s\",\"key\":\"k1\"}}")),
+    ("failsGone", scr_parse("{\"w1\":[\"w1/s/a\"]}")),
+    ("device", device),
+    ("reader", scr_parse("{\"size\":16,\"line\":1.7,\"margin\":22,\"face\":\"sans\",\"indent\":true,\"paper\":\"follow\",\"width\":\"standard\"}")),
+    ("typography", base_codec::json_obj([])),
+    ("fonts", fonts),
+    ("faces", views::fonts_shown(fonts, "https://app.still.fail", "en", path_of=fn(h : String) -> Option[String] { Some("/kept/" + h) })),
+    ("keymap", views::keymap_view(base_codec::json_obj([("device", device)]), "en")),
+    ("railView", views::build_rail_view("en", rail=Some(scr_parse("[\"chats\"]")))),
+    ("experimental", scr_parse("{\"inbox\":true}")),
+    ("experimentalItems", scr_parse("[{\"id\":\"inbox\",\"enabled\":true}]")),
+    ("badge", base_codec::json_str("decisions")),
+    ("glass", base_codec::json_str("clear")),
+    ("traced", base_codec::json_bool(true)),
+    ("zzUnknown", base_codec::json_int(1)),
+  ])
+}
+
+/// What `as_shaped_struct_reuse` answers of `value` after `prev_raw` (shaped as `as_shaped` shapes it), checked to be
+/// `as_shaped`'s own answer to the byte.
+fn scr_same(prev_raw : base_codec::Json, value : base_codec::Json, what : String) -> base_codec::Json {
+  scr_same_after(prev_raw, as_shaped("PrefsView", prev_raw, tolerant=true), value, what)
+}
+
+fn scr_same_after(prev_raw : base_codec::Json, prev : base_codec::Json, value : base_codec::Json, what : String) -> base_codec::Json {
+  let want = as_shaped("PrefsView", value, tolerant=true)
+  // (`prev` not an object where `prev_raw` did not fit: `as_shaped`'s own answer)
+  let got = as_shaped_struct_reuse("PrefsView", value, prev_raw, prev, tolerant=true)
+  if base_codec::json_stringify(got) != base_codec::json_stringify(want) {
+    panic(what + ": reused differs from as_shaped:\n" + base_codec::json_stringify(got) + "\n" + base_codec::json_stringify(want))
+  }
+  got
+}
+
+test "as_shaped_struct_reuse answers as as_shaped does, walking again only the fields that moved" {
+  let base = scr_view()
+  let shaped = as_shaped("PrefsView", base, tolerant=true)
+  if !(shaped is base_codec::Json::Obj(_)) { panic("the view fits its shape") }
+  // (the very view: the very shape)
+  if !physical_equal(as_shaped_struct_reuse("PrefsView", base, base, shaped, tolerant=true), shaped) { panic("the same view is shaped again") }
+  // (one field moved: the rest taken as they were shaped)
+  let moved = scr_with(base, "openChat", Some(scr_parse("{\"w1\":{\"station\":\"w1/s\",\"key\":\"k2\"}}")))
+  let got = scr_same_after(base, shaped, moved, "openChat")
+  for k in ["faces", "keymap", "railView", "experimentalItems", "reader", "typography"] {
+    match (base_codec::json_get(got, k), base_codec::json_get(shaped, k)) {
+      (Some(a), Some(b)) => if !physical_equal(a, b) { panic(k + " is walked again though it did not move") }
+      _ => panic(k + " missing")
+    }
+  }
+  let cases : Array[(String, base_codec::Json)] = [
+    ("field taken out", scr_with(base, "keymap", None)),
+    ("required field taken out", scr_with(base, "device", None)),
+    ("field put in", scr_with(base, "accent", Some(base_codec::json_str("blue")))),
+    ("unknown key put in", scr_with(base, "zzOther", Some(base_codec::json_int(2)))),
+    ("option of the wrong type", scr_with(base, "faces", Some(base_codec::json_int(3)))),
+    ("option of the wrong type kept", scr_with(scr_with(base, "faces", Some(base_codec::json_int(3))), "openChat", Some(base_codec::json_obj([])))),
+    ("map of the wrong type", scr_with(base, "keys", Some(base_codec::json_int(3)))),
+    ("map item of the wrong type", scr_with(base, "keys", Some(scr_parse("{\"send\":3,\"other\":[\"A\"]}")))),
+    ("word not known", scr_with(base, "appearance", Some(base_codec::json_str("weird")))),
+    ("struct field of the wrong type", scr_with(base, "device", Some(base_codec::json_str("phone")))),
+    ("null option", scr_with(base, "accent", Some(base_codec::Json::Null))),
+    ("null required", scr_with(base, "reader", Some(base_codec::Json::Null))),
+    ("out of order", scr_with(scr_with(base, "onlyMine", None), "onlyMine", Some(base_codec::json_bool(true)))),
+    ("empty", base_codec::json_obj([])),
+    ("not an object", base_codec::json_arr([])),
+  ]
+  for c in cases {
+    let (what, v) = c
+    let _ = scr_same(base, v, what)
+    // (and back, from what it made)
+    match v {
+      base_codec::Json::Obj(_) => {
+        let _ = scr_same(v, base, what + " back")
+        let _ = scr_same(v, moved, what + " to another")
+      }
+      _ => ()
+    }
+  }
+  // (a key there twice, in what comes or what was: as_shaped's own answer)
+  let fs = match base {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("view")
+  }
+  let twice : Array[(String, base_codec::Json)] = []
+  for f in fs { twice.push(f) }
+  twice.push(("openChat", base_codec::json_int(5)))
+  let doubled = base_codec::json_obj(twice)
+  let _ = scr_same(base, doubled, "a key twice")
+  let _ = scr_same(doubled, base, "a key twice before")
+  // (what was shaped not an object: as_shaped's own answer)
+  if base_codec::json_stringify(as_shaped_struct_reuse("PrefsView", moved, base, base_codec::Json::Null, tolerant=true)) != base_codec::json_stringify(as_shaped("PrefsView", moved, tolerant=true)) {
+    panic("no shape before")
+  }
+  // (another kind of shape: as_shaped's own answer)
+  let words = base_codec::json_str("online")
+  if !(as_shaped_struct_reuse("Presence", words, base_codec::json_str("busy"), base_codec::json_obj([])) is base_codec::Json::Null) { panic("a set of words is no struct") }
+}

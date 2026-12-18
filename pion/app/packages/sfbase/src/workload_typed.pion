@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core_bus"
 import "settings"
+import "signals"
 
 #derive(Eq)
 pub struct WorkloadBucket {
@@ -21,21 +22,9 @@ pub struct WorkloadBucket {
 
 pub fn workload_typed_of(v : codec::Json) -> Option[core_bus::TypedWorkloadView] {
   match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::UsageWorkload(snap)) => return Some(snap)
-    _ => ()
+    Some(core_bus::TypedView::UsageWorkload(snap)) => Some(snap)
+    _ => Option::None
   }
-  let mut i = last_said.v.length() - 1
-  while i >= 0 {
-    let l = last_said.v[i]
-    if physical_equal(l.value, v) {
-      match l.typed {
-        Some(core_bus::TypedView::UsageWorkload(snap)) => return Some(snap)
-        _ => ()
-      }
-    }
-    i -= 1
-  }
-  Option::None
 }
 
 pub fn workload_bucket_of_json(v : codec::Json) -> WorkloadBucket {
@@ -59,4 +48,25 @@ pub fn workload_buckets_of(v : Option[codec::Json]) -> Array[WorkloadBucket] {
     })
   }
   out
+}
+
+/// The buckets of `v`, those read last (`last`) where `v` is the very head they were read of: a head its holder keeps
+/// while another span is asked may no longer be found typed once the app lets that view go, and would read as none.
+pub fn workload_buckets_held(last : signals::Ref[(Option[codec::Json], Array[WorkloadBucket])], v : Option[codec::Json]) -> Array[WorkloadBucket] {
+  if v is Some(h) && last.v.0 is Some(was) && physical_equal(h, was) {
+    return last.v.1
+  }
+  let read = workload_buckets_of(v)
+  last.v = (v, read)
+  read
+}
+
+/// Whether two workload values show the same: the very same, or alike where neither came typed (a typed head's buckets
+/// are not in it, so another head typed may show other buckets with its head alike).
+pub fn workload_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => physical_equal(x, y) || (workload_typed_of(x) is Option::None && workload_typed_of(y) is Option::None && settings::json_same(x, y))
+    (Option::None, Option::None) => true
+    _ => false
+  }
 }

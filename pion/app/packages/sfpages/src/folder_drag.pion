@@ -799,9 +799,10 @@ pub fn fdrag_layer_node(host : view::View) -> Unit {
       }, loc="src/sfpages/folder_drag.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/folder_drag.pion@stillfail")
-    let title = if folder != "" { folder } else { collections::opt_map_or(item, "", fn(i) { i.title }) }
+    let title = if folder != "" { match fd().src { Some(src) => folder_shown(src, fd().ws, folder); None => folder } } else { collections::opt_map_or(item, "", fn(i) { i.title }) }
     let pad = 10.0
-    let h = sf::dmax(28.0, sf::node_sp(host, ui::tree_theme().text_size(.Ui).1) + 6.0)
+    // (as high as a one-line row of the list, at any size of words)
+    let h = sf::dmax(folder_head_least, sf::list_row_compact_h(host))
     let window = peek_layer(host)
     let (title_px, _) = ui::tree_theme().text_size(.Ui)
     let (hint_px, _) = ui::tree_theme().text_size(.Meta)

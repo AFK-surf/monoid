@@ -264,11 +264,6 @@ fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event)
   }
 }
 
-/// Whether an SSE event carries valid JSON belonging to this station's workspace.
-fn StationEvents::sse_event_valid_for_ws(self : StationEvents, ev : wire::Event) -> Bool {
-  self.parse_sse_event_for_ws(ev).is_some()
-}
-
 /// Whether events of this name are made one with others of a chunk (`coalesce_between_parsed`), so read before.
 fn is_coalesced_sse_event_name(name : String) -> Bool {
   name == "overview" || name == "overview-patch" || is_whole_coalesced_event(name)

@@ -15,7 +15,8 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, or usage workload buckets.
+/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, usage workload buckets, or
+/// 远程's folders and bookmarks (`typed_ws_records.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -23,6 +24,7 @@ pub enum TypedView {
   VaultUses(TypedVaultUsesView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
+  WsRecords(TypedWsRecordsView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -297,13 +299,6 @@ fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
   match bfield(v, key) {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
-  }
-}
-
-fn bopt_bool(v : Option[base_codec::Json], key : String) -> Option[Bool] {
-  match bfield(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
   }
 }
 

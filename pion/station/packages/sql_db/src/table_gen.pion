@@ -58,6 +58,25 @@ fn capture_opened_view_gen() -> Option[Int] {
 
 let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
 
+// The usage groups of whole past days (readops_local usage_groups_cache.pion) read `usage_15m`, which only its own
+// triggers, `usage`'s and those on `sessions`'s `key` and `ws` write (`usage_15m_session_add`, `_move`), beside what a
+// writer names itself (`usage_15m_meta`, the totals, `usage_15m_replace`). A commit of this process that may change
+// them moves the generation before SQLite commits it and after, held as committing between, as the opened chats
+// view's does; a call added or grown (`Db::run_usage_monotonic`) moves none, as the totals it moves tell it.
+let SHARED_USAGE_15M_HIST_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_USAGE_15M_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn usage_15m_hist_gen() -> Int { SHARED_USAGE_15M_HIST_GEN.load() }
+
+/// Whether a commit of this process that may change past usage groups is under way.
+pub fn usage_15m_committing() -> Bool { SHARED_USAGE_15M_COMMITTING.load() > 0 }
+
+/// The past usage groups' generation, none while a commit that may change them is under way.
+fn capture_usage_15m_gen() -> Option[Int] {
+  let g0 = usage_15m_hist_gen()
+  if !usage_15m_committing() && usage_15m_hist_gen() == g0 { Some(g0) } else { None }
+}
+
 let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
 let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
 
@@ -83,6 +102,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+  let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
 }
 
 // Exclude a table only if neither it nor its triggers can change an outflowChats answer.
@@ -213,10 +233,11 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
+  self.end_usage_15m_commit()
 }
 
 /// Before SQLite commits what may change the opened chats view: its generation moved and held as committing.
@@ -234,6 +255,24 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
     let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
     self.committing_opened_view = false
+  }
+}
+
+/// Before SQLite commits what may change past usage groups: their generation moved and held as committing.
+fn Db::begin_usage_15m_commit(self : Db) -> Unit {
+  if !self.committing_usage_15m {
+    self.committing_usage_15m = true
+    let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(1)
+    let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_usage_15m_commit(self : Db) -> Unit {
+  if self.committing_usage_15m {
+    let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
+    let _ = SHARED_USAGE_15M_COMMITTING.fetch_add(-1)
+    self.committing_usage_15m = false
   }
 }
 
@@ -267,6 +306,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     // (a commit held as committing moves it as it ends)
     if !self.committing_opened_view { let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1) }
   }
+  if self.pending_usage_15m_hist_write {
+    self.pending_usage_15m_hist_write = false
+    if !self.committing_usage_15m { let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1) }
+  }
 }
 
 fn Db::note_all_shared_writes(self : Db) -> Unit {
@@ -277,6 +320,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
   self.pending_opened_view_write = true
+  self.pending_usage_15m_hist_write = true
 }
 
 /// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
@@ -308,6 +352,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
+      if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.pending_usage_15m_hist_write = true }
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
@@ -431,6 +476,24 @@ fn opened_view_write_touches(tbl : String, sql : String) -> Bool {
     "sessions" => update_touches_any(sql, OPENED_VIEW_SESSIONS_COLUMNS)
     _ => false
   }
+}
+
+/// Whether a write naming `tbl` alone can change past usage groups (`usage_15m_hist_gen`): any write to `usage`, the
+/// 15-minute tables, and to `sessions` all but a plain `UPDATE` whose `SET` names neither `key` nor `ws`.
+fn usage_15m_hist_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "usage" | "usage_15m" | "usage_15m_meta" | "usage_quarter_totals" | "usage_scope_totals" | "usage_15m_replace" => true
+    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    _ => false
+  }
+}
+
+/// Whether `sql` is one `INSERT` or `UPDATE` of `usage` alone (`Db::run_usage_monotonic`).
+/// (`INSERT INTO`, an upsert too, or `UPDATE usage`: never `OR REPLACE`, which may move a call.)
+fn is_usage_monotonic_sql(sql : String) -> Bool {
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  ((w0 == "insert" && w1 == "into") || (w0 == "update" && w1 == "usage")) && sql_write_target_table(sql) == Some("usage")
 }
 
 /// Whether a write naming `tbl` alone can change an outflowChats answer (`outflow_chats_write_gen`): any write to a

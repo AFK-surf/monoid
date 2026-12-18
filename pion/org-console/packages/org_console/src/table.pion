@@ -114,7 +114,17 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
   match kind {
     "workspaces"=>if manages_space(a,x) {["open","delete"]} else {["open"]}
     "pools"=>if manages_pool(a,x) {["open","poolDelete"]} else {["open"]}
-    "members"=>if !has_org_perm(a,"people.manage") {[]} else {match member_status(x) {"pending"=>["withdraw"],"suspended"=>["restore","offboard"],_=>["suspend","offboard"]}}
+    // (who the caller may suspend, let back or offboard: model.pion `may_handle_member`; an owner's invitation by an owner)
+    "members"=>if !has_org_perm(a,"people.manage") {[]} else {match member_status(x) {
+      "pending"=>if str(x,"initial_role_id")=="owner" && !is_owner(a) {[]} else {["withdraw"]}
+      "suspended"=>{
+        let out : Array[String] = []
+        if may_handle_member(a,x,true) {out.push("restore")}
+        if may_handle_member(a,x,false) {out.push("offboard")}
+        out
+      }
+      _=>if may_handle_member(a,x,false) {["suspend","offboard"]} else {[]}
+    }}
     "agents"=>if manages_station(a,x) {["stationWorkspace","release"]} else {[]}
     "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" && manages_key(a,x) {["revoke"]}else{[]}
     "bindings"=>if may_unbind(a,x) {["bindingRemove"]} else {[]}

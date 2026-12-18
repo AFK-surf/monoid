@@ -764,7 +764,9 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
             if org == "" { workspace_org_known.remove(id) } else { workspace_org_known.set(id, org) }
             org_changed = true
           }
-          let mine_only = settings::flag(settings::field(Some(w), "ui_config"), "chats_mine_only")
+          // (it holds members alone: an owner or admin a core or cloud from before told it still sees every chat)
+          let role = settings::text(Some(w), "role")
+          let mine_only = role != "owner" && role != "admin" && settings::flag(settings::field(Some(w), "ui_config"), "chats_mine_only")
           if collections::ordered_map_get_mapkey(workspace_ui_config_known, id).unwrap_or(false) != mine_only {
             if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
             ui_changed = true

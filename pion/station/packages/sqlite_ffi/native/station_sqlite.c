@@ -121,6 +121,9 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 #define sqlite3_column_text sf_sqlite3_column_text
 #define sqlite3_column_blob sf_sqlite3_column_blob
 #define sqlite3_column_bytes sf_sqlite3_column_bytes
+#define sqlite3_libversion_number sf_sqlite3_libversion_number
+#define sqlite3_vfs_find sf_sqlite3_vfs_find
+#define sqlite3_wal_hook sf_sqlite3_wal_hook
 #endif
 
 extern int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs);
@@ -170,6 +173,9 @@ extern double sqlite3_column_double(sqlite3_stmt *stmt, int i);
 extern const unsigned char *sqlite3_column_text(sqlite3_stmt *stmt, int i);
 extern const void *sqlite3_column_blob(sqlite3_stmt *stmt, int i);
 extern int sqlite3_column_bytes(sqlite3_stmt *stmt, int i);
+extern int sqlite3_libversion_number(void);
+extern void *sqlite3_vfs_find(const char *zVfsName);
+extern void *sqlite3_wal_hook(sqlite3 *db, int (*cb)(void *, sqlite3 *, const char *, int), void *arg);
 
 #define STQ_SQLITE_TRANSIENT ((void (*)(void *))-1)
 #define STQ_SQLITE_NOMEM  7
@@ -1461,6 +1467,24 @@ int32_t stq_wal_checkpoint(int64_t db_h, int32_t mode, int32_t *out_log, int32_t
         *out_ckpt = (int32_t)ckpt_frames;
     }
     return (int32_t)rc;
+}
+
+int32_t stq_libversion_number(void) {
+    return (int32_t)sqlite3_libversion_number();
+}
+
+int32_t stq_has_vfs(const char *name) {
+    return name != NULL && sqlite3_vfs_find(name) != NULL ? 1 : 0;
+}
+
+// (a lookup alone, never the table's lock: `scripts/sqlite-table-lock.py`)
+int32_t stq_wal_hook_set(int64_t db_h, int (*cb)(void *, sqlite3 *, const char *, int), void *arg) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    (void)sqlite3_wal_hook(db, cb, cb != NULL ? arg : NULL);
+    return 0;
 }
 
 static int query_busy_timeout_ms(sqlite3 *db, int fallback_ms) {

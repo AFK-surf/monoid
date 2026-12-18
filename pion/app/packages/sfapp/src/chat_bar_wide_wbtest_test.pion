@@ -441,6 +441,31 @@ test "大屏, 中屏: the bar's 对话信息 opens the chat's info under it and 
 }
 
 ///|
+test "大屏: a chat in a folder shows no pin or folder control in its bar, its tags and + still there; its info's folder row opens the picker" {
+  // (the made-up core's projects made first, as the app's fixture does: folders and tags on)
+  let (t, _) = folder_desk("projects-chat")
+  let info = sf::t("web-pages.chat.info")
+  guard wide_bar_button(t, info) is Some(ib) else { panic("no \{info} in the bar") }
+  let mid = ib.1 + ib.3 / 2.0
+  // (the bar's own buttons: on its row, right of the sidebar)
+  let bar = collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.0 > 300.0 && (b.rect.1 + b.rect.3 / 2.0 - mid).abs() < 10.0 }), fn(b) { b.label })
+  for gone in ["monoid", sf::t("web-main.chat.pin"), sf::t("web-main.board.pinned")] {
+    if bar.contains(gone) { panic("the bar still offers \{gone}: \{bar.join(",")}") }
+  }
+  for kept in ["#ui-review", "#ios", sf::t("web-main.projects.tags_add")] {
+    if !bar.contains(kept) { panic("the bar lost \{kept}: \{bar.join(",")}") }
+  }
+  wide_bar_tap(t, ib)
+  guard collections::arr_iter(t.all(.Button)).find_first(fn(b) { b.label == "monoid" && b.rect.1 > mid + 10.0 && b.rect.0 > 300.0 }) is Some(row) else {
+    panic("the info has no folder row: \{collections::arr_map(t.all(.Button), fn(b) { b.label }).join(",")}")
+  }
+  wide_bar_tap(t, row.rect)
+  if !(t.find(sf::t("web-main.folders.move_to")) is Some(_) && t.find(sf::t("web-main.folders.new")) is Some(_)) {
+    panic("the folder row opened no picker: \{collections::arr_map(t.words(), fn(w) { w.0 }).join(",")}")
+  }
+}
+
+///|
 test "大屏, 中屏: the bar's \"…\" opens the chat's menu beside it; its side panel's switch opens its first agent's history; its agent's mark the same" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []

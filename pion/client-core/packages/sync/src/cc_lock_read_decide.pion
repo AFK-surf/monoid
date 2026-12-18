@@ -47,15 +47,6 @@ fn ClientCore::lock_changed_since(self : ClientCore, ws : String, was : LockWas)
   g(now.head) != g(was.head) || hh(now.head) != hh(was.head) || (now.head.is_some() && !now.cloud_only && was.cloud_only)
 }
 
-fn served_has(served : Array[LockServed], id : String, pred : (LockServed) -> Bool) -> Bool {
-  for i in 0..<served.length() {
-    if served[i].id == id && pred(served[i]) {
-      return true
-    }
-  }
-  false
-}
-
 /// `readLockOnce` after its answers: what they say decided and held once; `k` told whether a station answered.
 fn ClientCore::lock_read_decide_k(
   self : ClientCore,

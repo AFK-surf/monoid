@@ -611,11 +611,17 @@ export class DirectoryOrgs {
     return this.#teams(org).find((t) => t.id === team)!;
   }
 
-  /** The org's teams, root first along each branch (by path), in two reads whatever their number. */
+  /** The org's teams, root first along each branch (by path), in three reads whatever their number. */
   #teams(org: string): OrgTeamView[] {
     const counts = new Map(this.#db.rows("SELECT team_id, COUNT(*) AS n FROM org_team_members WHERE org = ? GROUP BY team_id", org).map((r) => [r.team_id as string, r.n as number]));
+    const now = nowSeconds();
+    // (what deleting each takes, as `deleteTeam` counts it, to whoever reads: the count alone, never which they are)
+    const bound = new Map(this.#db.rows(`SELECT x.team, COUNT(DISTINCT x.id) AS n FROM (
+        SELECT principal_id AS team, id FROM org_role_bindings WHERE org = ? AND principal_type = 'team' AND (expires_at IS NULL OR expires_at > ?)
+        UNION ALL SELECT scope_id AS team, id FROM org_role_bindings WHERE org = ? AND scope_type = 'team' AND (expires_at IS NULL OR expires_at > ?)
+      ) x GROUP BY x.team`, org, now, org, now).map((r) => [r.team as string, r.n as number]));
     return this.#db.rows("SELECT id, parent_id, path, depth, name, manager_sub, created_at FROM org_teams WHERE org = ? ORDER BY path", org)
-      .map((r) => ({ id: r.id as string, parent_id: (r.parent_id as string | null) ?? null, path: r.path as string, depth: r.depth as number, name: r.name as string, manager_sub: (r.manager_sub as string | null) ?? null, created_at: r.created_at as number, members: counts.get(r.id as string) ?? 0 }));
+      .map((r) => ({ id: r.id as string, parent_id: (r.parent_id as string | null) ?? null, path: r.path as string, depth: r.depth as number, name: r.name as string, manager_sub: (r.manager_sub as string | null) ?? null, created_at: r.created_at as number, members: counts.get(r.id as string) ?? 0, bindings: bound.get(r.id as string) ?? 0 }));
   }
 
   #managerOf(org: string, value: unknown): string | null {
@@ -804,11 +810,14 @@ export class DirectoryOrgs {
     for (const r of this.#db.rows("SELECT m.sub, w.id, m.role FROM members m JOIN workspaces w ON w.id = m.workspace WHERE w.org = ? AND m.source = 'iam' ORDER BY w.created_at, w.id", id)) {
       inWorkspaces.set(r.sub as string, [...(inWorkspaces.get(r.sub as string) ?? []), { id: r.id as string, role: r.role as Role }]);
     }
+    // (what offboarding each takes, to whoever reads: the count alone, never which workspaces or roles)
+    const bound = new Map(this.#db.rows("SELECT principal_id, COUNT(*) AS n FROM org_role_bindings WHERE org = ? AND principal_type = 'user' AND (expires_at IS NULL OR expires_at > ?) GROUP BY principal_id", id, nowSeconds())
+      .map((r) => [r.principal_id as string, r.n as number]));
     const members = this.#db.rows(`SELECT om.sub, COALESCE(u.email, '') AS email, COALESCE(u.name, '') AS name, om.status, om.added_by, om.added_at
       FROM org_members om LEFT JOIN users u ON u.sub = om.sub WHERE om.org = ? ORDER BY om.added_at, om.sub`, id)
-      .map((r): OrgMemberView => ({ sub: r.sub as string, email: r.email as string, name: r.name as string, status: r.status as OrgStatus, added_by: r.added_by as string, added_at: r.added_at as number, teams: teams.get(r.sub as string) ?? [], workspaces: inWorkspaces.get(r.sub as string) ?? [] }));
+      .map((r): OrgMemberView => ({ sub: r.sub as string, email: r.email as string, name: r.name as string, status: r.status as OrgStatus, added_by: r.added_by as string, added_at: r.added_at as number, teams: teams.get(r.sub as string) ?? [], workspaces: inWorkspaces.get(r.sub as string) ?? [], direct_bindings: bound.get(r.sub as string) ?? 0 }));
     const pending = this.#db.rows("SELECT email, initial_teams_json, initial_role_id, added_by, added_at FROM org_invited WHERE org = ? ORDER BY added_at, email", id)
-      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.initial_role_id === "owner" ? { control_role: "owner" as const, initial_role_id: "owner" as const } : {}), workspaces: [] }));
+      .map((r): OrgMemberView => ({ sub: null, email: r.email as string, name: "", status: "pending", added_by: r.added_by as string, added_at: r.added_at as number, teams: JSON.parse(r.initial_teams_json as string) as string[], ...(r.initial_role_id === "owner" ? { control_role: "owner" as const, initial_role_id: "owner" as const } : {}), workspaces: [], direct_bindings: 0 }));
     return [...members, ...pending];
   }
 

@@ -192,9 +192,11 @@ fn emails(a : App) -> Array[String] {
   out
 }
 
-// How long an access rule lasts, from now: `span` seconds (an intervention: at most two hours), none for always.
+// How long an access rule lasts, from now: `span` seconds (an intervention: at most two hours), none for always, or
+// until the caller's own access ends (`cap`).
 fn expiry(a : App) -> String {
   if a.span == "" { return "null" }
+  if a.span == "cap" { return match dialog_cap(a) { Some(t) => t.to_string(), None => "null" } }
   match json(a.span) {
     codec::Json::Number(n, _) => ((ui::wall_ms() / 1000.0).to_int64() + n.to_int64()).to_string()
     _ => "null"
@@ -206,8 +208,59 @@ fn expiry(a : App) -> String {
 let intervene_spans : Array[String] = ["1800", "3600", "7190"]
 let rule_spans : Array[String] = ["", "604800", "2592000", "7776000"]
 
+// The spans `base` offers within the caller's own end `cap` where it has one (directory/orgs.ts `#mayBind`: what is
+// given ends no later): no "for always", none past it, and one ending with it (`cap`).
+fn spans_within(base : Array[String], cap : Option[Int64]) -> Array[String] {
+  match cap {
+    None => base
+    Some(limit) => {
+      let now = (ui::wall_ms() / 1000.0).to_int64()
+      let out : Array[String] = []
+      for s in base {
+        match json(s) {
+          codec::Json::Number(n, _) => { if now + n.to_int64() <= limit { out.push(s) } }
+          _ => ()
+        }
+      }
+      out.push("cap")
+      out
+    }
+  }
+}
+
+// The latest what the open dialog gives may end (none: for always): a role over its scope, or a workspace's access.
+fn dialog_cap(a : App) -> Option[Int64] {
+  match a.dialog {
+    "bindingAdd" => if a.role == "" || a.role == "owner" || a.reach == "" { None } else { binding_cap(a, a.role, if a.reach == "org" { "org" } else { "team" }, a.reach) }
+    "accessAdd" | "intervene" => binding_cap(a, "ws_member", "workspace", str(a.item, "id"))
+    _ => None
+  }
+}
+
+fn dialog_spans(a : App) -> Array[String] {
+  match a.dialog {
+    "bindingAdd" => spans_within(binding_spans, dialog_cap(a))
+    "accessAdd" => spans_within(rule_spans, dialog_cap(a))
+    "intervene" => match dialog_cap(a) {
+      Some(limit) => {
+        let now = (ui::wall_ms() / 1000.0).to_int64()
+        // (an intervention lasts two hours at most: cap only when the caller's own access ends sooner)
+        if limit < now + 7190L { spans_within(intervene_spans, Some(limit)) } else { intervene_spans }
+      }
+      None => intervene_spans
+    }
+    _ => []
+  }
+}
+
+// (a span the caller's own end rules out moves to the latest it may give)
+fn fit_span(a : App) -> Unit {
+  let keys = dialog_spans(a)
+  if keys.length() > 0 && !has(keys, a.span) { a.span = if has(keys, "cap") { "cap" } else { keys[0] } }
+}
+
 fn intervene_ok(a : App) -> Bool {
-  has(intervene_spans, a.span) && a.fields[0].text().trim() != "" && str(a.me, "sub") != ""
+  has(dialog_spans(a), a.span) && trim_text(a.fields[0].text()) != "" && str(a.me, "sub") != ""
 }
 
 // (the teams a team may move under: not itself nor what is under it, nor deeper than ten)
@@ -236,8 +289,9 @@ fn allowed(a : App) -> Bool {
     "adopt" => (a.option != "" || named) && (has_org_perm(a, "workspaces.manage") || a.reach != "")
     "add" => emails(a).length() > 0 && (has_org_perm(a, "people.manage") || a.selected.length() > 0)
     "teamMove" => a.option != str(a.item, "parent_id") && (has_org_perm(a, "people.manage") || a.option != "" && a.option != "root")
-    "accessAdd" | "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
-    "bindingAdd" => a.option != "" && a.role != "" && a.reach != ""
+    "agentPick" | "bind" | "stationMove" | "teamJoin" => a.option != ""
+    "accessAdd" => a.option != "" && has(dialog_spans(a), a.span)
+    "bindingAdd" => a.option != "" && a.role != "" && a.reach != "" && (a.role == "owner" || has(dialog_spans(a), a.span))
     "roleNew" | "roleEdit" => named && a.selected.length() > 0
     "stationWorkspace" => a.option != str(a.item, "workspace_id") && (inventory(a) || a.option != "")
     "spaceTeam" => a.option != str(a.item, "team_id") && (has_org_perm(a, "workspaces.manage") || a.option != "")

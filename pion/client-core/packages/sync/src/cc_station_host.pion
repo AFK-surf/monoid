@@ -690,14 +690,6 @@ fn ClientCore::evaluate_way_topic(self : ClientCore, id : Int64, topic : protoco
   }
 }
 
-/// The list reads only the host fields it displays, under the same station gate as the row.
-fn ClientCore::station_row_host(self : ClientCore, st : String) -> base_codec::Json {
-  match self.host_value(st) {
-    Some(raw) => present::host_row(self.host_shaped_of(st, raw).shaped)
-    None => base_codec::Json::Null
-  }
-}
-
 /// A reading heard this run, without loading a station document.
 pub fn ClientCore::host_reading(self : ClientCore, st : String) -> Option[base_codec::Json] {
   self.station_host.readings.get(st)

@@ -13,7 +13,8 @@ export interface WorkspaceSummary { id: string; name: string; emoji?: string; ic
 
 /** What the operator's console turned off of a workspace's app for its members (`POST /v1/admin/workspaces/:id/ui-config`).
  * Only keys turned on are said, and none at all for a workspace with none: clients from before it know no such field.
- * `chats_mine_only`: its chat lists show only the chats the member takes part in. */
+ * `chats_mine_only`: its chat lists show only the chats the member takes part in; it holds members only, so it is
+ * never said to the workspace's owners and admins, who still see every chat (`directory/types.ts` `uiConfigForRole`). */
 export interface WorkspaceUiConfig { chats_mine_only?: true }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
@@ -363,7 +364,14 @@ export type OrgControlRole = "owner" | "admin" | "auditor";
 /** A permission of an org's control plane (RFD v4.1 §1.1, directory/org-iam.ts `PERM_SCOPES`). */
 export type OrgPerm = "org.settings.write" | "audit.read" | "roles.manage" | "bindings.manage" | "people.manage" | "workspaces.manage" | "infra.manage";
 /** What the caller may do in an org: over the whole org, and over each team's subtree a binding names (by team id). */
-export interface OrgPermissions { owner: boolean; org: OrgPerm[]; teams: Record<string, OrgPerm[]> }
+export interface OrgPermissions {
+  owner: boolean;
+  org: OrgPerm[];
+  teams: Record<string, OrgPerm[]>;
+  /** When what it holds for a while ends (seconds), the latest binding over each scope: what it gives ends no later
+   * (directory/org-iam.ts `maxExpiry`). A permission held for good is not named. */
+  expiries?: { org: Partial<Record<OrgPerm, number>>; teams: Record<string, Partial<Record<OrgPerm, number>>> };
+}
 export type OrgStatus = "active" | "suspended";
 /** An org's say on guests or external sharing: none, each workspace's own (its override), or all. */
 export type OrgPolicyMode = "deny" | "by_workspace" | "allow";
@@ -398,7 +406,18 @@ export interface OrgView extends OrgPolicy {
 /** An org as one of its members lists it: their control roles in it (none for a member alone). */
 export interface OrgSummary { id: string; name: string; status: OrgStatus; roles: OrgControlRole[] }
 
-export interface OrgTeamView { id: string; parent_id: string | null; path: string; depth: number; name: string; manager_sub: string | null; created_at: number; members: number }
+export interface OrgTeamView {
+  id: string;
+  parent_id: string | null;
+  path: string;
+  depth: number;
+  name: string;
+  manager_sub: string | null;
+  created_at: number;
+  members: number;
+  /** The bindings in force deleting it takes with it (on it, or over its subtree), whoever reads: a count alone. */
+  bindings?: number;
+}
 
 export interface OrgGrantView {
   id: string;
@@ -487,6 +506,8 @@ export interface OrgMemberView {
   initial_role_id?: "owner";
   /** The org's workspaces they are in, and how. */
   workspaces: { id: string; role: Role }[];
+  /** The bindings in force naming them, whoever reads (offboarding takes them): a count alone, none for an email. */
+  direct_bindings?: number;
 }
 
 export interface OrgPoolView {

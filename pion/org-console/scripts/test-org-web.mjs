@@ -260,6 +260,19 @@ assert.equal(refreshes,1);
 for(const status of [403,409,429]){
   assert.deepEqual(await dispatch({op:"api",path:"/v1/orgs/error/"+status}),{status,data:{error:"fixture"}});
 }
+{
+  // (a call without a body says no JSON: the cloud reads an empty body sent as JSON as a broken one)
+  const seen=[];
+  const watched=bridge({...browser,fetch:async(url,opts)=>{seen.push([url,opts]);return browser.fetch(url,opts)}});
+  assert.equal((await watched({op:"api",path:"/v1/orgs/org_demo/teams/t1/members/u1",method:"PUT"})).status,200);
+  assert.equal((await watched({op:"api",path:"/v1/orgs/org_demo/teams",method:"POST",body:{name:"Ops"}})).status,200);
+  const [put,post]=seen.filter(([url])=>url.startsWith("/v1/orgs/org_demo/teams")).map(([,opts])=>opts);
+  assert.equal(put.method,"PUT");
+  assert.equal(put.body,undefined);
+  assert.equal(put.headers["content-type"],undefined);
+  assert.equal(post.headers["content-type"],"application/json");
+  assert.equal(post.body,JSON.stringify({name:"Ops"}));
+}
 for(const format of ["csv","jsonl"]){
   const done=await dispatch({op:"api",path:"/v1/orgs/org_demo/audit",format,query:{format}});
   assert.equal(download,"audit."+format);

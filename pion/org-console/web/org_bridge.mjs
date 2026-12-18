@@ -129,7 +129,7 @@ export function bridge(page = globalThis) {
   }
   const send = (path,method,body,token) => page.fetch(path,{
     method, credentials:"include", redirect:"error", cache:"no-store",
-    headers: {"content-type":"application/json", ...(token ? {authorization:"Bearer "+token} : {})},
+    headers: {...(body === undefined ? {} : {"content-type":"application/json"}), ...(token ? {authorization:"Bearer "+token} : {})},
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   async function login(path,body) {
