@@ -52,16 +52,6 @@ pub fn sql_search_chat_pk() -> String {
   "SELECT thread, last_active, json FROM chat WHERE station = ? AND archived = 0 AND id = ?"
 }
 
-pub fn search_chat_pk(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[Int], Int64, String)]] {
-  row_typed(db, sql_search_chat_pk(), [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> (Option[Int], Int64, String) {
-    let thread = match r.col_opt_int64(0) {
-      Some(v) => Some(v.to_int())
-      None => None
-    }
-    (thread, r.col_int64(1), r.col_text(2))
-  })
-}
-
 pub fn sql_search_chat_thread() -> String {
   "SELECT station, archived, id, thread, last_active, json, pinned_at, unread FROM chat INDEXED BY chat_thread " +
   "WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"

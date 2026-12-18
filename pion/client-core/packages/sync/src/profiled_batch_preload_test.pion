@@ -85,8 +85,8 @@ test "profiled batch: slots read apart answer each station's own read, one not a
   addrs.push(OPS_WS + "/none")
   let alone = pbp_alone(core, addrs)
   pbp_must(alone[1].contains("\"profiles\":[]") && alone[0].contains("Account 1-5") && alone[9] == "null", "the fixture: none, six, a station of none")
-  // (the smuggled slots: the part's own read finds them not JSON and reads the overview, which splices them unparsed)
-  pbp_must(alone[3].contains("Account 4-2"), "the smuggled slots read of the overview")
+  // The overview keeps the count when two invalid slots would form valid JSON together.
+  pbp_must(alone[3].contains("\"profiles\":6") && !alone[3].contains("Account 4-2"), "reject fragments across slots")
   for ro in [false, true] {
     db.set_read_only(ro)
     db.row_caches.remove("station_part_cold_val")
@@ -104,6 +104,8 @@ test "profiled batch: slots read apart answer each station's own read, one not a
     let again = dbs.ran.length()
     pbp_must(base_codec::json_stringify(store::station_view_part(db, a(1), "profiled")) == alone[0], "read whole again")
     pbp_must(pbp_asked(dbs, again, dbs.ran.length(), PBP_ONE) == 1, "a slim part's splice not held")
+    let repeated = pcb_ok(store::station_part_profiled_batch(db, [a(4)]))
+    pbp_must(pbp_text(repeated.get(a(4))) == alone[3], "repeated batch rejects fragments")
     if ro { pbp_must(db.row_caches.get("station_part_cold_val").is_none(), "read only: nothing held") }
   }
   db.set_read_only(false)

@@ -391,10 +391,10 @@ fn ClientCore::opened_chats_committed(
   }
   self.opened_pack.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, drop_station_all=archived_all)
   let deleted : Map[String, Bool] = Map::new()
+  // tell_row folds a delete and reinsert into one row. Restoring a split list writes chat_opened, so raw_current fails.
   for row in rows {
     if row.after.is_none() {
-      let stem = station + "\u{0}" + row.id + "\u{0}"
-      for arch in ["0", "1"] { deleted.set(stem + arch, true) }
+      for arch in [0, 1] { deleted.set(opened_raw_key(station, row.id, arch), true) }
     }
   }
   self.advance_opened_lists(station, touched_keys, archived_all, span, (gen_before, gen_after), span.1 - span.0, deleted~, drop_raw_station=archived.touched)
@@ -581,8 +581,12 @@ fn OpenedKeptState::raw_current(self : OpenedKeptState, db : sql::Sql, chat : In
   self.raw_db_id == db.id && self.raw_chat_gen == chat && self.raw_opened_gen == db.table_generation("chat_opened") && self.raw_rollback == db.soon_rollback_count()
 }
 
+fn opened_raw_key(station : String, id : String, archived : Int) -> String {
+  station + "\u{0}" + id + "\u{0}" + archived.to_string()
+}
+
 fn opened_raw_cache_key(station : String, row : base_codec::Json) -> String {
-  station + "\u{0}" + j_str(row, "id") + "\u{0}" + chat_archive_key(row).to_string()
+  opened_raw_key(station, j_str(row, "id"), chat_archive_key(row))
 }
 
 fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_codec::Json) -> Array[base_codec::Json] {

@@ -1,5 +1,6 @@
 import "base_codec"
 import "effect"
+import "sql"
 import "sqlite_shell"
 import "store"
 
@@ -135,5 +136,80 @@ test "opened split bounds negative entries and clears them on workspace loss" {
   let _ = raw_compare(c, cold, row)
   c.opened_kept_forget_workspace(CO_WS, [CO_ST])
   om_must(c.opened_kept.raw_rows.length() == 0 && c.opened_kept.raw_db_id == 0, "forgot workspace")
+  sh.dispose()
+}
+
+test "chat_opened_raw drops only the affected station after an archived delete" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = nr_json("{\"id\":\"p\",\"~opened\":[1,0,0],\"archived\":true}")
+  om_run(c.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',1,0,'{}')")
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',1,'[{\"session\":\"old\"}]')")
+  om_must(raw_compare(c, cold, row).length() == 1, "archived list")
+  let _ = c.chat_opened_raw(CO_ST, raw_parent())
+  let _ = c.chat_opened_raw("ws/b", row)
+  let before = c.chat_gen_now()
+  let start = c.db.table_generation("chat")
+  om_run(c.db, "DELETE FROM chat WHERE station='ws/a' AND archived=1 AND id='p'")
+  c.opened_chats_committed(CO_ST, [], before, c.chat_gen_now(), ArchivedTold::{ touched: true, all: false, keys: ["p"] }, (start, c.db.table_generation("chat")))
+  om_must(c.opened_kept.raw_rows.length() == 1 && c.opened_kept.raw_rows.contains(opened_raw_cache_key("ws/b", row)), "other station kept")
+  let got = raw_compare(c, cold, row)
+  om_must(got.length() == 1 && j_str(got[0], "session") == "live", "fall back to the live list")
+  sh.dispose()
+}
+
+test "chat_opened_raw rebuilds a dirty parent even when its split list has not changed" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let _ = raw_compare(c, cold, row)
+  let id = c.opened_kept.next_id
+  c.opened_kept_dirty_prefix(CO_ST)
+  let _ = raw_compare(c, cold, row)
+  om_must(c.opened_kept.next_id > id, "replaced dirty entry")
+  sh.dispose()
+}
+
+test "chat_opened_raw discards a split list after a soon rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = dns_ok(c.db.run_soon("UPDATE chat_opened SET json='[{\"session\":\"temporary\"}]'", [], schedule))
+  om_must(j_str(c.chat_opened_raw(CO_ST, row)[0], "session") == "temporary", "pending list")
+  let losses = c.opened_kept.raw_rollback
+  match c.db.run("INSERT INTO no_such_table_here VALUES (1)") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected a failed write")
+  }
+  om_must(c.db.soon_rollback_count() == losses + 1L, "lost pending writes")
+  let _ = raw_compare(c, cold, row)
+  om_must(c.opened_kept.raw_rollback == losses + 1L && j_str(c.chat_opened_raw(CO_ST, row)[0], "session") == "live", "restored list")
+  sh.dispose()
+}
+
+test "chat_opened_raw clears draw facts on a hit restored from a pack" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "raw-pack"
+  let c = co_open(rt, sh, name, 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let row = nr_json("{\"id\":\"big\",\"~opened\":[32,0,0]}")
+  let _ = dns_ok(c.db.run("INSERT INTO chat_opened VALUES ('ws/a','big',0,?)", params=[base_codec::json_str(pack_array(raw))]))
+  let expected = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let reader = om_core_again(rt, sh, name)
+  let first = reader.chat_opened_cached(CO_ST, row, "en").0
+  let draw = DrawReads::new()
+  draw.opened.set(reader.drawn_named_seq, "stale", None)
+  draw.opened_cache_id = 42L
+  draw.opened_chat_gen = 42L
+  let start = sh.ran.length()
+  let hit = reader.chat_opened_cached(CO_ST, row, "en", draw=Some(draw)).0
+  om_must(physical_equal(first, hit) && sh.ran.length() == start && pack_array(hit) == expected, "same list without reads")
+  om_must(draw.opened.keys().length() == 0 && draw.opened_cache_id == 0L && draw.opened_chat_gen == -1L, "clear pack draw")
   sh.dispose()
 }

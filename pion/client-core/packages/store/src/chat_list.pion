@@ -579,16 +579,6 @@ pub fn get_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResu
   })
 }
 
-/// Check if any entry exists strictly before `before_n` for `(station, thread)` (pure SELECT).
-pub fn has_entries_before(db : sql::Sql, station : String, thread : Int, before_n : Int) -> sql::SqlResult[Bool] {
-  match row_typed(db, sql_entry_exists_before(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(before_n)], fn(_ : sql::SqlRow) -> Bool {
-    true
-  }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
-  }
-}
-
 /// Read an `account_doc` row by `name` (e.g. `"me"`, `"login_sessions"`).
 pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[String]] {
   match row_cache_get_account_doc(db, name) {
