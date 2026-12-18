@@ -5,6 +5,7 @@ import "base_codec"
 import "builders_core"
 import "builders_legacy"
 import "builders_requested"
+import "host_shim"
 import "js_json"
 import "readops_core"
 import "sql_db"
@@ -1922,8 +1923,16 @@ fn opened_named(
 }
 
 /// `store.ts` `openers` of some sessions (none: of all), preserving SQL first-seen key order;
-/// none on a database from before.
+/// none on a database from before. What is kept of them stands where it may (opened_view_cache.pion).
 pub fn openers_of_ordered(
+  db : sql_db::Db,
+  ids : Option[Array[String]],
+) -> Array[(String, base_codec::Json)] {
+  openers_of_ordered_at(db, ids, host_shim::now_ms())
+}
+
+/// `openers_of_ordered` read from the store.
+fn openers_of_ordered_uncached(
   db : sql_db::Db,
   ids : Option[Array[String]],
 ) -> Array[(String, base_codec::Json)] {
@@ -1991,18 +2000,31 @@ pub fn openers_of(
   openers
 }
 
-/// `store.ts` `openers` and `openedChats` of some sessions (none: of all).
+/// `store.ts` `openers` and `openedChats` of some sessions (none: of all). What is kept of them stands where it may
+/// (opened_view_cache.pion).
 pub fn openers_opened_ordered(
   db : sql_db::Db,
   ids : Option[Array[String]],
 ) -> Result[(Array[(String, base_codec::Json)], Array[(String, Array[base_codec::Json])]), readops_core::ReadError] {
-  let openers = openers_of_ordered(db, ids)
+  openers_opened_ordered_at(db, ids, host_shim::now_ms())
+}
+
+/// `openers_opened_ordered` read from the store.
+fn openers_opened_ordered_uncached(
+  db : sql_db::Db,
+  ids : Option[Array[String]],
+) -> Result[(Array[(String, base_codec::Json)], Array[(String, Array[base_codec::Json])]), readops_core::ReadError] {
+  Ok((openers_of_ordered_uncached(db, ids), opened_uncached(db, ids)))
+}
+
+/// `store.ts` `openedChats` of some sessions (none: of all), read from the store; none on a database from before.
+fn opened_uncached(db : sql_db::Db, ids : Option[Array[String]]) -> Array[(String, Array[base_codec::Json])] {
   let opened : Array[(String, Array[base_codec::Json])] = []
   let opened_idx : Map[String, Int] = Map::new()
   match ids {
     Some(arr) => {
       if arr.length() == 0 {
-        return Ok((openers, opened))
+        return opened
       }
     }
     None => ()
@@ -2055,7 +2077,7 @@ pub fn openers_opened_ordered(
     rows.push((cur.json(8), cur.raw_i64(9), readops_core::js_text(cur.json(0)), item))
   }) {
     Ok(_) => ()
-    Err(_) => return Ok((openers, opened))
+    Err(_) => return opened
   }
   // The first child also sets the parent's position in the JSON object.
   let ordered = if rows.length() > 1 {
@@ -2076,7 +2098,7 @@ pub fn openers_opened_ordered(
       }
     }
   }
-  Ok((openers, opened))
+  opened
 }
 
 pub fn openers_opened(

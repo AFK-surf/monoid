@@ -606,3 +606,65 @@ test "jobs_schedule_write_gen publishes changes to the schedule index at commit"
     expect(jobs_schedule_write_gen() == gen, "stays: " + sql)
   }
 }
+
+test "opened_view_write_gen moves for opened_chats and for the columns of sessions the opened chats view reads" {
+  let writer = Db::mock_for_test(6L)
+  let moves = [
+    "INSERT INTO opened_chats(child_station, child) VALUES('', 'c')", "INSERT OR REPLACE INTO opened_chats(child) VALUES('c')",
+    "UPDATE opened_chats SET state=?1 WHERE child=?2", "DELETE FROM opened_chats WHERE child=?1", "REPLACE INTO opened_chats(child) VALUES(1)",
+    "INSERT INTO sessions(key) VALUES(?1)", "DELETE FROM sessions WHERE key=?1", "REPLACE INTO sessions(key) VALUES(?1)",
+    "UPDATE sessions SET title=?1 WHERE key=?2", "UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime",
+    "UPDATE sessions SET key=?1 WHERE key=?2", "UPDATE sessions SET rowid=5", "update Sessions set Archived_At = 1",
+    "UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7",
+    // not read for certain: taken as touching
+    "UPDATE OR REPLACE sessions SET last_active_at=1", "UPDATE sessions AS s SET last_active_at=1", "UPDATE sessions SET \"running\"=1",
+    "UPDATE sessions SET last_active_at=1 -- , title=2",
+    // unknown statements and every table at once
+    "ROLLBACK", "CREATE TABLE x(y)", "WITH c AS (SELECT 1) UPDATE sessions SET running=1", "UPDATE jobs SET x=1; UPDATE entries SET y=1",
+  ]
+  for sql in moves {
+    let gen = opened_view_write_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(opened_view_write_gen() == gen, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(opened_view_write_gen() == gen + 1, "moves once: " + sql)
+  }
+  let stays = [
+    "UPDATE sessions SET last_active_at=?1 WHERE key=?2", "UPDATE sessions SET running=1, turns=turns+1 WHERE key=?1",
+    "UPDATE sessions SET runtime=?1 WHERE key=?2", "UPDATE sessions SET model=?1, profile=?2, token=?3 WHERE key=?4",
+    "UPDATE sessions SET ws=?1 WHERE key=?2", "UPDATE sessions SET original_runtime=?1 WHERE key=?2",
+    "UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", "INSERT INTO entries(thread) VALUES(1)",
+    "INSERT INTO turns(session) VALUES('s')", "UPDATE jobs SET state=1", "DELETE FROM deliveries", "UPDATE threads SET title=?1",
+    "INSERT INTO thread_sessions(thread, session) VALUES(1, 's')", "SELECT title FROM sessions", "SELECT * FROM opened_chats",
+  ]
+  for sql in stays {
+    let gen = opened_view_write_gen()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(opened_view_write_gen() == gen, "stays: " + sql)
+  }
+}
+
+test "a commit held as committing moves opened_view_write_gen before and after it, never twice for one publish" {
+  let writer = Db::mock_for_test(7L)
+  let gen = opened_view_write_gen()
+  expect(!opened_view_committing() && capture_opened_view_gen() == Some(gen), "still")
+  writer.note_table_write("UPDATE opened_chats SET state=1", false)
+  writer.begin_opened_view_commit()
+  writer.begin_opened_view_commit()
+  expect(opened_view_write_gen() == gen + 1 && opened_view_committing(), "held as it commits")
+  expect(capture_opened_view_gen() == None, "nothing captured while committing")
+  writer.publish_shared_writes()
+  expect(opened_view_write_gen() == gen + 1 && !writer.pending_opened_view_write, "published by its end alone")
+  writer.end_opened_view_commit()
+  writer.end_opened_view_commit()
+  expect(opened_view_write_gen() == gen + 2 && !opened_view_committing(), "let go once")
+  expect(capture_opened_view_gen() == Some(gen + 2), "captured again")
+  for w in ["COMMIT", "commit", " END ", "END TRANSACTION", "RELEASE sp", "release x"] {
+    expect(is_commit_word(w), w)
+  }
+  for w in ["BEGIN", "ENDING", "RELEASED", "ROLLBACK", "SELECT 1", "COMMITTED", ""] {
+    expect(!is_commit_word(w), w)
+  }
+}

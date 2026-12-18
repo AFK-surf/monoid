@@ -53,6 +53,28 @@ fn is_tx_control_sql(sql : String) -> Bool {
   sql.starts_with("RELEASE ")
 }
 
+/// Whether `sql` may commit the transaction open (`COMMIT`, `END`, or a `RELEASE` of its outermost savepoint),
+/// whatever its case.
+fn is_commit_word(sql : String) -> Bool {
+  let t = sql.trim()
+  for w in ["COMMIT", "END", "RELEASE"] {
+    if t.length() >= w.length() {
+      let mut same = true
+      for i in 0..<w.length() {
+        let c = t.code_unit_at(i)
+        if (if c >= 97 && c <= 122 { c - 32 } else { c }) != w.code_unit_at(i) {
+          same = false
+          break
+        }
+      }
+      if same && (t.length() == w.length() || !tg_is_ident(t.code_unit_at(w.length()))) {
+        return true
+      }
+    }
+  }
+  false
+}
+
 /// Whether `sql` begins or ends a transaction or savepoint, whatever its case (schema.pion `schema_note`).
 fn is_tx_word(sql : String) -> Bool {
   let t = sql.trim()
@@ -251,6 +273,13 @@ pub struct Db {
   mut pending_job_ws_write : Bool
   mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
+  mut pending_opened_view_write : Bool
+  /// A commit that may change the opened chats view is under way on this connection (table_gen.pion
+  /// `begin_opened_view_commit`): the process's `opened_view_committing` held up till it ends.
+  mut committing_opened_view : Bool
+  /// The opened chats view's generation as a read snapshot (`read_snapshot_err`, `read_snapshot_within`) began on it,
+  /// none once anything was written in it or it ended (`opened_view_cache_gen`).
+  mut read_snap_opened_gen : Option[Int]
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
 }
@@ -696,6 +725,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_opened_view_write: false,
+    committing_opened_view: false,
+    read_snap_opened_gen: None,
     table_gens: Map::new(),
   }
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
@@ -764,6 +796,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_job_ws_write: false,
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
+    pending_opened_view_write: false,
+    committing_opened_view: false,
+    read_snap_opened_gen: None,
     table_gens: Map::new(),
   }
 }
@@ -794,6 +829,25 @@ pub fn Db::close(self : Db) -> Unit {
   let _ = self.raw.close()
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
+  self.end_opened_view_commit()
+  self.read_snap_opened_gen = None
+}
+
+/// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
+/// connection now: none for a store of no file of its own, a connection closed, stopped or out of its budget, while a
+/// commit of this process that may change it is under way, and within a transaction but a read snapshot's in which
+/// nothing was written and the generation stayed as it began.
+pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_opened_view_gen()
+  }
+  match self.read_snap_opened_gen {
+    Some(g) => if !opened_view_committing() && opened_view_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
 }
 
 /// Keeps at most `most` prepared statements on this connection (1 at least, `KEPT_MOST` at most): a connection that
@@ -967,6 +1021,16 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
+  }
+  // (what may change the opened chats view held as committing while SQLite commits it: schema_after_exec lets go)
+  if !is_tx_control_sql(sql) && was_auto {
+    let touches = match sql_write_target_table(sql) {
+      Some(tbl) => opened_view_write_touches(tbl, sql)
+      None => true
+    }
+    if touches { self.begin_opened_view_commit() }
+  } else if !was_auto && self.pending_opened_view_write && is_commit_word(sql) {
+    self.begin_opened_view_commit()
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
   let ms0 = self.meter_start()
@@ -1752,11 +1816,14 @@ pub fn Db::read_snapshot_err[T, E](
   map_sql : (SqlError) -> E,
   f : () -> Result[T, E],
 ) -> Result[T, E] {
+  let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
+  self.read_snap_opened_gen = snap_gen
   let res = f()
+  self.read_snap_opened_gen = None
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
@@ -2004,12 +2071,15 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
   }
   let t0 = clock_monotonic_us()
+  let snap_gen = capture_opened_view_gen()
   self.arm(b)
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return self.begin_failed(e, t0)
   }
+  self.read_snap_opened_gen = snap_gen
   let res = f()
+  self.read_snap_opened_gen = None
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
   // (let go of before the snapshot is ended, which the spent budget would stop again)

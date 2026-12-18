@@ -198,6 +198,9 @@ fn shared_schema_forget_path(path : String) -> Unit {
 /// starts over; anything but beginning or ending one is taken as a write (a `PRAGMA`, `ROLLBACK TO` too).
 fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
   let auto = self.raw.autocommit()
+  if auto || !is_tx_control_sql(sql) {
+    self.read_snap_opened_gen = None
+  }
   if auto || was_auto {
     self.schema.checked = false
     self.schema.dirty = false
@@ -217,6 +220,13 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
 /// read-only, runs here through `exec`, and where it is prepared it has the cookie read again.
 fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   self.note_table_write(sql, reads_only)
+  if !reads_only || is_tx_word(sql) {
+    self.read_snap_opened_gen = None
+  }
+  // (held as committing while SQLite commits it: the caller's flush_shared_writes lets go)
+  if self.pending_opened_view_write && (self.raw.autocommit() || is_commit_word(sql)) {
+    self.begin_opened_view_commit()
+  }
   if !reads_only {
     self.schema.checked = false
     if !self.raw.autocommit() {
