@@ -230,3 +230,67 @@ test("a console input runs the admin tests once in full ts checks, including whe
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// check-base (part station) and check-linux (part ts) run side by side in one pipeline run. What check-linux reads
+// there (the TypeScript parser's gates; plan-covers for ts_plan_covers_paths) check-base leaves to it, and reads
+// itself only where check-linux does not run or does not read it (a change to station/src alone): never twice, never
+// nowhere.
+test("check-base passes the parser's gates and plan-covers to check-linux when it runs, and only then", () => {
+  const base = jobs.find((j) => j.name === "check-base")!.body;
+  const linux = jobs.find((j) => j.name === "check-linux")!.body;
+  assert.match(base, /^      STILLFAIL_CHECK_LINUX_RUNS: \$\{\{ needs\.plan\.outputs\.check_linux == 'true' && '1' \|\| '0' \}\}$/m);
+  // (in the queue the ref is gh-readonly-queue's, never run again: no ref reads a cache saved there)
+  for (const [body, after] of [[base, "check-sc-cache-after"], [linux, "check-cache-after"]] as const) {
+    const saves = [...body.matchAll(/^      - if: (.+)\n        uses: actions\/cache\/save@v6$/gm)].map((m) => m[1]!);
+    assert.equal(saves.length, 1);
+    assert.match(saves[0]!, /github\.event_name != 'merge_group'/);
+    assert.ok(saves[0]!.includes(`steps.${after}.outputs.changed == 'true'`));
+  }
+
+  const paths = check.match(/^ts_plan_covers_paths='([^']+)'$/m);
+  assert.ok(paths, "ts_plan_covers_paths said once");
+  assert.equal(check.match(/plan-covers\.ts/g)!.length, 2);
+  const tsStart = check.indexOf("  # (what reads code by TypeScript's parser");
+  const tsCovers = check.indexOf("  # Every file cloud's api");
+  const tsCoversEnd = check.indexOf("  # The L4ES images' scripts", tsCovers);
+  const stStart = check.indexOf("  # (not where check-linux, in the same run");
+  const stEnd = check.indexOf("  # A station test wanting the reader", stStart);
+  assert.ok(check.indexOf("\n  parser_gates\n", tsStart) < tsCovers);
+  assert.ok(tsStart > 0 && tsCovers > tsStart && tsCoversEnd > tsCovers && stStart > tsCoversEnd && stEnd > stStart);
+  assert.match(check.slice(tsCovers, tsCoversEnd), /^  if touches "\$ts_plan_covers_paths"; then$/m);
+  const script = `
+    ${check.match(/^touches\(\).*$/m)![0]}
+    ${check.match(/^part\(\).*$/m)![0]}
+    ${paths[0]}
+    prep() { :; }
+    step() { echo "plan-covers"; }
+    parser_gates() { echo "parser_gates"; }
+    changed=$1 plan_covers_ran=0
+    if [ -n "$2" ]; then STILLFAIL_CHECK_PART=$2; else unset STILLFAIL_CHECK_PART; fi
+    if [ -n "$3" ]; then STILLFAIL_CHECK_LINUX_RUNS=$3; else unset STILLFAIL_CHECK_LINUX_RUNS; fi
+    if part ts; then
+    ${check.slice(tsStart, check.indexOf("\n  parser_gates\n", tsStart) + "\n  parser_gates".length)}
+    ${check.slice(tsCovers, tsCoversEnd)}
+    fi
+    ${check.slice(stStart, stEnd)}`;
+  const run = (changed: string[], parts: string, linuxRuns: string) =>
+    execFileSync("sh", ["-ec", script, "sh", changed.join("\n"), parts, linuxRuns], { encoding: "utf8" }).trim().split("\n").filter(Boolean).sort();
+  const baseParts = "station core cloud-tests";
+  const station = ["station/src/a.ts"];
+  const both = ["station/src/a.ts", "cloud/src/b.ts"];
+  // check-linux not in the run (or a local part station): check-base reads both.
+  assert.deepEqual(run(station, baseParts, "0"), ["parser_gates", "plan-covers"]);
+  assert.deepEqual(run(station, baseParts, ""), ["parser_gates", "plan-covers"]);
+  // check-linux in the run, the change station/src alone: its plan-covers reads nothing, so check-base reads it.
+  assert.deepEqual(run(station, baseParts, "1"), ["plan-covers"]);
+  // check-linux in the run reading both (a change to cloud/src too, as an `all` run's): check-base reads neither.
+  assert.deepEqual(run(both, baseParts, "1"), []);
+  // check-linux itself reads both, wherever its plan-covers' paths are touched.
+  assert.deepEqual(run(both, "ts", "0"), ["parser_gates", "plan-covers"]);
+  assert.deepEqual(run(station, "ts", "0"), ["parser_gates"]);
+  // A local run (no part named): each once, whatever the change.
+  for (const linuxRuns of ["", "0", "1"]) {
+    assert.deepEqual(run(station, "", linuxRuns), ["parser_gates", "plan-covers"]);
+    assert.deepEqual(run(both, "", linuxRuns), ["parser_gates", "plan-covers"]);
+  }
+});

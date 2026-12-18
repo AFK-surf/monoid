@@ -14,6 +14,7 @@ import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 // Start them first so a late start does not leave the other workers idle.
 const SLOW_FIRST = [
   "test/org-oracle.test.ts",
+  "test/relay-rollup.test.ts",
   "test/install-move.test.ts",
   "test/admin-scale.test.ts",
   "test/admin-scale-last-seen.test.ts",
