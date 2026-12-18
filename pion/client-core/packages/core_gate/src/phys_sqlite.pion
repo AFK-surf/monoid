@@ -1,6 +1,7 @@
 // File-backed SQLite shell for `core_gate perf`'s physical write-amplification gate (`perf_phys.pion`).
 // Uses `native/sql_phys_meter.c` (real `libsqlite3` with WAL/cache_size PRAGMAs matching `pion/client-core/packages/sql_native/src/sql_native.pion`)
-// to read exact `SQLITE_DBSTATUS_CACHE_WRITE` (`dirty_pages`) and `sqlite3_commit_hook` (`commits`).
+// to read exact `SQLITE_DBSTATUS_CACHE_WRITE` (`dirty_pages`), `sqlite3_commit_hook` (`commits`) and what the main
+// database file is asked to read (`read_ops`, `read_bytes`: its own VFS, overflow pages read past the cache counted too).
 
 import "base_codec"
 import "effect"
@@ -12,6 +13,9 @@ extern "C" fn phys_sql_close(handle : Ptr) -> Unit
 extern "C" fn phys_sql_meter_reset(handle : Ptr) -> Unit
 extern "C" fn phys_sql_dirty_pages(handle : Ptr) -> Int64
 extern "C" fn phys_sql_cache_misses(handle : Ptr) -> Int64
+extern "C" fn phys_sql_checkpoint_truncate(handle : Ptr) -> Int
+extern "C" fn phys_sql_read_ops(handle : Ptr) -> Int64
+extern "C" fn phys_sql_read_bytes(handle : Ptr) -> Int64
 extern "C" fn phys_sql_commits(handle : Ptr) -> Int64
 extern "C" fn phys_sql_exec(handle : Ptr, sql : Ptr) -> Int
 extern "C" fn phys_sql_changes(handle : Ptr) -> Int
@@ -85,6 +89,23 @@ fn PhysSql::dirty_pages(self : PhysSql) -> Int64 {
 
 fn PhysSql::cache_misses(self : PhysSql) -> Int64 {
   phys_sql_cache_misses(self.handle)
+}
+
+/// Every page the WAL holds put in the database file and the WAL emptied (`SQLITE_CHECKPOINT_TRUNCATE`), or why not.
+fn PhysSql::checkpoint_truncate(self : PhysSql) -> Result[Unit, String] {
+  let rc = phys_sql_checkpoint_truncate(self.handle)
+  if rc == 0 { Ok(()) } else if rc == 1 { Err("wal_checkpoint(TRUNCATE) left frames in the WAL") } else { Err("wal_checkpoint(TRUNCATE): " + self.errmsg()) }
+}
+
+/// What the main database file was asked to read since `reset_meter` (`xRead` calls of `phys_meter_vfs`, overflow
+/// pages SQLite reads past its cache among them), -1 where unmeasured.
+fn PhysSql::read_ops(self : PhysSql) -> Int64 {
+  phys_sql_read_ops(self.handle)
+}
+
+/// The bytes of `read_ops`' reads, -1 where unmeasured.
+fn PhysSql::read_bytes(self : PhysSql) -> Int64 {
+  phys_sql_read_bytes(self.handle)
 }
 
 fn PhysSql::commits(self : PhysSql) -> Int64 {
