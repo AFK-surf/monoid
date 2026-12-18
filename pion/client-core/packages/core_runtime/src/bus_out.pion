@@ -88,10 +88,10 @@ fn bus_id(id : Int64) -> Bool {
   id >= 0L && id < HOST_JAVA_IDS
 }
 
-/// Subscription frame `ev` of `topic`, said by `core`: on the bus, else as JSON (`encode_sub_event`, a chat's previews
-/// moved beside it).
+/// Subscription frame `ev` of `topic`, said by `core`: typed where its router hands it so (`install_bus_sinks`), else on
+/// the bus, else as JSON (`encode_sub_event`, a chat's previews moved beside it).
 fn emit_sub(core : sync::ClientCore, topic : protocol::Topic, ev : protocol::CoreEvent) -> Unit {
-  if bus_said(ev, Some(core.sub_wire_out_gen(topic))) {
+  if core.try_sub_event_sink(topic, ev) || bus_said(ev, Some(core.sub_wire_out_gen(topic))) {
     return
   }
   let (j, b) = core.encode_sub_event(topic, ev)
@@ -113,6 +113,50 @@ fn emit_with_gen(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -
 /// The event sink a core's frames go through (`sync::ClientCore::set_event_sink`): onto the bus where they may.
 fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Bool {
   bus_said(ev, gen)
+}
+
+/// What went typed of a router's subscriptions (`install_bus_sinks`): each `jobLog`'s lines as last read, by their
+/// number, and the view that went last, by subscription; let go of as the router says its base goes.
+struct RouterTyped {
+  job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
+}
+
+fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
+  match id {
+    Some(i) => self.job_logs.remove(i)
+    None => self.job_logs.clear()
+  }
+}
+
+/// `core`'s sinks of frames: onto the bus (`bus_sink`), a `jobLog` whole and typed where the app asked for typed views
+/// (its router says no change of one: `protocol::Slice1Router::set_typed_whole`), holding `state`, never `core`.
+fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
+  core.set_event_sink(bus_sink)
+  core.router.set_typed_whole(fn(id : Int64, topic : protocol::Topic) -> Bool {
+    topic.name == "jobLog" && bus_id(id) && core_bus::typed_enabled()
+  }, fn(id : Option[Int64]) -> Unit { state.forget(id) })
+  core.set_sub_event_sink(fn(topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+    bus_job_log_said(state, topic, ev, gen)
+  })
+}
+
+/// A `jobLog` value said typed, its lines read again only where they changed, nothing where it shows what went last;
+/// false for any other frame, or with typed views off (said on the bus or as JSON).
+fn bus_job_log_said(state : RouterTyped, topic : protocol::Topic, ev : protocol::CoreEvent, gen : protocol::WireOutGen) -> Bool {
+  guard topic.name == "jobLog" && ev is protocol::CoreEvent::Value(id, v, None) && bus_id(id) else { return false }
+  let bus = core_bus::active_gen()
+  if !core_bus::typed_enabled() || bus <= 0 {
+    state.forget(Some(id))
+    return false
+  }
+  let (memo, was) = match state.job_logs.get(id) { Some(e) => e; None => (Map::new(), None) }
+  let snap = core_bus::typed_job_log_from_base(v, memo)
+  state.job_logs.set(id, (memo, Some(snap)))
+  if !(was is Some(w) && core_bus::typed_job_log_same(w, snap)) {
+    let kind = core_bus::CoreFrameKind::Typed(id, core_bus::TypedView::JobLog(snap))
+    bus_send(bus, core_bus::CoreBusFrame::{ kind, conn: Some(gen.conn), auth_gen: gen.auth_gen, vault_gen: gen.vault_gen }, None)
+  }
+  true
 }
 
 /// Whether runtime subscription `sub`'s values go to the app typed (`core_bus::Typed`): a `chats` list or a `chat` of

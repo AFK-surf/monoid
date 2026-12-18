@@ -26,6 +26,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
     match f.kind {
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chat(v)) => views.push(v)
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Chats(_)) => other.write_string("l")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::JobLog(_)) => other.write_string("j")
       core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
       core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
       core_bus::CoreFrameKind::Same(_) => other.write_string("s")

@@ -301,6 +301,8 @@ pub struct ClientCore {
   subchats_deps : Map[String, SubchatsDeps]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   mut event_sink : Option[(protocol::CoreEvent, Option[protocol::WireOutGen]) -> Bool]
+  // (a subscription's frame offered the host by its topic first: one it hands the app typed, `set_sub_event_sink`)
+  mut sub_event_sink : Option[(protocol::Topic, protocol::CoreEvent, protocol::WireOutGen) -> Bool]
   // (the `chat.classify` of each chat on its way, one after another: `classifyInTurn`; none kept idle)
   classify_queues : Map[String, ClassifyQueue]
   pending_wire_events : Array[PendingWireEvent]
@@ -806,6 +808,7 @@ pub fn ClientCore::new(
     subchats_deps: Map::new(),
     wire_sink: None,
     event_sink: None,
+    sub_event_sink: None,
     classify_queues: Map::new(),
     pending_wire_events: [],
     lock_digest_by_ws: Map::new(),
