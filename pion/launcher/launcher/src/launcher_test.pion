@@ -298,3 +298,14 @@ test "a retired engine and an unavailable engine give distinct notices" {
   debug_assert(node_notice("moonbit", "") == "the station engine \"moonbit\" is retired; starting Node instead", "retired")
   debug_assert(node_notice("pion", "not usable") == "not usable; falling back to Node", "fallback")
 }
+
+test "the last good Pion is kept as a release holds it, so its --version reads the kept BUILD" {
+  debug_assert(kept_binary("data/run/pion-last-good/") == "data/run/pion-last-good/station/" + pion_file, "kept beside station/")
+  debug_assert(release_of("/opt/app/station/" + pion_file) == "/opt/app/", "unix release")
+  debug_assert(release_of("C:\\app\\station\\" + pion_file) == "C:\\app\\", "windows release")
+  debug_assert(release_of("C:/Users/a b/app/station\\" + pion_file) == "C:/Users/a b/app/", "mixed separators")
+  debug_assert(release_of(kept_binary("data/run/pion-last-good/")) == "data/run/pion-last-good/", "the kept one's BUILD")
+  debug_assert(release_of(pion_file) == "", "no directory")
+  debug_assert(release_of("station/" + pion_file) == "", "no release directory")
+  debug_assert(version_timed_out() == "stillfail-station-pion --version timed out after 10s", "timeout notice")
+}
