@@ -1,6 +1,6 @@
 // Only the records and file presence needed by this page's last draw. Both a hit and
 // a miss last until the station writes its list or a file is kept or evicted; file presence is held for every page too
-// (`FileKeptCache`) while `file_kept` stands as read.
+// (`file_kept_cache`) while `file_kept` stands as read.
 import "base_codec"
 import "i18n"
 import "present"
@@ -532,8 +532,8 @@ fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : Strin
     None => deps.changed("files:" + source)
   }
   match name {
-    Some(n) => self.file_kept_cache.entries.remove(prefix + n)
-    None => self.file_kept_cache.forget(prefix)
+    Some(n) => self.file_kept_cache.remove(prefix + n)
+    None => self.file_kept_cache.forget_prefix(prefix)
   }
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
@@ -577,7 +577,7 @@ fn hrefs_in(text : String, origin~ : String = "") -> Array[String] {
 }
 
 /// Whether a picture of each file the page's messages and outbox hold is kept (`views.ts` `held`), of those the last
-/// draw did not say (`memo.held`) nor any page found as `file_kept` stands (`FileKeptCache`): all of them in one
+/// draw did not say (`memo.held`) nor any page found as `file_kept` stands (`file_kept_cache`): all of them in one
 /// statement (`FILE_KEPT_HAS_MANY`), by `station + "\u{1}" + owner + "\u{1}" + name`; none where nothing is kept yet (no
 /// `file_kept`), and nothing said of them where the read failed.
 fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, owner_of : (Option[String], Option[String]) -> Option[String]) -> Map[String, Bool] {
@@ -601,7 +601,7 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
         let key = station + "\u{1}" + owner + "\u{1}" + name
         if memo.held.contains(key) || out.contains(key) { continue }
         // (as every page found it, where `file_kept` stands as it did)
-        match if usable { cache.entries.get(key) } else { None } {
+        match if usable { cache.get(key) } else { None } {
           Some(b) => {
             out.set(key, b)
             continue
@@ -615,13 +615,11 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
     }
   }
   if pairs.length() == 0 { return out }
-  let gen = self.db.table_generation("file_kept")
-  let losses = self.db.soon_rollback_count()
   match self.db.all(FILE_KEPT_HAS_MANY, [kj_str(base_codec::json_stringify(base_codec::json_arr(pairs))), kj_str(station)]) {
     sql::SqlResult::Ok(rs) => {
       for r in rs { out.set(station + "\u{1}" + sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), true) }
       // (held for every page only where what was read stands: no write, rollback or deferred commit lost meanwhile)
-      if usable && gen == self.db.table_generation("file_kept") && losses == self.db.soon_rollback_count() {
+      if usable && cache.is_current(self.db) {
         for k in keys { cache.put(k, out.get(k).unwrap_or(false)) }
       }
     }
@@ -633,73 +631,8 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
   out
 }
 
-/// The most files `FileKeptCache` holds.
+/// The most files `file_kept_cache` holds.
 let FILE_KEPT_HELD : Int = 1024
-
-/// Whether a picture of each file asked by a page is kept (`draw_files_kept`), held for every page while `file_kept`
-/// stands as read (one database, its generation, no deferred commit lost, a handle whose rows are kept:
-/// `row_cache_trusted`), by `station \u{1} owner \u{1} name`, at most `FILE_KEPT_HELD`, the first held let go of
-/// first; let go of with the account and as the core stops. A read that failed, or found no `file_kept`, holds nothing.
-struct FileKeptCache {
-  mut db_id : Int
-  mut gen : Int64
-  mut losses : Int64
-  entries : Map[String, Bool]
-  mut keys : Array[String]
-  mut next : Int
-}
-
-fn FileKeptCache::new() -> FileKeptCache {
-  FileKeptCache::{ db_id: -1, gen: -1L, losses: -1L, entries: Map::new(), keys: [], next: 0 }
-}
-
-fn FileKeptCache::clear(self : FileKeptCache) -> Unit {
-  self.db_id = -1
-  self.gen = -1L
-  self.losses = -1L
-  self.entries.clear()
-  self.keys = []
-  self.next = 0
-}
-
-/// What is held let go of where it no longer stands on `db`; false where nothing may be held of it.
-fn FileKeptCache::settle(self : FileKeptCache, db : sql::Sql) -> Bool {
-  if db.is_closed() || !store::row_cache_trusted(db) {
-    self.clear()
-    return false
-  }
-  let gen = db.table_generation("file_kept")
-  let losses = db.soon_rollback_count()
-  if self.db_id != db.id || self.gen != gen || self.losses != losses {
-    self.entries.clear()
-    self.keys = []
-    self.next = 0
-    self.db_id = db.id
-    self.gen = gen
-    self.losses = losses
-  }
-  true
-}
-
-fn FileKeptCache::put(self : FileKeptCache, k : String, v : Bool) -> Unit {
-  if !self.entries.contains(k) {
-    if self.keys.length() < FILE_KEPT_HELD {
-      self.keys.push(k)
-    } else {
-      self.entries.remove(self.keys[self.next])
-      self.keys[self.next] = k
-      self.next = (self.next + 1) % FILE_KEPT_HELD
-    }
-  }
-  self.entries.set(k, v)
-}
-
-/// Those held of `prefix` (`station \u{1} owner \u{1}`) let go of.
-fn FileKeptCache::forget(self : FileKeptCache, prefix : String) -> Unit {
-  for k in self.entries.keys() {
-    if k.starts_with(prefix) { self.entries.remove(k) }
-  }
-}
 
 fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, lang : String) -> base_codec::Json {
   let owner_of = present::attachment_owner(present::hw_arr(view, "agents"))
@@ -863,44 +796,8 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
 }
 
 // A single hop from the origin. A deferred rollback can undo the row a read saw.
-struct StationNowCache {
-  mut db_id : Int
-  mut station_gen : Int64
-  mut losses : Int64
-  entries : Map[String, String]
-}
-
-fn StationNowCache::new() -> StationNowCache {
-  StationNowCache::{ db_id: -1, station_gen: -1L, losses: -1L, entries: Map::new() }
-}
-
 fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::SqlResult[String] {
-  let db = self.db
-  if db.is_closed() || !store::row_cache_trusted(db) {
-    return views::read_station_now(db, origin)
-  }
-  let cache = self.station_now_cache
-  let gen = db.table_generation("station")
-  let losses = db.soon_rollback_count()
-  if cache.db_id != db.id || cache.station_gen != gen || cache.losses != losses {
-    cache.entries.clear()
-    cache.db_id = db.id
-    cache.station_gen = gen
-    cache.losses = losses
-  }
-  match cache.entries.get(origin) {
-    Some(st) => return sql::SqlResult::Ok(st)
-    None => ()
-  }
-  let result = views::read_station_now(db, origin)
-  match result {
-    sql::SqlResult::Ok(st) if gen == db.table_generation("station") && losses == db.soon_rollback_count() => {
-      if cache.entries.length() >= 512 { cache.entries.clear() }
-      cache.entries.set(origin, st)
-    }
-    _ => ()
-  }
-  result
+  self.station_now_cache.get_or_try(self.db, origin, fn() { views::read_station_now(self.db, origin) })
 }
 
 // A record and the language determine the agent list. Pages keep their own references

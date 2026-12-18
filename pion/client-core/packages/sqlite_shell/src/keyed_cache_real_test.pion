@@ -1,0 +1,129 @@
+import "effect"
+import "sql"
+import "store"
+
+fn kc_must(ok : Bool, message : String) -> Unit {
+  if !ok { panic("keyed cache: " + message) }
+}
+
+fn kc_read(c : store::DbKeyedCache[Option[String]], db : sql::Sql) -> Option[String] {
+  window_ok(c.get_or_try(db, "kc", fn() { store::get_meta(db, "kc") }))
+}
+
+test "keyed cache: watched writes including raw SQL invalidate, unrelated writes keep hits" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(store::open_account_db(s.sh, "kc-writes")).db
+  let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
+  kc_must(kc_read(c, db).is_none(), "absent")
+  window_ok(store::put_meta(db, "kc", "first"))
+  kc_must(kc_read(c, db) == Some("first"), "insert")
+  let _ = window_ok(db.run("DELETE FROM chat WHERE id='unused'"))
+  let hit = c.get_or_try(db, "kc", fn() -> sql::SqlResult[Option[String]] { panic("unrelated write") })
+  kc_must(window_ok(hit) == Some("first"), "hit")
+  let _ = window_ok(db.run("UPDATE meta SET value='second' WHERE key='kc'"))
+  kc_must(kc_read(c, db) == Some("second"), "raw update")
+  let _ = window_ok(db.run("DELETE FROM meta WHERE key='kc'"))
+  kc_must(kc_read(c, db).is_none(), "raw delete")
+  db.close()
+  s.dispose()
+}
+
+test "keyed cache: a lost commit invalidates both lookups and incremental spans" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(store::open_account_db(s.sh, "kc-loss")).db
+  let c : store::DbKeyedCache[Option[String]] = store::DbKeyedCache::new(["meta"])
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let losses = db.soon_rollback_count()
+  let _ = window_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT INTO meta (key, value) VALUES ('kc', 'pending')")
+  }))
+  kc_must(kc_read(c, db) == Some("pending") && c.entries.contains("kc"), "pending")
+  let g = store::DbGuard::new(["meta"])
+  let _ = g.settle(db)
+  let before = db.table_generation("meta")
+  s.fail_commits = 1
+  kc_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "commit failed")
+  kc_must(!g.advance(db, [before], [db.table_generation("meta")]) && !g.is_valid(), "loss despite matching span")
+  kc_must(kc_read(c, db).is_none(), "rolled back")
+  db.close()
+  s.dispose()
+}
+
+test "keyed cache: unverified, read-only and closed handles bypass, errors retry" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(sql::Sql::open(s.sh, "kc-handles"))
+  let strict : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  let loose : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"], require_trusted=false)
+  let mut calls = 0
+  let load = fn() -> sql::SqlResult[Int] { calls += 1; sql::SqlResult::Ok(calls) }
+  kc_must(window_ok(strict.get_or_try(db, "k", load)) == 1 && strict.entries.length() == 0, "unverified")
+  kc_must(window_ok(loose.get_or_try(db, "k", load)) == 2 && loose.get("k") == Some(2), "loose")
+  kc_must(loose.get_or_try(db, "bad", fn() { db.run("DELETE FROM missing_table") }) is sql::SqlResult::Err(_), "error")
+  kc_must(loose.get("bad").is_none() && window_ok(loose.get_or_try(db, "bad", load)) == 3, "retry")
+  db.set_read_only(true)
+  for c in [strict, loose] {
+    let _ = window_ok(c.get_or_try(db, "k", load))
+    kc_must(c.entries.length() == 0, "read only")
+  }
+  db.set_read_only(false)
+  db.close()
+  for c in [strict, loose] {
+    let _ = window_ok(c.get_or_try(db, "k", load))
+    kc_must(c.entries.length() == 0, "closed")
+  }
+  kc_must(calls == 7, "all bypass reads ran")
+  s.dispose()
+}
+
+test "keyed cache: switching and reopening handles, FIFO after removal and reinsertion" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let a = window_ok(sql::Sql::open(s.sh, "kc-a"))
+  let b = window_ok(sql::Sql::open(s.sh, "kc-b"))
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"], max_entries=3, require_trusted=false)
+  kc_must(c.settle(a), "first")
+  c.put("a", 1)
+  kc_must(a.id != b.id && c.settle(b) && c.get("a").is_none(), "switch")
+  c.put("b", 2)
+  b.close()
+  let again = window_ok(sql::Sql::open(s.sh, "kc-b"))
+  kc_must(again.id != b.id && c.settle(again) && c.get("b").is_none(), "reopen")
+  for k in ["a", "b", "p1"] { c.put(k, 1) }
+  c.put("a", 2)
+  c.put("p2", 3)
+  kc_must(c.get("a").is_none() && c.entries.length() == 3, "update retained order")
+  c.remove("p1")
+  c.put("p1", 4)
+  c.put("c", 5)
+  kc_must(c.get("b").is_none() && c.get("p1") == Some(4), "FIFO after remove")
+  c.forget_prefix("p")
+  kc_must(c.entries.length() == 1 && c.get("c") == Some(5), "prefix")
+  for i in 0..<20 {
+    c.put(i.to_string(), i)
+    kc_must(c.entries.length() <= 3, "bounded")
+  }
+  a.close()
+  again.close()
+  s.dispose()
+}
+
+test "keyed cache: refuse stale loads and require both ends of every generation span" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = window_ok(store::open_account_db(s.sh, "kc-span")).db
+  let c : store::DbKeyedCache[Int] = store::DbKeyedCache::new(["meta"])
+  let read = c.get_or_try(db, "k", fn() -> sql::SqlResult[Int] {
+    window_ok(store::put_meta(db, "kc", "new"))
+    sql::SqlResult::Ok(1)
+  })
+  kc_must(window_ok(read) == 1 && c.entries.length() == 0, "write during read")
+  let g = store::DbGuard::new(["chat", "meta"])
+  let _ = g.settle(db)
+  let before = [db.table_generation("chat"), db.table_generation("meta")]
+  window_ok(store::delete_meta(db, "kc"))
+  let after = [db.table_generation("chat"), db.table_generation("meta")]
+  kc_must(g.advance(db, before, after) && g.is_current(db), "advanced")
+  kc_must(!g.advance(db, before, after) && !g.is_valid(), "stale start")
+  let _ = g.settle(db)
+  kc_must(!g.advance(db, after, before) && !g.is_valid(), "stale end")
+  db.close()
+  s.dispose()
+}

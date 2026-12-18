@@ -20,10 +20,7 @@ import "store"
 let MOVED_STATIONS_HELD : Int = 64
 
 struct MovedStationsCache {
-  mut db_id : Int64
-  mut moved_gen : Int64
-  mut losses : Int64
-  mut valid : Bool
+  guard_ : store::DbGuard
   /// `station + "\u{1}" + session` → where it is now, `None` where it never moved (or its walk ends nowhere).
   mut resolved : Map[String, Option[String]]
   /// station → its every move by session where it holds at most `store::MOVED_STATION_MOST`, `None` where it holds
@@ -32,14 +29,11 @@ struct MovedStationsCache {
 }
 
 fn MovedStationsCache::new() -> MovedStationsCache {
-  MovedStationsCache::{ db_id: -1L, moved_gen: -1L, losses: -1L, valid: false, resolved: Map::new(), stations: Map::new() }
+  MovedStationsCache::{ guard_: store::DbGuard::new(["moved"], require_trusted=false), resolved: Map::new(), stations: Map::new() }
 }
 
 fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
-  self.db_id = -1L
-  self.moved_gen = -1L
-  self.losses = -1L
-  self.valid = false
+  self.guard_.clear()
   self.resolved = Map::new()
   self.stations = Map::new()
 }
@@ -47,17 +41,9 @@ fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
 /// What is held let go of where it no longer stands on `db` (another database, `moved` written or rolled back, a
 /// deferred commit lost), and held from now as `db` stands.
 fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit {
-  let gen = db.table_generation("moved")
-  let id = db.id.to_int64()
-  let losses = db.soon_rollback_count()
-  if !self.valid || self.db_id != id || self.moved_gen != gen || self.losses != losses {
-    self.resolved = Map::new()
-    self.stations = Map::new()
-    self.valid = true
-    self.db_id = id
-    self.moved_gen = gen
-    self.losses = losses
-  }
+  if self.guard_.settle(db) is store::DbSettle::Kept { return }
+  self.resolved = Map::new()
+  self.stations = Map::new()
 }
 
 /// Where `session` of `station` is now, of the stations held whole: `Some(None)` where it never moved or its walk
@@ -104,7 +90,7 @@ fn MovedStationsCache::thread_never_moved(self : MovedStationsCache, station : S
 /// Whether what is held of `moved` may stand for it on the account's handle as it is now: never a handle held read-only
 /// or closed.
 fn ClientCore::moved_cache_usable(self : ClientCore) -> Bool {
-  !self.db.is_read_only() && !self.db.is_closed()
+  self.moved_cache.guard_.usable(self.db)
 }
 
 fn moved_failed(failed : Option[Array[Bool]]) -> Unit {

@@ -48,6 +48,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 
 ## What is made of a record is kept beside it
 
+- Use `store::DbKeyedCache` or `store::DbGuard` for new read caches. Do not repeat `db_id`, `table_generation` and
+  `soon_rollback_count` checks by hand. A failed deferred commit can undo a row the cache read.
+
 - A view made of one record is kept beside it through one mechanism (`kept_rows.pion`): its source table, made on
   first read or on every write, and its making version. Triggers drop a kept row whenever any writer changes its source;
   a hit reads no source record. A maker reads only its record and key; bump the making version whenever what it makes
