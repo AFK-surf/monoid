@@ -127,8 +127,10 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
   // says there is none, so the rows under it never move up a row while looked at), and the vault
   let access : Array[SettingsRow] = []
+  // (an org's workspace not locked has its safe mode kept by the org's console: no row of it here, security.pion's
+  // page still saying so to a way in from before)
   let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
-  if managed || lock is None || settings::flag(lock, "available") {
+  if !managed && (lock is None || settings::flag(lock, "available")) {
     let attention = sfbase::count(lock, "attention")
     let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
     let said = if managed {
@@ -276,7 +278,31 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       settings::build_version()
     }, words=settings_words_about)],
   })
-  parts
+  settings_parts_shown(parts, here.workspace)
+}
+
+///|
+/// The rows of the workspace's features that show in workspace `ws` (sfbase::workspace_feature_allowed: none its org
+/// hid from the person), and a group only where it keeps a row: never a heading over nothing.
+fn settings_parts_shown(parts : Array[SettingsPart], ws : String) -> Array[SettingsPart] {
+  let out : Array[SettingsPart] = []
+  for part in parts {
+    let rows = collections::arr_filter(part.rows, fn(r) { settings_row_shown(ws, r.key) })
+    if !rows.is_empty() {
+      out.push(SettingsPart::{ ..part, rows: rows })
+    }
+  }
+  out
+}
+
+///|
+/// Whether the settings' row `key` shows in workspace `ws`: a row of a feature its org can hide, unless it hid it.
+pub fn settings_row_shown(ws : String, key : String) -> Bool {
+  match key {
+    "vault" | "stations" | "connects" | "profiles" | "tags" | "presets" | "progress" | "memory" | "mcp" | "jobs" | "plugins" | "archiving" | "backup" | "usage" =>
+    sfbase::workspace_feature_allowed(ws, key)
+    _ => true
+  }
 }
 
 ///|

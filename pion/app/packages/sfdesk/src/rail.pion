@@ -97,7 +97,7 @@ fn board_rail_key(ws : String) -> String {
 /// Where 看板 stands among workspace `ws`'s rail's other places `places` (the core's): as kept (board_rail_key), else
 /// after 对话 (board_rail_default); None where it was taken out, or 实验性功能's 对话列表看板视图 is off.
 fn board_rail_at(src : sfbase::Source, ws : String, places : Array[String]) -> Option[Int] {
-  guard sfbase::board_feature.get() else { return Option::None }
+  guard sfbase::board_feature.get() && sfbase::workspace_feature_allowed(ws, "board") else { return Option::None }
   match settings::text(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "sidebars"), board_rail_key(ws)) {
     "closed" => Option::None
     said =>
@@ -295,9 +295,10 @@ pub fn list_mode(src : sfbase::Source, w : sfbase::Workspace) -> Int {
 
 ///|
 /// Whether `place` may stand in workspace `ws`'s rail: not 我参与的 where its lists are the person's own alone
-/// (`sfbase::workspace_chats_mine_only`), 对话 being that already.
+/// (`sfbase::workspace_chats_mine_only`), 对话 being that already, nor a feature its org hid from the person
+/// (`sfbase::workspace_place_allowed`).
 fn rail_place_allowed(ws : String, place : String) -> Bool {
-  !(place == "mine" && sfbase::workspace_chats_mine_only(ws))
+  !(place == "mine" && sfbase::workspace_chats_mine_only(ws)) && sfbase::workspace_place_allowed(ws, place)
 }
 
 ///|
@@ -305,7 +306,7 @@ fn rail_place_allowed(ws : String, place : String) -> Bool {
 /// (`sfbase::workspace_chats_mine_only`: 我参与的 is no place of its own there, rail_items).
 fn rail_list_place(src : sfbase::Source, w : sfbase::Workspace) -> String {
   let list = list_place(list_mode(src, w))
-  if list == "mine" && sfbase::workspace_chats_mine_only(w.id) { "chats" } else { list }
+  if (list == "mine" && sfbase::workspace_chats_mine_only(w.id)) || !sfbase::workspace_place_allowed(w.id, list) { "chats" } else { list }
 }
 
 ///|
@@ -866,18 +867,19 @@ fn rail_stations_label_now(src : sfbase::Source, ws : String) -> String {
 fn rail_keep_told(src : sfbase::Source, ws : String, items : Array[String], answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
   // (a plugin's applet is no place the core keeps: it stands where the rail_items puts it)
   let rest = collections::arr_filter(rail_own(items), fn(i) { i != "board" })
-  // (我参与的 kept where it stood while the workspace's lists are the person's own alone: rail_items leaves it out, and
-  // the rail changed meanwhile must not take it away for when they are not)
-  if !sfbase::workspace_chats_mine_only(ws) || rest.contains("mine") {
-    ()
-  } else {
-    match collections::arr_search_by(words_in(settings::items(rail_of(src, ws), "items")), fn(i) { i == "mine" }) {
-      Some(idx) => collections::arr_insert(rest, if idx <= rest.length() { idx } else { rest.length() }, "mine")
-      None => ()
+  // (a place kept where it stood while rail_items leaves it out: 我参与的 while the workspace's lists are the person's
+  // own alone, a feature its org hides from the person; the rail changed meanwhile must not take it away for when it
+  // shows again)
+  let kept = words_in(settings::items(rail_of(src, ws), "items"))
+  for idx in 0..<kept.length() {
+    let p = kept[idx]
+    if !rest.contains(p) && p != "board" && !p.starts_with("plugin:") && !rail_place_allowed(ws, p) {
+      collections::arr_insert(rest, if idx <= rest.length() { idx } else { rest.length() }, p)
     }
   }
   let said : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("rails", codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [(ws, codec::Json::Array(collections::arr_map(rest, fn(i) { codec::Json::String(i) })))]; collections::ordered_map_from_array(pairs) })))])
-  if sfbase::board_feature.get() {
+  // (看板's place kept as it was while the workspace's org hides it: the rail moved meanwhile never closes it)
+  if sfbase::board_feature.get() && sfbase::workspace_feature_allowed(ws, "board") {
     let at = match collections::arr_search_by(items, fn(i) { i == "board" }) {
       Some(i) if i == board_rail_default(rest) => codec::Json::Null
       Some(i) => codec::Json::String(i.to_string())

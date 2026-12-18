@@ -204,6 +204,9 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
   let along = match along { Some(v2) => v2, None => .End }
   let src = match src { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
+  // (已归档 and 等我处理 none where the workspace's org hid them from the person)
+  let waiting = waiting && signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "attention") })
+  let archive_ok = signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "archive") })
   let archive = match archive { Some(v2) => v2, None => Option::None }
 
   let pressed : signals::Signal[Option[String]] = signals::signal(Option::None)
@@ -242,7 +245,9 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
       items.push(Option::None)
     }
     items.push(item("hidden", "web-main.filter.hidden"))
-    items.push(item("archive", "web-main.filter.archived"))
+    if archive_ok {
+      items.push(item("archive", "web-main.filter.archived"))
+    }
   } else {
     if !mine_only {
       items.push(item("all", "web-main.filter.chats.all"))
@@ -254,8 +259,10 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
     }
     items.push(item("watching", "web-main.filter.watching"))
     items.push(item("hidden", "web-main.filter.hidden"))
-    items.push(Option::None)
-    items.push(item("archive", "web-main.filter.archived"))
+    if archive_ok {
+      items.push(Option::None)
+      items.push(item("archive", "web-main.filter.archived"))
+    }
   }
   sf::menu(items, from=from, along=along)
   filter_menu_serial.v = sf::last_presented()
@@ -690,9 +697,10 @@ fn cvp_comma_scope_row_node(parent : view::View, scope_now : () -> String, in_po
 /// when archive filter candidates exist (`archive` carries `archive_side`'s signals & view).
 fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown : String, pressed : signals::Signal[Option[String]], go : (String) -> Unit, in_board? : Bool, along? : view::Along, archive? : Option[ArchiveFilter], waiting? : Bool) -> Unit {
   let in_board = match in_board { Some(x) => x, None => false }
-  let waiting = match waiting { Some(x) => x, None => false }
+  let waiting = (match waiting { Some(x) => x, None => false }) && signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "attention") })
   let along = match along { Some(x) => x, None => .End }
   let archive = match archive { Some(x) => x, None => Option::None }
+  let archive_ok = signals::untracked(fn() { sfbase::workspace_feature_allowed(ws, "archive") })
 
   let in_archive = shown == "archive"
   // (a workspace whose lists are the person's own alone: no 全部会话 to pick, and on the board no scope at all)
@@ -1127,10 +1135,12 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             close()
           }, comma=comma)
         }
-        filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { false }, fn() {
-          go("archive")
-          close()
-        }, comma=comma)
+        if archive_ok {
+          filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { false }, fn() {
+            go("archive")
+            close()
+          }, comma=comma)
+        }
       }, loc="src/sfpages/sidebar.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/sidebar.pion@stillfail")

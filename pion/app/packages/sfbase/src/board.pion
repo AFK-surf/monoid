@@ -229,7 +229,8 @@ fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
 ///|
 /// Whether workspace `ws` shows its chats as the board on this device (else its list).
 pub fn board_on_of(src : Source, ws : String) -> Bool {
-  guard board_feature.get() else { return false }
+  // (its org hiding the board from the person shows the list, whatever this device chose)
+  guard board_feature.get() && workspace_feature_allowed(ws, "board") else { return false }
   board_rev.get() |> ignore
   match collections::ordered_map_get_mapkey(board_views_here, ws) {
     Some(on) => on

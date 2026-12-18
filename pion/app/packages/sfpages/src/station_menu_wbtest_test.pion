@@ -35,3 +35,26 @@ test "a station's menu leaves out what it does not offer, one line before what t
     if !(collections::opt_unwrap(collections::opt_unwrap(collections::arr_last(entries))).danger) { panic("assertion failed at station_menu_wbtest.mbt:35: expected true") }
   }
 }
+
+///|
+test "a station its workspace's org owns: its menu has no rename, tasks mode, retire or remove, only what uses it" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fix_org_said("2")
+  let src = sffixture::fixture("settings")
+  // (the workspaces' list read, as every frame reads it: what the org allows is held of it)
+  sfbase::workspace_in_view(src) |> ignore
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let station : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("mine", codec::Json::True)]))
+  let managed = settings::station_org_managed(core, here, "st1")
+  let icons = collections::arr_map(station_menu_items(core, here, Some(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  sffixture::fix_org_said("")
+  if !managed { panic("the org's station not seen as the org's") }
+  if !(icons == ["power"]) { panic("org station menu: " + icons.join(",")) }
+  if settings::station_byod_here(core, here) { panic("an org binding its stations lets people bring their own") }
+}

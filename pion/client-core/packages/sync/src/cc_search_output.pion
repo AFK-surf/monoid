@@ -362,7 +362,9 @@ fn ClientCore::search_track_times(self : ClientCore, id : Int64, value : base_co
 struct SearchWholeCtx {
   hint : String
   now_ms : Int64
-  places : Option[Array[(String, Option[String])]]
+  /// Every account's workspaces (`xshare_places`), read once for the whole: each row's `places` made of it by its own
+  /// workspace (xshare_roles_for).
+  places : Array[XsharePlace]
   briefs_of : Map[String, Array[views::StationBrief]]
   members_of : Map[String, views::Members]
   part_of : Map[String, base_codec::Json]
@@ -379,7 +381,7 @@ fn ClientCore::search_whole_ctx(self : ClientCore) -> SearchWholeCtx {
   SearchWholeCtx::{
     hint: self.current_archive_hint(),
     now_ms: self.choose_now(),
-    places: self.xshare_place_roles(),
+    places: self.xshare_places(),
     briefs_of: Map::new(),
     members_of: Map::new(),
     part_of: Map::new(),
@@ -604,7 +606,7 @@ fn ClientCore::search_listed_whole(
   // again)
   let whole = match views::project_chat_row_of_record(
     self.db, station, session, id, read, raw, briefs, marks, ctx.now_ms, self.lang, true, archive_hint=Some(ctx.hint),
-    fails_gone~, places=ctx.places, changing=self.search_ctx_changing(ctx, station),
+    fails_gone~, places=xshare_roles_for(ctx.places, xshare_ws_of(station)), changing=self.search_ctx_changing(ctx, station),
     has_draft=self.search_ctx_has_draft(ctx, station, session),
   ) {
     sql::SqlResult::Ok((w, raw_whole)) => with_row_origin_links(w, raw_whole, part)

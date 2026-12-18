@@ -1761,7 +1761,12 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
         let now = m()
         if now.mine { comma_lifted_message(now).text } else { now.text }
       },
-      go: fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) },
+      // (多选 to share it as a picture none where its workspace's org hid sharing from the person)
+      go: if sfbase::chat_share_allowed_at(here.station) {
+        fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) }
+      } else {
+        sfbase::message_pick_none
+      },
     })
     None => Option::None
   }

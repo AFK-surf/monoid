@@ -507,7 +507,8 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
         if xshare_place(out, id).is_some() || !self.can_read_workspace(id) {
           continue
         }
-        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon") })
+        let (org, outside) = xshare_org_of(w)
+        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside })
       }
     }
     _ => ()
@@ -538,18 +539,11 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
   out
 }
 
-/// Every account's workspaces as `(id, role)` pairs for `views::project_chat_row_*` (`views.ts` `#rowMenu`).
+/// Every account's workspaces a chat of workspace `here` may be shared with, and `here` itself, as `(id, role)` pairs
+/// for `views::project_chat_row_*` (`views.ts` `#rowMenu`): those its org keeps it from left out (xshare_roles_for).
 /// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
-fn ClientCore::xshare_place_roles(self : ClientCore) -> Option[Array[(String, Option[String])]] {
-  let places = self.xshare_places()
-  if places.length() == 0 {
-    return None
-  }
-  let out : Array[(String, Option[String])] = []
-  for p in places {
-    out.push((p.id, p.role))
-  }
-  Some(out)
+fn ClientCore::xshare_place_roles(self : ClientCore, here : String) -> Option[Array[(String, Option[String])]] {
+  xshare_roles_for(self.xshare_places(), here)
 }
 
 // ── a new device met face to face, of another account's lock ──

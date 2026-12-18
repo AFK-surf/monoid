@@ -277,12 +277,14 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           side_tab_open(src, r, "jobs")
         }
       }))
+      // (远程's screens, terminals and browsers none where the workspace's org hid 远程 from the person)
+      let remote_ok = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "remote")
       match view {
         Some(v) => {
-          if sfbase::chat_has_remote(v) {
+          if sfbase::chat_has_remote(v) && remote_ok {
             offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(r, v.screens, v.can_terminal(), src=Some(src)) }))
           }
-          if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() {
+          if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() && remote_ok {
             all.push(sfpages::Offered::{
               id: "chat.terminal",
               group: "chat",
@@ -296,7 +298,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               run: fn() { sfbase::chat_remote_first(r, [], true, src=Some(src)) },
             })
           }
-          if v.can_browser() {
+          if v.can_browser() && remote_ok {
             all.push(sfpages::Offered::{
               id: "chat.browser",
               group: "chat",
@@ -391,7 +393,8 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
   }
   offer(action_offered("settings", "settings", fn() { open_settings() }))
   offer(action_offered("shortcuts", "keyboard", fn() { wide.keys_open.set(true) }))
-  all.push(sfpages::Offered::{
+  let remote_ok = sfbase::workspace_feature_allowed(w.id, "remote")
+  if remote_ok { all.push(sfpages::Offered::{
     id: "place.remote",
     group: "global",
     label: sf::t("web-main.rail.remote"),
@@ -402,10 +405,10 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
     version: "",
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
-  })
+  }) }
   // what is open now (远程's 正在打开), each by its name: remote_live_offered
-  // (the new 远程's alone: 实验性功能's remoteWorkspace)
-  for o in if sfbase::remote_workspace_on(src) { remote_live_offered() } else { [] } {
+  // (the new 远程's alone: 实验性功能's remoteWorkspace; none where the workspace's org hid 远程)
+  for o in if sfbase::remote_workspace_on(src) && remote_ok { remote_live_offered() } else { [] } {
     all.push(o)
   }
   // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)

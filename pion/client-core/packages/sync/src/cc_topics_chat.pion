@@ -1260,7 +1260,7 @@ fn ClientCore::chat_whole_row_shown(
   let from_record = raw.is_none()
   // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
   // whole: not where the viewer's marks read its thread to; else its record as held)
-  let places = self.xshare_place_roles()
+  let places = self.xshare_place_roles(xshare_ws_of(final_st))
   let made = match raw {
     Some(norm) => {
       let r = norm.as_json()

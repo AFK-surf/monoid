@@ -1,0 +1,95 @@
+// An org keeping its chats in (`org.allow_external_xshare: false`): what is offered and what is refused.
+
+import "base_codec"
+
+fn xo_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn xo_place(id : String, org : String, outside : Bool) -> XsharePlace {
+  XsharePlace::{ id, name: id, role: Some("owner"), emoji: None, icon: None, org, outside }
+}
+
+fn xo_ids(xs : Array[XsharePlace]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(xs[i].id)
+  }
+  sb.to_string()
+}
+
+test "xshare_org_of: an org's id and whether it lets chats out, allowed where unsaid" {
+  let of = fn(t : String) -> (String, Bool) {
+    match base_codec::json_parse(t) {
+      base_codec::JsonParseResult::Ok(j) => xshare_org_of(j)
+      base_codec::JsonParseResult::Err(_) => panic("not JSON")
+    }
+  }
+  xo_must(of("{\"id\":\"w\"}") == ("", true), "of(\"{\\\"id\\\":\\\"w\\\"}\")")
+  xo_must(of("{\"org\":{\"id\":\"o\",\"name\":\"O\"}}") == ("o", true), "of(\"{\\\"org\\\":{\\\"id\\\":\\\"o\\\",\\\"name\\\":\\\"O\\\"}}\")")
+  xo_must(of("{\"org\":{\"id\":\"o\",\"allow_external_xshare\":false}}") == ("o", false), "of(\"{\\\"org\\\":{\\\"id\\\":\\\"o\\\",\\\"allow_external_xshare\\\":false}}\")")
+  xo_must(of("{\"org\":{\"id\":\"o\",\"allow_external_xshare\":true}}") == ("o", true), "of(\"{\\\"org\\\":{\\\"id\\\":\\\"o\\\",\\\"allow_external_xshare\\\":true}}\")")
+}
+
+test "xshare offered: an org keeping chats in offers its own workspaces and those already shared with, no other" {
+  let here = xo_place("a", "o", false)
+  let same = xo_place("b", "o", false)
+  let other_org = xo_place("c", "p", true)
+  let personal = xo_place("d", "", true)
+  let places = [here, same, other_org, personal]
+  let others = [same, other_org, personal]
+  xo_must(xo_ids(xshare_offerable(places, "a", others, [])) == "b", "xo_ids(xshare_offerable(places, \"a\", others, []))")
+  xo_must(xo_ids(xshare_offerable(places, "a", others, ["d"])) == "b,d", "xo_ids(xshare_offerable(places, \"a\", others, [\"d\"]))")
+  // (an org letting chats out, or a workspace of none, offers every other as before)
+  let open = [xo_place("a", "o", true), same, other_org, personal]
+  xo_must(xo_ids(xshare_offerable(open, "a", others, [])) == "b,c,d", "xo_ids(xshare_offerable(open, \"a\", others, []))")
+  let mine = [xo_place("d", "", true), here, same, other_org]
+  xo_must(xo_ids(xshare_offerable(mine, "d", [here, same, other_org], [])) == "a,b,c", "xo_ids(xshare_offerable(mine, \"d\", [here, same, other_org], []))")
+  // (an org of one workspace keeping chats in: nothing to offer)
+  xo_must(xo_ids(xshare_offerable([here, other_org], "a", [other_org], [])) == "", "xo_ids(xshare_offerable([here, other_org], \"a\", [other_org], []))")
+}
+
+test "xshare asked: a workspace outside the org newly given the chat is refused, one it had kept or let go" {
+  let places = [xo_place("a", "o", false), xo_place("b", "o", false), xo_place("c", "p", true)]
+  xo_must(xshare_outside_refused("en", places, "a", ["b"], []) is None, "xshare_outside_refused(\"en\", places, \"a\", [\"b\"], []) is None")
+  match xshare_outside_refused("en", places, "a", ["b", "c"], []) {
+    Some(e) => xo_must(e.code == "forbidden", "e.code")
+    None => panic("outside refused")
+  }
+  xo_must(xshare_outside_refused("en", places, "a", ["b", "c"], [("c", "C")]) is None, "xshare_outside_refused(\"en\", places, \"a\", [\"b\", \"c\"], [(\"c\", \"C\")]) is None")
+  xo_must(xshare_outside_refused("en", places, "a", [], [("c", "C")]) is None, "xshare_outside_refused(\"en\", places, \"a\", [], [(\"c\", \"C\")]) is None")
+  // (a workspace the viewer is not in is never newly given it)
+  xo_must(xshare_outside_refused("en", places, "a", ["z"], []) is Some(_), "xshare_outside_refused(\"en\", places, \"a\", [\"z\"], []) is Some(_)")
+  // (an org letting chats out refuses none)
+  let open = [xo_place("a", "o", true), xo_place("c", "p", true)]
+  xo_must(xshare_outside_refused("en", open, "a", ["c", "z"], []) is None, "xshare_outside_refused(\"en\", open, \"a\", [\"c\", \"z\"], []) is None")
+}
+
+test "a chat row's places: those its workspace may reach and itself, an org keeping chats in leaving the rest out" {
+  let places = [xo_place("a", "o", false), xo_place("b", "o", false), xo_place("c", "p", true), xo_place("d", "", true)]
+  let ids = fn(r : Option[Array[(String, Option[String])]]) -> String {
+    match r {
+      Some(xs) => {
+        let sb = StringBuilder::new()
+        for i in 0..<xs.length() {
+          if i > 0 {
+            sb.write_string(",")
+          }
+          sb.write_string(xs[i].0)
+        }
+        sb.to_string()
+      }
+      None => "-"
+    }
+  }
+  xo_must(ids(xshare_roles_for(places, "a")) == "a,b", "org keeping chats in: its own")
+  xo_must(ids(xshare_roles_for(places, "d")) == "a,b,c,d", "a workspace of none: every one")
+  xo_must(ids(xshare_roles_for(places, "c")) == "a,b,c,d", "an org letting chats out: every one")
+  xo_must(ids(xshare_roles_for([xo_place("a", "o", false), xo_place("d", "", true)], "a")) == "a", "alone in its org: itself")
+  xo_must(ids(xshare_roles_for([], "a")) == "-", "none known yet")
+}

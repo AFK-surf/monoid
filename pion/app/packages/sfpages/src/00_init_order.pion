@@ -10001,7 +10001,7 @@ let ex_qr_mark_side : Double = 14.0
 let ex_shot_prefix : String = "share-excerpt/shot"
 
 // origin: share_excerpt_card.mbt:54:1:87:120
-let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])]] = collections::ordered_map_new()
+let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]] = collections::ordered_map_new()
 
 // origin: share_excerpt_card.mbt:58:1:39:51
 let excerpt_resolver_seq : signals::Ref[Int] = signals::ref_new(0)

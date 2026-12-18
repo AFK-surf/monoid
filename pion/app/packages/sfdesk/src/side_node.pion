@@ -521,7 +521,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
             }
             Option::None => sf::t("web-main.filter.chats.named", args=[("named", filter_named(shown()))])
           }
-        }, "filter", fn() { if folders_on() || archive_panel_on() { [] } else { filter_glass_rows(shown(), mine_only=collections::opt_map(workspace(), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false)) } }, dot=narrowed)
+        }, "filter", fn() { if folders_on() || archive_panel_on() { [] } else { filter_glass_rows(shown(), mine_only=collections::opt_map(workspace(), fn(w) { sfbase::workspace_chats_mine_only(w.id) }).unwrap_or(false), archive=collections::opt_map(workspace(), fn(w) { sfbase::workspace_feature_allowed(w.id, "archive") }).unwrap_or(true)) } }, dot=narrowed)
       }, loc="src/sfdesk/side_node.pion@stillfail")
       if signals::untracked(sf::comma_look_now) {
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
@@ -748,8 +748,9 @@ fn sidebar_glass_node(k : view::View, key : String, title : () -> String, icon :
 
 ///|
 /// The filter's menu in the system's glass (filter_button's there): each list it shows, the one `shown` now ticked.
-fn filter_glass_rows(shown : String, mine_only? : Bool) -> Array[(String, String, Bool, String, Bool)] {
+fn filter_glass_rows(shown : String, mine_only? : Bool, archive? : Bool) -> Array[(String, String, Bool, String, Bool)] {
   let mine_only = match mine_only { Some(x) => x, None => false }
+  let archive = match archive { Some(x) => x, None => true }
   // (a workspace whose lists are the person's own alone: no 全部会话, its `chats` the person's own)
   let now = if shown == "chats" { if mine_only { "mine" } else { "all" } } else { shown }
   let every = [
@@ -759,7 +760,7 @@ fn filter_glass_rows(shown : String, mine_only? : Bool) -> Array[(String, String
     ("hidden", "web-main.filter.hidden"),
     ("archive", "web-main.filter.archived"),
   ]
-  let rows = if mine_only { collections::arr_filter(every, fn(p) { p.0 != "all" }) } else { every }
+  let rows = collections::arr_filter(every, fn(p) { !(mine_only && p.0 == "all") && (archive || p.0 != "archive") })
   collections::arr_map(rows, fn(p) { ("sidebar/filter/" + p.0, sf::t(p.1), p.0 == now, "", false) })
 }
 
