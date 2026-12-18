@@ -350,7 +350,9 @@ fn handoff_handle_prepare(
   let cfg = base_codec::json_obj(read_config_fields_local(data))
   let home = failover_home_ws(w_opt, data)
   // TOCTOU defense + P2-8 station session cap check before any DB write.
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws)?
+  // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
+  let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~)?
   let known = prop(sess, "knownConnect")
   let known_id = { let v = field(known, "id"); if v != "" { v } else { field(sess, "connect") } }
   let known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }

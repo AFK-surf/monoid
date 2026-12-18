@@ -723,7 +723,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       match resolve_due_refill(db, cfg, owner, key, srow, last, now_ms, now_mono_ms, home=home, w_opt=Some(w)) {
         Some(spec) => {
           refill_spec = Some(spec)
-          let _ = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, home, now_ms, srow, key, text_column(srow, "runtime"), text_column(srow, "profile"), pinned)
+          let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
         }
         None => continue
       }

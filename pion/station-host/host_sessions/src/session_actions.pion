@@ -163,6 +163,9 @@ fn stop_session_at(
       if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
+      // (a rate-limited turn held while another station is asked for a subscription: its handoff's end settles it as
+      // stopped, never taken up again here, handoff_subscription.pion)
+      stop_parked_rate_limit_run(owner, key)
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
       let waiting = owner.waiting.contains(key) || (match is_waiting_in_db(db, key) {
         Ok(b) => b

@@ -83,6 +83,9 @@ pub struct CrossStationHandoffJob {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  // Asked to a station with a subscription free (an automatic handoff off spent subscriptions): a target with only
+  // billed-per-use accounts left refuses it, so a pay-per-use key here stays the last resort.
+  pub subscription_only : Bool
 }
 
 pub struct CrossStationHandoffOutcome {
@@ -104,6 +107,7 @@ pub struct CrossStationHandoffOutcome {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  pub subscription_only : Bool
 }
 
 pub struct HandoffActivateJob {
@@ -241,6 +245,7 @@ fn format_cross_station_handoff_note(
 fn may_have_run_handoff_error(err : String) -> Bool {
   let low = station_common::ascii_lower(err)
   if low.contains("no usable account") ||
+  low.contains("no usable subscription account") ||
   low.contains("no available account") ||
   low.contains("not a station of this workspace") ||
   low.contains("not a full station") ||
@@ -272,7 +277,9 @@ fn is_route_conflict_error(err : String) -> Bool {
 
 /// Checks `describe.scheduling.accountSummary` for a usable non-full bucket matching `(runtime, model)`.
 /// Cross-runtime buckets match ONLY when they explicitly declare `models` containing `model`.
-fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String]) -> String {
+/// `subscription_only`: a bucket billed per use (`billing` "metered") is none; one saying no billing (an older station)
+/// still counts, its target refusing for itself (`handoff_admit_local`).
+fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String], subscription_only~ : Bool = false) -> String {
   let summary = match prop(prop(described, "scheduling"), "accountSummary") {
     Arr(xs) => xs
     _ => return "unknown"
@@ -289,6 +296,7 @@ fn peer_summary_capacity(described : base_codec::Json, runtime : String, model :
       _ => false
     }
     if !same_rt && !cross_rt { continue }
+    if subscription_only && field(bucket, "billing") == "metered" { continue }
     if field(bucket, "circuit") == "open" || prop(bucket, "usable") is Bool(false) || prop(bucket, "spent") is Bool(true) { continue }
     let cap = match base_codec::json_get(bucket, "maxSessions") {
       Some(Num(n, _)) => n.to_int()
@@ -404,6 +412,8 @@ fn handoff_is_locally_exhausted(
   rt : String,
   prof_id : String,
   pinned : Bool,
+  // (subscriptions alone: a billed-per-use key left here does not count, `select_profile_with_config`'s `only_paid`)
+  only_paid~ : Bool = false,
 ) -> Bool {
   if pinned || parse_session_profiles(row).length() > 0 { return false }
   let model = optional(text_column(row, "model"))
@@ -415,7 +425,7 @@ fn handoff_is_locally_exhausted(
   if in_among && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], [], false, moving=true, snap~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], [], false, only_paid=only_paid, moving=true, snap~) {
     Ok(_) => false
     Err(_) => true
   }
@@ -432,6 +442,8 @@ fn handoff_admit_local(
   runtime : String,
   model : Option[String],
   ws : String,
+  // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
+  subscription_only~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
   let (pending_total, _) = connect_pending_starts(db, owner)
   match station_sessions_full(cfg, owner.active.length() + pending_total) {
@@ -439,9 +451,20 @@ fn handoff_admit_local(
     None => ()
   }
   let snap = Some(ProfileStatusSnapshot::load(db))
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, moving=true, snap~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~) {
     Ok((rt, prof)) => Ok((rt, prof))
+    Err(_) if subscription_only => Err("no usable subscription account on target station")
     Err(_) => Err("no usable account on target station")
+  }
+}
+
+/// Whether the account session `key` runs on is billed per use (`station_drivers::billed_per_use`, the one judgment of
+/// the station): such a session gives up no key for another station. An account no longer in config.json (a borrowed
+/// lease taken back) is none, so its session looks for a subscription elsewhere first too.
+fn handoff_profile_is_billed_api(w_opt : Option[World], cfg : base_codec::Json, data : String, prof_id : String, rt : String) -> Bool {
+  match failover_profile_config(w_opt, cfg, data, prof_id, rt) {
+    Ok(p) => station_drivers::billed_per_use(p)
+    Err(_) => false
   }
 }
 

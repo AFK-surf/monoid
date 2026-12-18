@@ -48,6 +48,7 @@ pub struct NativeChatHandoffJob {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  pub subscription_only : Bool
 }
 
 pub struct NativeChatHandoffOutcome {
@@ -70,6 +71,7 @@ pub struct NativeChatHandoffOutcome {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  pub subscription_only : Bool
 }
 
 pub struct NativeChatActivateJob {
@@ -223,6 +225,7 @@ fn try_submit_native_chat_handoff(
   error_msg : String,
   fail_kind : TurnFailKind,
   pending_reply : Option[host_http::Pending],
+  subscription_only~ : Bool = false,
 ) -> Result[Int64, String] {
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws)?
   let policy_json = match sched_policy_standing(db, elig.ws) {
@@ -243,7 +246,7 @@ fn try_submit_native_chat_handoff(
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count,
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
-    turn, error_msg, fail_kind, pending_reply,
+    turn, error_msg, fail_kind, pending_reply, subscription_only,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
@@ -450,6 +453,7 @@ fn execute_native_chat_handoff_with(
       ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
       thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, error: err,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
@@ -482,9 +486,13 @@ fn execute_native_chat_handoff_with(
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
         if !(prop(desc, "sessionChatHandoff") is Bool(true)) { continue }
+        // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
+        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
+        if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
-          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model))
+          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only)
           if cap == "none" { continue }
           match parse_station_load_candidate(c.0, idx, desc, false) {
             Some(sc) => {
@@ -617,6 +625,7 @@ fn execute_native_chat_handoff_with(
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
     ])
+    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {
       Ok(v) => v
       Err(e) => {
@@ -690,6 +699,7 @@ fn execute_native_chat_handoff_with(
       ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
       thread_b, target_link, handoff_id, exported_max_n, error: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   fail(last_err, false)

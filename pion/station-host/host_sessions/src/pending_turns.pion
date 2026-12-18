@@ -987,21 +987,31 @@ fn preturn_prepare_turn(
 ) -> Bool {
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
-  let (rt, prof_next) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
   // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
-  let row_conn = text_column(row, "connect")
-  let can_preturn_handoff = owner.failover.handoff_pool.is_some() && !pinned && parse_session_profiles(row).length() == 0 && (handoff_connect_is_routed(owner.data, row_conn) || row_conn == "chat" || row_conn == "stillfail" || row_conn == "ember")
-  let recent_handoff_fail = match owner.failover.handoff_failed_at.get(key) {
-    Some(at) if now_ms - at < 30000L => true
-    Some(_) => { let _ = owner.failover.handoff_failed_at.remove(key); false }
-    None => false
-  }
-  if can_preturn_handoff && !recent_handoff_fail && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_next, pinned) {
-    let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
-    if skip_mark != "skip" && try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None).is_ok() {
+  let can_handoff = handoff_auto_eligible(owner, row, key, pinned, now_ms)
+  // (a failed pre-turn handoff's next pick here is made once without asking another station again)
+  let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+  if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+  // A subscription's session asks another station for a subscription before any billed-per-use key here
+  // (handoff_subscription.pion); one already on such a key, or that cannot be handed off, picks as before.
+  let sub_first = can_handoff && skip_mark != "skip" && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_in, rt_in)
+  let (rt, prof_next) = if sub_first {
+    let (rt_sub, prof_sub) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned, only_paid=true)
+    if !handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned, only_paid=true) {
+      (rt_sub, prof_sub)
+    } else if try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true).is_ok() {
+      return false
+    } else {
+      // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
+      maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned)
+    }
+  } else {
+    let (rt_any, prof_any) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
+    if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) &&
+    try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None).is_ok() {
       return false
     }
-    if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+    (rt_any, prof_any)
   }
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
   match w_opt {
