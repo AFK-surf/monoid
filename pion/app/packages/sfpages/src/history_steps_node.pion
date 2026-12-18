@@ -2317,6 +2317,8 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
         return Option::None
       }
       let turn_kind = if !it.has_turn() { 0 } else if it.turn_time() != "" { 2 } else { 1 }
+      // (a group's shape is its kind alone: one that came typed never read into JSON for it)
+      if it.body_kind().0 == "group" { return Some(turn_kind) }
       let body = settings::field(Some(it.json()), "body")
       let content = settings::field(body, "content")
       let base = match settings::text(body, "kind") {

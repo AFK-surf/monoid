@@ -18,14 +18,14 @@ struct MemberRef {
 #derive(Eq)
 enum RefOffer {
   MemberRefRow(MemberRef)
-  ChatRefRow(codec::Json)
+  ChatRefRow(sfbase::FoundChat)
   StationRefRow(sfbase::Station)
 }
 
 fn ref_offer_key(x : RefOffer) -> String {
   match x {
     MemberRefRow(m) => "member/" + m.email
-    ChatRefRow(row) => "chat/" + settings::text(Some(row), "station") + "\t" + settings::text(Some(row), "id")
+    ChatRefRow(row) => "chat/" + row.item.station + "\t" + row.item.id
     StationRefRow(s) => "station/" + s.address
   }
 }
@@ -33,7 +33,7 @@ fn ref_offer_key(x : RefOffer) -> String {
 fn ref_offer_title(x : RefOffer) -> String {
   match x {
     MemberRefRow(m) => m.name
-    ChatRefRow(row) => sfbase::chat_item(row).title
+    ChatRefRow(row) => row.item.title
     StationRefRow(s) => s.name
   }
 }

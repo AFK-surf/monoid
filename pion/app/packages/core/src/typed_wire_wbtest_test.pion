@@ -62,6 +62,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ChatLetters(_)) => "chatLetters;" + head.stringify()
     Some(core_bus::TypedView::Archive(_)) => "archive;" + head.stringify()
     Some(core_bus::TypedView::History(_)) => "history;" + head.stringify()
+    Some(core_bus::TypedView::Search(_)) => "search;" + head.stringify()
+    Some(core_bus::TypedView::ChatSearch(_)) => "chatSearch;" + head.stringify()
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
@@ -550,4 +552,30 @@ test "a kept station's move with no target chosen shows its modules when the sub
     c.unsubscribe(again)
   }
   tw_off()
+}
+
+test "what a search and a chat search find are found by their typed heads, which keep all but their rows" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let chat = base_codec::json_obj([("id", base_codec::json_str("a")), ("title", base_codec::json_str("A"))])
+  let j = base_codec::json_obj([("words", base_codec::json_arr([base_codec::json_str("m")])), ("items", base_codec::json_arr([chat])), ("messages", base_codec::json_arr([])), ("groups", base_codec::json_arr([]))])
+  for name in ["search", "chatSearch"] {
+    let s = client.subscribe(name)
+    let view = if name == "search" { core_bus::TypedView::Search(core_bus::typed_search_from_base(j)) } else { core_bus::TypedView::ChatSearch(core_bus::typed_chat_search_from_base(j)) }
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), view), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+    if !receive_said(mark, Option::None) { panic("not taken") }
+    guard s.value is Some(head) else { panic("no value") }
+    let said = if name == "search" { "search;{\"words\":[\"m\"]}" } else { "chatSearch;{\"words\":[\"m\"],\"messages\":[],\"groups\":[]}" }
+    if tw_rows(s.value) != said { panic("its head: " + head.stringify()) }
+    match typed_of(head) {
+      Some(core_bus::TypedView::Search(v)) => if v.items[0].item.title != "A" { panic("another search") }
+      Some(core_bus::TypedView::ChatSearch(v)) => if v.items[0].item.title != "A" { panic("another chat search") }
+      _ => panic("its rows not found by its value")
+    }
+    client.unsubscribe(s)
+  }
+  tw_off()
+  serve_end()
+  client.reset()
 }

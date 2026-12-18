@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -1449,4 +1450,17 @@ test "history toLatest glide interrupted by notched mouse wheel restores the jum
   t.run_for(ui::move_most_ms)
   assert_ok(t.query(.Button, label=to_latest) is Some(_), "notched wheel interrupting toLatest must clear gliding and restore jump-to-bottom button")
   steps_reset()
+}
+
+///|
+test "a group's row shape is read of its kind alone, never of its JSON" {
+  let t = core_bus::TypedHistoryItem::{
+    key: "g1", work: false, has_turn: true, turn_time: "", has_entries: false, entries_from: 0, entries_to: 0,
+    body_kind: "group", body_messages: false, raw: core_bus::BusJson::Null,
+  }
+  let decoded = sfbase::chat_typed_decoded.v
+  let j = sfpages_parse_json("{\"key\":\"g1\",\"turn\":{},\"body\":{\"kind\":\"group\",\"content\":{\"rows\":[]}}}")
+  let typed = steps_row_shape(Some(.Item(sfbase::HistoryItem::Typed(t), true)), "ws/st1", "group-shape")
+  if typed != Some(1) || steps_row_shape(Some(.Item(sfbase::HistoryItem::Json(j), true)), "ws/st1", "group-shape") != typed { panic("group shape") }
+  if sfbase::chat_typed_decoded.v != decoded { panic("read into JSON") }
 }
