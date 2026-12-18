@@ -154,12 +154,13 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, and
-/// `wsRecords` asked for 远程's kinds alone: one asked for others goes whole as JSON).
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `vaultItems`, `drive`, `usageWorkload`, `archive`, `notices`, `stationMove`, `chatLetters`, `chatThings`, `history`, `search`, `chatSearch`, `changelog`,
+/// `connectCandidates` of a station (the Hub's are its models: JSON), and `wsRecords` asked for 远程's kinds alone: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
   topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" ||
   topic.name == "notices" || topic.name == "stationMove" || topic.name == "chatThings" || topic.name == "chatLetters" || topic.name == "archive" || topic.name == "vaultItems" || topic.name == "history" ||
-  topic.name == "search" || topic.name == "chatSearch" ||
+  topic.name == "search" || topic.name == "chatSearch" || topic.name == "changelog" ||
+  (topic.name == "connectCandidates" && !(topic.param("station") is Some(base_codec::Json::Str("hub")))) ||
   (topic.name == "wsRecords" && (match topic.param("kinds") {
     None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("remote_folder,remote_item")) => true
     _ => false
@@ -188,6 +189,8 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     "chatThings" => core_bus::TypedView::ChatThings(core_bus::typed_chat_things_from_base(v))
     "chatLetters" => core_bus::TypedView::ChatLetters(core_bus::typed_chat_letters_from_base(v))
     "archive" => core_bus::TypedView::Archive(core_bus::typed_archive_from_base(v))
+    "changelog" => core_bus::TypedView::Changelog(core_bus::typed_changelog_from_base(v))
+    "connectCandidates" => core_bus::TypedView::ConnectCandidates(core_bus::typed_connect_candidates_from_base(v))
     "history" => core_bus::TypedView::History(match prev { Some((core_bus::TypedView::History(p), was)) => core_bus::typed_history_from_base(v, Some(p), was=was); _ => core_bus::typed_history_from_base(v, None) })
     "search" => core_bus::TypedView::Search(match prev { Some((core_bus::TypedView::Search(p), was)) => core_bus::typed_search_from_base(v, prev=p, was=was); _ => core_bus::typed_search_from_base(v) })
     "chatSearch" => core_bus::TypedView::ChatSearch(match prev { Some((core_bus::TypedView::ChatSearch(p), was)) => core_bus::typed_chat_search_from_base(v, prev=p, was=was); _ => core_bus::typed_chat_search_from_base(v) })

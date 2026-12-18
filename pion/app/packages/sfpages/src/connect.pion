@@ -1413,14 +1413,10 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
   let options = fn() {
     let out = [("new", sf::t("web-pages.connect.newSession"), sf::t("web-pages.connect.newSessionLead"))]
     // (the sessions it could go into: asked ahead by its page while 更换 shows (cd_run_node), here as it opens)
-    for s in settings::connect_candidates(core, here, station, id).unwrap_or([]) {
-      let sv = Some(s)
-      let named = if settings::flag(sv, "current") {
-        settings::text(sv, "titleText") + " · " + sf::t("web-pages.connect.current")
-      } else {
-        settings::text(sv, "titleText")
-      }
-      out.push((settings::text(sv, "key"), named, settings::text(sv, "description")))
+    let asked = settings::connect_candidates_asked(here, station, id)
+    for s in sfbase::connect_candidates_of((core.topic)("connectCandidates", asked).get().value).unwrap_or([].take_imm()) {
+      let named = if s.current { s.title_text + " · " + sf::t("web-pages.connect.current") } else { s.title_text }
+      out.push((s.key, named, s.description))
     }
     out
   }

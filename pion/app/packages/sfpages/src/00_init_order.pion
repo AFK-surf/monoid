@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "paint"
@@ -23,7 +24,7 @@ let perf_turned : signals::Signal[Option[Bool]] = signals::signal(Option::None, 
 let changelog_part : signals::Signal[String] = signals::signal("")
 
 // origin: about.mbt:429:1:36:48
-let changelog_seen : signals::Ref[String] = signals::ref_new("")
+let changelog_seen : signals::Ref[Option[core_bus::TypedChangelogNews]] = signals::ref_new(Option::None)
 
 // origin: about.mbt:441:1:50:50
 let changelog_sample_lines : Array[Array[Int]] = [[18, 26, 12], [22, 15]]
@@ -742,7 +743,7 @@ let lane_title_look : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
 // origin: changelog.mbt:8:1:42:64
-let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+let news_gone : signals::Signal[Option[core_bus::TypedChangelogNews]] = signals::signal(Option::None)
 
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)

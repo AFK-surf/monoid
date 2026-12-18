@@ -17,7 +17,8 @@ import "base_codec"
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
-/// the archive by day, an agent's history, or what a search finds (`typed_search.pion`).
+/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog or a connect's
+/// candidates (`typed_changelog.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -35,6 +36,8 @@ pub enum TypedView {
   History(TypedHistoryView)
   Search(TypedSearchView)
   ChatSearch(TypedChatSearchView)
+  Changelog(TypedChangelogView)
+  ConnectCandidates(TypedConnectCandidatesView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -920,6 +923,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
     (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
     (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
+    (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
+    (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
     _ => false
   }
 }

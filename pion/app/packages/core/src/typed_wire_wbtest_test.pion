@@ -65,6 +65,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Search(_)) => "search;" + head.stringify()
     Some(core_bus::TypedView::ChatSearch(_)) => "chatSearch;" + head.stringify()
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
+    Some(core_bus::TypedView::Changelog(_)) => "changelog;" + head.stringify()
+    Some(core_bus::TypedView::ConnectCandidates(_)) => "connectCandidates;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
