@@ -878,6 +878,21 @@ fn window_here_gone(wid : Int) -> Unit {
   if video_copy_window() is Some(owner) && owner.wid == wid {
     video_copy_clear()
   }
+  // (a chat's window closed by its own button while a window's page still has the chat on top, or its board beside Home
+  // holds its place: that window told the core first that it shows it, so its visit goes on: window_chat.pion's
+  // chat_window_heir, chat_focus_handed)
+  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
+    Some(.Chat(r)) =>
+    match chat_window_source(r) {
+      Some(src) =>
+      match chat_window_heir(src, r, wid) {
+        Some((at, dest, v)) => chat_focus_handed(at, r, v, dest)
+        None => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
   // (what the window told the core of its attention and the chat it showed let go of, its alone, whatever it showed or
   // gave back before it closed: app_frame.pion)
   focus_window_closed(wid)
@@ -988,9 +1003,15 @@ pub fn window_jump(p : Page) -> Bool {
 ///|
 /// Take the page back here. Other kinds of pages still return to the first window.
 pub fn window_take_back(p : Page) -> Bool {
+  // (a chat's reader told the core here before its window closes: window_chat.pion's chat_focus_handed_back)
+  let read = match p {
+    .Chat(r) => chat_view_handed(None, r)
+    _ => None
+  }
   guard window_hand_back(p) else { return false }
-  if p is .Chat(_) {
+  if p is .Chat(r) {
     let here = current_shell()
+    chat_focus_handed_back(read, r, here)
     if here == 0 { first_window_back() } else { ui::window_front_here(here) |> ignore }
   } else {
     hostapi::window_front_id(0) |> ignore

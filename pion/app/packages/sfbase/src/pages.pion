@@ -1409,7 +1409,12 @@ fn enqueue_left_page(serial : Int, p : Page, chat : Option[LeftPageChat]) -> Uni
   left_page_serials.set(index, serial)
   left_pages_cancelled.remove(index)
   match p {
-    .Chat(_) => left_page_sources.set(index, chat)
+    .Chat(r) => {
+      left_page_sources.set(index, chat)
+      // (handed to this shell's window ahead of its page, the page left before a frame drew it: let go of there as that
+      // page would have, while the shell it left is still the one in place: window_chat.pion's chat_focus_handoff_cancel)
+      chat_focus_handoff_cancel(current_shell(), r) |> ignore
+    }
     _ => ()
   }
   left_pages.push(p)

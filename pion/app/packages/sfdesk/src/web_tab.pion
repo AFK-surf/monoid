@@ -208,7 +208,7 @@ fn web_window_tab_key(by : Int) -> Bool {
 /// its address typed and gone to makes its page in its place, of the same account.
 fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::Source, r : sfbase::ChatRef, first : String, on_close : () -> Unit) -> Unit {
   let w = WebWindowTabs::{ tabs: signals::signal([first], same=fn(a, b) { a == b }), front: signals::signal(first), blanks: collections::ordered_map_new() }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // (its page's, registered with the window: closed as its account leaves)
   let hold = fn(tab : String) {
     match web_tab(tab) {

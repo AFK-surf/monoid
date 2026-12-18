@@ -78,7 +78,7 @@ fn window_keys_made(root : view::View, whole : () -> Bool, made : (view::View) -
   let dock = match dock { Some(f) => f, None => fn() { Option::None } }
   // (whether its pill holds 移回主窗口, the window's own to know (window_keys_w: its width, what is kept clear of it),
   // none once these buttons are gone)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let docked = fn() { ui::window_keys_own_now() && dock() is Some(_) }
   let docked_in = window_keys_docked.v
   root.reacts(docked, fn(d) { docked_in.set(d) })

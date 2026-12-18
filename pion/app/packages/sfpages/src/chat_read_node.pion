@@ -93,7 +93,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let k = chat_read_key(r, quiet)
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
   // in_front_of; a chat's window of its own shown while the first is not)
-  let here_wid = ui::current_window_id()
+  let here_wid = ui::window_of_view(v).unwrap_or(ui::reactive_window_id())
   // (the chat's while it is open: a page made again for it, as another comes over it and goes, goes on from it)
   let a : ChatRead = match collections::ordered_map_get_mapkey(chat_reads, k) {
     Some(was) => was
@@ -295,6 +295,10 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     a.wid = here_wid
     a.view = view
     a.page = Some(v)
+    // (a chat handed here ahead of this page (sfbase's chat_focus_handed) is this page's to tell from now on)
+    if !quiet {
+      sfbase::chat_focus_handoff_taken(here_wid, r)
+    }
     if place.sight_now() is Some(s) {
       seen(s)
     }
@@ -348,7 +352,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         }
       })
     }
-    if a.page is Some(pv) && pv.id() == v.id() {
+    if a.page is Some(pv) && pv.tree_id() == v.tree_id() && pv.id() == v.id() {
       a.page = Option::None
     }
   }, wake=fn() {
@@ -701,7 +705,9 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   }
   match v {
     Some(view) if !src.read_only => {
-      if told_left {
+      // (a window of its own closed since it read it: told nothing, or the core would keep that window again; where
+      // it is now said it is left as it went, sfbase's chat_focus_handoff_cancel)
+      if told_left && sfbase::focus_window_live(a.wid) {
         sfbase::focus_said_of(src, a.wid, collections::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))]))
       }
       chat_read_place(src, r, view, a, exact=true, leaving=true)

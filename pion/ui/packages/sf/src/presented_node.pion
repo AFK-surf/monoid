@@ -93,7 +93,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
   window_hover_at.v = Option::None
   // (pin every reactive presenter subscription to the window that mounted this presented_nodes tree so cross-window
   // drops inside another window's outer signal batch never flush against the wrong window's presenter stack)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let in_win = fn(f : () -> Unit) {
     if ui::current_window_id() == wid {
       f()

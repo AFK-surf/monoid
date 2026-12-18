@@ -419,7 +419,7 @@ pub fn remote_folders_seen_by(v : view::View, src : sfbase::Source, ws : () -> S
 /// Node `v` (a row) carrying what `what` says as a mouse holds it and moves it past the slop (a finger moves the list:
 /// its menu's 移至文件夹 moves it there).
 fn rdrag_source_node(v : view::View, what : () -> RDragged) -> Unit {
-  let win = ui::current_window_id()
+  let win = ui::reactive_window_id()
   v
   .claims(fn(dx, dy) { sf::pointer_rests() && (dx.abs() > rdrag_slop || dy.abs() > rdrag_slop) })
   .on_drag(fn(d) {
@@ -480,7 +480,7 @@ fn rdrag_edge_at(win : Int, y : Double) -> Unit {
 /// What scrolls window `win`'s sidebar (`port` its viewport, `sc` its way), gone on while something carried is held at
 /// its edges, kept while `port` lives.
 pub fn remote_drag_scrolls(port : view::View, sc : view::Scroll) -> Unit {
-  let win = ui::current_window_id()
+  let win = ui::reactive_window_id()
   rdrag.scrolls.set(win, (port, sc))
   port.owns(fn() {
     match collections::ordered_map_get_mapkey(rdrag.scrolls, win) {
@@ -659,7 +659,7 @@ fn rfolder_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
   let finger = !signals::untracked(sf::pointer_rests)
   line.box(fn(slot) {
     sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
-    let over = rdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::current_window_id() })
+    let over = rdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::reactive_window_id() })
     let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
     let count = fn() { sfbase::remote_folder_items(src, ws(), f().realm, f().id).length() }
     let row = arc_line_row_node(slot, at, if first.realm == "team" { "users" } else { "folder" }, fn() { f().name }, fn() {
@@ -721,7 +721,7 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
   line.box(fn(slot) {
     sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     slot.padding(.Is((ritem_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
-    let over = rdrop_node(slot, RTarget::{ node: slot, key: "i/" + first.realm + "/" + first.id, kind: "item", realm: first.realm, folder: first.folder, before: first.id, src: src, ws: ws, win: ui::current_window_id() })
+    let over = rdrop_node(slot, RTarget::{ node: slot, key: "i/" + first.realm + "/" + first.id, kind: "item", realm: first.realm, folder: first.folder, before: first.id, src: src, ws: ws, win: ui::reactive_window_id() })
     let tab = fn() { sfbase::remote_item_tab(ws(), item()) }
     let on = fn() {
       match tab() {
@@ -776,7 +776,7 @@ fn rfolders_head_node(line : view::View, at : sf::ListAt, realm : String) -> Uni
 /// are tabs in no folder 一键整理 and 清理.
 fn rtoday_head_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, loose : () -> Bool) -> Unit {
   let t = fn() { sf::theme() }
-  let over = rdrop_node(line, RTarget::{ node: line, key: "today", kind: "today", realm: "", folder: "", before: "", src: src, ws: ws, win: ui::current_window_id() })
+  let over = rdrop_node(line, RTarget::{ node: line, key: "today", kind: "today", realm: "", folder: "", before: "", src: src, ws: ws, win: ui::reactive_window_id() })
   // (a bookmark carried over it: lit, as a folder is)
   line.box(fn(g) {
     g
@@ -830,7 +830,7 @@ fn rtab_carried(row : view::View, ws : () -> String, id : String) -> Unit {
 /// A tab of 今日打开's row's place in `slot`, where a bookmark carried is let go out of its folder, as over 今日打开's
 /// heading. Whether one is over it now, followed.
 fn rtab_drop(slot : view::View, src : sfbase::Source, ws : () -> String, id : String) -> () -> Bool {
-  rdrop_node(slot, RTarget::{ node: slot, key: "today/" + id, kind: "today", realm: "", folder: "", before: "", src: src, ws: ws, win: ui::current_window_id() })
+  rdrop_node(slot, RTarget::{ node: slot, key: "today/" + id, kind: "today", realm: "", folder: "", before: "", src: src, ws: ws, win: ui::reactive_window_id() })
 }
 
 // ── 一键整理 ──
@@ -1028,7 +1028,7 @@ pub fn remote_plan_apply(src : sfbase::Source) -> Unit {
 /// The rows `flips` says (a row's key now, the key of the row it becomes) told where they stand now, so the rows they
 /// become glide from there as they are first laid out.
 fn rflip_from(flips : Array[(String, String)]) -> Unit {
-  let win = ui::current_window_id().to_string() + "|"
+  let win = ui::reactive_window_id().to_string() + "|"
   // (this window's left over, never another's)
   for k in collections::arr_filter(collections::ordered_map_keys_iter(rflip).collect(), fn(k) { k.starts_with(win) }) {
     rflip.remove(k)
@@ -1049,7 +1049,7 @@ fn rflip_from(flips : Array[(String, String)]) -> Unit {
 /// Row `row`, keyed `key`, known where it stands (rflip_from's) and, where it was made to stand where another stood,
 /// gliding from there to its place (a spring: @motion.move_damped), set off a little after the one before.
 fn rflip_node(row : view::View, key0 : String) -> Unit {
-  let key = ui::current_window_id().to_string() + "|" + key0
+  let key = ui::reactive_window_id().to_string() + "|" + key0
   rrows.set(key, row)
   row.owns(fn() {
     match collections::ordered_map_get_mapkey(rrows, key) {

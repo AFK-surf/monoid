@@ -142,7 +142,7 @@ fn chat_picked_words(p : ui::WordsPicked, m : sfbase::Message, whole : Bool) -> 
 /// MessageShare in the chat `here` is: message_share_of).
 fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, here : MessageNodeHere, rows : ChatBodyList) -> Unit {
   let draft = r.station + ":" + r.session
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   // Register this chat's selection resolver `(canonical_share_keys, single_message_actions)` for sfdesk/context_menu.
   // Maps every row key (including locally-sent `"o:..."` rows after delivery) to its canonical `"m:" + ts` share key.
   excerpt_share_register(v, fn() {

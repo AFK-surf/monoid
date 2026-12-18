@@ -1829,10 +1829,9 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     // reads the look once as it is made)
     root.pick(fn() { sf::comma_look() }, fn(v, _) {
       // (its own buttons, a Mac's, on the look's line: as the first window's frame has them, pane_view)
-      // (said of this window alone: the host moves the buttons of the window in place)
-      if ui::current_window_id() == wid {
-        hostapi::window_buttons_down(sfdesk::window_buttons_base(), 0.0)
-      }
+      // (said of this window by its id, whichever window is in place as the look changes: a window over all (a notice
+      // kept on top) never moves the first's, nor is this one's left where the look moved it)
+      ui::window_buttons_down_for(wid, sfdesk::window_buttons_base(), 0.0)
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail") |> ignore
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")

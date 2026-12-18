@@ -36,7 +36,7 @@ struct ChatOwn {
 /// The window whose tree asks it (@ui.current_window_id)'s own chat_own: the first's, else a chat's window of its own
 /// (sfbase's window_chat.pion), its popovers and what opens them its alone, never the first window's (windows_chat_own).
 fn own_here() -> ChatOwn {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_own }
   match collections::ordered_map_get_mapkey(windows_chat_own, wid) {
     Some(o) => o
@@ -56,7 +56,7 @@ fn own_here() -> ChatOwn {
 ///|
 /// The window whose tree asks it's own chat_pops (own_here's).
 fn pops_here() -> ChatPops {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_pops }
   match collections::ordered_map_get_mapkey(windows_chat_pops, wid) {
     Some(p) => p

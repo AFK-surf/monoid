@@ -32,6 +32,11 @@ fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   let wid = sfbase::current_shell()
   let reading = signals::ref_new(false)
   p.owns(fn() {
+    // (handed here ahead of its page, taken back from its window (移回此处), and gone before a frame drew it: let go of
+    // here, unless the same chat is now on top of this window's stack, opened over the whole page from here)
+    if !sfbase::chat_on_top_of(wid, r) {
+      sfbase::chat_focus_handoff_cancel(wid, r) |> ignore
+    }
     if !reading.v { return }
     let view = match read_by.v {
       Some(own) =>
@@ -52,9 +57,20 @@ fn board_beside_nodes(p : view::View, src : sfbase::Source, r : sfbase::ChatRef,
   p.pick(fn() { sfbase::window_shows(.Chat(r)) }, fn(body, held) {
     if held {
       if reading.v && sfbase::chat_kept_from(retained, r) is Some(v) {
+        // (the window it went to told the core first that it shows the chat, then the board here let go of it: never a
+        // moment no window shows it, which would end its visit: sfbase's chat_window_open)
+        sfbase::chat_focus_handed_to_window(src, r, v)
         sfbase::focus_said_of(src, wid, collections::ordered_map_from_array([("left", sfbase::focus_chat(r, v, None))]))
       }
       reading.v = false
+      // (its place here what its window, closing by its own button, hands it back to: sfbase's chat_window_heir)
+      let let_go = sfbase::chat_held_beside(wid, r, retained, fn() {
+        match sfbase::chat_kept_from(retained, r) {
+          Some(v) => Some(v)
+          None => sfbase::chat_view_now(src, r)
+        }
+      })
+      body.owns(fn() { let_go() }) |> ignore
       sfbase::window_held_node(body, .Chat(r), fn() { "" }, fn() { }, fn() { 0.0 }, bar=false)
     } else {
       reading.v = true
