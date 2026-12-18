@@ -6,7 +6,7 @@
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/managed_mcp_removed_server_test.pion",
-          "test": "configured_server_keys_with_peers and missing_server_message use configured set regardless of empty tools",
+          "test": "mounted servers change when tools go empty-to-loaded while missing_server_message checks configured set",
           "node_cases": [
             "removed MCP server returns actionable message, empty-tools server is not reported removed, and session-owned server keeps unknown tool"
           ]

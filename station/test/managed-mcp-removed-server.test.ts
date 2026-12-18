@@ -49,6 +49,19 @@ test("removed MCP server returns actionable message, empty-tools server is not r
     await mgr.start();
     await mgr.syncWorkspace("ws-1");
 
+    // Shared parity vector with Pion `warm_mcp_mounts_test.pion` (`normalize_mcp_mounts`).
+    assert.deepEqual(
+      normalizeMcpMounts([
+        "bbbb22_winnow=winnow@bbbb2222",
+        "garden=garden",
+        "aaaa11_winnow=winnow@aaaa1111",
+        "winnow=winnow@bbbb2222",
+        "solo",
+      ]),
+      ["garden", "solo", "winnow@aaaa1111", "winnow@bbbb2222"],
+      "parity vector matches Pion normalize_mcp_mounts",
+    );
+
     // Display-prefix changes across peer online/offline states normalize to the exact same (real, station) key set.
     assert.deepEqual(
       normalizeMcpMounts(["aaaa11_winnow=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]),

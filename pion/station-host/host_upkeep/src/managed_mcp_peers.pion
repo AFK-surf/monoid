@@ -1315,70 +1315,6 @@ fn ManagedMcp::resolve_remote_server_call_with_peers(self : ManagedMcp, ws : Str
   }
 }
 
-// Configured local server names in `ws` (ignoring whether tools are loaded yet): enabled slots, persisted dynamic
-// snapshots, and—before the first async `reconcile` completes on startup/handover—enabled static `config.json` servers
-// and active workspace Garden bindings so the first turn's warm signature never drifts across a restart.
-fn ManagedMcp::configured_local_names(self : ManagedMcp, w : World, ws : String) -> Array[String] {
-  let out = self.server_names_for(ws)
-  if self.reconciled.load() == 0 && self.data != "" {
-    let (static_cfg, _) = self.static_config(w)
-    for kv in static_cfg {
-      if kv.1.enabled && !out.contains(kv.0) { out.push(kv.0) }
-    }
-    if ws != "" && !out.contains("garden") {
-      match host_native::cloud_snapshot(self.data) {
-        Ok(snap) => match station_cloud::parse_cloud_state(snap.raw) {
-          Ok(st) => {
-            for pair in active_garden_bindings(Some(st)) {
-              if pair.0 == ws { out.push("garden"); break }
-            }
-          }
-          Err(_) => ()
-        }
-        Err(_) => ()
-      }
-    }
-  }
-  out.sort()
-  out
-}
-
-// Normalized, sorted `(real_server, station)` keys for all configured local, dynamic, and active-peer MCP servers
-// in `ws` (ignoring display prefixes and tool counts): `<server>` for local, `<server>@<peerId>` for peers.
-pub fn ManagedMcp::configured_server_keys_for(self : ManagedMcp, w : World, ws : String) -> Array[String] {
-  let (has_roster, current_peers) = self.current_peers_for(w, ws)
-  self.configured_server_keys_with_peers(w, ws, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
-}
-
-fn ManagedMcp::configured_server_keys_with_peers(
-  self : ManagedMcp,
-  w : World,
-  ws : String,
-  has_roster : Bool,
-  current_peers : Map[String, String],
-  now_ms : Int64,
-  grace_ms : Int64,
-) -> Array[String] {
-  let seen : Map[String, Bool] = Map::new()
-  let out : Array[String] = []
-  for n in self.configured_local_names(w, ws) {
-    if n != "" && !seen.contains(n) { seen.set(n, true); out.push(n) }
-  }
-  if ws != "" {
-    let active = filter_active_peers(self.peer_entries(ws), has_roster, current_peers, now_ms, grace_ms)
-    for item in active {
-      let (pid, _, _, srvs) = item
-      for srv in srvs {
-        if srv.name == "" { continue }
-        let k = srv.name + "@" + pid
-        if !seen.contains(k) { seen.set(k, true); out.push(k) }
-      }
-    }
-  }
-  out.sort()
-  out
-}
-
 fn ManagedMcp::peer_has_configured_server(self : ManagedMcp, ws : String, server : String, has_roster : Bool, current_peers : Map[String, String]) -> Bool {
   if ws == "" { return false }
   let peers = filter_active_peers(self.peer_entries(ws), has_roster, current_peers, 0L, -1L)
@@ -1419,12 +1355,11 @@ fn ManagedMcp::peer_has_configured_server(self : ManagedMcp, ws : String, server
 pub fn ManagedMcp::missing_server_message(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String) -> Option[String] {
   if server == "" { return None }
   let (has_roster, current_peers) = self.current_peers_for(w, ws)
-  self.missing_server_message_with_peers(w, ws, server, tool_name, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
+  self.missing_server_message_with_peers(ws, server, tool_name, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
 }
 
 fn ManagedMcp::missing_server_message_with_peers(
   self : ManagedMcp,
-  w : World,
   ws : String,
   server : String,
   tool_name : String,
@@ -1436,7 +1371,7 @@ fn ManagedMcp::missing_server_message_with_peers(
   if server == "" { return None }
   let (display, real, station, named) = station_tools::parse_mount(server)
   if station is None {
-    if self.configured_local_names(w, ws).contains(real) { return None }
+    if self.server_names_for(ws).contains(real) { return None }
     if !named && self.peer_has_configured_server(ws, server, has_roster, current_peers) { return None }
   } else {
     if self.peer_has_configured_server(ws, server, has_roster, current_peers) { return None }

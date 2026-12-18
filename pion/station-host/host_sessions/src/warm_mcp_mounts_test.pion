@@ -15,19 +15,28 @@ fn warm_mcp_test_row() -> Map[String, base_codec::Json] {
   row
 }
 
-test "normalize_mcp_mounts drops display prefixes so peer online state changes keep warm_signature identical" {
+test "normalize_mcp_mounts drops display prefixes, matches Node parity vector, and keeps warm_signature stable on display rename" {
   let row = warm_mcp_test_row()
   let kind = station_drivers::RuntimeKind::Claude
+
+  // Shared parity vector with Node `station/test/managed-mcp-removed-server.test.ts`.
+  let shared_input = [
+    "bbbb22_winnow=winnow@bbbb2222",
+    "garden=garden",
+    "aaaa11_winnow=winnow@aaaa1111",
+    "winnow=winnow@bbbb2222",
+    "solo",
+  ]
+  debug_assert(
+    normalize_mcp_mounts(shared_input).join(",") == "garden,solo,winnow@aaaa1111,winnow@bbbb2222",
+    "parity vector matches Node: " + normalize_mcp_mounts(shared_input).join(","),
+  )
 
   // Both peers online -> disambiguated display prefixes `<tag>_winnow`.
   let both_online = ["aaaa11_winnow=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]
   // Peer A offline within 15m grace -> Peer B's display changes to bare `winnow`.
   let peer_a_degraded = ["aaaa11_winnow=winnow@aaaa1111", "winnow=winnow@bbbb2222"]
 
-  debug_assert(
-    normalize_mcp_mounts(both_online).join(",") == "winnow@aaaa1111,winnow@bbbb2222",
-    "normalizes to sorted (real, station) pairs: " + normalize_mcp_mounts(both_online).join(","),
-  )
   debug_assert(
     normalize_mcp_mounts(both_online) == normalize_mcp_mounts(peer_a_degraded),
     "display prefix rename does not change normalized key set",
@@ -36,13 +45,9 @@ test "normalize_mcp_mounts drops display prefixes so peer online state changes k
     warm_signature(kind, row, mcp_mounts=both_online) == warm_signature(kind, row, mcp_mounts=peer_a_degraded),
     "peer online/offline display change keeps warm_signature unchanged",
   )
-  debug_assert(
-    warm_signature(kind, row, mcp_mounts=["garden=garden", "b=b", "garden=garden"]) == warm_signature(kind, row, mcp_mounts=["b=b", "garden"]),
-    "warm_signature normalizes order, display, and duplicates",
-  )
 }
 
-test "warm_signature changes when configured MCP server set adds or removes a server and invalidates warm runner adoption" (w : World) {
+test "warm_signature changes when mounted MCP server set changes (empty-to-loaded or add/remove) and invalidates warm runner adoption" (w : World) {
   let row = warm_mcp_test_row()
   let kind = station_drivers::RuntimeKind::Claude
   debug_assert(warm_signature(kind, row, mcp_mounts=[]) == warm_signature(kind, row), "empty mcp_mounts preserves legacy signature")
@@ -50,11 +55,11 @@ test "warm_signature changes when configured MCP server set adds or removes a se
   let spec = warm_spec(kind)
   let sig_before = warm_signature(kind, row, mcp_mounts=["MonoidGarden=MonoidGarden@668efec4"])
   let sig_after_replace = warm_signature(kind, row, mcp_mounts=["garden=garden"])
-  let sig_after_add = warm_signature(kind, row, mcp_mounts=["MonoidGarden=MonoidGarden@668efec4", "garden=garden"])
+  let sig_after_loaded = warm_signature(kind, row, mcp_mounts=["MonoidGarden=MonoidGarden@668efec4", "alpha=alpha"])
   let sig_after_remove = warm_signature(kind, row, mcp_mounts=[])
 
   debug_assert(sig_before != sig_after_replace, "replacing MonoidGarden with garden changes warm_signature")
-  debug_assert(sig_before != sig_after_add, "adding a server changes warm_signature")
+  debug_assert(sig_before != sig_after_loaded, "newly loaded server appearing in mounts changes warm_signature")
   debug_assert(sig_before != sig_after_remove, "removing a server changes warm_signature")
 
   // Verify `.who` runner identity rejects adopting a runner started with the old MCP server set.

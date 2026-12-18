@@ -418,25 +418,6 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 
-// Normalized `(real, station)` configured MCP server set for `warm_signature` (dropping display prefixes and ignoring
-// tool counts so neither peer online/offline `collides` renames nor empty-to-loaded tool transitions churn warm
-// processes).
-fn claude_mcp_signature_mounts_for(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Array[String] {
-  if !mounts_apart(text_column(row, "runtime")) { return [] }
-  let key = text_column(row, "key")
-  if is_external_plugin_session(db, key) { return [] }
-  let raw : Array[String] = []
-  match owner.mcp {
-    Some(m) => {
-      let ws = optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
-      for k in m.managed.configured_server_keys_for(w, ws) { raw.push(k) }
-    }
-    None => ()
-  }
-  for m in claude_mcp_servers_for(w, db, owner, row) { raw.push(m) }
-  normalize_mcp_mounts(raw)
-}
-
 // Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code, Pi and Antigravity
 // (actor.ts `MOUNTS_APART`), so no one budget pushes a server's tools behind `station_tool`.
 fn mounts_apart(runtime : String) -> Bool {
@@ -604,7 +585,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     }
     None => ()
   }
-  let mcp_mounts = claude_mcp_signature_mounts_for(w, db, owner, plan_row)
+  let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   // (Codex's app-server too, its profile's: codex_runner.pion)
   let resolved_bin : Option[String] = if is_warm_kind(spec.runtime) || spec.runtime is Codex {

@@ -122,7 +122,6 @@ fn snap_manager(data : String) -> ManagedMcp {
     peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
     persist_lock: Mutex::new(0),
-    reconciled: AtomicInt::new(0),
     calls: AtomicInt::new(0),
   }
 }
