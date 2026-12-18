@@ -175,21 +175,229 @@ pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
 // moves the generation twice: once before SQLite commits it (`SHARED_OPENED_VIEW_COMMITTING` held up while it
 // commits) and once after, so a reader that saw the generation still with nothing committing read no part of it.
+// Alongside the generation, `SHARED_OPENED_VIEW_RING` keeps the last `OPENED_VIEW_RING_MOST` touches so whitelisted
+// writers (`run_opened_view_child`, `run_opened_view_link`, `run_opened_view_session`, `run_usage_session`) invalidate
+// only the affected parents, children, and `waiting_led_all`.
 let SHARED_OPENED_VIEW_GEN : AtomicInt = AtomicInt::new(0)
 let SHARED_OPENED_VIEW_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many opened-view touches one commit names at most: past them, every entry (`All`).
+pub let OPENED_VIEW_TOUCHES_MOST : Int = 64
+
+/// How many opened-view touches are kept in the ring, oldest dropped first.
+let OPENED_VIEW_RING_MOST : Int = 256
+
+/// What a commit may have changed of the opened chats view.
+pub enum OpenedViewTouch {
+  All
+  Child(String, Bool)
+  Link(String, String, Bool)
+  Session(String, Bool)
+  SessionInserted(String)
+}
+
+struct OpenedViewTouchRing {
+  /// (commit seq, kind: 0 All / 1 Child / 2 Link / 3 Session / 4 SessionInserted, key1, key2, affects_waiting),
+  /// oldest first. Kept as plain values so the runtime freezes them as shared.
+  told : Array[(Int, Int, String, String, Bool)]
+  mut seq : Int
+  /// The newest commit number dropped (what was told at or before it is no longer known).
+  mut dropped : Int
+}
+
+let SHARED_OPENED_VIEW_RING : Mutex[OpenedViewTouchRing] = Mutex::new(OpenedViewTouchRing::{ told: [], seq: 0, dropped: 0 })
 
 pub fn opened_view_write_gen() -> Int { SHARED_OPENED_VIEW_GEN.load() }
 
 /// Whether a commit of this process that may change the opened chats view is under way.
 pub fn opened_view_committing() -> Bool { SHARED_OPENED_VIEW_COMMITTING.load() > 0 }
 
+/// The commit sequence number of the last opened-view touch told.
+pub fn opened_view_told_seq() -> Int {
+  let mut n = 0
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit { n = r.seq })
+  n
+}
+
+/// The touches told after `since_seq`, in commit order: none if `since_seq` was dropped or any commit named `All`;
+/// `Some([])` when `since_seq == r.seq`.
+pub fn opened_view_touched_since(since_seq : Int) -> Option[Array[OpenedViewTouch]] {
+  let mut out : Option[Array[OpenedViewTouch]] = None
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    if since_seq < r.dropped { return }
+    if since_seq == r.seq {
+      out = Some([])
+      return
+    }
+    let touches : Array[OpenedViewTouch] = []
+    for e in r.told {
+      let (g, kind, a, b, aw) = e
+      if g <= since_seq { continue }
+      if kind == 1 {
+        touches.push(OpenedViewTouch::Child(schema_own_str(a), aw))
+      } else if kind == 2 {
+        touches.push(OpenedViewTouch::Link(schema_own_str(a), schema_own_str(b), aw))
+      } else if kind == 3 {
+        touches.push(OpenedViewTouch::Session(schema_own_str(a), aw))
+      } else if kind == 4 {
+        touches.push(OpenedViewTouch::SessionInserted(schema_own_str(a)))
+      } else {
+        return
+      }
+    }
+    out = Some(touches)
+  })
+  out
+}
+
+/// Record one commit's opened-view touches in the ring; optionally advance `SHARED_OPENED_VIEW_GEN` under the lock.
+fn tell_opened_view(touches : Array[OpenedViewTouch], bump_gen : Bool) -> Unit {
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    r.seq = r.seq + 1
+    for t in touches {
+      match t {
+        OpenedViewTouch::All => r.told.push((r.seq, 0, "", "", true))
+        OpenedViewTouch::Child(c, aw) => r.told.push((r.seq, 1, schema_own_str(c), "", aw))
+        OpenedViewTouch::Link(p, c, aw) => r.told.push((r.seq, 2, schema_own_str(p), schema_own_str(c), aw))
+        OpenedViewTouch::Session(k, aw) => r.told.push((r.seq, 3, schema_own_str(k), "", aw))
+        OpenedViewTouch::SessionInserted(k) => r.told.push((r.seq, 4, schema_own_str(k), "", false))
+      }
+    }
+    while r.told.length() > OPENED_VIEW_RING_MOST {
+      let (old, _, _, _, _) = r.told.remove(0)
+      r.dropped = old
+    }
+    if bump_gen {
+      let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+    }
+  })
+}
+
+/// The opened chats view's generation and ring seq, taken atomically; none while a commit is under way.
+fn capture_opened_view_gens() -> Option[(Int, Int)] {
+  if opened_view_committing() { return None }
+  let mut out : Option[(Int, Int)] = None
+  SHARED_OPENED_VIEW_RING.with_lock(fn(r : OpenedViewTouchRing) -> Unit {
+    if !opened_view_committing() {
+      out = Some((SHARED_OPENED_VIEW_GEN.load(), r.seq))
+    }
+  })
+  match out {
+    Some((g0, _)) => if !opened_view_committing() && opened_view_write_gen() == g0 { out } else { None }
+    None => None
+  }
+}
+
 /// The opened chats view's generation, none while a commit that may change it is under way.
 fn capture_opened_view_gen() -> Option[Int] {
-  let g0 = opened_view_write_gen()
-  if !opened_view_committing() && opened_view_write_gen() == g0 { Some(g0) } else { None }
+  match capture_opened_view_gens() {
+    Some((g, _)) => Some(g)
+    None => None
+  }
 }
 
 let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_CHILD_WAITING_COLUMNS : ImmArray[String] = [
+  "state", "led", "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
+]
+let OPENED_VIEW_CHILD_IDENTITY_COLUMNS : ImmArray[String] = [
+  "parent", "parent_station", "child", "child_station", "rowid", "_rowid_", "oid",
+]
+let OPENED_VIEW_SESSION_WAITING_COLUMNS : ImmArray[String] = ["key", "archived_at", "rowid", "_rowid_", "oid"]
+let OPENED_VIEW_SESSION_IDENTITY_COLUMNS : ImmArray[String] = ["key", "rowid", "_rowid_", "oid"]
+
+/// Whether `sql` contains SQL comments (`--`, `/*`) or a top-level `ON CONFLICT` clause outside string literals.
+fn sql_has_on_conflict_or_comment(sql : String) -> Bool {
+  let n = sql.length()
+  let mut i = 0
+  let mut prev_on = false
+  while i < n {
+    let u = sql.code_unit_at(i)
+    if u == 39 || u == 34 || u == 96 {
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == u {
+          if i + 1 < n && sql.code_unit_at(i + 1) == u {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      prev_on = false
+      continue
+    }
+    if (u == 45 || u == 47) && i + 1 < n && sql.code_unit_at(i + 1) == (if u == 45 { 45 } else { 42 }) {
+      return true
+    }
+    if tg_is_ident(u) {
+      let start = i
+      while i < n && tg_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let w = tg_ascii_lower(sql.slice(start, i))
+      if prev_on && w == "conflict" { return true }
+      prev_on = w == "on"
+      continue
+    }
+    if !tg_is_space(u) {
+      prev_on = false
+    }
+    i += 1
+  }
+  false
+}
+
+/// Whether `sql` is a plain `INSERT INTO sessions ...` with no `OR REPLACE` / `ON CONFLICT` / comments.
+fn is_plain_insert_sessions_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("sessions") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  w0 == "insert" && w1 == "into" && !sql_has_on_conflict_or_comment(sql)
+}
+
+/// Whether `sql` is a plain `UPDATE opened_chats SET ...` allowed for `Db::run_opened_view_child`.
+fn is_opened_view_child_sql(sql : String, affects_waiting : Bool) -> Bool {
+  if sql_write_target_table(sql) != Some("opened_chats") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  if w0 != "update" || w1 != "opened_chats" { return false }
+  match update_set_columns(sql) {
+    Some(cols) => {
+      let forbidden = if affects_waiting { OPENED_VIEW_CHILD_IDENTITY_COLUMNS } else { OPENED_VIEW_CHILD_WAITING_COLUMNS }
+      for c in cols {
+        if forbidden.contains(c) { return false }
+      }
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether `sql` is an `INSERT` into `opened_chats` allowed for `Db::run_opened_view_link`.
+fn is_opened_view_link_sql(sql : String) -> Bool {
+  if sql_write_target_table(sql) != Some("opened_chats") { return false }
+  let (w0, _) = tg_next_word(sql, 0)
+  w0 == "insert"
+}
+
+/// Whether `sql` is a plain `UPDATE sessions SET ...` allowed for `Db::run_opened_view_session`.
+fn is_opened_view_session_sql(sql : String, affects_waiting : Bool) -> Bool {
+  if sql_write_target_table(sql) != Some("sessions") { return false }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, _) = tg_next_word(sql, p0)
+  if w0 != "update" || w1 != "sessions" { return false }
+  match update_set_columns(sql) {
+    Some(cols) => {
+      let forbidden = if affects_waiting { OPENED_VIEW_SESSION_IDENTITY_COLUMNS } else { OPENED_VIEW_SESSION_WAITING_COLUMNS }
+      for c in cols {
+        if forbidden.contains(c) { return false }
+      }
+      true
+    }
+    None => false
+  }
+}
 
 // The cards answered of some threads (readops_chats answers_cache.pion) read, of each thread, its own `entries` (and
 // `merged` over them), `card_posts`, `deliveries` and `closed_cards`, its `threads` row's `surface`, and beside them
@@ -686,7 +894,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_JOB_WS_GEN.fetch_add(1)
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
-  let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
+  tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
   let _ = SHARED_ANSWERS_GEN.fetch_add(1)
   tell_answers(None)
@@ -842,6 +1050,40 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
     self.committing_opened_view = false
   }
+}
+
+/// Record an opened-view write on this connection: whitelisted touch if fewer than `OPENED_VIEW_TOUCHES_MOST`, else `All`.
+fn Db::note_opened_view_write(self : Db) -> Unit {
+  self.pending_opened_view_write = true
+  if self.pending_opened_view_all { return }
+  match self.opened_view_touch {
+    Some(t) => {
+      if self.pending_opened_view_touches.length() < OPENED_VIEW_TOUCHES_MOST {
+        self.pending_opened_view_touches.push(t)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
+}
+
+/// Publish this connection's opened-view touches to `SHARED_OPENED_VIEW_RING` (and advance `SHARED_OPENED_VIEW_GEN`
+/// unless held as committing, which advances it in `end_opened_view_commit`).
+fn Db::publish_opened_view(self : Db) -> Unit {
+  if !self.pending_opened_view_write { return }
+  let touches : Array[OpenedViewTouch] = if self.pending_opened_view_all {
+    [OpenedViewTouch::All]
+  } else {
+    let ts : Array[OpenedViewTouch] = []
+    for t in self.pending_opened_view_touches { ts.push(t) }
+    ts
+  }
+  self.pending_opened_view_write = false
+  self.pending_opened_view_all = false
+  self.pending_opened_view_touches.clear()
+  tell_opened_view(touches, !self.committing_opened_view)
 }
 
 /// Before SQLite commits what may change the cards answered: their generation moved and held as committing.
@@ -1003,11 +1245,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_projects_live_write = false
     let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   }
-  if self.pending_opened_view_write {
-    self.pending_opened_view_write = false
-    // (a commit held as committing moves it as it ends)
-    if !self.committing_opened_view { let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1) }
-  }
+  self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
     self.pending_usage_15m_hist_write = false
     if !self.committing_usage_15m { let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1) }
@@ -1028,6 +1266,8 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
   self.pending_opened_view_write = true
+  self.pending_opened_view_all = true
+  self.pending_opened_view_touches.clear()
   self.pending_usage_15m_hist_write = true
   self.pending_usage_15m_sessions.clear()
   self.pending_answers_all = true
@@ -1064,7 +1304,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if outflow_chats_write_touches(tbl, sql) { self.note_outflow_touch() }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
-      if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
+      if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }
       self.note_usage_range(usage_range_kinds(tbl, sql))

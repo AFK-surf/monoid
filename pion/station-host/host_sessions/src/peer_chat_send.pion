@@ -173,10 +173,10 @@ fn create_peer_chat_with(
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
   let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let stored = local.run("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
+  let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
-  ])
+  ],call.session,child,true)
   local.close()
   match stored {
     Err(e) => return Err(e.message)
