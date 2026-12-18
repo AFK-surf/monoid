@@ -267,6 +267,26 @@ test "engine config errors never print input values" {
   }
 }
 
+test "Unix defaults to Pion and Windows keeps Node unless an engine is named" {
+  debug_assert(default_engine_for(false) == "pion", "unix")
+  debug_assert(default_engine_for(true) == "node", "windows")
+  debug_assert(default_engine() == (if win { "node" } else { "pion" }), "this platform")
+  for raw in ["{}", "{\"other\":1}"] {
+    match config_engine(parse(raw)) {
+      Ok(name) => debug_assert(name == default_engine(), "omitted engine")
+      Err(_) => debug_assert(false, "omitted engine is valid")
+    }
+  }
+  match config_engine(parse("{\"engine\":\"node\"}")) {
+    Ok(name) => debug_assert(name == "node", "named Node")
+    Err(_) => debug_assert(false, "named Node is valid")
+  }
+  match config_engine(parse("{\"engine\":\" Pion \"}")) {
+    Ok(name) => debug_assert(name == "pion", "named Pion")
+    Err(_) => debug_assert(false, "named Pion is valid")
+  }
+}
+
 test "the current and last good Pion share a startup label" {
   debug_assert(engine_label("node") == "Node", "node")
   debug_assert(engine_label("pion") == "Pion", "pion")

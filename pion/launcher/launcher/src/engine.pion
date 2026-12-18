@@ -106,12 +106,22 @@ fn empty_engine() -> Engine {
 
 fn config_file(w : World, c : Config) -> String { env(w, "CONFIG", c.data + "/config.json") }
 
+// The engine a station runs when neither STILLFAIL_STATION_ENGINE nor config.json names one: Pion on Unix,
+// Node on Windows until its Pion station is the default there too.
+fn default_engine_for(is_windows : Bool) -> String {
+  if is_windows { "node" } else { "pion" }
+}
+
+fn default_engine() -> String {
+  default_engine_for(win)
+}
+
 // Report the shape of invalid config, never its contents.
 fn config_engine(v : json::JsonValue) -> Result[String, String] {
   let prefix = "could not read engine from config.json: "
   match v {
     json::JsonValue::JObj(_) => {
-      if json::obj_get(v, "engine").is_none() { return Ok("node") }
+      if json::obj_get(v, "engine").is_none() { return Ok(default_engine()) }
       match json::as_str(get(v, "engine")) {
         Some(name) => {
           let value = ascii_lower(name.trim())
@@ -129,7 +139,7 @@ fn engine_choice(w : World, c : Config) -> Result[String, String] {
   let override = ascii_lower(env(w, "STATION_ENGINE", "").trim())
   if override != "" { return Ok(override) }
   let path = config_file(w, c)
-  if !fs_exists(w, path) { return Ok("node") }
+  if !fs_exists(w, path) { return Ok(default_engine()) }
   config_engine(parse(read(w, path)))
 }
 
