@@ -249,11 +249,12 @@ export function accessOf(db: DirectoryDb, org: string, workspace: string, sub: s
     .map((r) => ({ role: r.role as "admin" | "member", expires_at: (r.expires_at as number | null) ?? null, reason: (r.reason as string | null) ?? "" }));
 }
 
-/** The workspaces whose bindings name any of `teams` (ids) or `subs` as their principal. */
-export function workspacesNaming(db: DirectoryDb, org: string, teams: Iterable<string>, subs: Iterable<string> = []): string[] {
+/** The workspaces whose bindings name any of `teams` (ids) or `subs` as their principal (given `at`, those in force then). */
+export function workspacesNaming(db: DirectoryDb, org: string, teams: Iterable<string>, subs: Iterable<string> = [], at?: number): string[] {
   return db.rows(`SELECT DISTINCT b.scope_id AS workspace FROM org_role_bindings b WHERE b.org = ? AND ${WS_BINDING("b")} AND (
-      (b.principal_type = 'team' AND b.principal_id IN (SELECT value FROM json_each(?))) OR (b.principal_type = 'user' AND b.principal_id IN (SELECT value FROM json_each(?))))`,
-    org, JSON.stringify([...teams]), JSON.stringify([...subs])).map((r) => r.workspace as string);
+      (b.principal_type = 'team' AND b.principal_id IN (SELECT value FROM json_each(?))) OR (b.principal_type = 'user' AND b.principal_id IN (SELECT value FROM json_each(?))))
+      AND (? IS NULL OR b.expires_at IS NULL OR b.expires_at > ?)`,
+    org, JSON.stringify([...teams]), JSON.stringify([...subs]), at ?? null, at ?? null).map((r) => r.workspace as string);
 }
 
 /** The workspaces an account's bindings may let it into: bindings on it, or on any team it is of or under. */

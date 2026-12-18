@@ -362,6 +362,18 @@ test "inviting puts the emails into the teams chosen" {
   submit(a)
   let body = get(last(sent), "body")
   if words_of(body, "emails").length() != 3 || words_of(body, "teams")[0] != "t_client" { panic(body.stringify()) }
+  // (what came of it is said whole: who joined, was invited or in already, and who is suspended and went nowhere)
+  ok(a, "{\"joined\":[\"ana@example.com\"],\"invited\":[\"bo@example.com\"],\"already\":[],\"suspended\":[\"cy@example.com\"]}")
+  for word in [tr(a, "addDone.joined").replace("{n}", "1"), tr(a, "addDone.invited").replace("{n}", "1"), "cy@example.com"] {
+    if !a.feedback.contains(word) { panic(a.feedback) }
+  }
+  if a.feedback.contains(tr(a, "addDone.already").replace("{n}", "0")) { panic(a.feedback) }
+}
+
+test "the console is the organization's for one holding any of its permissions, not a role alone" {
+  if !console_access(json("{\"roles\":[],\"my_permissions\":{\"org\":[],\"teams\":{\"t_rd\":[\"people.manage\"]}}}")) { panic("a team's admin") }
+  if !console_access(json("{\"roles\":[\"owner\"]}")) || console_access(json("{\"roles\":[],\"my_permissions\":{\"org\":[],\"teams\":{}}}")) { panic("roles") }
+  if console_orgs(json("{\"orgs\":[{\"id\":\"a\",\"roles\":[]},{\"id\":\"b\",\"roles\":[\"admin\"]}]}")).length() != 1 { panic("orgs") }
 }
 
 test "a member's drawer offers what their state allows and offboarding asks how" {
@@ -407,8 +419,10 @@ test "access rules: a team or a member, for always or a while; an intervention l
   a.spaces = s.spaces
   open_dialog(a, "accessAdd", a.spaces[0])
   if a.mode != "user" || allowed(a) { panic("no member") }
-  // (the caller is not offered: its own way in is an intervention)
-  for o in member_choices(a, self=false) { if o.0 == "lin" { panic("offered oneself") } }
+  // (the caller is offered too: it binds itself into a workspace it manages as anyone)
+  let mut oneself = false
+  for o in member_choices(a) { if o.0 == "lin" { oneself = true } }
+  if !oneself { panic("oneself not offered") }
   a.option = "kai"
   a.span = "2592000"
   submit(a)
@@ -916,7 +930,7 @@ test "an export cut short says so, and goes on from where it stopped in the same
 
 test "new refusals are told in every language, never as their code" {
   for lang in ["zh", "zh-TW", "ja", "ko", "en"] {
-    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long", "invalid_cursor"] {
+    for code in ["team_depth_exceeded", "team_cycle", "team_has_children", "shared_pool_no_vault", "pool_has_stations", "agent_station_single_workspace", "compute_station_pool_managed", "org_policy_locked", "org_iam_managed_member", "workspace_has_external_members", "invalid_expires", "name_taken", "reason_required", "last_org_owner", "forbidden", "station_outside_org", "station_changed", "reason_too_long", "description_too_long", "invalid_cursor", "l4es_in_use", "invalid_status"] {
       let w = word(lang, "err." + code)
       if w == "err." + code || w.contains("_") { panic(lang + " " + code) }
     }
@@ -1894,26 +1908,23 @@ test "a workspace admin for a while lets departments in until its own end, and n
   if str(post, "method") != "POST" || str(post, "path") != "/v1/orgs/org_demo/bindings" || str(pb, "principal_type") != "team" || str(pb, "principal_id") != "t_oncall" || str(pb, "role_id") != "ws_admin" || str(pb, "scope_id") != "ws1" || str(pb, "expires_at") != (demo_now + 600).to_string() { panic("the new rule: " + post.stringify()) }
   ok(a, "{}")
   if sent.length() != n0 + 2 || str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings/a_9" { panic("the old rule not taken away after: " + last(sent).stringify()) }
-  // A department the caller is of, letting it in for longer than it is (alex: admin until demo_now + 5400): refused
-  // here, never asked; one ending before that lets it in no longer, so asked.
+  // A department the caller is of, letting it in for longer than it is (alex: admin until demo_now + 5400): the
+  // caller manages the workspace, so asked as any department, and raised by a switch the same.
   let b = ws_admin_until(sent, "alex", demo_now + 7200)
   let n = sent.length()
   tree_press(b, "ws1", team(b, "t_oncall"))
-  if sent.length() != n || b.error != tr(b, "err.break_glass_required") { panic("let itself in by a department") }
-  b.error = ""
+  if sent.length() != n + 1 || b.error != "" { panic("let itself in by a department refused") }
+  b.busy = false
+  b.writing = false
   switch_role(b, "ws1", json("{\"id\":\"a_8\",\"principal_type\":\"team\",\"principal_id\":\"t_infra\",\"role\":\"member\",\"expires_at\":" + (demo_now + 7000).to_string() + "}"), "admin")
-  if sent.length() != n || b.error != tr(b, "err.break_glass_required") { panic("raised itself by a department") }
-  let e = ws_admin_until(sent, "alex", until)
-  tree_press(e, "ws1", team(e, "t_oncall"))
-  if sent.length() != n + 1 || e.error != "" { panic("a rule ending before its own stay refused") }
-  // (one in it for good already gains nothing by it: asked)
-  let c = ws_admin_until(sent, "chen", until)
-  tree_press(c, "ws1", team(c, "t_oncall"))
-  if sent.length() != n + 2 || c.error != "" { panic("one held for good refused") }
-  // (another account of the caller's email is the caller too: never offered as someone to let in)
+  if sent.length() != n + 2 || b.error != "" { panic("raised itself by a department refused") }
+  if str(last(sent), "method") != "POST" || str(get(last(sent), "body"), "principal_id") != "t_infra" { panic("the raise: " + last(sent).stringify()) }
+  // (another account of the caller's email is the caller too: offered, as the caller is)
   let d = ws_admin_until(sent, "lin", until)
   d.members.push(json("{\"sub\":\"lin_2\",\"email\":\"LIN@example.com\",\"name\":\"Lin 2\",\"status\":\"active\",\"teams\":[]}"))
-  for x in member_choices(d, self=false) { if x.0 == "lin" || x.0 == "lin_2" { panic("its own account offered") } }
+  let offered : Array[String] = []
+  for x in member_choices(d) { offered.push(x.0) }
+  if !has(offered, "lin") || !has(offered, "lin_2") { panic("its own accounts not offered") }
 }
 
 test "the chosen department's menu stays within reach below 1200pt and with the tree folded" {
@@ -2123,7 +2134,11 @@ test "the audit log left as reading it is lost, what it read let go" {
   if b.page != "overview" || b.events.length() != 0 { panic("the refused log kept") }
 }
 
-test "one's own account put into a department whose workspaces let it in longer is refused, others are not" {
+// The caller's rights but over workspaces (t_client's alone, so it gives what that line inherits): one putting itself
+// where a rule of a workspace of the organization's lets it in manages none of them.
+let no_workspaces_manage : String = "{\"owner\":false,\"org\":[\"org.settings.write\",\"audit.read\",\"roles.manage\",\"bindings.manage\",\"people.manage\",\"infra.manage\"],\"teams\":{\"t_client\":[\"workspaces.manage\"]}}"
+
+test "one's own account put into a department letting it into a workspace it does not manage for longer is refused, others are not" {
   let sent : Array[String] = []
   let a = ws_admin_until(sent, "alex", demo_now + 3600)
   a.info = lost_info(a, "{\"owner\":false,\"org\":[\"people.manage\",\"workspaces.manage\"],\"teams\":{}}")
@@ -2133,21 +2148,23 @@ test "one's own account put into a department whose workspaces let it in longer 
   }
   a.bindings = [rule("w1", "t_client", "ws9", "null", "")]
   let alex = person(a, "alex")
+  // (one managing the workspace puts itself into the department as anyone, for good too)
+  if team_enter_breaks_self(a, "alex", ["t_client"]) { panic("one managing ws9 refused") }
+  open_dialog(a, "teamJoin", alex)
+  a.option = "t_client"
+  if !allowed(a) { panic("a join by one managing ws9 refused") }
+  close(a)
+  // (one managing people alone: refused, said in words)
+  a.info = lost_info(a, "{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}}")
   if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("into ws9 for good unseen") }
   if team_enter_breaks_self(a, "jun", ["t_client"]) { panic("another's account refused") }
   if team_enter_breaks_self(a, "alex", ["t_oncall"]) { panic("a department letting it in nowhere refused") }
   open_dialog(a, "teamJoin", alex)
   a.option = "t_client"
   if allowed(a) { panic("joined a department letting it in longer") }
-  // (an intervention's rule, two hours at most with its reason, lets no department in by it)
+  // (a short rule that says why is no way around it either)
   a.bindings = [rule("w1", "t_client", "ws9", (now + 3600L).to_string(), "排查")]
-  if team_enter_breaks_self(a, "alex", ["t_client"]) { panic("an intervention counted as a department's rule") }
-  if !allowed(a) { panic("a join by an intervention refused") }
-  // (but one past two hours, or without its reason, or by one not managing the workspace, is not one)
-  a.bindings = [rule("w1", "t_client", "ws9", (now + 9000L).to_string(), "排查")]
-  if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("past two hours taken as an intervention") }
-  a.bindings = [rule("w1", "t_client", "ws9", (now + 3600L).to_string(), "")]
-  if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("no reason taken as an intervention") }
+  if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("a timed rule with a reason let through") }
   close(a)
   // (a rule no longer than alex's own stay there is no gain)
   a.bindings = [rule("w1", "t_client", "ws9", (now + 600L).to_string(), ""), json(obj([("id", q("w2")), ("role_id", q("ws_member")), ("principal_type", q("user")), ("principal_id", q("alex")), ("scope_type", q("workspace")), ("scope_id", q("ws9")), ("expires_at", (now + 900L).to_string())]))]
@@ -2155,6 +2172,15 @@ test "one's own account put into a department whose workspaces let it in longer 
   // (an ended rule lets no one in)
   a.bindings = [rule("w1", "t_client", "ws9", (now - 60L).to_string(), "")]
   if team_enter_breaks_self(a, "alex", ["t_client"]) { panic("an ended rule counted") }
+  // (one managing ws9 for an hour: a department's rule past that hour refused, as the cloud's `#selfRefusal`; one
+  // within it not)
+  a.info = lost_info(a, "{\"owner\":false,\"org\":[\"people.manage\",\"workspaces.manage\"],\"teams\":{},\"expiries\":{\"org\":{\"workspaces.manage\":" + (now + 3600L).to_string() + "}}}")
+  a.bindings = [rule("w1", "t_client", "ws9", "null", "")]
+  if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("for good, by one managing ws9 an hour") }
+  a.bindings = [rule("w1", "t_client", "ws9", (now + 7200L).to_string(), "")]
+  if !team_enter_breaks_self(a, "alex", ["t_client"]) { panic("past its hour") }
+  a.bindings = [rule("w1", "t_client", "ws9", (now + 1800L).to_string(), "")]
+  if team_enter_breaks_self(a, "alex", ["t_client"]) { panic("within its hour refused") }
 }
 
 test "names, addresses and their sizes as the cloud takes them" {
@@ -2371,7 +2397,17 @@ test "a suspended account of the caller's email is let in nowhere, so it blocks 
     if str(o.members[i], "sub") == "lin_2" { o.members[i] = json(o.members[i].stringify().replace("\"suspended\"", "\"active\"")) }
     i += 1
   }
+  if !can_move_team_to(o, "t_oncall", "t_client") { panic("one managing every workspace refused a move of its own account") }
+  // (one managing no workspace, the department holding none: an active account let in for good by the move refused)
+  let kept : Array[codec::Json] = []
+  for w in o.spaces { if str(w, "id") != "ws3" { kept.push(w) } }
+  o.spaces = kept
+  o.info = lost_info(o, no_workspaces_manage)
   if can_move_team_to(o, "t_oncall", "t_client") { panic("an active account let in for good by a move") }
+  let rules = o.bindings
+  o.bindings = []
+  for b in rules { if str(b, "id") != "w9" { o.bindings.push(b) } }
+  if !can_move_team_to(o, "t_oncall", "t_client") { panic("a move refused by what is not the account's") }
 }
 
 test "the overview reads the roles and bindings an invitation turns on, and sees one replaced by another" {
@@ -2463,7 +2499,13 @@ test "a department moves under the parents the cloud does not name, whatever the
   // (a lasting rule under t_client the fallback would refuse lin's moved account by)
   o.members.push(json("{\"sub\":\"lin_2\",\"email\":\"lin@example.com\",\"name\":\"Lin 2\",\"status\":\"active\",\"teams\":[\"t_oncall\"]}"))
   o.bindings.push(json("{\"id\":\"w9\",\"role_id\":\"ws_member\",\"principal_type\":\"team\",\"principal_id\":\"t_client\",\"scope_type\":\"workspace\",\"scope_id\":\"ws9\",\"expires_at\":null}"))
+  let kept : Array[codec::Json] = []
+  for w in o.spaces { if str(w, "id") != "ws3" { kept.push(w) } }
+  o.spaces = kept
+  let was = o.info
+  o.info = lost_info(o, no_workspaces_manage)
   if can_move_team_to(o, "t_oncall", "t_client") { panic("the fallback let it in for good") }
+  o.info = was
   let marked : Array[codec::Json] = []
   for t in o.teams { marked.push(if str(t, "id") == "t_oncall" { json(t.stringify().replace("{\"id\":\"t_oncall\"", "{\"self_move_blocked\":[\"t_infra\"],\"id\":\"t_oncall\"")) } else { t }) }
   o.teams = marked
@@ -2494,7 +2536,7 @@ test "an address is lowered as JavaScript lowers it before its length is counted
 
 // ---- the fifth review's findings ----
 
-test "one's own address invited into departments each fine alone is refused where together they are not" {
+test "one's own address invited into departments: a workspace it manages lets it in, another only no longer than it is" {
   let sent : Array[String] = []
   let a = people_admin_alex(sent)
   a.info = json("{\"roles\":[\"admin\"],\"status\":\"active\",\"my_permissions\":{\"owner\":false,\"org\":[\"people.manage\",\"workspaces.manage\"],\"teams\":{}}}")
@@ -2509,14 +2551,21 @@ test "one's own address invited into departments each fine alone is refused wher
   let rule = fn(id : String, kind : String, who : String, ends : Int64, reason : String) -> codec::Json {
     json(obj([("id", q(id)), ("role_id", q("ws_member")), ("principal_type", q(kind)), ("principal_id", q(who)), ("scope_type", q("workspace")), ("scope_id", q("ws9")), ("expires_at", ends.to_string()), ("reason", q(reason))]))
   }
-  // (alex in for half an hour by its own intervention; t_client's hour with a reason, t_infra's quarter hour without)
+  // (alex in for half an hour by its own intervention; t_client's hour, t_infra's quarter hour)
   a.bindings = [rule("own", "user", "alex", now + 1800L, "on call"), rule("t1", "team", "t_client", now + 3600L, "incident"), rule("t2", "team", "t_infra", now + 900L, "")]
   open_dialog(a, "add", a.info)
   a.fields[0].set("alex@example.com")
-  a.selected = ["t_client"]
-  if join_breaks_self(a) || !allowed(a) { panic("t_client alone refused") }
+  // (managing ws9: every department, alone or together)
+  for sel in [["t_client"], ["t_infra"], ["t_client", "t_infra"]] {
+    a.selected = sel
+    if join_breaks_self(a) || !allowed(a) { panic("one managing ws9 refused: " + sel.join(",")) }
+  }
+  // (managing people alone: one no longer than its own stay, but none longer, alone or with another)
+  a.info = json("{\"roles\":[\"admin\"],\"status\":\"active\",\"my_permissions\":{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}}}")
   a.selected = ["t_infra"]
   if join_breaks_self(a) || !allowed(a) { panic("t_infra alone refused") }
+  a.selected = ["t_client"]
+  if !join_breaks_self(a) || allowed(a) { panic("t_client let through") }
   a.selected = ["t_client", "t_infra"]
   if !join_breaks_self(a) || allowed(a) { panic("both together let through") }
 }

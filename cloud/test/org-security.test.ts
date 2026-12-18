@@ -93,10 +93,7 @@ test("③ an intervention ends when it says: its credential with it, refused at 
     const { org, sub, olga, adam, aud } = await orgSetUp(h);
     const ws = await orgWorkspace(olga, org, "Prod");
     const now = h.now();
-    // Oneself: two hours at most, saying why; its admins told.
-    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.olga, role: "admin" })), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.olga, role: "admin", expires_at: now + 3 * 3600, reason: "x" })), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.olga, role: "admin", expires_at: now + 3600 })), [400, "reason_required"]);
+    // Oneself, for a while and saying why: an intervention, its admins told.
     // (sessions last five minutes on the test clock: the whole of it within them)
     const ends = now + 120;
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.olga, role: "admin", expires_at: ends, reason: "incident #42" }));
@@ -160,7 +157,7 @@ test("④ an agent station serves one workspace and joins none; a compute node s
     // Given another workspace, it serves that one in place of the first.
     await json(olga("PATCH", `/v1/orgs/${org}/stations/${agent.id}`, { workspace: b }));
     assert.deepEqual(await rows(h, "SELECT workspace FROM station_members WHERE station = ?", agent.id), [{ workspace: b }]);
-    assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/stations/${agent.id}`, { pool })), [409, "agent_station_single_workspace"]);
+    assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/stations/${agent.id}`, { pool })), [400, "invalid_request"]);
 
     const node = await stationKey();
     assert.equal((await enroll(h, node, await token({ mode: "compute", pool }), { caps: "org-oneway" })).status, 200);
@@ -280,28 +277,28 @@ test("⑧ a Hub token says what the rules give now and ends with them; refused o
   }
 });
 
-test("⑨ letting oneself in is break-glass by any account of one's email, by one's own team too: two hours, saying why", async () => {
+test("⑨ letting oneself in by any account of one's email, by one's own team too, is written so; for a while saying why, an intervention", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, aud } = await orgSetUp(h);
     const ws = await orgWorkspace(olga, org, "Prod");
     await rows(h, "INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('olga-alt', 'olga@example.test', 'olga@example.test', 'Olga', 1)");
     await rows(h, "INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, 'olga-alt', 'active', 'test', 1)", org);
-    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: "olga-alt", role: "admin" })), [400, "invalid_expires"]);
     const t = await team(olga, org, "Olga alone");
     await json(olga("PUT", `/v1/orgs/${org}/teams/${t}/members/olga-alt`));
     await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.aud, role: "admin" }));
     const now = h.now();
-    const asTeam = (more: Record<string, unknown>) => olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "team", principal_id: t, role: "member", ...more });
-    assert.deepEqual(await refused(asTeam({})), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(asTeam({ expires_at: now + 3 * 3600, reason: "x" })), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(asTeam({ expires_at: now + 3600 })), [400, "reason_required"]);
-    assert.ok(!(await iamOf(h, ws)).includes("olga-alt:member"));
-    await json(asTeam({ expires_at: now + 3600, reason: "on call" }));
+    // (its team for a while, saying why; its other account an admin for good; itself for a while, saying why)
+    await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "team", principal_id: t, role: "member", expires_at: now + 3600, reason: "on call" }));
     assert.ok((await iamOf(h, ws)).includes("olga-alt:member"));
+    await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: "olga-alt", role: "admin" }));
+    assert.ok((await iamOf(h, ws)).includes("olga-alt:admin"));
+    await json(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.olga, role: "member", expires_at: now + 600, reason: "incident" }));
     await h.settled();
     const granted = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.grant`))).events.map((e: any) => JSON.parse(e.detail));
-    assert.deepEqual(granted.map((d: any) => d.self_included ?? false), [true, false]);
+    assert.deepEqual(granted.map((d: any) => [d.principal_id, d.self_included ?? false]), [["olga-alt", true], [t, true], [sub.aud, false]]);
+    const intervened = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.intervene`))).events.map((e: any) => JSON.parse(e.detail));
+    assert.deepEqual(intervened.map((d: any) => [d.principal_id, d.reason]), [[sub.olga, "incident"]]);
   } finally {
     await h.close();
   }
@@ -357,6 +354,11 @@ test("⑫ a guest who joins the org and is suspended is out of the org's workspa
     await json(olga("PATCH", `/v1/orgs/${org}/members/${sub.gus}`, { status: "suspended" }));
     assert.deepEqual(await rows(h, "SELECT sub FROM members WHERE workspace = ? AND sub = ?", ws, sub.gus), []);
     assert.equal((await rows(h, "SELECT 1 AS x FROM revocations WHERE workspace = ? AND id = ?", ws, sub.gus)).length, 1);
+    // Added again, or given a role, a suspended member gets nothing: they are said as such, until let back.
+    const t = await team(olga, org, "Partners");
+    assert.deepEqual(await json(olga("POST", `/v1/orgs/${org}/members`, { emails: ["gus@example.test"], teams: [t] })), { joined: [], invited: [], already: [], suspended: ["gus@example.test"] });
+    assert.deepEqual(await rows(h, "SELECT team_id FROM org_team_members WHERE sub = ?", sub.gus), []);
+    assert.deepEqual(await refused(olga("POST", `/v1/orgs/${org}/workspaces/${ws}/access`, { principal_type: "user", principal_id: sub.gus, role: "member" })), [400, "invalid_status"]);
   } finally {
     await h.close();
   }

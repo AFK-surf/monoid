@@ -101,10 +101,10 @@ for (const seed of [7, 2026, 31337]) test(`members by rules equal the oracle aft
         await (await h.object("DIRECTORY", "primary")).sweepAt(Date.now());
       }
       if (done) {
-        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner, the owner putting
-        // themselves into a workspace by a team for good: break-glass alone lets them in)
+        // (only what the rules refuse fails: a cycle, a depth, a team with teams under it, a last owner; the owner, managing
+        // every workspace, puts themselves in by a team as anyone)
         const why = done.status === 403 ? ((await done.clone().json()) as { error: string }).error : null;
-        assert.ok(done.status < 300 || [400, 409].includes(done.status) || (why === "break_glass_required" && (op === "join" || op === "move")), `${op} ${done.status} ${why}`);
+        assert.ok(done.status < 300 || [400, 409].includes(done.status), `${op} ${done.status} ${why}`);
         counts[`${op}:${done.status < 300 ? "ok" : done.status}`] = (counts[`${op}:${done.status < 300 ? "ok" : done.status}`] ?? 0) + 1;
       }
       teams = (await rows(h, "SELECT id FROM org_teams WHERE org = ? ORDER BY id", org)).map((t) => t.id as string);

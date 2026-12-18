@@ -1724,6 +1724,7 @@ let words_keys : String =
 "android-settings.add.notEmail\u{1e}" +
 "android-settings.add.note\u{1e}" +
 "android-settings.add.one\u{1e}" +
+"android-settings.add.orgNote\u{1e}" +
 "android-settings.add.picked\u{1e}" +
 "android-settings.add.problemSep\u{1e}" +
 "android-settings.add.role\u{1e}" +
@@ -3759,6 +3760,7 @@ let en_packed : String =
 "{list} aren't valid emails; write them like name@example.com.\u{1f}{list} isn't a valid email; write it like name@example.com.\u{1e}" +
 "Added to “{name}” directly, without needing to accept, and told by email. People who've used {app} join immediately; others join when they first sign in with this email. Members can read every chat in this workspace, so keep credentials in Secrets.\u{1e}" +
 "Add\u{1e}" +
+"This workspace belongs to {org}: here you can only invite guests from outside the organization. Its own members are given access by an organization administrator in the organization console, by department or workspace.\u{1e}" +
 "{picked} of {n} selected\u{1f}{picked} of 1 selected\u{1e}" +
 "; \u{1e}" +
 "Role\u{1e}" +
@@ -5782,6 +5784,7 @@ let ja_packed : String =
 "{list} は有効なメールアドレスではありません。name@example.com の形式で入力してください。\u{1e}" +
 "メンバーは承認不要で「{name}」に直接追加され、メールで通知されます。{app} の利用歴がある人はすぐに参加し、その他の人はこのメールアドレスで初回サインインした際に自動参加します。メンバーはこの workspace のすべてのチャットを読めるため、機密情報は「シークレット」に保存してください。\u{1e}" +
 "追加\u{1e}" +
+"このワークスペースは「{org}」のものです。ここでは組織外のゲストだけを招待できます。組織内のメンバーは、組織の管理者が管理コンソールで部署かワークスペースの権限を割り当てます。\u{1e}" +
 "Slack 内の {n} 人中 {picked} 人を選択\u{1e}" +
 " / \u{1e}" +
 "ロール\u{1e}" +
@@ -7805,6 +7808,7 @@ let ko_packed : String =
 "{list}은(는) 유효한 이메일이 아닙니다. name@example.com 형식으로 입력하세요.\u{1e}" +
 "수락 절차 없이 ‘{name}’에 바로 추가되며 이메일 알림이 발송됩니다. {app}에 로그인한 적이 있으면 즉시 합류하고, 그 외에는 이 이메일로 처음 로그인할 때 자동으로 합류합니다. 멤버는 이 workspace의 모든 대화를 볼 수 있으니 민감한 값은 ‘시크릿’에 보관하세요.\u{1e}" +
 "추가\u{1e}" +
+"이 워크스페이스는 ‘{org}’ 소속입니다. 여기서는 조직 외부 게스트만 초대할 수 있습니다. 조직 내부 구성원은 조직 관리자가 관리 콘솔에서 부서나 워크스페이스 권한을 배정합니다.\u{1e}" +
 "Slack 멤버 {n}명 중 {picked}명 선택됨\u{1e}" +
 "; \u{1e}" +
 "역할\u{1e}" +
@@ -9828,6 +9832,7 @@ let zh_packed : String =
 "{list} 不是有效的邮箱，请写成 name@example.com 这样。\u{1e}" +
 "成员会直接加入「{name}」，无需对方接受，并会收到邮件通知：登录过 {app} 的人立即加入，其他人首次用此邮箱登录时自动加入。成员可以看到此 workspace 的全部对话，敏感信息请存进「密钥」。\u{1e}" +
 "添加\u{1e}" +
+"「{org}」的工作区只能在这里邀请组织外的外部访客。组织内部成员请由组织管理员在企业管理后台分配部门或工作区权限。\u{1e}" +
 "Slack 里 {n} 人，选中 {picked} 人\u{1e}" +
 "；\u{1e}" +
 "角色\u{1e}" +
@@ -11851,6 +11856,7 @@ let zh_tw_packed : String =
 "{list} 不是有效的信箱，請寫成 name@example.com 的格式。\u{1e}" +
 "成員會直接加入「{name}」，無需對方接受，並會收到郵件通知：登入過 {app} 的人立即加入，其他人首次以此信箱登入時自動加入。成員可以看到此 workspace 的全部對話，敏感資訊請存進「金鑰」。\u{1e}" +
 "新增\u{1e}" +
+"「{org}」的工作區只能在這裡邀請組織外的外部訪客。組織內部成員請由組織管理員在企業管理後台分配部門或工作區權限。\u{1e}" +
 "Slack 裡 {n} 人，已選取 {picked} 人\u{1e}" +
 "；\u{1e}" +
 "角色\u{1e}" +

@@ -103,11 +103,11 @@ fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~
   if quiet { button.pad_xy(8.0, 0.0).lies_along(view::Lies::Start) }
 }
 
-fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : Bool = false, multi~ : Bool = false) -> Unit {
+fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : Bool = false, multi~ : Bool = false, edited~ : (String) -> Unit = fn(_) { () }) -> Unit {
   if multi {
     comma_ui::text_area_node(n,field,placeholder=label,label=label,disabled=fn() { let _ = a.redraw.get(); a.writing })
   } else {
-    comma_ui::input_node(n,field,placeholder=label,label=label,secret=secret,disabled=fn() { let _ = a.redraw.get(); a.writing })
+    comma_ui::input_node(n,field,placeholder=label,label=label,secret=secret,disabled=fn() { let _ = a.redraw.get(); a.writing },edited=edited)
   }
 }
 
