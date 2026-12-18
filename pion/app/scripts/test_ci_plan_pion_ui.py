@@ -1501,26 +1501,21 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(self.text.count(fused), 1)
         self.assertLess(replay.index(fused), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
-        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (4/4)"):]
+        replay_step = pages_test[pages_test.index("Run sfreplay_flows suite (3,4/4)"):]
         self.assertIn("if: github.event_name != 'schedule'", replay_step)
         self.assertIn('pion/app/packages/sfreplay_flows', replay_step)
-        self.assertIn('--shard "4/4"', replay_step)
+        self.assertIn('--shard "3,4/4"', replay_step)
+        self.assertEqual(self.text.count('--shard "3,4/4"'), 1)
         self.assertLess(pages_test.index("uses: actions/cache/save@"), pages_test.index(replay_step))
-        self.assertIn("min_left=35", pages_test)
+        self.assertIn("min_left=45", pages_test)
         self.assertIn('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n            min_left=25', pages_test)
         realsize = self.blocks["pion-app-realsize"]
         second = "ci_run_replay_motion.sh 2/2"
         self.assertEqual(self.text.count(second), 1)
         self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
-        # (sfreplay_flows 3/4 rides on ui-motion 2/2 after its save, as 4/4 does on pages-test)
         motion = self.blocks["pion-app-ui-motion"]
-        third = motion[motion.index("Run sfreplay_flows suite (3/4)"):]
-        self.assertIn("if: matrix.shard == '2/2'", third)
-        self.assertIn("pion/app/packages/sfreplay_flows", third)
-        self.assertIn('--shard "3/4"', third)
-        self.assertLess(motion.index("uses: actions/cache/save@"), motion.index("Run sfreplay_flows suite (3/4)"))
-        self.assertIn('if [ "$left" -ge 45 ]; then', motion)
-        self.assertEqual(self.text.count('--shard "3/4"'), 1)
+        self.assertNotIn("sfreplay_flows", motion)
+        self.assertIn('if [ "$left" -ge 25 ]; then', motion)
         for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 

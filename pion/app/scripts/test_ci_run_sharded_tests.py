@@ -765,6 +765,11 @@ class ShardedRunnerTests(unittest.TestCase):
                     self.assertTrue(set(combined).isdisjoint(rest))
                     self.assertCountEqual(combined + rest, select("1/1"))
 
+            with self.subTest(shards=("1,2/4", "3,4/4"), weighted=bool(weights[0] or weights[1])):
+                first, second = select("1,2/4"), select("3,4/4")
+                self.assertTrue(set(first).isdisjoint(second))
+                self.assertCountEqual(first + second, select("1/1"))
+
     def test_invalid_shard_specs(self) -> None:
         for spec in ("1,1/3", "0,1/3", "1,4/3", ",2/3", "1,/3", "1,,2/3", "1/0"):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
