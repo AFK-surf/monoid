@@ -15,9 +15,9 @@ fn coded_json(error : String, key : String, args : String = "") -> String {
 }
 
 fn fill(unit : String, count : Int) -> String {
-  let mut out = ""
-  for _ in 0..<count { out = out + unit }
-  out
+  let out = StringBuilder::new()
+  for _ in 0..<count { out.write_string(unit) }
+  out.to_string()
 }
 
 fn plain_body(error : String) -> String {
