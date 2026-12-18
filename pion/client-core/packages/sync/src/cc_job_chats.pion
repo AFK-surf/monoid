@@ -31,9 +31,7 @@ struct JobChatAnswer {
 }
 
 struct JobChatsMemo {
-  mut db_id : Int
-  mut chat_gen : Int64
-  mut agent_gen : Int64
+  guard_ : store::DbGuard
   found : Map[String, JobChatAnswer]
   by_station : Map[String, Map[String, String]]
   served_topics : Map[String, Bool]
@@ -49,53 +47,49 @@ struct JobChatsMemo {
 
 fn JobChatsMemo::new() -> JobChatsMemo {
   JobChatsMemo::{
-    db_id: -1, chat_gen: -1L, agent_gen: -1L, found: Map::new(), by_station: Map::new(),
+    guard_: store::DbGuard::new(["chat", "chat_agent"], require_trusted=false), found: Map::new(), by_station: Map::new(),
     served_topics: Map::new(), dirty: 0, tracked_mask: 0, incomplete: 0, running: Map::new(),
   }
 }
 
 fn JobChatsMemo::clear(self : JobChatsMemo) -> Unit {
-  self.found.clear()
-  self.by_station.clear()
+  self.drop_answers()
   self.served_topics.clear()
-  self.running.clear()
-  self.db_id = -1
-  self.chat_gen = -1L
-  self.agent_gen = -1L
+  self.guard_.clear()
   self.dirty = 0
   self.tracked_mask = 0
   self.incomplete = 0
 }
 
-fn JobChatsMemo::current(self : JobChatsMemo, db : sql::Sql) -> Bool {
-  db.id == self.db_id && self.chat_gen == db.table_generation("chat") && self.agent_gen == db.table_generation("chat_agent")
+fn JobChatsMemo::drop_answers(self : JobChatsMemo) -> Unit {
+  self.found.clear()
+  self.by_station.clear()
+  self.running.clear()
 }
 
 fn JobChatsMemo::sync(self : JobChatsMemo, db : sql::Sql) -> Unit {
-  if self.current(db) { return }
-  if db.id != self.db_id {
-    self.clear()
-  } else {
+  let same = self.guard_.same_db(db)
+  if self.guard_.settle(db) is store::DbSettle::Kept { return }
+  self.drop_answers()
+  if same {
     self.dirty = 7
-    self.found.clear()
-    self.by_station.clear()
-    self.running.clear()
+  } else {
+    self.served_topics.clear()
+    self.dirty = 0
+    self.tracked_mask = 0
+    self.incomplete = 0
   }
-  self.db_id = db.id
-  self.chat_gen = db.table_generation("chat")
-  self.agent_gen = db.table_generation("chat_agent")
 }
 
 fn JobChatsMemo::keep(
-  self : JobChatsMemo, db : sql::Sql, chat_gen : Int64, agent_gen : Int64, pair : (String, String),
+  self : JobChatsMemo, db : sql::Sql, gens : Array[Int64], pair : (String, String),
   found : Option[(String, Option[String], Bool, Bool, Option[String])], topic : String, from_agent : Bool, creator_read : Bool,
   by_session~ : Bool = false,
 ) -> Unit {
-  if db.is_read_only() || db.table_generation("chat") != chat_gen || db.table_generation("chat_agent") != agent_gen {
+  if !self.guard_.is_current(db) || !self.guard_.matches_gens(db, gens) {
     self.incomplete = self.incomplete | job_topic_mask(topic)
     return
   }
-  self.sync(db)
   if self.found.length() >= JOB_CHATS_MEMO_LIMIT {
     self.found.clear()
     self.by_station.clear()
@@ -143,15 +137,20 @@ fn JobChatsMemo::advance_over_chat_writes(
   before : Int64, after : Int64, agent_before : Int64, agent_after : Int64,
   rows~ : Array[RowTold] = [], drop_station_all~ : Bool = false, archived~ : Bool = false, archived_keys~ : Array[String] = [],
 ) -> Unit {
-  if db.id != self.db_id || before != self.chat_gen || after != db.table_generation("chat") ||
-  agent_before != self.agent_gen || agent_after != db.table_generation("chat_agent") ||
-  (station == "" && agent_before != agent_after) {
+  let same = self.guard_.same_db(db)
+  if (station == "" && agent_before != agent_after) ||
+  !self.guard_.advance(db, [before, agent_before], [after, agent_after]) {
+    // Preserve the topics served on this handle even if the span was incomplete.
+    if same {
+      self.guard_.clear()
+      let _ = self.guard_.settle(db)
+      self.drop_answers()
+    } else {
+      self.clear()
+    }
     self.dirty = 7
-    self.chat_gen = -1L
     return
   }
-  self.chat_gen = after
-  self.agent_gen = agent_after
   self.tracked_mask = 7
   // (a write of no station's rows (what was read alone: `unread`, `tone`) moves no chat's agent: whether each is at
   // work kept, as the chats found are)
@@ -298,7 +297,7 @@ fn job_chat_mine_holds(row : RowTold, after : base_codec::Json, mine : Bool) -> 
 
 /// Consume only the topics this path refreshes. The immediate station hook leaves longJobs for the tally.
 fn JobChatsMemo::take_dirty(self : JobChatsMemo, db : sql::Sql, all_dirty : Bool, mask : Int) -> Int {
-  let dirty = if all_dirty || (self.tracked_mask & mask) != mask || !self.current(db) || db.is_read_only() {
+  let dirty = if all_dirty || (self.tracked_mask & mask) != mask || !self.guard_.is_current(db) {
     mask
   } else {
     (self.dirty | self.incomplete) & mask
@@ -391,8 +390,8 @@ fn JobChats::read(self : JobChats) -> Unit {
     asked.push(w)
   }
   self.wanted.clear()
-  let chat_gen = self.db.table_generation("chat")
-  let agent_gen = self.db.table_generation("chat_agent")
+  if !self.db.is_read_only() { self.memo.sync(self.db) }
+  let gens = [self.db.table_generation("chat"), self.db.table_generation("chat_agent")]
   let creator = self.need_creator || store::job_creator_ready(self.db)
   // longJobs is eager. Route even its first SQL-backed read through the workspace filter.
   if self.topic == "longJobs" { self.memo.served_topics.set(self.topic, true) }
@@ -408,7 +407,7 @@ fn JobChats::read(self : JobChats) -> Unit {
       Some(c) => {
         let f = Some((c.id, c.title, c.archived, c.mine, c.creator))
         self.found.set(k, f)
-        self.memo.keep(self.db, chat_gen, agent_gen, a, f, self.topic, false, creator, by_session=sole.contains(k))
+        self.memo.keep(self.db, gens, a, f, self.topic, false, creator, by_session=sole.contains(k))
       }
       None => rest.push(a)
     }
@@ -427,7 +426,7 @@ fn JobChats::read(self : JobChats) -> Unit {
     }
     self.found.set(k, f)
     if named_read && agents_read {
-      self.memo.keep(self.db, chat_gen, agent_gen, a, f, self.topic, true, creator)
+      self.memo.keep(self.db, gens, a, f, self.topic, true, creator)
     }
   }
 }
@@ -462,10 +461,9 @@ fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[Str
     }
   }
   if missing.length() == 0 { return out }
-  let chat_gen = self.db.table_generation("chat")
   match store::chat_running_of(self.db, missing) {
     sql::SqlResult::Ok(m) => {
-      let keep = !read_only && chat_gen == self.memo.chat_gen
+      let keep = self.memo.guard_.is_current(self.db)
       // (past the most kept, what is kept let go of whole and kept anew, as the chats found are)
       if keep && self.memo.running.length() + missing.length() > JOB_CHATS_MEMO_LIMIT {
         self.memo.running.clear()
