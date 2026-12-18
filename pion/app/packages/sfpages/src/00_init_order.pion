@@ -6385,17 +6385,17 @@ let restart_preview_limit : Int = 3
 
 // origin: news_node.mbt:484:1:37:37
 fn restart_card_room() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S2_5")
+  css_kept("w=Full pt=S1 pb=S2")
 }
 
 // origin: news_node.mbt:488:1:40:40
 fn restart_card_surface() -> ui::Style {
-  css_kept("w=Full gap=S2_5")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: news_node.mbt:492:1:37:37
 fn restart_card_body() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S3_5 gap=S1_5")
+  css_kept("w=Full px=S2_5 pt=S2_5 gap=S1")
 }
 
 // origin: news_node.mbt:496:1:37:37
@@ -6466,9 +6466,14 @@ fn restart_card_item_act() -> ui::Style {
   css_kept("py=S0_5")
 }
 
-// Under a chat cut off's card's acts: its chats, from the body's inset, below the acts.
+// Under a chat cut off's card's acts: its hairline, then its chats.
 fn restart_card_list_room() -> ui::Style {
-  css_kept("w=Full px=S4 pb=S3")
+  css_kept("w=Full")
+}
+
+// A chat cut off's card's chats: from the body's inset, a little under the hairline.
+fn restart_card_list_in() -> ui::Style {
+  css_kept("w=Full px=S2_5 pt=S2 pb=S2_5 gap=S0_5")
 }
 
 // How high a card's list of chats cut off goes before it scrolls: some six of them.
@@ -6499,12 +6504,25 @@ fn restart_card_item_text() -> ui::Style {
 // What a chat cut off was doing and when, under its name.
 let restart_card_item_meta : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, wrap=false, max_lines=1, w=.Cut)
 
+// How long ago a chat cut off was cut off, at its second line's end: kept whole.
+let restart_card_item_ago : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, leading=.L4_75, wrap=false)
+
+// A chat cut off's second line: what it was doing, and when at its end.
+fn restart_card_item_meta_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AStart justify=JBetween")
+}
+
 // origin: news_node.mbt:552:1:41:41
 let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, w=ui::Len::Full)
 
 // origin: news_node.mbt:556:1:37:37
 fn restart_card_foot() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
+}
+
+// A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
+fn restart_card_foot_in() -> ui::Style {
+  css_kept("px=S2_5 pb=S2_5")
 }
 
 // origin: notifications.mbt:16:1:36:36

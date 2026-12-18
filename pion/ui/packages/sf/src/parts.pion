@@ -14,7 +14,8 @@ import "view"
 ///|
 /// What a button is (controls.css.ts): `Plain` lined, on the canvas;
 /// `Primary` the one thing to do, solid; `Ghost` words alone, a ground
-/// under the pointer or while busy; `Danger` lined, its words red; `DangerSolid` solid red.
+/// under the pointer or while busy; `Danger` lined, its words red; `DangerSolid` solid red; `Ink` solid in the words'
+/// own ink, the one thing to do where an accent would outweigh what it stands among (a card in the sidebar).
 
 #derive(Eq)
 pub enum Tone {
@@ -24,6 +25,7 @@ pub enum Tone {
   Danger
   DangerSolid
   GhostDanger
+  Ink
 }
 
 ///|
@@ -49,6 +51,13 @@ pub fn button_start_reach() -> ui::Style {
 /// every screen with either native input; its press reaching the 44 every press has.
 pub fn button_height() -> Double {
   button_h
+}
+
+///|
+/// A compact button's height (button_node's `compact`: a card's acts among quiet rows): lower under a pointer, a
+/// finger's button_height still.
+pub fn compact_button_height() -> Double {
+  if theme().touch { button_h } else { compact_button_h }
 }
 
 ///|
