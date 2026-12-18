@@ -423,8 +423,8 @@ fn StationEvents::overview_whole_shortcut(
   if overview_tag.is_some() {
     return (None, Some(diff), true, taken)
   }
-  // (the pages' baselines let go of, `reset_state`: counts moved are written whole, the pages told as it fails open)
-  if self.last_page_fields.is_none() && diff.contains("counts") {
+  // (the pages' baselines let go of, `reset_state`: counts or connects moved are written whole, told as it fails open)
+  if self.last_page_fields.is_none() && (diff.contains("counts") || diff.contains("connects")) {
     return (None, Some(diff), true, taken)
   }
   match overview_readings_of(prev_fs, diff) {

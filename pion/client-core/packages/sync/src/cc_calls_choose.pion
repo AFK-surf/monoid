@@ -1037,6 +1037,7 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
   }) {
     sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(canon)
+      self.overview_readings.put(self.db.id, canon, [])
       match self.station_events(canon) {
         Some(ev) => {
           ev.woke.overview_kept_inline += 1
