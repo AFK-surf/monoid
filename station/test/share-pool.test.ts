@@ -123,7 +123,7 @@ const wire: { from: string; to: string; request: any; answer?: any; refused?: st
 /// Told of each request as it crosses between workspaces, before it is answered.
 let onCrossed: (request: any) => void = () => {};
 
-function station(id: string, profiles: any[] = [], health?: (id: string) => { check: any; quota: any }, extra: Partial<SharingDeps> = {}): Station {
+function station(id: string, profiles: any[] = [], health?: (id: string) => { check: any; quota: any; authRevoked?: boolean }, extra: Partial<SharingDeps> = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-pool-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles }));
   const config = new ConfigFile(data);
@@ -589,11 +589,12 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   assert.deepEqual([renews, claudeAsks], [[], []]);
   await cust.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "consumer", trusted_hosts: [{ station: A, workspace: POOL }] }));
 
-  // A pool with no lease at all: every subscription of its own is kept (paused too), renewed only near its end.
+  // A pool with no lease at all: every enabled, unblocked subscription of its own is kept, renewed only near its end.
+  // Disabled profiles (`enabled: false`) are skipped.
   await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
   await pool.sharing.keepPoolSignedIn();
-  assert.deepEqual(renews.sort(), ["codex-off", CODEX.id], "each Codex login near its end renewed once");
+  assert.deepEqual(renews, [CODEX.id], "only enabled Codex login near its end renewed; codex-off skipped");
   assert.ok(claudeAsks.includes(SUB.id), "the Claude login is asked for, renewed there when near its end");
   assert.ok(!claudeAsks.includes(KEY.id) && !renews.includes(KEY.id), "a key is nothing to keep");
   renews.length = 0;
@@ -626,6 +627,89 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   const before = renews.length;
   await cust.sharing.keepPoolSignedIn();
   assert.equal(renews.length, before);
+});
+
+test("a pool station skips disabled and terminal signed-out or blocked subscriptions in keepPoolSignedIn and resumes after recovery", async () => {
+  all.clear();
+  const codexAuth = (lasts: number) => JSON.stringify({ tokens: { id_token: jwt(Date.now() + lasts), access_token: jwt(Date.now() + lasts), refresh_token: "rt-codex-made-up", account_id: "acct-made-up" } });
+  const agyAuthJson = (lasts: number) => JSON.stringify({ token: { access_token: "ya29.made-up", token_type: "Bearer", refresh_token: "1//rt-made-up", expiry: new Date(Date.now() + lasts).toISOString() }, auth_method: "consumer", id_token_email: "lin@example.com" });
+
+  const profiles: any[] = [
+    { ...SUB, id: "claude-off", home: "homes/claude-off", enabled: false },
+    { ...CODEX, id: "codex-off", home: "homes/codex-off", enabled: false },
+    { id: "agy-off", name: "Agy Off", runtime: "agy", access: { kind: "subscription" }, home: "homes/agy-off", env: {}, enabled: false },
+    { ...SUB, id: "claude-login", home: "homes/claude-login" },
+    { ...CODEX, id: "codex-revoked", home: "homes/codex-revoked" },
+    { ...SUB, id: "claude-auth-revoked", home: "homes/claude-auth-revoked" },
+    { ...SUB, id: "claude-restricted", home: "homes/claude-restricted" },
+    { ...CODEX, id: "codex-blocked", home: "homes/codex-blocked" },
+    { ...SUB, id: "claude-ok", home: "homes/claude-ok" },
+    { ...CODEX, id: "codex-exhausted", home: "homes/codex-exhausted" },
+    { id: "agy-unknown", name: "Agy Unknown", runtime: "agy", access: { kind: "subscription" }, home: "homes/agy-unknown", env: {} },
+  ];
+
+  const healthMap = new Map<string, { check: any; quota: any; authRevoked?: boolean }>([
+    ["claude-login", { check: { state: "login", detail: "signed out" }, quota: null }],
+    ["codex-revoked", { check: { state: "ok", codexRevoked: true }, quota: null }],
+    ["claude-auth-revoked", { check: { state: "failed", detail: "network" }, quota: null, authRevoked: true }],
+    ["claude-restricted", { check: { state: "ok" }, quota: { state: "blocked", restricted: true } }],
+    ["codex-blocked", { check: { state: "ok" }, quota: { state: "blocked" } }],
+    ["claude-ok", { check: { state: "ok" }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } }],
+    ["codex-exhausted", { check: { state: "ok" }, quota: { state: "ok", windows: [{ usedPercent: 100 }] } }],
+    ["agy-unknown", { check: null, quota: null }],
+  ]);
+
+  const claudeAsks: string[] = [];
+  const codexRenews: string[] = [];
+  const agyRenews: string[] = [];
+  const pool = station(A, profiles, (id) => healthMap.get(id) ?? { check: null, quota: null }, {
+    claudeToken: async (p) => (claudeAsks.push(p.id), { token: `tok-${p.id}`, expiresAt: Date.now() + 8 * 3600_000 }),
+    codexRenewRunning: async (id) => {
+      codexRenews.push(id);
+      return true;
+    },
+    agyRenew: async (home) => {
+      agyRenews.push(home);
+    },
+  });
+
+  // Write near-expiry / expired tokens for all Codex and Agy profiles.
+  for (const id of ["codex-off", "codex-revoked", "codex-blocked", "codex-exhausted"]) {
+    write(join(pool.data, "homes", id, "auth.json"), codexAuth(-60_000));
+  }
+  for (const id of ["agy-off", "agy-unknown"]) {
+    write(agyToken(join(pool.data, "homes", id)), agyAuthJson(10 * 60_000));
+  }
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
+  for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  claudeAsks.length = 0;
+  codexRenews.length = 0;
+  agyRenews.length = 0;
+
+  await pool.sharing.keepPoolSignedIn();
+  assert.deepEqual(claudeAsks, ["claude-ok"], "disabled, login, authRevoked, and restricted Claude profiles skipped");
+  assert.deepEqual(codexRenews, ["codex-exhausted"], "disabled, codexRevoked, and blocked Codex profiles skipped; quota_exhausted still renewed");
+  assert.equal(agyRenews.length, 1);
+  assert.ok(agyRenews[0]!.endsWith("agy-unknown"), "disabled Agy skipped; unknown/null status still renewed");
+
+  // Re-enable disabled profiles and recover login/blocked/revoked profiles: keepPoolSignedIn resumes renewing them.
+  await pool.config.updateDurable((raw: any) => {
+    for (const p of raw.profiles) delete p.enabled;
+  });
+  healthMap.set("claude-login", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("codex-revoked", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("claude-auth-revoked", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("claude-restricted", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("codex-blocked", { check: { state: "ok" }, quota: { state: "ok" } });
+
+  claudeAsks.length = 0;
+  codexRenews.length = 0;
+  agyRenews.length = 0;
+  await pool.sharing.keepPoolSignedIn();
+  assert.deepEqual(claudeAsks.sort(), ["claude-auth-revoked", "claude-login", "claude-off", "claude-ok", "claude-restricted"], "recovered and re-enabled Claude profiles resume renewing");
+  assert.deepEqual(codexRenews.sort(), ["codex-blocked", "codex-exhausted", "codex-off", "codex-revoked"], "recovered and re-enabled Codex profiles resume renewing");
+  assert.equal(agyRenews.length, 2, "re-enabled Agy profile resumes renewing");
 });
 
 test("pool ids are taken as the console makes them, and its state says strings within what the console takes", async () => {

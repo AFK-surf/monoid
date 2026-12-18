@@ -270,6 +270,7 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool 
 // Profile `profile` (this station's own) changed so that its copies are to ask its host again: its share's version
 // raised and its borrowers told (index.ts `statusUpdated`, `loginUpdated`).
 fn Sharing::status_updated(self : Sharing, w : Option[World], profile : String) -> Unit {
+  let _ = self.lending.keep_refused.remove(profile)
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return }
   let id = jstr(jget(p,"share"),"id")
   if id == "" || borrowed_profile(p) { return }

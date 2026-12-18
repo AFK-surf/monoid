@@ -228,7 +228,7 @@ export type SharingDeps = {
   onSlotFreed?: () => void;
   /// A profile's check and allowance as the accounts last found them, never asked anew (the account pool's state,
   /// share/pool.ts).
-  poolHealth?: (profileId: string) => { check: Json; quota: Json };
+  poolHealth?: (profileId: string) => { check: Json; quota: Json; authRevoked?: boolean };
   /// The accounts' sign-ins a pool station's console drives (pool-login.ts; none: no pool sign-in here).
   poolLogins?: Omit<PoolLoginDeps, "isPool" | "now" | "profile" | "file">;
   /// Applies a console `profile_ops` patch (name / enabled) to a local owned non-machine profile via Accounts.
@@ -251,6 +251,17 @@ type Borrowed = { version: number; hash: string; kind: ShareKind; name: string; 
 
 /// The workspaces of this station's an account pool's copy is lent to (`Borrowed.ases`, a copy of before: its `as`).
 const poolAses = (had: Borrowed): string[] => (Array.isArray(had.ases) ? had.ases : typeof had.as === "string" ? [had.as] : []);
+
+/// Whether a pool station skips keeping local subscription profile `p` signed in: turned off (`enabled === false`),
+/// signed out (`login`, `authRevoked`, `codexRevoked`), or provider-blocked (`blocked`, including `restricted`).
+function poolKeepSkipped(p: Json, health: { check: Json; quota: Json; authRevoked?: boolean } | undefined): boolean {
+  if (p.enabled === false) return true;
+  if (health === undefined) return false;
+  if (health.authRevoked === true) return true;
+  if (isObject(health.check) && (health.check.state === "login" || health.check.codexRevoked === true)) return true;
+  if (isObject(health.quota) && health.quota.state === "blocked") return true;
+  return false;
+}
 /// A share of this station's: what it is, who may use it, its content's hash (null: unreadable now, `unread` why).
 /// `allowAuto`: who may use it follows the workspace's whitelist, `allow` the stations that makes now (autoAllow).
 /// `pool`: lent only to an account pool's targets (share/pool.ts), to no station of this one's workspaces.
@@ -4871,10 +4882,11 @@ export class Sharing {
     this.time.spawn(() => this.keepPoolSignedIn());
   }
 
-  /// Every subscription of this pool station's own (lent or not, paused or not) kept signed in: renewed as a lend would
-  /// renew it, only when near its end, through the one renewal of each login there is (`lendOf`: Claude's lock,
-  /// `renewOnce` for Codex and the Antigravity CLI), so it never races a lend or a session's own renewal. What is got is
-  /// dropped here; a login found over is checked again (`lend`), so the pool's state says it needs signing in.
+  /// Every enabled, unblocked signed-in subscription of this pool station's own (lent or not) kept signed in: renewed
+  /// as a lend would renew it, only when near its end, through the one renewal of each login there is (`lendOf`:
+  /// Claude's lock, `renewOnce` for Codex and the Antigravity CLI), so it never races a lend or a session's own
+  /// renewal. Disabled profiles and those in a terminal signed-out or blocked state are skipped. What is got is dropped
+  /// here; a login found over is checked again (`lend`), so the pool's state says it needs signing in.
   keepPoolSignedIn(): Promise<void> {
     if (this.poolKeeping !== null) return this.poolKeeping;
     const run = (async () => {
@@ -4882,6 +4894,7 @@ export class Sharing {
         if (this.closed || this.pool.role !== "pool") return;
         if (!isObject(p) || p.access?.kind !== "subscription" || (isObject(p.share) && p.share.borrowed === true)) continue;
         if (p.runtime !== "claude" && p.runtime !== "codex" && p.runtime !== "agy") continue;
+        if (poolKeepSkipped(p, this.deps.poolHealth?.(p.id))) continue;
         try {
           await this.lend(p);
         } catch (e) {
