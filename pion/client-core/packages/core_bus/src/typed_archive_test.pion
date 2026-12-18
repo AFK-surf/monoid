@@ -1,0 +1,26 @@
+import "base_codec"
+
+test "archive preserves days and rows, optional threads and the last occurrence of each field" {
+  let text = "{\"total\":6,\"days\":[],\"days\":[{\"label\":\"today\",\"items\":[{\"station\":\"s\",\"id\":\"i\",\"session\":\"k\",\"thread\":1,\"thread\":0,\"title\":\"T\",\"last\":\"L\",\"at\":12,\"clock\":\"C\",\"how\":\"H\",\"deletable\":true,\"hasOpened\":true,\"place\":\"P\",\"stationEmoji\":\"E\",\"stationIcon\":\"I\",\"extra\":1},null,{}, {\"thread\":null},{\"thread\":false}]},7,{\"label\":\"yesterday\",\"items\":[{\"thread\":23}]}]}"
+  let read = fn(t : String) { typed_archive_from_base(td_base(t)) }
+  let a = read(text)
+  let d = a.days
+  if d.length() != 3 || d[0].label != "today" || d[1].label != "" || d[1].items.length() != 0 || d[2].items[0].thread != Some(23.0) { panic("days") }
+  let rows = d[0].items
+  if rows.length() != 5 || rows[1] != rows[2] || rows[2] != rows[3] || rows[3] != rows[4] || rows[1].thread != None { panic("empty rows") }
+  let x = rows[0]
+  if x.station != "s" || x.id != "i" || x.session != "k" || x.thread != Some(0.0) || x.title != "T" || x.last != "L" ||
+  x.at != 12.0 || x.clock != "C" || x.how != "H" || !x.deletable || !x.has_opened || x.place != "P" ||
+  x.station_emoji != "E" || x.station_icon != "I" { panic("row") }
+  if !bus_json_equal(a.head, from_base(td_base("{\"total\":6}"))) { panic("head") }
+  if !typed_archive_same(a, read(text.replace("extra", "hidden"))) { panic("hidden") }
+  if typed_archive_same(a, read(text.replace("23", "24"))) { panic("thread") }
+  for key in ["total", "yesterday", "items", "station", "id", "session", "title", "last", "at", "clock", "how", "deletable", "hasOpened", "place", "stationEmoji", "stationIcon"] {
+    if typed_archive_same(a, read(text.replace("\"" + key + "\"", "\"changed\""))) { panic(key) }
+  }
+  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
+  let item = base_codec::json_obj([("at", nan), ("thread", nan)])
+  let day = base_codec::json_obj([("items", base_codec::json_arr([item]))])
+  let value = typed_archive_from_base(base_codec::json_obj([("days", base_codec::json_arr([day]))]))
+  if !typed_archive_same(value, value) { panic("NaN") }
+}

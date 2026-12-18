@@ -18,12 +18,15 @@ import "view"
 /// the dialog's, `call` how the page asks the core, `run` what deletes it given the call's params (`station`, `key`,
 /// and with its sub-chats `cascade`, `targets`, and `keptByPreview` when preview saw blockers).
 pub fn archive_delete_confirm(it : codec::Json, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
-  let v = Some(it)
-  let station = settings::text(v, "station")
-  let key = settings::text(v, "session")
-  let facts = [(sf::t("common.confirmFact.chat"), settings::text(v, "title"))]
+  archive_delete_confirm_item(archive_item_of_json(it), title, words, call, run)
+}
+
+pub fn archive_delete_confirm_item(item : ArchiveItem, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
+  let station = item.station
+  let key = item.session
+  let facts = [(sf::t("common.confirmFact.chat"), item.title)]
   let alone = fn() -> codec::Json { settings::obj([("station", settings::str(station)), ("key", settings::str(key))]) }
-  if !settings::flag(v, "hasOpened") {
+  if !item.has_opened {
     sf::confirm(title, words, sf::t("common.delete"), danger=true, facts=facts, fn() { run(alone()) })
     return
   }

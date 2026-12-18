@@ -52,6 +52,7 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
   // (the core's value, a new JSON each time it changes: told by its object)
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
+  let last_days : signals::Ref[(Option[codec::Json], Array[sfbase::ArchiveDay])] = signals::ref_new((Option::None, []))
   // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
   let seen_ws : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { here().workspace }))
   v.reacts(fn() { here().workspace }, fn(cur) {
@@ -60,18 +61,20 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       tag.set(Option::None)
       include_subchats.set(false)
       limit.set(archive_page_size)
+      last_days.v = (Option::None, [])
       last.set(Option::None)
     }
     seen_ws.v = cur
   }, at_start=false)
   v.reacts(read, fn(r) {
-    { let subject = (r.value); match subject {
-      Option::Some(_) => { let now = subject; last.set(now) }
-      None => ()
-    } }
+    let now = r.value
+    if now is Some(_) {
+      sfbase::archive_days_held(last_days, now) |> ignore
+      last.set(now)
+    }
   })
   let view = fn() { last.get() }
-  let days = fn() { settings::items(view(), "days") }
+  let days = fn() { sfbase::archive_days_held(last_days, view()) }
   let wait = fn() { settings::field(view(), "wait") }
   let reading = fn() { view() is Option::None || (days().length() == 0 && note_waits(wait())) }
   // (each block by what it is: each chat by its station and session; kept by key as the core's value changes, so a
@@ -79,10 +82,10 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
   let listed : signals::KeyedList[String, (String, ArchivePart)] = v.keyed_by(fn() {
     let out : Array[(String, ArchivePart)] = []
     for d in days() {
-      let label = settings::text(Some(d), "label")
+      let label = d.label
       out.push(("day/" + label, .ArchiveDay(label)))
-      for it in settings::items(Some(d), "items") {
-        out.push(("row/" + settings::text(Some(it), "station") + "/" + settings::text(Some(it), "session"), .ArchiveRow(it)))
+      for it in d.items {
+        out.push(("row/" + it.station + "/" + it.session, .ArchiveRow(it)))
       }
     }
     out
@@ -126,14 +129,14 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
         was.v
       }, wide_in=0.0, loc="src/sfpages/archive_node.pion@stillfail")
     } else {
-      let was : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Null)
+      let was : signals::Ref[sfbase::ArchiveItem] = signals::ref_new(sfbase::archive_empty_item())
       let row = signals::computed(fn(_) {
         match listed.get(key()) {
           Option::Some((_, ArchiveRow(i))) => was.v = i
           _ => ()
         }
         was.v
-      }, same=json_same, loc="src/sfpages/archive_node.pion@stillfail")
+      }, loc="src/sfpages/archive_node.pion@stillfail")
       archive_row_node(b, src, core, fn() { row.get() }, tips?=tips)
     }
   }
@@ -212,12 +215,12 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
 }
 
 ///|
-/// The same block of the archive's list: its key, and what it is the same (a chat's JSON as json_same says).
+/// The same block of the archive's list: its key, and what it is the same.
 fn archive_entry_same(a : (String, ArchivePart), b : (String, ArchivePart)) -> Bool {
   a.0 == b.0 &&
   (match (a.1, b.1) {
     (ArchiveDay(x), ArchiveDay(y)) => x == y
-    (ArchiveRow(x), ArchiveRow(y)) => json_same(x, y)
+    (ArchiveRow(x), ArchiveRow(y)) => x == y
     _ => false
   })
 }
@@ -228,7 +231,7 @@ fn archive_entry_same(a : (String, ArchivePart), b : (String, ArchivePart)) -> B
 #derive(Eq)
 enum ArchivePart {
   ArchiveDay(String)
-  ArchiveRow(codec::Json)
+  ArchiveRow(sfbase::ArchiveItem)
 }
 
 ///|
@@ -708,11 +711,10 @@ pub fn archive_active_filter_bar_node(
 /// rows' one column (read out as how it was archived, `how`, its tip in `tips` where there are tips), then 恢复 and 删除
 /// (one under way: turning; one that failed: why, by its mark); its last message the line under it. Pressed, its chat
 /// (read there, restored from its composer).
-fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core, it : () -> codec::Json, tips? : sf::TipLayer) -> Unit {
-  let v = fn() { Some(it()) }
-  let station = fn() { settings::text(v(), "station") }
-  let session = fn() { settings::text(v(), "session") }
-  let title = fn() { settings::text(v(), "title") }
+fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core, it : () -> sfbase::ArchiveItem, tips? : sf::TipLayer) -> Unit {
+  let station = fn() { it().station }
+  let session = fn() { it().session }
+  let title = fn() { it().title }
   let busy = fn() {
     settings::is_doing(core, ["chat.archive"], [("station", station()), ("session", session())]) ||
     settings::is_doing(core, ["session.delete"], [("station", station()), ("key", session())])
@@ -727,10 +729,10 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
   // it can be, deleted for good as its 删除 does, after a line and in red; restoring and deleting not while one is
   // under way)
   r.on_menu(fn(m) {
-    let i = signals::untracked(v)
+    let i = signals::untracked(it)
     let doing = signals::untracked(busy)
-    let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.openChat"), fn() { (core.open_chat)(settings::text(i, "station"), settings::text(i, "session"), settings::text(i, "title")) }, icon="chat"),), Some(sf::menu_item_of(sf::t("web-pages.rowMenu.restore"), fn() { archive_restore_from(src, i) }, icon="retry", disabled=doing))]
-    if settings::flag(i, "deletable") {
+    let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.rowMenu.openChat"), fn() { (core.open_chat)(i.station, i.session, i.title) }, icon="chat"),), Some(sf::menu_item_of(sf::t("web-pages.rowMenu.restore"), fn() { archive_restore_from(src, i) }, icon="retry", disabled=doing))]
+    if i.deletable {
       items.push(Option::None)
       items.push(Some(sf::menu_item_of(sf::t("common.delete"), fn() { archive_delete_from(core, i) }, icon="trash", danger=true, disabled=doing)))
     }
@@ -740,12 +742,12 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
   // (on the page's ground, no card under it: its words on the page's title's line, as the day's heading's are)
   sf::ground_row_node(r, fn(row) {
     sf::link_row_node(row, title, fn() {
-      let i = signals::untracked(v)
-      (core.open_chat)(settings::text(i, "station"), settings::text(i, "session"), settings::text(i, "title"))
+      let i = signals::untracked(it)
+      (core.open_chat)(i.station, i.session, i.title)
     }, tail=fn(a) {
-      let how = fn() { settings::text(v(), "how") }
+      let how = fn() { it().how }
       a.says(.By(fn() { if how() == "" { Option::None } else { Some(view::said(view::Role::Text, label=how())) } }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
-      sf::words_node(a, fn() { collections::arr_filter([settings::text(v(), "place"), settings::text(v(), "clock")], fn(s) { s != "" }).join("  ") }, fn() {
+      sf::words_node(a, fn() { collections::arr_filter([it().place, it().clock], fn(s) { s != "" }).join("  ") }, fn() {
         archive_when
       }, loc="src/sfpages/archive_node.pion@stillfail")
       |> ignore
@@ -753,7 +755,7 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
         Some(t) => sf::tip_node(t, a, how, within=true) |> ignore
         Option::None => ()
       }
-    }, note=fn() { settings::text(v(), "last") }, note_cut=true, title_cut=true, chevron=false, control=fn(c) {
+    }, note=fn() { it().last }, note_cut=true, title_cut=true, chevron=false, control=fn(c) {
       c.box(fn(keys) {
         keys.row(.Is(true), loc="src/sfpages/archive_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
         keys.pick(busy, fn(k, on) {
@@ -764,9 +766,9 @@ fn archive_row_node(r : view::View, src : sfbase::Source, core : settings::Core,
           }
           k.show(fn() { failed() is Some(_) }, fn(f) { archive_key_box(f, fn(m) { doing_mark_node(m, fn() { false }, failed) }) }, loc="src/sfpages/archive_node.pion@stillfail")
           // (the last of them in the row's top end corner: 删除, or 恢复 where it cannot be deleted)
-          archive_key_node(k, "retry", fn() { sf::t("android-misc.archive.restoreNamed", args=[("title", title())]) }, fn() { archive_restore_from(src, signals::untracked(v)) }, fn() { !settings::flag(v(), "deletable") })
-          k.show(fn() { settings::flag(v(), "deletable") }, fn(d) {
-            archive_key_node(d, "trash", fn() { sf::t("android-misc.archive.deleteNamed", args=[("title", title())]) }, fn() { archive_delete_from(core, signals::untracked(v)) }, fn() { true })
+          archive_key_node(k, "retry", fn() { sf::t("android-misc.archive.restoreNamed", args=[("title", title())]) }, fn() { archive_restore_from(src, signals::untracked(it)) }, fn() { !it().deletable })
+          k.show(fn() { it().deletable }, fn(d) {
+            archive_key_node(d, "trash", fn() { sf::t("android-misc.archive.deleteNamed", args=[("title", title())]) }, fn() { archive_delete_from(core, signals::untracked(it)) }, fn() { true })
           }, loc="src/sfpages/archive_node.pion@stillfail")
         }, loc="src/sfpages/archive_node.pion@stillfail")
       }, loc="src/sfpages/archive_node.pion@stillfail")
@@ -838,24 +840,17 @@ fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
 ///|
 /// Put back in the list (`chat.archive` with archived false) as the archive toast's 撤销 does (`sfbase::archive_undo`):
 /// said as it is pressed, the core's list having it back at once; the station's answer said only when it is a no.
-fn archive_restore_from(src : sfbase::Source, v : Option[codec::Json]) -> Unit {
-  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("session", codec::Json::String(settings::text(v, "session")))])
-  match settings::field(v, "thread") {
-    Option::Some(n) if (match n { codec::Json::Number(_, _) => true, _ => false }) => p.set("thread", n)
-    _ => ()
-  }
+fn archive_restore_from(src : sfbase::Source, it : sfbase::ArchiveItem) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(it.station)), ("session", codec::Json::String(it.session))])
+  if it.thread is Some(n) { p.set("thread", codec::Json::Number(n, Option::None)) }
   (sfbase::archive_undo(src, p))()
 }
 
 ///|
 /// Deleted for good, once said so: with the sub-chats it leads where the person chose so
-/// (`sfbase::archive_delete_confirm`).
-fn archive_delete_from(core : settings::Core, v : Option[codec::Json]) -> Unit {
-  let it = match v {
-    Some(j) => j
-    Option::None => return
-  }
-  sfbase::archive_delete_confirm(it, sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), core.call, fn(params) {
+/// (`sfbase::archive_delete_confirm_item`).
+fn archive_delete_from(core : settings::Core, it : sfbase::ArchiveItem) -> Unit {
+  sfbase::archive_delete_confirm_item(it, sf::t("android-misc.archive.deleteTitle"), sf::t("android-misc.archive.deleteText"), core.call, fn(params) {
     settings::act(core, sf::t("android-misc.archive.deleteWhat"), "session.delete", params, done=sf::t("android-misc.archive.deleted"))
   })
 }
@@ -867,7 +862,7 @@ fn archive_sample_node(s : view::View, src : sfbase::Source, core : settings::Co
   sf::day_heading_node(s, fn() { sf::sample_words(2) }, wide_in=0.0, loc="src/sfpages/archive_node.pion@stillfail")
   let rows = [(7, 4), (10, 5), (6, 4), (12, 6), (8, 4), (9, 5), (5, 4)]
   for i, n in rows {
-    let it : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("session", codec::Json::String("sample" + i.to_string())), ("title", codec::Json::String(sf::sample_words(n.0))), ("place", codec::Json::String(sf::sample_words(n.1))), ("clock", codec::Json::String(sf::sample_words(3)))]))
+    let it = sfbase::ArchiveItem::{ ..sfbase::archive_empty_item(), station: "sample", session: "sample" + i.to_string(), title: sf::sample_words(n.0), place: sf::sample_words(n.1), clock: sf::sample_words(3) }
     archive_row_node(s, src, core.quiet(), fn() { it })
   }
 }
