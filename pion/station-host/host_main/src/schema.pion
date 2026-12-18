@@ -194,8 +194,13 @@ let SCHEMA_NONFATAL_BUSY_TIMEOUT_MS : Int = 250
 // finishing a WAL-close checkpoint with a transient exclusive lock.
 // Wait up to 5 s for schema version check / fresh init, then drop busy_timeout
 // back to 250 ms before best-effort non-fatal DDLs on an existing DB so hot
-// handovers under BEGIN IMMEDIATE never stall startup.
-fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], String] {
+// handovers under BEGIN IMMEDIATE never stall startup. (`nonfatal_busy_ms` is that 250 ms but where a test holding the
+// write lock asks for less: each such DDL gives way the same, only sooner.)
+fn open_schema_db(
+  path : String,
+  now_ms : Int64,
+  nonfatal_busy_ms~ : Int = SCHEMA_NONFATAL_BUSY_TIMEOUT_MS,
+) -> Result[Option[String], String] {
   let db = match sql_db::Db::create(path, wait_ms=SCHEMA_STARTUP_BUSY_TIMEOUT_MS) {
     Ok(db) => db
     Err(e) => return Err("open schema: " + e.message)
@@ -226,7 +231,7 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
   }
   if check.is_ok() {
     if !fresh_schema {
-      let _ = db.set_busy_timeout_ms(SCHEMA_NONFATAL_BUSY_TIMEOUT_MS)
+      let _ = db.set_busy_timeout_ms(nonfatal_busy_ms)
     }
     match db.exec(station_store::THREAD_MENTIONS_DDL) {
       Ok(_) => ()
