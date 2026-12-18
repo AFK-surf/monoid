@@ -192,15 +192,30 @@ fn exact_job_session(
 /// One page of a bounded search's jobs, newest first (`rowid <= at` on the first, `rowid < at` after): the matching
 /// ones of sessions the asker sees, with each session's latest chat, read for the page's sessions at once (one by one,
 /// by its exact bytes and storage, for a key a batch cannot name: not text, holding NUL, or lossy). The page's lowest
-/// rowid where it was full.
+/// rowid where it was full. Where words narrow the jobs, the page's lowest rowid is sought first (`OFFSET`, along the
+/// primary key) and only its matching rows are read out of SQLite; the caller's savepoint holds both in one snapshot.
 fn ReadingStepper::bounded_jobs_page(
   self : ReadingStepper,
   db : sql_db::Db,
   at : base_codec::Json,
   first : Bool,
 ) -> Result[Option[base_codec::Json], String] {
-  let scan = bounded_job_scan(self.words, first)
-  let params = [at, base_codec::json_int(SEARCH_BATCH)]
+  let job_words = if self.prefilter { self.words } else { [] }
+  let filtered = search_filter(job_words, true, 0).sql != ""
+  let mut boundary : Option[Int64] = None
+  if filtered {
+    match db.each_row(search_bounded_job_boundary_sql(first), [at, base_codec::json_int(SEARCH_BATCH - 1)], fn(c : sql_db::RowCursor) -> Unit {
+      boundary = Some(c.raw_i64(0))
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let scan = bounded_job_scan(job_words, first, low=boundary.is_some())
+  let params = match boundary {
+    Some(lo) => [sql_db::int64_to_json(lo), at, base_codec::json_int(SEARCH_BATCH)]
+    None => [at, base_codec::json_int(SEARCH_BATCH)]
+  }
   for arg in scan.args { params.push(arg) }
   let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
   // (row, key as read, its batch name, whether stored as TEXT, its exact value to bind)
@@ -211,15 +226,14 @@ fn ReadingStepper::bounded_jobs_page(
   match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
     count = count + 1
     last = c.raw_i64(0)
-    if !c.is_one(9) { return }
     let row : Map[String, base_codec::Json] = Map::new()
     for i in 0..<cols.length() { row.set(cols[i], c.json(i + 2)) }
     let key = c.json(1)
-    let bytes = c.json(10)
+    let bytes = c.json(9)
     let named : Map[String, base_codec::Json] = Map::new()
     named.set("session_key", key)
     named.set("bytes", bytes)
-    let storage = c.opt_str(11).unwrap_or("null")
+    let storage = c.opt_str(10).unwrap_or("null")
     let text = storage == "text"
     let rank = if storage == "integer" || storage == "real" { 1 } else if text { 2 } else if storage == "blob" { 3 } else { 0 }
     let raw : Array[Int] = []
@@ -281,5 +295,8 @@ fn ReadingStepper::bounded_jobs_page(
       }
     }
   }
-  if count < SEARCH_BATCH { Ok(None) } else { Ok(Some(sql_db::int64_to_json(last))) }
+  match boundary {
+    Some(lo) => Ok(Some(sql_db::int64_to_json(lo)))
+    None => if filtered || count < SEARCH_BATCH { Ok(None) } else { Ok(Some(sql_db::int64_to_json(last))) }
+  }
 }
