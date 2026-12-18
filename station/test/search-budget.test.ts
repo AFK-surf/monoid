@@ -81,11 +81,12 @@ const binary = pionBinary();
 test("the reader given time enough answers with a budget what it answers without", { skip: readerSkip(binary, "the reader is not built here"), timeout: 60_000 }, async () => {
   const data = mkdtempSync(join(tmpdir(), "search-budget-reader-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
-  for (const key of ["a", "b", "c"]) {
+  // Each chat its own time: chats made in the same millisecond tie, and the order of a tie is the order read.
+  for (const [i, key] of ["a", "b", "c"].entries()) {
     store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: `/w/${key}`, token: key, createdAt: 1, lastActiveAt: 1, ws: "W" } as Parameters<Store["insertSession"]>[0]);
     const thread = store.openThreadOf("ember", "ember", key, null, "lin@example.com", key).id;
     store.joinThread(thread, key, "ember");
-    store.db.prepare("UPDATE threads SET title = ? WHERE id = ?").run(`needle ${key}`, thread);
+    store.db.prepare("UPDATE threads SET title = ?, created_at = ? WHERE id = ?").run(`needle ${key}`, (i + 1) * 1_000, thread);
   }
   const search = new Search({ data });
   try {
