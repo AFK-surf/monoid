@@ -104,15 +104,26 @@ pub fn MemoryWatch::run(self : MemoryWatch, w : World, token : host_runtime::Can
 // token while connected. Normal completion means the lock is current; only
 // a failed/disconnected transport arms the retry timer.
 pub fn follow_lock(w : World, token : host_runtime::CancelToken, attempt : (host_runtime::CancelToken) -> Result[Unit,String]) -> Result[Unit,String] {
+  follow_lock_with_backoff(w, token, 5000, 600000, attempt)
+}
+
+pub fn follow_lock_with_backoff(
+  w : World,
+  token : host_runtime::CancelToken,
+  initial_delay_ms : Int,
+  max_delay_ms : Int,
+  attempt : (host_runtime::CancelToken) -> Result[Unit,String],
+) -> Result[Unit,String] {
   let poll : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w,token)?
-  let mut delay = 5000
+  let mut delay = if initial_delay_ms > 0 { initial_delay_ms } else { 1 }
+  let cap = if max_delay_ms >= delay { max_delay_ms } else { delay }
   let mut result : Result[Unit,String] = Ok(())
   while !host_runtime::cancelled(token) {
     match attempt(token) {
       Ok(_) => break
       Err(_) => {
         match poll.wait(w,delay) {
-          Ok(_) => delay = if delay < 300000 { delay * 2 } else { 600000 }
+          Ok(_) => delay = if delay < cap / 2 { delay * 2 } else { cap }
           Err(e) => { result = Err(e); break }
         }
       }
