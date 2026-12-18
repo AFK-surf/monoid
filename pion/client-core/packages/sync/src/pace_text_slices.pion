@@ -55,15 +55,18 @@ fn pace_ordered(fs : Array[(String, base_codec::Json)]) -> Bool {
 fn pace_stringify_compact(c : base_codec::Json, slices : PaceTextSlices) -> String {
   match pace_compact_text(c, slices) {
     Some(t) => t
-    None => {
-      slices.profiles.clear()
-      slices.speed_h = None
-      slices.speed_q = None
-      slices.cache_h = None
-      slices.cache_q = None
-      base_codec::json_stringify(c)
-    }
+    None => pace_stringify_plain(c, slices)
   }
+}
+
+/// A document the canonical writer cannot make of its texts, written as it is, none of them kept.
+fn pace_stringify_plain(c : base_codec::Json, slices : PaceTextSlices) -> String {
+  slices.profiles.clear()
+  slices.speed_h = None
+  slices.speed_q = None
+  slices.cache_h = None
+  slices.cache_q = None
+  base_codec::json_stringify(c)
 }
 
 // Only canonical speed and cache lists have entries. Their tuples are flat.
@@ -274,20 +277,71 @@ fn pace_seed_raw_slices(raw : String, compact : base_codec::Json, merged : Optio
   }
 }
 
+/// What the canonical writer makes of a held pace: the head's body and its parts, each with the texts it is made of
+/// (`body_sig`, `cache_sig`, `speed_sig`), which a write compares by reference first with what it wrote last
+/// (`cc_profile_pace.pion` `PaceDisk`) to leave what is the same unwritten. `body_sig` is `None` where the body was
+/// not made of the held texts (a document the writer cannot split); a part's sig is empty where there is no part.
+struct PaceDocs {
+  body : String
+  cache : Option[String]
+  speed : Option[String]
+  body_sig : Option[Array[String]]
+  cache_sig : Array[String]
+  speed_sig : Array[String]
+}
+
+/// Whether two sigs are of the same text, piece by piece (`None` is never the same as anything).
+fn pace_sig_same(a : Option[Array[String]], b : Option[Array[String]]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => {
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() {
+        if !physical_equal(x[i], y[i]) && x[i] != y[i] { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
 /// Split only the canonical writer's output. Reuse the lists it already
 /// serialized, including any preserved numeric spellings from a tail.
 fn pace_documents(c : base_codec::Json, slices : PaceTextSlices) -> (String, Option[String], Option[String]) {
-  let body = pace_stringify_compact(c, slices)
-  let sh = match slices.speed_h { Some((_, s)) => s; None => return (body, None, None) }
-  let sq = match slices.speed_q { Some((_, s)) => s; None => return (body, None, None) }
-  let ch = match slices.cache_h { Some((_, s)) => s; None => return (body, None, None) }
-  let cq = match slices.cache_q { Some((_, s)) => s; None => return (body, None, None) }
+  let docs = pace_documents_signed(c, slices)
+  (docs.body, docs.cache, docs.speed)
+}
+
+fn pace_documents_signed(c : base_codec::Json, slices : PaceTextSlices) -> PaceDocs {
+  let made = pace_compact_text(c, slices)
+  let body = match made {
+    Some(t) => t
+    None => pace_stringify_plain(c, slices)
+  }
+  let whole = PaceDocs::{ body, cache: None, speed: None, body_sig: None, cache_sig: [], speed_sig: [] }
+  if made.is_none() { return whole }
+  let sh = match slices.speed_h { Some((_, s)) => s; None => return whole }
+  let sq = match slices.speed_q { Some((_, s)) => s; None => return whole }
+  let ch = match slices.cache_h { Some((_, s)) => s; None => return whole }
+  let cq = match slices.cache_q { Some((_, s)) => s; None => return whole }
   let cache = ch.length() + cq.length() >= 16384
   let speed_bytes = sh.length() + sq.length()
   let agg = if speed_bytes >= 65536 { base_codec::json_stringify(present::ov_speed_agg_json(c)) } else { "" }
   let speed = agg != "" && speed_bytes / 3 >= agg.length()
-  if !cache && !speed { return (body, None, None) }
   let bits = (if cache { 1 } else { 0 }) + (if speed { 2 } else { 0 })
+  // (the body's pieces in a fixed place each: its layout, fromHour, nowAt and the lists it keeps, then its profiles)
+  let sig : Array[String] = [bits.to_string()]
+  let fields = match c { base_codec::Json::Obj(a) => a; _ => [] }
+  sig.push(base_codec::json_stringify(fields[1].1))
+  sig.push(if fields.length() == 8 { base_codec::json_stringify(fields[7].1) } else { "" })
+  if speed { sig.push(agg) } else { sig.push(sh); sig.push(sq) }
+  if !cache { sig.push(ch); sig.push(cq) }
+  for f in pace_fields(c, "profiles").unwrap_or([]) {
+    match slices.profiles.get(f.0) {
+      Some((_, text)) => { sig.push(f.0); sig.push(text) }
+      None => return whole
+    }
+  }
+  if !cache && !speed { return PaceDocs::{ ..whole, body_sig: Some(sig) } }
   let tail = match base_codec::json_get(c, "nowAt") {
     Some(v) => ",\"nowAt\":" + base_codec::json_stringify(v) + "}"
     None => "}"
@@ -299,5 +353,12 @@ fn pace_documents(c : base_codec::Json, slices : PaceTextSlices) -> (String, Opt
   let main = prefix + "\"split\":" + bits.to_string() + "," + body.slice(prefix.length(), end) +
   (if speed { ",\"speedAgg\":" + agg } else { "," + speed_text }) +
   (if cache { "" } else { "," + cache_text }) + tail
-  (main, if cache { Some("{" + cache_text + "}") } else { None }, if speed { Some("{" + speed_text + "}") } else { None })
+  PaceDocs::{
+    body: main,
+    cache: if cache { Some("{" + cache_text + "}") } else { None },
+    speed: if speed { Some("{" + speed_text + "}") } else { None },
+    body_sig: Some(sig),
+    cache_sig: if cache { [ch, cq] } else { [] },
+    speed_sig: if speed { [sh, sq] } else { [] },
+  }
 }
