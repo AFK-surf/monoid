@@ -15,8 +15,8 @@ import "station_sys"
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once).
 /// Starts the updates in `s` (a release out, as the plane tells it, read at once); what is given back is closed as the
 /// station stops.
-fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins) -> host_mesh::PlaneSaidLatch {
-  spawn(s, fn() -> Unit { run_updates(w, s, data, app, door, stop, logins) })
+fn start_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> host_mesh::PlaneSaidLatch {
+  spawn(s, fn() -> Unit { run_updates(w, s, data, app, door, stop, logins, station_only=station_only) })
   let latch = host_mesh::PlaneSaidLatch::new()
   let _ = plane.watch_said(latch)
   spawn(s, fn() -> Unit {
@@ -27,18 +27,22 @@ fn start_updates(w : World, s : Scope, data : String, app : String, door : host_
   latch
 }
 
-fn Updates::new(w : World, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins) -> Updates {
+fn Updates::new(w : World, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Updates {
   let release = match fs_read(w, app + "/CHANNEL") { Ok(t) if t.trim() == "beta" || t.trim() == "stable" => Some(t.trim()); _ => None }
   let installed = match release { Some(r) => r; None => match station_common_channel(config_now(w, data)) { Some(c) => c; None => "stable" } }
   let items : Map[String, Item] = Map::new()
   let kinds = ["station"]
-  for k in station_drivers::runtime_kinds() {
-    if !(k is Acp) && !(k is Mar) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+  if !station_only {
+    for k in station_drivers::runtime_kinds() {
+      if !(k is Acp) && !(k is Mar) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
+    }
   }
   for k in kinds { items.set(k, empty_item()) }
-  remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
+  if !station_only {
+    remove_own_node_links(env_get(w, "HOME").unwrap_or(""), data, station_sys::os_name())
+  }
   let u = Updates::{
-    data: data, app: app, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
+    data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
@@ -64,8 +68,8 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
   match base_codec::json_get(cfg, "updateChannel") { Some(Str(c)) if c == "stable" || c == "beta" => Some(c); _ => None }
 }
 
-fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins) -> Unit {
-  let u = Updates::new(w, data, app, door, stop, logins)
+fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, station_only~ : Bool = false) -> Unit {
+  let u = Updates::new(w, data, app, door, stop, logins, station_only=station_only)
   u.last_setting = u.setting(w)
   u.changed(w)
   let _ = u.reconcile_override_wait(w)
@@ -140,7 +144,7 @@ fn Updates::due_look(self : Updates, now : Int64) -> Option[(Bool, Bool)] {
     None => true
     Some(at) => self.checked_at is None || now - at >= every
   }
-  if due_all { return Some((true, true)) }
+  if due_all { return Some((true, !self.station_only)) }
   if self.items.get("station").unwrap_or(empty_item()).channel is None { return Some((true, false)) }
   self.schedule_at(now)
   None
@@ -201,6 +205,7 @@ fn Updates::end_check(self : Updates, now : Int64) -> Option[Bool] {
 /// `check`: what is out read again (`station`) and the runtimes' versions (`runtimes`), once at a time; asked
 /// meanwhile with the station's, once more after it (`begin_check`). `reply` is told once it ended.
 fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes : Bool, reply : Option[Channel[Result[Unit, (Int, String, Option[String])]]]) -> Unit {
+  let runtimes = runtimes && !self.station_only
   match self.begin_check(station, runtimes) {
     Answered => { match reply { Some(r) => { let _ = r.send(Ok(())) }; None => () }; return }
     Queued => { match reply { Some(r) => self.waiters_again.push(r); None => () }; return }
@@ -232,6 +237,18 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   })
 }
 
+fn persist_latest_release(w : World, data : String, channel : String, rel : station_cli::SignedRelease) -> Unit {
+  if !fs_mkdir_p(w, data + "/run") { return }
+  let out = base_codec::json_obj([
+    ("channel", base_codec::json_str(channel)),
+    ("version", base_codec::json_str(rel.version)),
+    ("build", base_codec::json_int64(rel.build)),
+    ("commit", base_codec::json_str(rel.commit)),
+    ("fetchedAt", base_codec::json_int64(clock_now_ms(w))),
+  ])
+  let _ = station_sys::write_file_atomic(data + "/run/latest-release.json", (base_codec::json_stringify(out) + "\n").to_bytes())
+}
+
 fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) -> Unit {
   let read = empty_item()
   read.installed = true
@@ -248,6 +265,7 @@ fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) ->
             release = Some(r)
             read.latest = Some(r.version)
             included = seen.included
+            persist_latest_release(w, self.data, seen.channel, r)
           }
           Err(why) => io_eprintln(w, "updates: the station's latest release does not verify: not offered (" + why + ")")
         }

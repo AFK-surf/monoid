@@ -46,8 +46,6 @@ config	host_main/src/main.pion	validate_run_startup_json	cloud_path	path	3
 config	host_main/src/main.pion	validate_run_startup_json	config.json	path	1
 config	host_main/src/replica.pion	service_loop	cloud.json	path	1
 config	host_main/src/replica.pion	service_loop	read:state_file	path	1
-config	host_main/src/rig.pion	rig_fetch_release_feed	cloud.json	path	1
-config	host_main/src/rig.pion	rig_update_channel	config.json	path	1
 config	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	cloud.json	path	1
 config	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	cloud_path	path	3
 config	host_main/src/rig_cloud_sync.pion	run_rig_cloud_sync_watcher	read:read_optional_snapshot	path	6
@@ -562,7 +560,6 @@ spawn	host_main/src/rig.pion	serve_rig	rig_status_roster.wait,rig_status_events.
 spawn	host_main/src/rig.pion	serve_rig	run,host_sessions::ask_job_upkeep	resident	1
 spawn	host_main/src/rig.pion	serve_rig	run_rig_cloud_sync_watcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	run_rig_duplex_dispatcher	resident	1
-spawn	host_main/src/rig.pion	serve_rig	run_rig_release_watcher	resident	1
 spawn	host_main/src/rig.pion	serve_rig	station_status,host_http::Routes::new	resident	1
 spawn	host_main/src/rig.pion	spawn_rig_host_bridge	ch.recv,Some	resident	1
 spawn	host_main/src/rig.pion	spawn_rig_host_bridge	plane.rig_add_recovery_payload,Ok	short	1

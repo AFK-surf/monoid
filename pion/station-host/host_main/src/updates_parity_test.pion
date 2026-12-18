@@ -16,6 +16,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
   Updates::{
     data: "/tmp/updates-parity-none",
     app: "/tmp/updates-parity-app",
+    station_only: false,
     door: door,
     stop: host_runtime::CancelToken::new(),
     works: Works::{ done: Mutex::new([]) },
