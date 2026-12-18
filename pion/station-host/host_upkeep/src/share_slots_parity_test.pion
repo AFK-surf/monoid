@@ -20,6 +20,7 @@ fn ss_make_sharing() -> (Sharing, ShareHandle) {
     answers: host_mesh::ReplyQueue::new(1),
     state: empty_state(),
     rosters: no_rosters(),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,
