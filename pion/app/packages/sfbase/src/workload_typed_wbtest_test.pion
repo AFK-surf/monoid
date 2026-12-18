@@ -1,0 +1,20 @@
+import "collections"
+import "core_bus"
+
+test "workload heads resolve through the host and its last said cache" {
+  let value = "{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[],\"buckets\":[],\"buckets\":[{\"at\":1,\"label\":\"old\",\"label\":\"now\",\"tick\":\"12\",\"agent\":2,\"job\":3,\"task\":4,\"peak\":0,\"cpu\":1.5,\"cpuPeak\":2,\"mem\":null,\"memPeak\":3,\"st\":\"Ag,BA\",\"hidden\":9},false,{\"mem\":0}]}"
+  let snap = core_bus::typed_workload_from_base(tt_base(value))
+  let head = tt_codec("{\"title\":\"work\",\"station\":\"s\",\"stationName\":\"S\",\"empty\":false,\"reading\":true,\"concurrent\":{\"top\":3},\"cpu\":{\"top\":4},\"memory\":{\"top\":5},\"series\":[],\"stations\":[{\"name\":\"S\"}],\"notes\":[]}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::UsageWorkload(snap)) } else { Option::None } }
+  let plain = workload_buckets_of(Some(tt_codec(value)))
+  if plain.length() != 3 || plain[0].mem != None || plain[2].mem != Some(0.0) || plain != workload_buckets_of(Some(head)) { panic("typed and JSON fields") }
+  let _ = core_bus::enable()
+  last_put(made_source(), "usageWorkload", collections::ordered_map_new(), "workload", head)
+  chats_typed_lookup.v = fn(_) { Option::None }
+  if plain != workload_buckets_of(Some(head)) { panic("last said lost the buckets") }
+  last_said_set([])
+  chats_typed_lookup.v = was
+  core_bus::drain_trash()
+  core_bus::disable()
+}

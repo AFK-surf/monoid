@@ -258,7 +258,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     station_online: Map::new(),
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
-    router_typed: RouterTyped::{ job_logs: Map::new(), vault_uses: Map::new(), drives: Map::new() },
+    router_typed: RouterTyped::{ job_logs: Map::new(), vault_uses: Map::new(), drives: Map::new(), workloads: Map::new() },
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     asleep_calls: Map::new(),

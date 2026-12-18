@@ -34,6 +34,9 @@ test "drive entries read every field as the app reads them, a missing kind falli
   // numbers the core computed (no text of their own): NaN and infinities as none, -0 as 0
   let num = fn(d : Double) { base_codec::Json::Num(d, "") }
   let made = typed_drive_from_base(base_codec::Json::Obj([("entries", base_codec::Json::Arr([base_codec::Json::Obj([("size", num(-0.0)), ("mtime", num(0.0 / 0.0))]), base_codec::Json::Obj([("size", num(1.0 / 0.0)), ("mtime", num(-1.0 / 0.0))])]))]))
+  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
+  let with_nan = typed_drive_from_base(base_codec::Json::Obj([("entries", base_codec::Json::Arr([base_codec::Json::Obj([("size", nan), ("mtime", nan)])]))]))
+  if !typed_drive_same(with_nan, with_nan) { panic("NaN fields") }
   for m in made.entries {
     if m.size != 0.0 || 1.0 / m.size < 0.0 || m.mtime != 0.0 { panic("computed numbers") }
   }

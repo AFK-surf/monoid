@@ -333,12 +333,12 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
     // 30-day workspace workload -> total agent work hours
     let workload = src.topic("usageWorkload", usage_args).get().value
     if workload is Some(_) && !settings::flag(workload, "empty") {
-      let buckets = settings::items(workload, "buckets")
+      let buckets = sfbase::workload_buckets_of(workload)
       if !buckets.is_empty() {
         let mut step_h = 6.0
         if buckets.length() >= 2 {
-          let t0 = settings::number(Some(buckets[0]), "at")
-          let t1 = settings::number(Some(buckets[1]), "at")
+          let t0 = buckets[0].at
+          let t1 = buckets[1].at
           if t1 > t0 {
             let dh = (t1 - t0) / 3600000.0
             step_h = if dh < 0.25 { 0.25 } else if dh > 24.0 { 24.0 } else { dh }
@@ -347,9 +347,9 @@ pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
         let mut agent_hours = 0.0
         let mut total_hours = 0.0
         for b in buckets {
-          let a = settings::number(Some(b), "agent")
-          let j = settings::number(Some(b), "job")
-          let t = settings::number(Some(b), "task")
+          let a = b.agent
+          let j = b.job
+          let t = b.task
           let a_pos = if a > 0.0 { a } else { 0.0 }
           let j_pos = if j > 0.0 { j } else { 0.0 }
           let t_pos = if t > 0.0 { t } else { 0.0 }

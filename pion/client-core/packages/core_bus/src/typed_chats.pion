@@ -15,13 +15,14 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder (`typed_drive.pion`).
+/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, or usage workload buckets.
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
   Drive(TypedDriveView)
+  UsageWorkload(TypedWorkloadView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
@@ -246,6 +247,16 @@ fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json
       None
     }
     _ => None
+  }
+}
+
+fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
+
+fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => bdouble_eq(x, y)
+    (None, None) => true
+    _ => false
   }
 }
 
@@ -880,7 +891,7 @@ pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
     }
     (BusJson::Null, BusJson::Null) => true
     (BusJson::Bool(x), BusJson::Bool(y)) => x == y
-    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && (x == y || (x != x && y != y))
+    (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
     (BusJson::Str(x), BusJson::Str(y)) => x == y
     (BusJson::Arr(xs), BusJson::Arr(ys)) => {
       if physical_equal(xs, ys) {
