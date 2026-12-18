@@ -14,6 +14,15 @@ test "memory pressure respects available memory and PSI boundaries" {
   match memory_pressure(150L,1000L,0.0,swapless_anon=0.86) { High => (); _ => panic("swapless unreclaimable memory") }
   match memory_pressure(200L,1000L,0.0,some=60.0) { Critical => (); _ => panic("partial system stalls") }
   match memory_pressure(-1L,-1L,-1.0) { Unknown => (); _ => panic("missing probes") }
+  // Large-memory machines (e.g. 256 GiB) cap available-memory thresholds at 4 GiB (high) and 2 GiB (critical).
+  let gib = 1073741824L
+  match memory_pressure(20L * gib, 256L * gib, -1.0) { Normal => (); _ => panic("20 GiB free on 256 GiB is normal") }
+  match memory_pressure(8L * gib, 256L * gib, -1.0) { Normal => (); _ => panic("8 GiB free on 256 GiB is normal") }
+  match memory_pressure(3L * gib, 256L * gib, -1.0) { High => (); _ => panic("3 GiB free on 256 GiB is high") }
+  match memory_pressure(1L * gib, 256L * gib, -1.0) { Critical => (); _ => panic("1 GiB free on 256 GiB is critical") }
+  // Smaller machines (<= 32 GiB) keep their percentage thresholds unchanged.
+  match memory_pressure(1536L * 1048576L, 16L * gib, -1.0) { High => (); _ => panic("1.5 GiB free on 16 GiB is high") }
+  match memory_pressure(512L * 1048576L, 16L * gib, -1.0) { Critical => (); _ => panic("512 MiB free on 16 GiB is critical") }
 }
 
 test "move page counts all items when the page starts at a cursor" {
