@@ -373,6 +373,7 @@ export class McpEndpoint {
   /// `dynamicTools`' servers.
   private dynamicMounts?: (session: string) => readonly string[];
   private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
+  private missingServerMessage?: (session: string, server: string, toolName: string) => Promise<string | undefined> | string | undefined;
   /// With `server` (`/mcp/x/<server>`), only that session server's opening is waited on.
   private sessionTools?: (session: string, server?: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
   /// The station's own tools a session is withheld, read at once (comma/cmft.ts `withheldFor`): `/mcp/core` needs
@@ -390,6 +391,7 @@ export class McpEndpoint {
       dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
       dynamicMounts?: (session: string) => readonly string[];
       resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
+      missingServerMessage?: (session: string, server: string, toolName: string) => Promise<string | undefined> | string | undefined;
       sessionTools?: (session: string, server?: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
       withheldFor?: (session: string) => ReadonlySet<string> | undefined;
     },
@@ -403,6 +405,7 @@ export class McpEndpoint {
     this.dynamicTools = options?.dynamicTools;
     this.dynamicMounts = options?.dynamicMounts;
     this.resolveDynamicTool = options?.resolveDynamicTool;
+    this.missingServerMessage = options?.missingServerMessage;
     this.sessionTools = options?.sessionTools;
     this.withheldFor = options?.withheldFor;
   }
@@ -696,6 +699,10 @@ export class McpEndpoint {
           const sep = name.indexOf("__");
           const server = sep > 0 ? name.slice(0, sep) : "";
           if (scope.kind !== "server" && server !== "" && scoped.connecting?.has(server)) return reply({ result: stillConnecting(server) });
+          if (scope.kind === "server" && this.missingServerMessage) {
+            const gone = await Promise.resolve(this.missingServerMessage(session, scope.server, name)).catch(() => undefined);
+            if (gone !== undefined) return reply({ result: { content: [{ type: "text", text: gone }], isError: true } });
+          }
           return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
         }
         if (OUTWARD.includes(name) || tool.outward === true) {

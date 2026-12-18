@@ -1,0 +1,88 @@
+import "base_codec"
+import "station_tools"
+
+test "missing_server_message names removed server, next step, and replacement server providing the tool" (w : World) {
+  let empty_peers : Map[String, String] = Map::new()
+  let mut grace_mounts_online = ""
+  let mut grace_mounts_offline = ""
+  let mut gone_with_replacement : Option[String] = None
+  let mut gone_without_replacement : Option[String] = None
+  let mut present_unknown_tool : Option[String] = None
+
+  scope(w, fn(s : Scope) -> Unit {
+    let m = ManagedMcp::start(w, s, "", None)
+    let garden_tools = [McpTool::{ name: "whoami", description: "who", input_schema: station_tools::normalize_tool_schema(None) }]
+    let peer_tools = [McpTool::{ name: "whoami", description: "who", input_schema: station_tools::normalize_tool_schema(None) }]
+    m.upsert_peer_server("ws-1", "668efec48052", "tokyo-mac-studio-0", "MonoidGarden", "h1", peer_tools)
+
+    // Within 15m offline grace, mount set stays unchanged (so warm Claude processes are not rebuilt on transient disconnects).
+    grace_mounts_online = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 10000L, PEER_OFFLINE_GRACE_MS).join(",")
+    m.mark_peer_unreachable("ws-1", "668efec48052", 10000L)
+    grace_mounts_offline = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 10000L + 60000L, PEER_OFFLINE_GRACE_MS).join(",")
+
+    // While MonoidGarden still exists in catalog, a truly nonexistent tool still returns None (`unknown tool`).
+    present_unknown_tool = m.missing_server_message_with_peers(
+      "ws-1",
+      "MonoidGarden=MonoidGarden@668efec48052",
+      "no_such_tool",
+      false,
+      empty_peers,
+      20000L,
+      PEER_OFFLINE_GRACE_MS,
+    )
+
+    // Remove MonoidGarden from peer_catalog and add local workspace `garden` dynamic snapshot with `whoami`.
+    let _ = m.reconcile_peer_digest("ws-1", "668efec48052", "tokyo-mac-studio-0", Map::new())
+    m.dynamic_snapshots.with_lock(fn(ds) {
+      let entry = base_codec::json_obj([
+        ("shared", base_codec::json_bool(false)),
+        ("source", base_codec::json_str("garden:ws-1")),
+        ("tools", base_codec::json_arr([garden_tools[0].to_json()])),
+      ])
+      ds.set("ws-1", base_codec::json_stringify(base_codec::json_obj([("garden", entry)])))
+    })
+
+    gone_with_replacement = m.missing_server_message_with_peers(
+      "ws-1",
+      "MonoidGarden=MonoidGarden@668efec48052",
+      "whoami",
+      false,
+      empty_peers,
+      20000L,
+      PEER_OFFLINE_GRACE_MS,
+    )
+    gone_without_replacement = m.missing_server_message_with_peers(
+      "ws-1",
+      "MonoidGarden=MonoidGarden@668efec48052",
+      "only_on_old_server",
+      false,
+      empty_peers,
+      20000L,
+      PEER_OFFLINE_GRACE_MS,
+    )
+    m.stop()
+  })
+
+  debug_assert(grace_mounts_online == "MonoidGarden=MonoidGarden@668efec48052", "online mount: " + grace_mounts_online)
+  debug_assert(grace_mounts_offline == grace_mounts_online, "transient disconnect within 15m grace keeps mount set unchanged")
+  debug_assert(present_unknown_tool is None, "existing server with unknown tool still falls through to unknown tool")
+
+  match gone_with_replacement {
+    Some(msg) => {
+      debug_assert(msg.contains("sf-MonoidGarden"), "names removed server: " + msg)
+      debug_assert(msg.contains("removed or renamed"), "explains what happened: " + msg)
+      debug_assert(msg.contains("new turn"), "explains next step: " + msg)
+      debug_assert(msg.contains("sf-garden"), "names replacement server: " + msg)
+      debug_assert(msg.contains("\"whoami\""), "names tool: " + msg)
+    }
+    None => panic("expected missing_server_message when server is gone")
+  }
+
+  match gone_without_replacement {
+    Some(msg) => {
+      debug_assert(msg.contains("sf-MonoidGarden") && msg.contains("new turn"), "actionable message without replacement: " + msg)
+      debug_assert(!msg.contains("sf-garden"), "does not name unrelated server when tool is absent: " + msg)
+    }
+    None => panic("expected missing_server_message even without replacement")
+  }
+}

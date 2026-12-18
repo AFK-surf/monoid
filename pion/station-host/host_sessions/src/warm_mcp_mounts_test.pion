@@ -1,0 +1,84 @@
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+fn warm_mcp_test_row() -> Map[String, base_codec::Json] {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("profile", base_codec::json_str("p1"))
+  row.set("runtime", base_codec::json_str("claude"))
+  row.set("model", base_codec::json_str("claude-opus-5-5"))
+  row.set("effort", base_codec::json_str("high"))
+  row.set("speed", base_codec::json_str("standard"))
+  row.set("fast", base_codec::json_int(0))
+  row.set("cwd", base_codec::json_str("/w"))
+  row.set("token", base_codec::json_str("tok-1"))
+  row
+}
+
+fn claude_spec_with_mcp(mcp_json : String) -> station_drivers::DriverLaunchSpec {
+  station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Claude),
+    mcp_config_json: Some(mcp_json),
+  }
+}
+
+test "mcp_mounts_of_spec extracts sorted, port-independent mounts for Claude, Agy, and Pi" {
+  let claude_a = claude_spec_with_mcp(
+    "{\"mcpServers\":{\"stillfail\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:4750/mcp/core\"},\"sf-MonoidGarden\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:4750/mcp/x/MonoidGarden%3DMonoidGarden%40668efe\"},\"sf-Mobbin\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:4750/mcp/x/Mobbin%3DMobbin%40f06d4d\"},\"sf_plugins\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:4750/mcp/plugins\"}}}",
+  )
+  let claude_b = claude_spec_with_mcp(
+    "{\"mcpServers\":{\"stillfail\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/core\"},\"sf-Mobbin\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/x/Mobbin%3DMobbin%40f06d4d\"},\"sf-MonoidGarden\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/x/MonoidGarden%3DMonoidGarden%40668efe\"}}}",
+  )
+  let ma = mcp_mounts_of_spec(claude_a)
+  let mb = mcp_mounts_of_spec(claude_b)
+  debug_assert(ma.join(",") == "Mobbin%3DMobbin%40f06d4d,MonoidGarden%3DMonoidGarden%40668efe", "claude mounts sorted and ignore core/plugins: " + ma.join(","))
+  debug_assert(ma == mb, "claude mounts ignore loopback port and key order")
+
+  let agy_unix = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Agy),
+    mcp_config_json: Some(
+      "[{\"type\":\"http\",\"name\":\"stillfail\",\"url\":\"unix:///tmp/mcp.sock\",\"headers\":[{\"name\":\"X-Stillfail-Mcp-Scope\",\"value\":\"core\"}]},{\"type\":\"http\",\"name\":\"sf-garden\",\"url\":\"unix:///tmp/mcp.sock\",\"headers\":[{\"name\":\"X-Stillfail-Mcp-Scope\",\"value\":\"x:garden%3Dgarden\"}]}]",
+    ),
+  }
+  debug_assert(mcp_mounts_of_spec(agy_unix).join(",") == "garden%3Dgarden", "agy unix mounts extract scope header")
+
+  let pi_spec = station_drivers::DriverLaunchSpec::{
+    ..warm_spec(station_drivers::RuntimeKind::Pi),
+    setup_json: Some(
+      "{\"tools\":{\"url\":\"http://127.0.0.1:4750/mcp/core\",\"servers\":[{\"name\":\"sf_garden\",\"url\":\"http://127.0.0.1:4750/mcp/x/garden%3Dgarden\"},{\"name\":\"sf_plugins\",\"url\":\"http://127.0.0.1:4750/mcp/plugins\"}]}}",
+    ),
+  }
+  debug_assert(mcp_mounts_of_spec(pi_spec).join(",") == "garden%3Dgarden", "pi mounts extract /mcp/x/ servers")
+}
+
+test "warm_signature changes when mounted MCP server set changes and invalidates warm runner adoption" (w : World) {
+  let row = warm_mcp_test_row()
+  let kind = station_drivers::RuntimeKind::Claude
+  debug_assert(warm_signature(kind, row, mcp_mounts=[]) == warm_signature(kind, row), "empty mcp_mounts preserves legacy signature")
+  let before_spec = claude_spec_with_mcp(
+    "{\"mcpServers\":{\"stillfail\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/core\"},\"sf-MonoidGarden\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/x/MonoidGarden%3DMonoidGarden%40668efe\"}}}",
+  )
+  let after_spec = claude_spec_with_mcp(
+    "{\"mcpServers\":{\"stillfail\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/core\"},\"sf-garden\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:36865/mcp/x/garden%3Dgarden\"}}}",
+  )
+  let sig_before = warm_signature(kind, row, mcp_mounts=mcp_mounts_of_spec(before_spec))
+  let sig_after = warm_signature(kind, row, mcp_mounts=mcp_mounts_of_spec(after_spec))
+  debug_assert(sig_before != sig_after, "removing MonoidGarden and adding garden changes warm_signature")
+  debug_assert(
+    warm_signature(kind, row, mcp_mounts=["b", "a", "a"]) == warm_signature(kind, row, mcp_mounts=["a", "b"]),
+    "warm_signature normalizes order and duplicates",
+  )
+
+  // Verify `.who` runner identity rejects adopting a runner started with the old MCP mount set.
+  station_sys::set_world(w)
+  let runners = "/tmp/sf-warm-mcp-mounts-test-" + random_hex(6)
+  let _ = station_sys::mkdir_p(runners)
+  let id = "claude-test"
+  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".json", "{\"runner\":4242,\"pid\":4243}".to_bytes(), 384)
+  debug_assert(write_who(runners, id, 4242, before_spec, sig_before).is_ok(), "write_who succeeds")
+  debug_assert(runs_as(runners, id, before_spec, sig_before), "unchanged mounts keep warm runner")
+  debug_assert(!runs_as(runners, id, after_spec, sig_after), "changed mounts reject stale warm runner so next turn reopens with --resume")
+  let _ = station_sys::unlink_under_nofollow(runners, id + ".who")
+  let _ = station_sys::unlink_under_nofollow(runners, id + ".json")
+  let _ = station_sys::rmdir(runners)
+}

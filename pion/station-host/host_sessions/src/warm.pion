@@ -815,12 +815,101 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
   }
 }
 
+// Extracts the `/mcp/x/<mount>` suffix from a mounted MCP server URL (port-independent).
+fn mcp_mount_of_url(url : String) -> Option[String] {
+  let parts = url.split("/mcp/x/")
+  if parts.length() >= 2 && parts[1] != "" { Some(parts[1]) } else { None }
+}
+
+// Normalized, sorted set of third-party MCP server mounts baked into a runtime launch spec
+// (`MOUNTS_APART`: Claude Code, Antigravity CLI, Pi). Only the server mount set is included — never tool
+// counts or peer online state — so warm processes keep their prompt cache across transient peer disconnects
+// within the offline grace window and reopen with `--resume` when servers are actually added or removed.
+fn mcp_mounts_of_spec(spec : station_drivers::DriverLaunchSpec) -> Array[String] {
+  let raw : Array[String] = []
+  match spec.runtime {
+    Claude => match spec.mcp_config_json {
+      Some(cfg_str) => match base_codec::json_parse(cfg_str) {
+        Ok(doc) => match base_codec::json_get(doc, "mcpServers") {
+          Some(Obj(fs)) => {
+            for kv in fs {
+              if kv.0.starts_with("sf-") {
+                raw.push(mcp_mount_of_url(field(kv.1, "url")).unwrap_or(kv.0))
+              }
+            }
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
+    Agy => match spec.mcp_config_json {
+      Some(cfg_str) => match base_codec::json_parse(cfg_str) {
+        Ok(Arr(xs)) => {
+          for x in xs {
+            let name = field(x, "name")
+            if !name.starts_with("sf-") { continue }
+            match mcp_mount_of_url(field(x, "url")) {
+              Some(m) => raw.push(m)
+              None => {
+                let mut scope_m = ""
+                match base_codec::json_get(x, "headers") {
+                  Some(Arr(hs)) => {
+                    for h in hs {
+                      if field(h, "name") == station_drivers::MCP_SCOPE_HEADER {
+                        let v = field(h, "value")
+                        if v.starts_with("x:") { scope_m = v.slice(2, v.length()) }
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+                raw.push(if scope_m != "" { scope_m } else { name })
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    Pi => match spec.setup_json {
+      Some(setup_str) => match base_codec::json_parse(setup_str) {
+        Ok(doc) => match base_codec::json_get(doc, "tools") {
+          Some(tools_j) => match base_codec::json_get(tools_j, "servers") {
+            Some(Arr(xs)) => {
+              for x in xs {
+                match mcp_mount_of_url(field(x, "url")) {
+                  Some(m) => raw.push(m)
+                  None => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  raw.sort()
+  let out : Array[String] = []
+  for m in raw {
+    if m != "" && (out.length() == 0 || out[out.length() - 1] != m) { out.push(m) }
+  }
+  out
+}
+
 // What a session's warm process was started for, as its settings say it: one whose session asks otherwise now is not
 // prompted, here or by the station after this one (runner_identity.pion), but ended and started again. Antigravity
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = []) -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false, cmft_mounts~ : Array[String] = [], mcp_mounts~ : Array[String] = []) -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Mar { ["profile","runtime","cwd"] } else if kind is Agy || kind is Devin || kind is Grok { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
@@ -840,6 +929,19 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
     names.sort()
     fields.push(station_common::json_str_arr(names))
   }
+  // (the station's mounted managed/dynamic/remote MCP server set, sorted & deduplicated: adding or removing a server
+  // reopens the warm process on the next turn with `--resume` so it picks up the current mounts)
+  if mcp_mounts.length() > 0 {
+    let sorted = mcp_mounts.copy()
+    sorted.sort()
+    let uniq : Array[String] = []
+    for m in sorted {
+      if m != "" && (uniq.length() == 0 || uniq[uniq.length() - 1] != m) { uniq.push(m) }
+    }
+    if uniq.length() > 0 {
+      fields.push(base_codec::json_obj([("mcpMounts", station_common::json_str_arr(uniq))]))
+    }
+  }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
@@ -856,7 +958,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     None => ""
   }
   let profile_id = text_column(row,"profile")
-  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key))
+  let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts_of_spec(spec))
   let signature = if spec.runtime is Acp { base_signature + generic_acp_digest(spec,profile_id) } else { base_signature }
   let previous = owner.warm.get(key)
   match previous {

@@ -571,6 +571,45 @@ export class ManagedMcp {
     return online.length === 1 ? online[0] : online.length === 0 && all.length === 1 ? all[0] : undefined;
   }
 
+  /// When a mounted `/mcp/x/<server>` call missed, returns an actionable message if `<server>` itself is no longer
+  /// configured/cached in `workspace` (removed or renamed) — naming any currently available replacement server(s) in
+  /// `workspace` that provide `toolName` — or `undefined` when `<server>` still exists.
+  missingServerMessage(workspace: string | null | undefined, server: string, toolName: string): string | undefined {
+    if (!server) return undefined;
+    const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
+    const mount = parseMount(server);
+    if (mount.station === undefined) {
+      if (this.localEntriesOf(ws, mount.server).length > 0) return undefined;
+      if (!mount.named && ws && this.peerServerFor(ws, server) !== undefined) return undefined;
+    } else if (ws && this.peerServerFor(ws, server) !== undefined) {
+      return undefined;
+    }
+    const replacements = new Set<string>();
+    for (const candidate of this.mountsFor(ws)) {
+      const cm = parseMount(candidate);
+      let hasTool = false;
+      if (cm.station === undefined) {
+        for (const t of this.asMounted(this.localEntriesOf(ws, cm.server), cm.display, candidate)) {
+          if (t.mcpTool === toolName || t.name === `${candidate}__${toolName}` || t.name === toolName) {
+            hasTool = true;
+            break;
+          }
+        }
+      } else if (ws) {
+        const hit = this.peerServerFor(ws, candidate);
+        if (hit && this.matchRemoteServerTool(ws, hit.peerId, hit.peerName, hit.srvName, hit.prefix, hit.tools, toolName) !== undefined) {
+          hasTool = true;
+        }
+      }
+      if (hasTool) replacements.add(`sf-${cm.display}`);
+    }
+    const sorted = [...replacements].sort();
+    const shown = mount.display || server;
+    const label = mount.server && mount.server !== shown ? `sf-${shown} (${mount.server})` : `sf-${shown}`;
+    const suffix = sorted.length > 0 ? `; ${sorted.join(", ")} provides "${toolName}".` : ".";
+    return `MCP server ${label} is no longer available on this station (removed or renamed). Start a new turn to automatically remount current MCP servers${suffix}`;
+  }
+
   /// Resolves a managed/peer tool for `tools/call` against the FULL persisted catalog (never evicted by the offline
   /// grace and never broken when a listing renames a peer between `<peerTag>_<server>` and bare `<server>`).
   /// - With `server` (`/mcp/x/<server>`): this station's `server` first, else `peerServerFor`.

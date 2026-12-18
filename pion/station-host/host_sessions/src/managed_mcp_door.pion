@@ -156,7 +156,14 @@ fn McpCallJob::run(self : McpCallJob, w : World) -> Unit {
   }
   let result = match call_res {
     Some(r) => r
-    None => text_result("unknown tool: " + self.name, true)
+    None => {
+      let msg = if self.server != "" {
+        self.managed.missing_server_message(w, self.ws, self.server, self.name).unwrap_or("unknown tool: " + self.name)
+      } else {
+        "unknown tool: " + self.name
+      }
+      text_result(msg, true)
+    }
   }
   let rpc = RpcResult::{ jsonrpc: "2.0", id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }, result: result }
   let _ = self.done.send(reply(200, rpc.to_json()))
