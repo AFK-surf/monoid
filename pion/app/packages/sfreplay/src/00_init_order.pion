@@ -100,7 +100,8 @@ let strict_diverged_known : collections::OrderedMap[String, Array[(Double, Strin
   // it, so nothing was let go. Gone with #5135 (what is read kept by its topic while a page is covered), whose merge
   // takes this out.
   // (timestamps shifted +5.6108ms with lazy moves_for settlement: non-transition messages no longer lay out between frames)
-  "lock-wait", [(23102.5849609375, "{\"id\":14,\"unsubscribe\":true}"), (23116.666666666668, "{\"id\":24,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}")])])
+  // (ids sooner since Home no longer subscribes to the changelog's news, #13840)
+  "lock-wait", [(23102.5849609375, "{\"id\":13,\"unsubscribe\":true}"), (23116.666666666668, "{\"id\":22,\"subscribe\":{\"topic\":\"doing\"},\"keyed\":true}")])])
 
 // origin: pace_known.mbt:118:1:55:74
 let first_screen_known : collections::OrderedMap[String, (Double, Int)] = collections::ordered_map_new()
