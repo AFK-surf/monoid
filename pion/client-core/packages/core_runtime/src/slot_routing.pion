@@ -36,12 +36,6 @@ fn slots_focus_workspace(dev : RuntimeSession) -> String {
   }
 }
 
-/// Station address `st`'s workspace (`workspace.ts` `ofAddress`).
-fn address_workspace(st : String) -> String {
-  let at = st.index_of("/")
-  if at >= 0 { st.slice(0, at) } else { st }
-}
-
 /// The owner of workspace `ws` among the accounts signed in here, as `recomputeOwners` decides it.
 fn slots_owner_of(dev : RuntimeSession, ws : String) -> Option[String] {
   // (as last decided, every account's `/v1/me` read once a change, not again for each page: `slots_changed`)

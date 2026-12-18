@@ -1031,22 +1031,6 @@ fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, see
   v
 }
 
-/// The host station of a profile's share, of the roster, as `present`'s accounts read it (where it borrows).
-fn ClientCore::pc_host_station(self : ClientCore, roster : PcRoster, p : base_codec::Json) -> Option[present::ProfilesStation] {
-  let share = present::cj_at(p, "share")
-  if !present::cj_is_obj(share) {
-    return None
-  }
-  match present::cj_text(share, "host") {
-    Some(h) =>
-    match roster.by_id.get(h) {
-      Some(i) => Some(self.pc_profiles_station(roster.list[i], base_codec::Json::Null))
-      None => None
-    }
-    None => None
-  }
-}
-
 /// Account `key` counted again, in `b`: its members, those that own it, which stands for it (`rank`'s first best) and
 /// its host's member; each member told how many of the account its station has. Gone where it has no member.
 /// `misses`: where given, one whose representative's list `written` does not hold is put there, not written: its list

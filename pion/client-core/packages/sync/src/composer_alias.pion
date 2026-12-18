@@ -359,13 +359,6 @@ fn ComposerManager::kept_draft_read(self : ComposerManager, key : String, resolv
   }
 }
 
-fn ComposerManager::kept_draft_json(self : ComposerManager, key : String) -> Option[base_codec::Json] {
-  match self.kept_draft_read(key) {
-    DraftRead::Found(j) => Some(j)
-    DraftRead::Missing | DraftRead::ReadErr => None
-  }
-}
-
 /// `composer.ts` `#before(key)`: migrate a legacy `new:<ws>/<st>` draft to `new:<ws>` when `<st>` is `keptStation(ws)`
 /// atomically inside one SQLite transaction (`INSERT` destination first, `DELETE` legacy row second; roll back on error).
 fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (Option[base_codec::Json], Bool) {
@@ -418,13 +411,6 @@ fn ComposerManager::read_state_checked(self : ComposerManager, key : String, all
       (None, true) => (Some(self.state_from_draft(base_codec::json_null())), true)
       (None, false) => (None, false)
     }
-  }
-}
-
-fn ComposerManager::read_state(self : ComposerManager, key : String) -> ComposerState {
-  match self.read_state_checked(key, allow_uncommitted=true).0 {
-    Some(s) => s
-    None => self.state_from_draft(base_codec::json_null())
   }
 }
 

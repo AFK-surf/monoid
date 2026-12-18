@@ -160,10 +160,6 @@ fn wd_digit(c : Int) -> Bool {
   c >= 48 && c <= 57
 }
 
-fn wd_alnum(c : Int) -> Bool {
-  wd_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
 /// `[from, to)` of `u` with JavaScript's `trim`.
 pub fn wd_trimmed(u : Array[Int], from : Int, to : Int) -> (Int, Int) {
   let mut a = from

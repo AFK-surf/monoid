@@ -562,10 +562,6 @@ pub fn ClientCore::open_job_count(self : ClientCore) -> Int {
   self.events.open_job_count()
 }
 
-fn ClientCore::handle_lock_event(self : ClientCore, payload : base_codec::Json) -> Unit {
-  let _ = self.handle_lock_event_for_workspace(self.workspace, payload, sync_opt=Some(self.sync), station=self.station)
-}
-
 fn ClientCore::handle_lock_event_for_workspace(
   self : ClientCore,
   target_ws : String,
