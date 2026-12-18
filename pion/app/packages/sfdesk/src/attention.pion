@@ -502,10 +502,14 @@ fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String) 
 }
 
 ///|
-/// Whether workspace `w`'s 待处理 still lists chat `r` as waiting on its person or gone wrong (not let go here): what a
+/// Whether chat `r`'s workspace's 待处理 still lists it as waiting on its person or gone wrong (not let go here): what a
 /// phone going through it skips, rather than goes on from (sfapp's review_bar_node).
 pub fn attention_waits(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Bool {
-  for i in attention_items_of(src, w, w.id) {
+  let ws = {
+    let id = settings::workspace_of(r.station)
+    if id != "" && id != r.station { id } else { w.id }
+  }
+  for i in attention_items_of(src, w, ws) {
     let kind = settings::text(Some(i), "kind")
     if (kind == "wait" || kind == "alert") {
       let c = attention_chat(i)
@@ -682,8 +686,8 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   }
   // (opened and gone through in one change: its page made knowing it is gone through, sfapp's review_bar_node)
   signals::start_batch()
-  // (from 待处理's own page: over it, back to it as the chat is left)
-  if over && ws == w.id {
+  // (from 待处理's own page or a phone's bell sheet: over it, never switching workspace, back to it as the chat is left)
+  if over {
     sfbase::open_page(.Chat(chat))
   } else {
     sfbase::history_push()
@@ -694,8 +698,8 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     sfbase::nav_over_home([.Chat(chat)])
     sfbase::show_chosen()
   }
-  // (on a phone, the workspace's others gone through after it, from where it is in them: sfbase's review.pion)
-  if ws == w.id && stops.length() > 1 && !attention_read_kept(i) {
+  // (on a phone, the inbox's others gone through after it, from where it is in them: sfbase's review.pion)
+  if (over || ws == w.id) && stops.length() > 1 && !attention_read_kept(i) && signals::untracked(fn() { sfbase::app.nav.top() }) == .Chat(chat) {
     // (the row pressed's own stop: its chat, and the card it waits at where it is one, two cards of a chat two stops)
     let seq = match settings::field(v, "seq") {
       Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)
@@ -711,7 +715,11 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
     // chat reads it)
     sfbase::review_begin(stops, at, on_enter=fn(stop) {
       if !sfbase::inbox_on(src) { return }
-      let items = signals::untracked(fn() { attention_items_of(src, w, ws) })
+      let stop_ws = {
+        let id = settings::workspace_of(stop.chat.station)
+        if id != "" && id != stop.chat.station { id } else { ws }
+      }
+      let items = signals::untracked(fn() { attention_items_of(src, w, stop_ws) })
       for it in items {
         let c = attention_chat(it)
         if c.station == stop.chat.station && c.session == stop.chat.session && !attention_read_kept(it) {
@@ -1699,9 +1707,9 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
           attention_open_system(src, w, ws_id, it)
           return
         }
-        // (gone through as the page lists them: its filter's, newest first, the workspace's chats alone)
+        // (gone through as the page lists them: its filter's, newest first, every visible workspace's chats)
         let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w).0 }), fn(x) {
-          x.0 == ws_id && !attention_is_system(x.2)
+          !attention_is_system(x.2)
         }), fn(x) { x.2 })
         // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
         if sfbase::inbox_on(src) && !attention_read_kept(it) {

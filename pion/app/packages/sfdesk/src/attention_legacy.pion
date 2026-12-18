@@ -248,7 +248,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
             }, loc="src/sfdesk/attention_legacy.pion@stillfail")
             attention_item_legacy_node(row, src, fn() { item_sig.get() }, top_gap=gap, quick=reviews, fn() {
               let stops = if reviews { attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })) } else { [] }
-              attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close, stops=stops)
+              attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close, stops=stops, over=reviews)
             })
           }
           AttOpenJobs =>

@@ -534,3 +534,131 @@ test "attention_review_phone: the only unread chat opens without review" {
   guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c10" else { panic("expected A") }
   if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("review for one unread chat") }
 }
+
+///|
+test "attention_phone: cross-workspace chat opened from small-screen inbox returns to inbox without switching workspace" {
+  // Both entry points: pushed from Home bell ([Home, Place("attention")]) and root tab ([Place("attention")]).
+  for from_home in [true, false] {
+    new_run()
+    let calls : Array[Made] = []
+    let base = sffixture::fixture("triage-place")
+    let src = sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        calls.push(Made::{ name, params, bytes: Option::None, done })
+        (base.call)(name, params, done)
+      },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+    t.run_for(ui::move_most_ms)
+    if from_home {
+      sfbase::open_page(.Place("attention"))
+    } else {
+      sfbase::go_place("attention", kept=true) |> ignore
+    }
+    t.run_for(ui::move_most_ms)
+    let before_pages = sfbase::app.nav.pages().copy()
+    let ws_before = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => panic("missing initial workspace")
+    }
+    if ws_before != "ws1" { panic("expected initial workspace ws1, got " + ws_before) }
+    calls.clear()
+    // Tap the cross-workspace ws2 ("公司") wait chat: PR #12088 审核 ("请确认合并方案").
+    t.tap_text("请确认合并方案")
+    t.run_for(ui::move_most_ms)
+    let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => ""
+    }
+    if ws_in_chat != "ws1" {
+      panic("from_home=\{from_home}: opening ws2 chat hijacked workspace to " + ws_in_chat)
+    }
+    match sfbase::app.nav.top() {
+      .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
+      _ => panic("from_home=\{from_home}: expected ws2 chat s-w1 on top")
+    }
+    let in_chat_pages = sfbase::app.nav.pages()
+    if in_chat_pages.length() != before_pages.length() + 1 || in_chat_pages[before_pages.length() - 1] != .Place("attention") {
+      panic("from_home=\{from_home}: ws2 chat wiped Place(attention) from nav stack")
+    }
+    // Cross-workspace wait chat shows 跳过 (not 下一条) in review bar.
+    if sfbase::review_shown_at() is None || t.find("跳过") is None {
+      panic("from_home=\{from_home}: expected review bar with 跳过 for ws2 wait chat")
+    }
+    // Opening the chat's more menu on a cross-workspace chat works without faults.
+    if from_home {
+      let more_btn = collections::opt_unwrap(t.query(.Button, label="更多")).rect
+      t.tap(more_btn.0 + more_btn.2 / 2.0, more_btn.1 + more_btn.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      t.back()
+      t.run_for(ui::move_most_ms)
+    }
+    // Test both back button (<) and system back (t.back()): must return straight to inbox in ws1.
+    if from_home {
+      let back_btn = collections::opt_unwrap(t.query(.Button, label="返回")).rect
+      t.tap(back_btn.0 + back_btn.2 / 2.0, back_btn.1 + back_btn.3 / 2.0)
+    } else {
+      t.back()
+    }
+    t.run_for(ui::move_most_ms)
+    let ws_after = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+      Some(w) => w.id
+      None => ""
+    }
+    if ws_after != "ws1" {
+      panic("from_home=\{from_home}: workspace after back is " + ws_after + ", expected ws1")
+    }
+    if sfbase::app.nav.pages() != before_pages {
+      panic("from_home=\{from_home}: back did not restore inbox stack")
+    }
+    if t.find("收件箱") is None {
+      panic("from_home=\{from_home}: inbox not visible after back")
+    }
+    // If pushed from Home bell, one more back returns to ws1 Home.
+    if from_home {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.pages() != [.Home] {
+        panic("second back did not return to ws1 Home")
+      }
+    }
+    sfbase::review_reset()
+  }
+}
+
+///|
+test "attention_phone: legacy bell sheet cross-workspace chat keeps workspace and returns to Home" {
+  new_run()
+  let base = sffixture::fixture("triage-home")
+  let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let ws_before = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_before != "ws1" { panic("expected initial workspace ws1, got " + ws_before) }
+  let bell = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+  t.tap(bell.0 + bell.2 / 2.0, bell.1 + bell.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("请确认合并方案")
+  t.run_for(ui::move_most_ms)
+  let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_in_chat != "ws1" { panic("legacy sheet hijacked workspace to " + ws_in_chat) }
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
+    _ => panic("expected ws2 chat s-w1 on top")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != [.Home] { panic("back from legacy sheet ws2 chat did not return to Home") }
+  let ws_after = match signals::untracked(fn() { sfbase::workspace_in_view(base).0 }) {
+    Some(w) => w.id
+    None => ""
+  }
+  if ws_after != "ws1" { panic("workspace after back is " + ws_after + ", expected ws1") }
+  sfbase::review_reset()
+}
