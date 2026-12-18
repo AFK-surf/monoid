@@ -97,15 +97,16 @@ fn search_personal_enabled_from(cfg_text : Option[String]) -> Bool {
   }
 }
 
-fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
-  if query == "" || dirs.length() == 0 || lim <= 0 || host_runtime::cancelled(tok) { return [] }
+/// `mdfind` asked for at most `ms` (FILE_SEARCH_MS, less what is left of the search's deadline).
+fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken, ms : Int64 = FILE_SEARCH_MS) -> Array[String] {
+  if query == "" || dirs.length() == 0 || lim <= 0 || ms <= 0L || host_runtime::cancelled(tok) { return [] }
   let argv : Array[String] = ["mdfind", "-0"]
   for d in dirs {
     argv.push("-onlyin")
     argv.push(d)
   }
   argv.push(query)
-  match command(w, tok, argv, FILE_SEARCH_MS.to_int()) {
+  match command(w, tok, argv, ms.to_int()) {
     Ok(out) => {
       let paths : Array[String] = []
       for p in out.split("\x00") {
@@ -170,6 +171,7 @@ fn search_files_group_with(
     spotlight=spotlight,
     helper=helper,
     walk_ms=walk_ms,
+    until_ms=Some(deadline),
   ))
 }
 
@@ -188,7 +190,8 @@ fn search_files_group(
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
   let spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = if station_sys::os_name() == "darwin" {
     Some(fn(q : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
-      run_mdfind(w, q, dirs, lim, tok)
+      let rest = deadline - host_shim::now_ms()
+      run_mdfind(w, q, dirs, lim, tok, ms=if rest < FILE_SEARCH_MS { rest } else { FILE_SEARCH_MS })
     })
   } else {
     None
@@ -332,7 +335,7 @@ pub fn run_local_search_with(
   }
   let origin = station_common::json_str_field(cloud, "origin").unwrap_or("")
   let id = station_common::json_str_field(cloud, "station").unwrap_or("")
-  let deadline = host_shim::now_ms()+HOST_SEARCH_MS
+  let deadline = host_shim::now_ms()+search_budget_ms(raw_json).unwrap_or(HOST_SEARCH_MS)
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
     files: Some(fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken) -> Result[Option[base_codec::Json], String] {

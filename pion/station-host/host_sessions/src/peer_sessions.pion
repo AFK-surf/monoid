@@ -293,7 +293,17 @@ fn peer_search_args(request : base_codec::Json) -> base_codec::Json {
     ("query",base_codec::json_str(field(request,"query"))),
     ("kinds",base_codec::json_arr(kinds_json)),
     ("limit",base_codec::json_int(number_arg(request,"limit",1,50,5))),
+    ("budgetMs",base_codec::json_int(peer_search_budget_ms(request))),
   ])
+}
+
+/// What a peer's search may take (`searchForPeer`, station/src/search/tool.ts): its positive finite `budgetMs`
+/// within 500 ms..15 s; a peer from before saying none, 5 s.
+fn peer_search_budget_ms(request : base_codec::Json) -> Int {
+  match base_codec::json_get(request,"budgetMs") {
+    Some(Num(d,_)) if d == d && d - d == 0.0 && d > 0.0 => (if d < 500.0 { 500.0 } else if d > 15000.0 { 15000.0 } else { d }).to_int()
+    _ => 5000
+  }
 }
 
 fn number_arg(args : base_codec::Json, name : String, low : Int, high : Int, fallback : Int) -> Int {

@@ -57,6 +57,7 @@ struct SessionJobsState {
 enum ReadingPhase {
   Init
   // Threads phase
+  ThreadsBegin
   ThreadsNextPage(base_codec::Json, base_codec::Json) // (end, after)
   ThreadsWalkIds(base_codec::Json, base_codec::Json, Array[base_codec::Json], Bool, Int) // (end, after, ids, scoped, idx)
   ThreadsInThread(base_codec::Json, base_codec::Json, Array[base_codec::Json], Bool, Int, ThreadMsgState) // P1
@@ -69,6 +70,7 @@ enum ReadingPhase {
   JobsUnscopedNext(Map[String, base_codec::Json], Option[Map[String, base_codec::Json]]) // (end_row, after_row)
   JobsUnscopedWalk(JobWindow, Int)
   JobsUnscopedInSession(JobWindow, Int, SessionJobsState) // P4 inside unscoped
+  JobsBoundedWalk(base_codec::Json, Option[base_codec::Json]) // bounded: (end rowid, below rowid)
   // Memory / skills phase
   MemoryStart
   MemoryWalk(js_json::JValue, Array[Option[String]], Int) // P7: (raw_cfg, places, idx)
@@ -116,6 +118,67 @@ pub struct ReadingStepper {
   mut jobs_win : Map[String, SessionJobsState]
   // Original runtimes found of agent authors (`original_runtime_with`), by author, for every thread of the search.
   runtimes : Map[String, String]
+  // A bounded search (`until` set) reads memory, skills and profiles first, then the newest threads first in smaller
+  // windows, then the jobs (a prepared small scope's sessions, else the store's newest first), and stops each part at
+  // its deadline: threads at `threads_deadline` (three quarters of what
+  // is left when they begin while jobs are asked for too), jobs and the rest at `until`. What a part left unread is
+  // said by `more: true` on its kinds' groups alone (`result_raw`). Unbounded, every part reads whole, as before.
+  until : Option[Int64]
+  now_ms : () -> Int64
+  bounded : Bool
+  mut threads_deadline : Option[Int64]
+  pub mut truncated_threads : Bool
+  pub mut truncated_jobs : Bool
+  pub mut truncated_memory : Bool
+  // The sessions of the jobs a bounded walk put in its pages, each by its exact key (`text`: its TEXT bytes), and the
+  // store as the last page left it: a change seen on resuming has each looked at again (P4's contract).
+  bounded_seen : Array[(Bool, base_codec::Json)]
+  bounded_seen_ids : Map[String, Bool]
+  mut bounded_rev : Option[(Result[Int64, sql_db::SqlError], Int64)]
+}
+
+/// Threads a P2 window holds: fewer while bounded, so one window's wall time stays well inside the deadline.
+fn ReadingStepper::win_size(self : ReadingStepper) -> Int {
+  if self.bounded { 32 } else { 128 }
+}
+
+fn ReadingStepper::expired_at(self : ReadingStepper, at : Option[Int64]) -> Bool {
+  match at {
+    Some(d) => (self.now_ms)() >= d
+    None => false
+  }
+}
+
+fn ReadingStepper::threads_expired(self : ReadingStepper) -> Bool {
+  self.bounded && self.expired_at(self.threads_deadline)
+}
+
+/// The threads left unread at their deadline: the window kept is let go and the jobs begin.
+fn ReadingStepper::stop_threads(self : ReadingStepper) -> Unit {
+  self.truncated_threads = true
+  self.thread_win = Map::new()
+  self.win_page = -1
+  self.phase = ReadingPhase::JobsStart
+}
+
+/// What follows the jobs: memory unbounded, the end bounded (memory and profiles were read first).
+fn ReadingStepper::after_jobs(self : ReadingStepper) -> ReadingPhase {
+  if self.bounded { ReadingPhase::FinalPause } else { ReadingPhase::MemoryStart }
+}
+
+/// The groups found, each `more: true` where its part stopped at the deadline with more unread.
+pub fn ReadingStepper::result_raw(self : ReadingStepper) -> Array[String] {
+  self.pages.result_raw_truncated(fn(kind : String) -> Bool {
+    if kind == "chat" || kind == "message" {
+      self.truncated_threads
+    } else if kind == "job" {
+      self.truncated_jobs
+    } else if kind == "memory" || kind == "skill" {
+      self.truncated_memory
+    } else {
+      false
+    }
+  })
 }
 
 pub fn ReadingStepper::new(
@@ -128,6 +191,8 @@ pub fn ReadingStepper::new(
   limit : Int,
   offset : Int,
   prefilter~ : Bool = true,
+  until_ms~ : Option[Int64] = None,
+  now_ms~ : () -> Int64 = host_shim::now_ms,
 ) -> ReadingStepper {
   // `prefilter: false` reads every job and each thread's messages on its own, as before SQLite filtered candidates:
   // tests compare the two byte for byte.
@@ -161,6 +226,16 @@ pub fn ReadingStepper::new(
     jobs_end: 0,
     jobs_win: Map::new(),
     runtimes: Map::new(),
+    until: until_ms,
+    now_ms: now_ms,
+    bounded: until_ms.is_some(),
+    threads_deadline: None,
+    truncated_threads: false,
+    truncated_jobs: false,
+    truncated_memory: false,
+    bounded_seen: [],
+    bounded_seen_ids: Map::new(),
+    bounded_rev: None,
   }
 }
 
@@ -253,9 +328,20 @@ fn ReadingStepper::scope_page(
       }
       let candidates : Array[Double] = []
       let lim = base_codec::json_int(SEARCH_BATCH)
+      let desc = self.bounded
       for i in 0..<scopes.length() {
         let (sk, sw) = scopes[i]
-        let rows = if json_is_null(after) {
+        let rows = if desc {
+          // Newest first: at most `end`, then below the lowest of the page before (`after`).
+          let first = json_is_null(after)
+          match db.all(
+            search_bounded_scope_threads_sql(first),
+            [base_codec::json_int(sk), base_codec::json_str(sw), if first { end } else { after }, lim],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+        } else if json_is_null(after) {
           match db.all(
             "SELECT thread FROM search_scope_threads WHERE kind = ?1 AND ws = ?2 AND thread <= ?3\n  ORDER BY thread LIMIT ?4",
             [base_codec::json_int(sk), base_codec::json_str(sw), end, lim],
@@ -280,7 +366,13 @@ fn ReadingStepper::scope_page(
         }
       }
       if asker.home {
-        let rows = if json_is_null(after) {
+        let rows = if desc {
+          let first = json_is_null(after)
+          match db.all(search_bounded_scope_orphans_sql(first), [if first { end } else { after }, lim]) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+        } else if json_is_null(after) {
           match db.all("SELECT thread FROM search_scope_orphans WHERE thread <= ?1 ORDER BY thread LIMIT ?2", [end, lim]) {
             Ok(rs) => rs
             Err(e) => return Err(e.message)
@@ -317,7 +409,8 @@ fn ReadingStepper::scope_page(
       sort_by(
         out,
         fn(a : Double, b : Double) -> Int {
-          if a < b { -1 } else if a > b { 1 } else { 0 }
+          let c = if a < b { -1 } else if a > b { 1 } else { 0 }
+          if desc { -c } else { c }
         },
       )
       let res : Array[base_codec::Json] = []
@@ -348,7 +441,7 @@ fn ReadingStepper::small_job_scope(
 }
 
 /// Thread `ids[idx]` of page `thread_page` as `read_thread_window` made it, reading the P2 window holding `idx`
-/// (`ids[idx .. next multiple of 128]`) when it is not the one kept.
+/// (`ids[idx .. next multiple of win_size]`) when it is not the one kept.
 fn ReadingStepper::take_thread(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -356,7 +449,8 @@ fn ReadingStepper::take_thread(
   idx : Int,
 ) -> Result[Option[ThreadMsgState], String] {
   if self.win_page != self.thread_page || idx < self.win_start || idx >= self.win_end {
-    let bound = (idx / 128 + 1) * 128
+    let size = self.win_size()
+    let bound = (idx / size + 1) * size
     let end = if ids.length() < bound { ids.length() } else { bound }
     self.thread_win = Map::new()
     self.win_page = -1
@@ -441,9 +535,14 @@ fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : Thr
   for i in 0..<matched.length() {
     let m = matched[i]
     let at = json_num_of(m.created)
+    // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
+    let tie = match (self.bounded, st.id, m.n) {
+      (true, base_codec::Json::Num(t, _), base_codec::Json::Num(n, _)) => Some(RankTie::Message(t, n))
+      _ => None
+    }
     self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
       self.message_doc(db, st, m, at)
-    })?
+    }, tie~)?
   }
   Ok(())
 }
@@ -575,6 +674,9 @@ fn ReadingStepper::step_thread_batch(
     self.finish_thread(st)
     return Ok(false)
   }
+  if self.bounded {
+    return self.step_thread_batch_desc(db, st)
+  }
   let after = !json_is_null(st.after)
   let params = [st.id]
   if after { params.push(st.after) }
@@ -655,6 +757,88 @@ fn ReadingStepper::step_thread_batch(
   Ok(true) // Yield at P1!
 }
 
+/// A bounded search's message batch of a thread, newest first: `n <= end` on its first page, then `n < after`, the
+/// lowest key read before (`after`). A thread stopped at the deadline keeps what its newest pages found.
+fn ReadingStepper::step_thread_batch_desc(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : ThreadMsgState,
+) -> Result[Bool, String] {
+  let first = json_is_null(st.after)
+  let hi = if first { st.end } else { st.after }
+  let range = if first { "n <= ?2" } else { "n < ?2" }
+  let candidate = if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy {
+    let edited = match (st.has_edits, self.window_revision) {
+      (Some(false), Some(_)) => false
+      _ => true
+    }
+    thread_message_scan(self.words, edited, !first, desc=true)
+  } else { SearchFilter::{ sql: "", args: [] } }
+  let filtered = candidate.sql != ""
+  let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+  let mut params = [st.id, hi, base_codec::json_int(SEARCH_BATCH)]
+  let sql = if filtered {
+    // Bound the source page before filtering: its lowest key is the next page's upper bound.
+    let keys = search_bounded_message_keys_sql(first)
+    match db.each_row(keys, params, fn(c : sql_db::RowCursor) -> Unit {
+      scan.last_n = c.json(0)
+      scan.count = c.double(1).to_int()
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    if scan.count == 0 {
+      self.finish_thread(st)
+      return Ok(false)
+    }
+    params = [st.id, scan.last_n, hi, base_codec::json_int(SEARCH_BATCH)]
+    for arg in candidate.args { params.push(arg) }
+    candidate.sql
+  } else if st.wants_messages {
+    messages_sql(range, "?3", self.legacy, desc=true)
+  } else {
+    message_times_sql(range, "?3", self.legacy, desc=true)
+  }
+  let wants_messages = st.wants_messages
+  let wants_chat = st.wants_chat
+  let words = self.words
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
+    if !filtered {
+      scan.count = scan.count + 1
+      scan.last_n = c.json(0)
+    }
+    if !wants_messages || wants_chat {
+      let d = c.double(if wants_messages { 6 } else { 1 })
+      let at = if d != d || d - d != 0.0 { 0.0 } else { d }
+      st.last_at = Some(match st.last_at {
+        Some(l) => if at > l { at } else { l }
+        None => at
+      })
+    }
+    if !wants_messages {
+      return
+    }
+    match_message(c, words, scan.matched)
+  }
+  match db.each_row(sql, params, on_row) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if scan.count == 0 {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  self.add_messages(db, st, scan.matched)?
+  // A short page was the thread's oldest: it ends here, never paused at P1 (where a deadline would call it cut).
+  if scan.count < SEARCH_BATCH {
+    self.finish_thread(st)
+    return Ok(false)
+  }
+  st.after = scan.last_n
+  st.last_rows_len = scan.count
+  Ok(true) // Yield at P1!
+}
+
 fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> Unit {
   if st.wants_chat {
     let at = match st.last_at {
@@ -671,6 +855,10 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
         body: st.body,
         at: at,
         refs: st.refs,
+      },
+      tie=match (self.bounded, st.id) {
+        (true, base_codec::Json::Num(t, _)) => Some(RankTie::Chat(t))
+        _ => None
       },
     )
   }
@@ -728,7 +916,35 @@ pub fn ReadingStepper::step(
             Err(e) => return ReadStepResult::Failed(e.message)
           }
         }
+        if !self.bounded {
+          self.phase = ReadingPhase::ThreadsBegin
+          continue
+        }
+        if self.expired_at(self.until) {
+          // Out of time before anything was read: every part asked for is said to have more.
+          self.truncated_threads = self.wants("chat") || self.wants("message")
+          self.truncated_jobs = self.wants("job")
+          self.truncated_memory = self.wants("memory") || self.wants("skill")
+          self.phase = ReadingPhase::Done
+          return ReadStepResult::Finished
+        }
+        // Memory, skills and profiles are a few files: read first, they are never starved by the threads.
+        self.phase = ReadingPhase::MemoryStart
+      }
+      ReadingPhase::ThreadsBegin => {
         if self.wants("chat") || self.wants("message") {
+          if self.bounded {
+            if self.expired_at(self.until) {
+              self.truncated_threads = true
+              self.phase = ReadingPhase::JobsStart
+              continue
+            }
+            let now = (self.now_ms)()
+            let dl = self.until.unwrap_or(now)
+            let rem = if dl > now { dl - now } else { 0L }
+            // Jobs keep a quarter of what is left; threads done early leave them all of it.
+            self.threads_deadline = Some(if self.wants("job") { now + rem * 75L / 100L } else { dl })
+          }
           let end = match db_one(db, "SELECT MAX(id) AS id FROM threads", []) {
             Ok(Some(r)) => row_field(r, "id")
             Ok(None) => base_codec::json_null()
@@ -744,6 +960,10 @@ pub fn ReadingStepper::step(
         }
       }
       ReadingPhase::ThreadsNextPage(end, after) => {
+        if self.threads_expired() {
+          self.stop_threads()
+          continue
+        }
         let scoped_opt = match self.scope_page(db, after, end) {
           Ok(v) => v
           Err(e) => return ReadStepResult::Failed(e)
@@ -752,7 +972,13 @@ pub fn ReadingStepper::step(
           Some(xs) => (xs, true)
           None => {
             self.scope_pending = true
-            let rows = if json_is_null(after) {
+            let rows = if self.bounded {
+              let first = json_is_null(after)
+              match db.all(search_bounded_threads_sql(first), [if first { end } else { after }, base_codec::json_int(SEARCH_BATCH)]) {
+                Ok(rs) => rs
+                Err(e) => return ReadStepResult::Failed(e.message)
+              }
+            } else if json_is_null(after) {
               match db.all("SELECT id FROM threads WHERE id <= ? ORDER BY id LIMIT ?", [end, base_codec::json_int(SEARCH_BATCH)]) {
                 Ok(rs) => rs
                 Err(e) => return ReadStepResult::Failed(e.message)
@@ -787,6 +1013,10 @@ pub fn ReadingStepper::step(
           self.emit_pending(client)
           return ReadStepResult::Yielded // P3
         }
+        if self.threads_expired() {
+          self.stop_threads()
+          continue
+        }
         match self.take_thread(db, ids, idx) {
           Ok(Some(st)) => {
             match self.step_thread_batch(db, st) {
@@ -799,7 +1029,7 @@ pub fn ReadingStepper::step(
                 // Thread finished without yielding; check P2 mid-page pause
                 let next_idx = idx + 1
                 self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-                if (next_idx % 128) == 0 && next_idx < ids.length() {
+                if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                   self.emit_pending(client)
                   return ReadStepResult::Yielded // P2
                 }
@@ -810,7 +1040,7 @@ pub fn ReadingStepper::step(
                 }
                 let next_idx = idx + 1
                 self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-                if (next_idx % 128) == 0 && next_idx < ids.length() {
+                if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                   self.emit_pending(client)
                   return ReadStepResult::Yielded // P2
                 }
@@ -820,7 +1050,7 @@ pub fn ReadingStepper::step(
           Ok(None) => {
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-            if (next_idx % 128) == 0 && next_idx < ids.length() {
+            if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
               self.emit_pending(client)
               return ReadStepResult::Yielded // P2
             }
@@ -831,7 +1061,7 @@ pub fn ReadingStepper::step(
             }
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-            if (next_idx % 128) == 0 && next_idx < ids.length() {
+            if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
               self.emit_pending(client)
               return ReadStepResult::Yielded // P2
             }
@@ -839,6 +1069,12 @@ pub fn ReadingStepper::step(
         }
       }
       ReadingPhase::ThreadsInThread(end, after, ids, is_scoped, idx, st) => {
+        if self.threads_expired() {
+          // Keep what its newest pages found, and the chat hit with its last time read.
+          self.finish_thread(st)
+          self.stop_threads()
+          continue
+        }
         // Later threads can see edits made during P1, even if the edit is past their original end.
         match self.window_revision {
           Some((version, changes)) => match db.data_version() {
@@ -851,7 +1087,7 @@ pub fn ReadingStepper::step(
           self.finish_thread(st)
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-          if (next_idx % 128) == 0 && next_idx < ids.length() {
+          if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
             self.emit_pending(client)
             return ReadStepResult::Yielded // P2
           }
@@ -865,7 +1101,7 @@ pub fn ReadingStepper::step(
             Ok(false) => {
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-              if (next_idx % 128) == 0 && next_idx < ids.length() {
+              if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                 self.emit_pending(client)
                 return ReadStepResult::Yielded // P2
               }
@@ -876,7 +1112,7 @@ pub fn ReadingStepper::step(
               }
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
-              if (next_idx % 128) == 0 && next_idx < ids.length() {
+              if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
                 self.emit_pending(client)
                 return ReadStepResult::Yielded // P2
               }
@@ -886,15 +1122,39 @@ pub fn ReadingStepper::step(
       }
       ReadingPhase::ThreadsAfterPage(end, next_after, is_scoped, last_ids_len) => {
         // Resumed after P3
-        if !is_scoped && last_ids_len < SEARCH_BATCH {
+        // A short scoped page is the last too (every scope's page was short), told so while bounded: a deadline
+        // then would call it cut. Unbounded reads one more, empty, page as before.
+        if (!is_scoped || self.bounded) && last_ids_len < SEARCH_BATCH {
           self.phase = ReadingPhase::JobsStart
+        } else if self.threads_expired() {
+          self.stop_threads()
         } else {
           self.phase = ReadingPhase::ThreadsNextPage(end, next_after)
         }
       }
       ReadingPhase::JobsStart => {
         if !self.wants("job") {
-          self.phase = ReadingPhase::MemoryStart
+          self.phase = self.after_jobs()
+          continue
+        }
+        if self.bounded {
+          if self.expired_at(self.until) {
+            self.truncated_jobs = true
+            self.phase = ReadingPhase::FinalPause
+            continue
+          }
+          // Newest first whatever the session: a small scope's sessions walked in key order would spend the budget
+          // on old jobs. The session list is still told pending where it is not ready, as the scoped walk would.
+          match session_list_pending_of(db) {
+            Ok(pending) => if pending { self.session_list_pending = true }
+            Err(e) => return ReadStepResult::Failed(e)
+          }
+          let end = match db_one(db, "SELECT MAX(rowid) AS n FROM jobs", []) {
+            Ok(Some(r)) => row_field(r, "n")
+            Ok(None) => base_codec::json_null()
+            Err(e) => return ReadStepResult::Failed(e)
+          }
+          self.phase = if json_is_null(end) { ReadingPhase::FinalPause } else { ReadingPhase::JobsBoundedWalk(end, None) }
           continue
         }
         let position = "session_key, CAST(session_key AS BLOB) AS bytes, typeof(session_key) AS storage"
@@ -905,7 +1165,7 @@ pub fn ReadingStepper::step(
         ) {
           Ok(Some(r)) => r
           Ok(None) => {
-            self.phase = ReadingPhase::MemoryStart
+            self.phase = self.after_jobs()
             continue
           }
           Err(e) => return ReadStepResult::Failed(e)
@@ -931,7 +1191,7 @@ pub fn ReadingStepper::step(
       }
       ReadingPhase::JobsScopedWalk(keys, idx) => {
         if idx >= keys.length() {
-          self.phase = ReadingPhase::MemoryStart
+          self.phase = self.after_jobs()
           continue
         }
         if self.jobs_end <= self.jobs_start || idx < self.jobs_start || idx >= self.jobs_end {
@@ -1020,13 +1280,30 @@ pub fn ReadingStepper::step(
           }
         }
       }
+      ReadingPhase::JobsBoundedWalk(end, below) => {
+        // One turn, one snapshot: the sessions found before looked at again where the store changed, and (in time)
+        // the next page read, a session moved or gone meanwhile failing the search as P4 does.
+        let expired = self.expired_at(self.until)
+        match self.step_bounded_jobs_turn(db, match below { Some(b) => b; None => end }, below.is_none(), expired) {
+          Ok(Some(last)) => {
+            self.phase = ReadingPhase::JobsBoundedWalk(end, Some(last))
+            self.emit_pending(client)
+            return ReadStepResult::Yielded
+          }
+          Ok(None) => {
+            if expired { self.truncated_jobs = true }
+            self.phase = ReadingPhase::FinalPause
+          }
+          Err(e) => return ReadStepResult::Failed(e)
+        }
+      }
       ReadingPhase::JobsScopedResume(keys, next_idx) => {
         self.phase = ReadingPhase::JobsScopedWalk(keys, next_idx)
       }
       ReadingPhase::JobsUnscopedNext(end_row, after_opt) => {
         match self.job_window(db, end_row, after_opt) {
           Err(e) => return ReadStepResult::Failed(e)
-          Ok(None) => self.phase = ReadingPhase::MemoryStart
+          Ok(None) => self.phase = self.after_jobs()
           Ok(Some(win)) => self.phase = ReadingPhase::JobsUnscopedWalk(win, 0)
         }
       }
@@ -1097,6 +1374,11 @@ pub fn ReadingStepper::step(
           self.phase = ReadingPhase::ProfileRun
           continue
         }
+        if self.bounded && self.expired_at(self.until) {
+          self.truncated_memory = true
+          self.phase = ReadingPhase::ProfileRun
+          continue
+        }
         let ws = places[idx]
         if sees(ws, None, self.asker) {
           let docs = memory_docs(client, self.data, self.sep, raw, ws)
@@ -1111,6 +1393,10 @@ pub fn ReadingStepper::step(
         return ReadStepResult::Yielded // P7
       }
       ReadingPhase::ProfileRun => {
+        if self.bounded && self.expired_at(self.until) {
+          self.phase = ReadingPhase::ThreadsBegin
+          continue
+        }
         if self.wants("profile") {
           let raw = read_config_jval(client, self.data, self.sep)
           let docs = profile_docs(raw)
@@ -1119,11 +1405,14 @@ pub fn ReadingStepper::step(
             self.pages.add(docs[i])
           }
         }
-        self.phase = ReadingPhase::FinalPause
+        // Bounded, the threads and jobs come after (P9 is then their end).
+        self.phase = if self.bounded { ReadingPhase::ThreadsBegin } else { ReadingPhase::FinalPause }
         self.emit_pending(client)
         return ReadStepResult::Yielded // P9 (`match.mbt:348`)
       }
       ReadingPhase::FinalPause => {
+        // A bounded search can end here with no pause after its jobs: what it found pending is said all the same.
+        self.emit_pending(client)
         self.phase = ReadingPhase::Done
         return ReadStepResult::Finished
       }

@@ -365,6 +365,8 @@ fn execute_search_http(
   let qfields : Array[(String, base_codec::Json)] = [
     ("query", base_codec::json_str(req.query)),
     ("limit", base_codec::json_int(req.limit)),
+    // An interactive search answers within its budget, newest first (station/src/api/routes/search.ts).
+    ("budgetMs", base_codec::json_int(host_upkeep::INTERACTIVE_SEARCH_BUDGET_MS)),
   ]
   if req.has_kinds && ks.length() > 0 {
     let arr : Array[base_codec::Json] = []
