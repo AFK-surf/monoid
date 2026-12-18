@@ -1,45 +1,250 @@
-// Access and policy: who runs the control plane (owners, admins of the organization or of a team's subtree, auditors,
-// none of them let into a workspace by it: RFD v3.1 §3.1), and the organization's four guardrails (§3.4).
+// Roles and permissions (RFD v4.1 §1, §2): the roles there are (the built-in ones, the organization's own made of the
+// control plane's seven permissions), who holds which over the organization or a team's subtree, and the
+// organization's four guardrails. None of these roles lets anyone into a workspace: each workspace's own page does.
 import "comma_ui"
 import "comma_icons"
+import "codec"
 import "view"
 
+let policy_tabs : Array[String] = ["roles", "bindings", "guardrails"]
+
 fn policies_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
-  let c=page_colors()
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
-    col.gap(32.0)
-    col.box(fn(sec){
-      sec.rigid().gap(12.0)
-      section_head(sec,a,tr(a,"grants"),tr(a,"grantsHint"),fn(_){()})
-      let data=shown(a)
-      if data.length()==0 {
-        if a.busy {loading_line(sec,a)} else {empty_state(sec,a,comma_icons::outlined_shield_check,tr(a,"noGrants"),"",fn(_){()})}
-      } else {table(sec,a,layer,data)}
+    col.gap(24.0)
+    let labels : Array[String]=[]
+    for k in policy_tabs {labels.push(tr(a,"rbacTab."+k))}
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"policies"),policy_tabs,labels,fn(){policy_tab(a)},fn(k){a.tab=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)})
+    match policy_tab(a) {
+      "bindings" => bindings_tab(col,a,layer)
+      "guardrails" => guardrails_tab(col,a)
+      _ => roles_tab(col,a,layer)
+    }
+  })
+}
+
+// The organization's own roles (a short line of what they are for while it has none), then the built-in ones.
+fn roles_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  col.gap(32.0)
+  let own=custom_roles(a)
+  col.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"customRoles"),tr(a,"customRolesHint"),fn(_){()})
+    if own.length()>0 {table(sec,a,layer,own)}
+    else if a.busy && a.roles.length()==0 {loading_line(sec,a)}
+    else {
+      quiet_card(sec,a,comma_icons::outlined_shield_check,tr(a,"noCustomRoles"),tr(a,"noCustomRolesHint"),fn(r){
+        if has_org_perm(a,"roles.manage") {command(r,a,tr(a,"roleNew"),fn(){ if !a.busy {open_dialog(a,"roleNew",json("{}"))} },leading=comma_icons::outlined_plus_small)}
+      })
+    }
+  })
+  col.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"builtinRoles"),tr(a,"builtinRolesHint"),fn(_){()})
+    let list=builtin_list(a)
+    if list.length()==0 {loading_line(sec,a)} else {table(sec,a,layer,list)}
+    // (the workspace roles are given where people enter: each workspace's own tree)
+    sec.box(fn(r){
+      r.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).wrap_on(line_gap=4.0)
+      comma_ui::icon_node(r,comma_icons::outlined_folder_1,16.0,fn(){page_colors().text_tertiary}) |> ignore
+      r.box(fn(t){t.shrink(1.0).min_width(0.0);text(t,tr(a,"wsRolesNote"),page_colors().text_tertiary,role=small_type)})
+      r.box(fn(k){k.margin((-8.0,0.0,0.0,0.0));command(k,a,tr(a,"toWorkspaces"),fn(){go(a,"workspaces")},quiet=true)})
     })
-    col.box(fn(sec){
-      sec.rigid().gap(12.0)
-      section_head(sec,a,tr(a,"guardrails"),tr(a,if is_owner(a) {"guardrailsHint"} else {"readPolicy"}),fn(_){()})
-      panel(sec,a,fn(box){
-        for i in 0..<guardrails.length() {
-          let key=guardrails[i]
-          if i>0 {comma_ui::divider_node(box)}
-          setting_row(box,a,tr(a,"rail."+key),tr(a,"rail."+key+".hint"),fn(k){
-            if key=="guests_policy" || key=="xshare_policy" {
-              let labels : Array[String]=[]
-              for m in policy_modes {labels.push(tr(a,"policy."+m))}
-              k.box(fn(t){
-                t.rigid()
-                segments(t,a,tr(a,"rail."+key),policy_modes,labels,fn(){str(a.info,key)},fn(m){set_policy(a,key,m)},stretch=a.narrow,locked=!is_owner(a))
-              })
-            } else {
-              let on=str(a.info,key)=="true"
-              comma_ui::toggle_node(k,fn(){on},fn(v){set_policy(a,key,v.to_string())},fn(){tr(a,"rail."+key)},disabled=fn(){let _=a.redraw.get();!is_owner(a) || a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
-            }
+  })
+}
+
+// Who holds which role of the control plane, over the organization or a team's subtree, and until when.
+fn bindings_tab(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  col.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"bindings"),tr(a,"bindingsHint"),fn(_){()})
+    let data=shown(a)
+    if data.length()==0 {
+      if a.busy {loading_line(sec,a)} else {empty_state(sec,a,comma_icons::outlined_shield_check,tr(a,"noBindings"),"",fn(r){
+        if can_any(a,"bindings.manage") {command(r,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json("{}"))} },primary=true)}
+      })}
+    } else {table(sec,a,layer,data)}
+  })
+}
+
+fn guardrails_tab(col : view::View,a : App) -> Unit {
+  let writes=has_org_perm(a,"org.settings.write")
+  col.box(fn(sec){
+    sec.rigid().gap(12.0)
+    section_head(sec,a,tr(a,"guardrails"),tr(a,if writes {"guardrailsHint"} else {"readPolicy"}),fn(_){()})
+    panel(sec,a,fn(box){
+      for i in 0..<guardrails.length() {
+        let key=guardrails[i]
+        if i>0 {comma_ui::divider_node(box)}
+        setting_row(box,a,tr(a,"rail."+key),tr(a,"rail."+key+".hint"),fn(k){
+          if key=="guests_policy" || key=="xshare_policy" {
+            let labels : Array[String]=[]
+            for m in policy_modes {labels.push(tr(a,"policy."+m))}
+            k.box(fn(t){
+              t.rigid()
+              segments(t,a,tr(a,"rail."+key),policy_modes,labels,fn(){str(a.info,key)},fn(m){set_policy(a,key,m)},stretch=a.narrow,locked=!writes)
+            })
+          } else {
+            let on=str(a.info,key)=="true"
+            comma_ui::toggle_node(k,fn(){on},fn(v){set_policy(a,key,v.to_string())},fn(){tr(a,"rail."+key)},disabled=fn(){let _=a.redraw.get();!writes || a.busy},under=fn(){surface_ground(a)},checked_ground=fn(){ink_of(a.dark,false)},checked_knob_ink=fn(){knob_ink(a)},focus_ink=fn(){comma_ui::focus_ink_gray()}) |> ignore
+          }
+        })
+      }
+    }) |> ignore
+  })
+}
+
+// A role's scopes in words: the organization, its teams, or one workspace.
+fn kinds_words(a : App,r : codec::Json) -> String {
+  let kinds=words_of(r,"scope_kinds")
+  if has(kinds,"workspace") {return tr(a,"scope.workspace")}
+  if has(kinds,"org") && has(kinds,"team") {return tr(a,"roleScope.both")}
+  tr(a,if has(kinds,"team") {"roleScope.team"} else {"roleScope.org"})
+}
+
+// (what a role may do, in a word or two: a workspace role lets people in, the rest name their permissions)
+fn perms_words(a : App,r : codec::Json) -> String {
+  let ps=words_of(r,"permissions")
+  if str(r,"kind")=="workspace" {return tr(a,"dataPlane")}
+  if ps.length()==org_perms.length() {return tr(a,"allPerms")}
+  let names : Array[String]=[]
+  for p in ps {names.push(perm_name(a,p))}
+  if names.length()==0 {"—"} else {names.join(tr(a,"listSep"))}
+}
+
+// A role's drawer: what it is for, each permission it holds and what that lets one do, and who holds it where.
+fn role_drawer(content : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  let id=str(x,"id")
+  let own=str(x,"builtin")!="true"
+  comma_ui::scroll_area_node(content,fn(p){
+    p.pad(20.0).gap(24.0)
+    p.box(fn(h){
+      h.rigid().gap(6.0)
+      compact(h,fn(t){
+        t.gap(8.0)
+        t.box(fn(n){n.min_width(0.0).shrink(1.0);heading(n,role_name(a,id))})
+        comma_ui::badge_node(t,fn(){tr(a,if own {"customRole"} else {"builtinRole"})},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore
+      })
+      let hint=role_hint(a,x)
+      if hint!="" {text(h,hint,c.text_secondary)}
+    })
+    p.box(fn(m){
+      m.rigid().gap(8.0)
+      prop(m,tr(a,"col.kinds"),kinds_words(a,x))
+      prop(m,tr(a,"col.bound"),bound_count(a,id).to_string())
+    })
+    p.box(fn(s){
+      s.rigid().gap(4.0)
+      text(s,tr(a,"col.perms"),c.text_tertiary,role=small_type)
+      let ps=words_of(x,"permissions")
+      if str(x,"kind")=="workspace" {text(s,tr(a,"dataPlaneHint"),c.text_secondary)}
+      for i in 0..<ps.length() {
+        let perm=ps[i]
+        if i>0 {comma_ui::divider_node(s)}
+        s.box(fn(r){
+          r.rigid().row(true).lines_up(view::Along::Start).gap(8.0).pad_xy(0.0,8.0)
+          r.box(fn(k){k.rigid().margin((0.0,2.0,0.0,0.0));comma_ui::icon_node(k,comma_icons::outlined_circle_check,16.0,fn(){c.text_tertiary}) |> ignore})
+          r.box(fn(t){
+            t.fill().min_width(0.0).gap(2.0)
+            text(t,perm_name(a,perm),c.text_primary)
+            text(t,tr(a,"perm."+perm+".hint"),c.text_tertiary,role=small_type)
           })
-        }
-      }) |> ignore
-      let _ = c
+        })
+      }
     })
+    // Who holds it: each given here and taken back on its row, the drawer staying on this role.
+    p.box(fn(s){
+      s.rigid().gap(4.0)
+      compact(s,fn(h){
+        h.min_height(32.0)
+        h.box(fn(l){l.fill();text(l,tr(a,"roleHolders"),c.text_tertiary,role=small_type)})
+        if str(x,"kind")!="workspace" && bind_scopes(a,x).length()>0 {
+          command(h,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json(obj([("role",q(id))])))} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
+        }
+      })
+      let held : Array[codec::Json]=[]
+      for b in a.bindings {if str(b,"role_id")==id {held.push(b)}}
+      if held.length()==0 {text(s,tr(a,"noRoleHolders"),c.text_tertiary)}
+      for i in 0..<held.length() {
+        let b=held[i]
+        if i>0 {comma_ui::divider_node(s)}
+        let place=if str(b,"scope_type")=="workspace" {space_name(a,str(b,"scope_id"))} else {scope_words(a,b)}
+        held_row(s,a,b,principal_words(a,b),[place],str(b,"scope_type")!="workspace" && may_unbind(a,b),mark=true)
+      }
+    })
+  })
+  let copies=has_org_perm(a,"roles.manage") && str(x,"kind")!="workspace"
+  if !copies {return}
+  comma_ui::divider_node(content)
+  content.box(fn(foot){
+    foot.rigid().row(true).lines_up(view::Along::Middle).gap(8.0).pad_xy(20.0,12.0).wrap_on(line_gap=8.0)
+    action(foot,a,"roleCopy",x)
+    if own {
+      action(foot,a,"roleEdit",x)
+      action(foot,a,"roleDelete",x)
+    }
+  })
+}
+
+// One binding in a drawer: who or what (a person's avatar or a team's glyph beside it where `mark`), the lines of
+// where it holds and how, its end apart as a quiet tag when it has one, and its taking back where the caller may.
+fn held_row(s : view::View,a : App,b : codec::Json,title : String,lines : Array[String],revokes : Bool,mark~ : Bool=false) -> Unit {
+  let c=page_colors()
+  compact(s,fn(r){
+    r.min_height(if a.narrow {52.0} else {44.0}).gap(8.0).lines_up(view::Along::Start).pad_xy(0.0,8.0)
+    if mark {principal_mark(r,a,b)}
+    r.box(fn(t){
+      t.fill().min_width(0.0).gap(2.0)
+      single(t,title,c.text_primary)
+      for l in lines {single(t,l,c.text_tertiary,small=true)}
+    })
+    if str(b,"expires_at")!="" {
+      r.box(fn(k){k.rigid().margin((0.0,0.0,0.0,0.0));comma_ui::badge_node(k,fn(){tr(a,"until").replace("{t}",timestamp(b,"expires_at"))},kind=comma_ui::BadgeKind::BadgeModern,size=comma_ui::BadgeSize::BadgeSm) |> ignore})
+    }
+    if revokes {
+      r.box(fn(k){k.margin((0.0,-6.0,0.0,-6.0));command(k,a,tr(a,"revokeRole"),fn(){ if !a.busy {open_dialog(a,"bindingRemove",b)} },quiet=true,trailing=true)})
+    }
+  })
+}
+
+// (a person's avatar or a team's glyph as wide as it, so names line up)
+fn principal_mark(n : view::View,a : App,b : codec::Json) -> Unit {
+  // (its middle on the name's line: a 24pt avatar 2pt up, a 16pt glyph 2pt down)
+  if str(b,"principal_type")=="team" {
+    n.box(fn(i){i.width(24.0).rigid().row(true).lies_along(view::Lies::Middle).margin((0.0,2.0,0.0,0.0));comma_ui::icon_node(i,comma_icons::outlined_people_group_2,16.0,fn(){page_colors().text_tertiary}) |> ignore})
+  } else {n.box(fn(i){i.rigid().margin((0.0,-2.0,0.0,0.0));comma_ui::avatar_node(i,fn(){principal_words(a,b)},size=comma_ui::AvatarSize::AvatarXs) |> ignore})}
+}
+
+// A binding's role and where it holds, in words (a workspace's by its name).
+fn binding_where(a : App,b : codec::Json) -> String {
+  let place=if str(b,"scope_type")=="workspace" {space_name(a,str(b,"scope_id"))} else {scope_words(a,b)}
+  tr(a,"roleOver").replace("{r}",role_name(a,str(b,"role_id"))).replace("{s}",place)
+}
+
+// A member's roles in their drawer: each binding that holds for them, given to them or to a team they are of, where
+// and until when; their own taken back here by who may.
+fn member_roles(p : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  let sub=str(x,"sub")
+  p.box(fn(s){
+    s.rigid().gap(4.0)
+    compact(s,fn(h){
+      h.min_height(32.0)
+      h.box(fn(l){l.fill();text(l,tr(a,"memberRoles"),c.text_tertiary,role=small_type)})
+      if sub!="" && member_status(x)=="active" && can_any(a,"bindings.manage") {
+        command(h,a,tr(a,"bindingAdd"),fn(){ if !a.busy {open_dialog(a,"bindingAdd",json(obj([("sub",q(sub))])))} },quiet=true,trailing=true,leading=comma_icons::outlined_plus_small)
+      }
+    })
+    let held=roles_held(a,x)
+    if held.length()==0 {text(s,tr(a,"noMemberRoles"),c.text_tertiary)}
+    for i in 0..<held.length() {
+      let b=held[i]
+      if i>0 {comma_ui::divider_node(s)}
+      // (where it holds, then how where it came through a team: each a line of its own)
+      let lines=[if str(b,"scope_type")=="team" {lineage_of(a,str(b,"scope_id"))} else {tr(a,"wholeOrg")}]
+      if str(b,"principal_type")=="team" {lines.push(tr(a,"viaTeam").replace("{t}",team_name(a,str(b,"principal_id"))))}
+      held_row(s,a,b,role_name(a,str(b,"role_id")),lines,str(b,"principal_type")=="user" && may_unbind(a,b))
+    }
   })
 }

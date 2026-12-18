@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "grantAdd", "enroll", "newKey", "login", "loginFallback"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -229,7 +229,7 @@ test "the sidebar groups the six pages and the settings, an auditor's without th
   stage(r, "readOnly")
   let u = ui::Tester::tree(fn(root) { render(root, r) }, w=1440.0, h=900.0)
   u.frame(ms=16.0)
-  if writer(r) || u.query(view::Role::Button, label=tr(r, "grantAdd")).is_some() { panic("an auditor offered a write") }
+  if writer(r) || u.query(view::Role::Button, label=tr(r, "roleNew")).is_some() { panic("an auditor offered a write") }
   if !reader(r) || !u.find(tr(r, "audit")).is_some() { panic("auditor cannot read the audit") }
   u.dispose()
 }
@@ -237,11 +237,44 @@ test "the sidebar groups the six pages and the settings, an auditor's without th
 test "an admin of teams sees the teams they manage and no audit" {
   let a = sample("teamAdmin", false)
   a.lang = "zh"
-  if org_admin(a) || reader(a) || !writer(a) { panic("team admin read as org-wide") }
-  if role_words(a) != tr(a, "role.teamAdmin") + " 研发部" { panic(role_words(a)) }
+  if has_org_perm(a, "people.manage") || reader(a) || !writer(a) { panic("team admin read as org-wide") }
+  // (Chen: the engineering subtree's admin, the compliance role over the organization, the director's through 客户端)
+  if role_words(a) != "部门管理员（研发部）, 安全合规官, 研发总监（客户端）" { panic(role_words(a)) }
   if visible(a, "audit") { panic("audit offered") }
   let b = sample("overview", false)
-  if !org_admin(b) || !reader(b) { panic("owner") }
+  if !is_owner(b) || !reader(b) || role_words(b) != tr(b, "rbac.role.owner") { panic("owner") }
+  // (a cloud from before RFD v4: roles alone, an owner still one)
+  let c = app(fn(_) { () })
+  c.info = json("{\"roles\":[\"owner\"]}")
+  if !is_owner(c) || !has_org_perm(c, "roles.manage") { panic("legacy owner") }
+  c.info = json("{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":false,\"org\":[],\"teams\":{}}}")
+  if is_owner(c) || writer(c) { panic("my_permissions decides") }
+}
+
+test "each role sees exactly what it may change: the people's admin, the machines' and the auditor" {
+  let hr = sample("hrView", false)
+  hr.lang = "zh"
+  if !can_team(hr, "people.manage", "t_client") || !has_org_perm(hr, "people.manage") || reader(hr) || visible(hr, "audit") { panic("hr people") }
+  if manages_space(hr, space(hr, "ws1")) || manages_pool(hr, pool(hr, "p_build")) || can_any(hr, "bindings.manage") || inventory(hr) { panic("hr reaches past people") }
+  if actions_for(hr, "members", hr.members[1]).join(",") != "suspend,offboard" { panic("hr offboards") }
+  if actions_for(hr, "workspaces", space(hr, "ws1")).join(",") != "open" || actions_for(hr, "pools", pool(hr, "p_build")).join(",") != "open" { panic("hr writes elsewhere") }
+  if role_words(hr) != "人事与组织管理员" { panic(role_words(hr)) }
+  stage(hr, "hrView")
+  let t = ui::Tester::tree(fn(root) { render(root, hr) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if t.query(view::Role::Button, label=tr(hr, "audit")).is_some() { panic("the audit offered to the people's admin") }
+  if !t.query(view::Role::Button, label=tr(hr, "invite")).is_some() || !t.query(view::Role::Button, label=tr(hr, "teamNew")).is_some() { panic("hr cannot invite") }
+  t.dispose()
+  let it = sample("infraView", false)
+  if !manages_pool(it, pool(it, "p_build")) || !manages_pool(it, pool(it, "p_shared")) || !inventory(it) { panic("infra pools") }
+  if manages_space(it, space(it, "ws1")) || can_any(it, "people.manage") || has_org_perm(it, "roles.manage") { panic("infra reaches past machines") }
+  if manages_station(it, station(it, "st_a1")) || !manages_station(it, station(it, "st_a5")) || !manages_station(it, station(it, "st_c1")) { panic("infra stations") }
+  // (binding a pool to a workspace needs both ends: the machines' admin manages no workspace)
+  if bindable_spaces(it, pool(it, "p_build")).length() != 0 { panic("bound to a workspace it does not manage") }
+  if actions_for(it, "members", it.members[1]).length() != 0 { panic("infra offboards") }
+  let au = sample("readOnly", false)
+  if writer(au) || !reader(au) || !sees_access(au, space(au, "ws3")) || manages_space(au, space(au, "ws3")) { panic("auditor") }
+  for b in control_bindings(au) { if may_unbind(au, b) { panic("an auditor takes back a role") } }
 }
 
 test "the team tree lists each team under its parent and narrows the roster to the subtree" {
@@ -379,7 +412,7 @@ test "access rules: a team or a member, for always or a while; an intervention l
   a.span = "2592000"
   submit(a)
   let body = get(last(sent), "body")
-  if str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access" || str(body, "principal_type") != "user" || str(body, "principal_id") != "kai" || str(body, "role") != "member" { panic(body.stringify()) }
+  if str(last(sent), "path") != "/v1/orgs/org_demo/bindings" || str(body, "principal_type") != "user" || str(body, "principal_id") != "kai" || str(body, "role_id") != "ws_member" || str(body, "scope_type") != "workspace" || str(body, "scope_id") != "ws1" { panic(body.stringify()) }
   let ends = match get(body, "expires_at") { codec::Json::Number(n, _) => n, _ => 0.0 }
   if (ends - ui::wall_ms() / 1000.0 - 2592000.0).abs() > 5.0 { panic("thirty days") }
   ok(a, "{}")
@@ -399,14 +432,14 @@ test "access rules: a team or a member, for always or a while; an intervention l
   if !allowed(a) { panic("two hours refused") }
   submit(a)
   let mine = get(last(sent), "body")
-  if str(mine, "principal_type") != "user" || str(mine, "principal_id") != "lin" || str(mine, "reason") != "排查构建失败" || str(mine, "role") != "admin" { panic(mine.stringify()) }
+  if str(mine, "principal_type") != "user" || str(mine, "principal_id") != "lin" || str(mine, "reason") != "排查构建失败" || str(mine, "role_id") != "ws_admin" || str(mine, "scope_id") != "ws1" { panic(mine.stringify()) }
   let left = match get(mine, "expires_at") { codec::Json::Number(n, _) => n - ui::wall_ms() / 1000.0, _ => 0.0 }
   if left > 7200.0 || left < 7190.0 { panic("intervention length") }
   ok(a, "{}")
   open_dialog(a, "accessRemove", s.rules[2])
   a.checked = true
   submit(a)
-  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access/a_3" { panic("rule removal") }
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings/a_3" { panic("rule removal") }
 }
 
 test "a workspace's one agent station is handed over, never shared" {
@@ -490,30 +523,134 @@ test "pools and their nodes: made with their isolation, nodes moved between pool
   if !allowed(a) { panic("agent station may wait for a workspace") }
 }
 
-test "delegations: owners grant any role, a team admin's scope is a team, and the role says so" {
+test "roles: built-in ones and the organization's own, made of what the caller holds, a scope locked by what it holds" {
   let sent : Array[String] = []
   let a = owner_app(sent)
-  let s = sample("policies", false)
-  a.grants = s.grants
+  let s = sample("rbac_roles", false)
+  a.roles = s.roles
+  a.bindings = s.bindings
   a.teams = s.teams
   a.members = s.members
   a.lang = "zh"
-  if grant_role(a, a.grants[2]) != tr(a, "role.teamAdmin") || grant_scope(a, a.grants[2]) != "研发部" { panic("team admin words") }
-  if grant_scope(a, a.grants[1]) != tr(a, "wholeOrg") { panic("org scope") }
-  open_dialog(a, "grantAdd", a.info)
-  a.option = "kai"
-  a.reach = "t_infra"
+  // (the two workspace roles are each workspace's to give: not listed among the control plane's)
+  if builtin_list(a).length() != 6 || custom_roles(a).length() != 2 { panic("roles") }
+  if role_name(a, "people_admin") != "人事与组织管理员" || role_name(a, "r_rd_director") != "研发总监" { panic("names") }
+  if kinds_words(a, role_of(a, "team_admin")) != tr(a, "roleScope.team") || kinds_words(a, role_of(a, "people_admin")) != tr(a, "roleScope.both") || kinds_words(a, role_of(a, "ws_admin")) != tr(a, "scope.workspace") { panic("kinds") }
+  if perms_words(a, role_of(a, "owner")) != tr(a, "allPerms") || bound_count(a, "team_admin") != 2 { panic("perms") }
+  // A built-in role is code: nothing to change on its row.
+  if actions_for(a, "roles", role_of(a, "org_admin")).join(",") != "roleCopy" || actions_for(a, "roles", role_of(a, "r_compliance")).join(",") != "roleCopy,roleEdit,roleDelete" { panic("role actions") }
+  open_dialog(a, "roleNew", json("{}"))
+  a.fields[0].set("值班负责人")
+  if allowed(a) { panic("a role of no permission") }
+  a.selected = ["people.manage", "workspaces.manage"]
+  a.reach = "team"
   submit(a)
   let body = get(last(sent), "body")
-  if str(body, "role") != "admin" || str(body, "scope_type") != "team" || str(body, "scope_id") != "t_infra" { panic(body.stringify()) }
+  if str(last(sent), "method") != "POST" || str(last(sent), "path") != "/v1/orgs/org_demo/roles" || words_of(body, "permissions").join(",") != "people.manage,workspaces.manage" || words_of(body, "scope_kinds").join(",") != "team" { panic(body.stringify()) }
   ok(a, "{}")
   ok(a, "{}")
-  open_dialog(a, "grantAdd", a.info)
-  a.option = "maya"
-  a.role = "auditor"
-  a.reach = "org"
+  a.busy = false
+  a.writing = false
+  // One of the three over the organization alone locks the role to the organization.
+  open_dialog(a, "roleEdit", role_of(a, "r_rd_director"))
+  if a.reach != "team" || a.fields[0].text() != "研发总监" || a.selected.length() != 2 { panic("edit opens with the role") }
+  a.selected = toggle(a.selected, "audit.read")
+  if !org_scoped(a.selected) { panic("audit.read is org-wide") }
   submit(a)
-  if str(get(last(sent), "body"), "scope_type") != "org" { panic("auditor org-wide") }
+  let edit = get(last(sent), "body")
+  if str(last(sent), "method") != "PATCH" || str(last(sent), "path") != "/v1/orgs/org_demo/roles/r_rd_director" || words_of(edit, "scope_kinds").join(",") != "org" { panic(edit.stringify()) }
+  ok(a, "{}")
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  // A role still held is not deleted; one held by nobody is, once confirmed.
+  open_dialog(a, "roleDelete", role_of(a, "r_compliance"))
+  a.checked = true
+  if allowed(a) { panic("a role in use deleted") }
+  a.bindings = []
+  if !allowed(a) { panic("an unused role kept") }
+  submit(a)
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/roles/r_compliance" { panic("delete") }
+  // Only permissions the caller holds over the organization are offered.
+  let t = team_admin_app(sent)
+  t.roles = s.roles
+  if has_org_perm(t, "people.manage") || has_org_perm(t, "roles.manage") { panic("a team admin makes roles") }
+}
+
+test "assignments: a role given only where the caller may, an owner's to a person for always" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  let s = sample("rbac_bindings", false)
+  a.roles = s.roles
+  a.bindings = s.bindings
+  a.teams = s.teams
+  a.members = s.members
+  a.lang = "zh"
+  if control_bindings(a).length() != 9 { panic("workspace bindings are each workspace's") }
+  let b3 = control_bindings(a)[2]
+  if value_of_binding(a, b3) != "部门管理员|正式员工 › 研发部" { panic(value_of_binding(a, b3)) }
+  open_dialog(a, "bindingAdd", json("{}"))
+  if bindable_roles(a, "user").length() != 8 || bindable_roles(a, "team").length() != 7 { panic("an owner gives every control role, an owner's to people alone") }
+  a.option = "kai"
+  a.role = "people_admin"
+  a.reach = "t_infra"
+  a.span = "604800"
+  submit(a)
+  let body = get(last(sent), "body")
+  if str(last(sent), "path") != "/v1/orgs/org_demo/bindings" || str(body, "role_id") != "people_admin" || str(body, "scope_type") != "team" || str(body, "scope_id") != "t_infra" || str(body, "principal_id") != "kai" { panic(body.stringify()) }
+  let ends = match get(body, "expires_at") { codec::Json::Number(n, _) => n, _ => 0.0 }
+  if (ends - ui::wall_ms() / 1000.0 - 604800.0).abs() > 5.0 { panic("a week") }
+  ok(a, "{}")
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "bindingAdd", json(obj([("sub", q("maya"))])))
+  if a.option != "maya" { panic("the drawer's member chosen") }
+  a.role = "owner"
+  a.reach = "org"
+  a.span = "86400"
+  submit(a)
+  let owner = get(last(sent), "body")
+  if str(owner, "scope_type") != "org" || str(owner, "scope_id") != "org_demo" || get(owner, "expires_at") != codec::Json::Null { panic(owner.stringify()) }
+  ok(a, "{}")
+  ok(a, "{}")
+  a.busy = false
+  a.writing = false
+  open_dialog(a, "bindingRemove", b3)
+  a.checked = true
+  submit(a)
+  if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings/b_3" { panic("take back") }
+  // An admin of the engineering subtree gives within it what it holds there alone.
+  let t = team_admin_app(sent)
+  t.roles = s.roles
+  let ids : Array[String] = []
+  for r in bindable_roles(t, "user") { ids.push(str(r, "id")) }
+  if ids.join(",") != "people_admin,infra_admin,team_admin,r_rd_director" { panic(ids.join(",")) }
+  if bind_scopes(t, role_of(t, "people_admin")).join(",") != "t_rd,t_client,t_infra" { panic(bind_scopes(t, role_of(t, "people_admin")).join(",")) }
+  if !may_unbind(t, b3) || may_unbind(t, control_bindings(t)[1]) || !may_unbind(t, json("{\"role_id\":\"people_admin\",\"scope_type\":\"team\",\"scope_id\":\"t_client\"}")) { panic("taking back") }
+  if may_unbind(t, control_bindings(t)[0]) || may_bind(t, role_of(t, "auditor"), "org", t.org) { panic("an org-wide role") }
+}
+
+fn value_of_binding(a : App, b : codec::Json) -> String { role_name(a, str(b, "role_id")) + "|" + scope_words(a, b) }
+
+test "a member's drawer names the roles they hold, their own and their teams', and takes their own back" {
+  let a = sample("members_drawer", false)
+  a.lang = "zh"
+  stage(a, "members_drawer")
+  let held = roles_held(a, a.members[1])
+  let words : Array[String] = []
+  for b in held { words.push(str(b, "id")) }
+  if words.join(",") != "b_3,b_9,b_8" { panic(words.join(",")) }
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  for w in [tr(a, "memberRoles"), "部门管理员", "研发总监", tr(a, "viaTeam").replace("{t}", "客户端")] {
+    if !t.find(w).is_some() { panic("missing " + w) }
+  }
+  if !t.query(view::Role::Button, label=tr(a, "revokeRole")).is_some() { panic("no take back") }
+  t.click(view::Role::Button, label=tr(a, "bindingAdd"))
+  t.frame(ms=250.0)
+  if a.dialog != "bindingAdd" || a.option != "chen" { panic("assign from the drawer") }
+  t.dispose()
 }
 
 test "the guardrails: owners alone change them, three-way modes say deny, per workspace or allow" {
@@ -668,7 +805,8 @@ fn team_admin_app(sent : Array[String]) -> App {
   a.me = s.me
   a.teams = s.teams
   a.members = s.members
-  a.grants = s.grants
+  a.roles = s.roles
+  a.bindings = s.bindings
   a.spaces = s.spaces
   a.pools = s.pools
   a.stations = s.stations
@@ -678,7 +816,7 @@ fn team_admin_app(sent : Array[String]) -> App {
 test "an admin of teams is offered only what the cloud lets it change" {
   let sent : Array[String] = []
   let a = team_admin_app(sent)
-  if org_admin(a) || !manages_team(a, "t_client") || !manages_team(a, "t_rd") || manages_team(a, "t_oncall") || manages_team(a, "") { panic("teams") }
+  if has_org_perm(a, "people.manage") || !can_team(a, "people.manage", "t_client") || !can_team(a, "people.manage", "t_rd") || can_team(a, "people.manage", "t_oncall") || can_team(a, "people.manage", "") { panic("teams") }
   // Its own department stays where it is; those under it move and go.
   if team_movable(a, team(a, "t_rd")) || !team_movable(a, team(a, "t_client")) { panic("moving its own department") }
   if !team_movable(sample("teams", false), team(a, "t_rd")) { panic("an org-wide admin moves any") }
@@ -686,9 +824,7 @@ test "an admin of teams is offered only what the cloud lets it change" {
   if actions_for(a, "workspaces", space(a, "ws1")).join(",") != "open,delete" || actions_for(a, "workspaces", space(a, "ws3")).join(",") != "open" { panic("workspaces") }
   if !manages_pool(a, pool(a, "p_build")) || manages_pool(a, pool(a, "p_shared")) { panic("pools") }
   if !manages_station(a, station(a, "st_a1")) || manages_station(a, station(a, "st_a5")) || !manages_station(a, station(a, "st_c1")) { panic("stations") }
-  if !may_grant(a, a.grants[2]) || may_grant(a, a.grants[1]) || may_grant(a, a.grants[4]) { panic("grants") }
-  open_dialog(a, "grantAdd", a.info)
-  if a.reach != "" { panic("an org-wide scope chosen for a team admin") }
+  if !may_unbind(a, a.bindings[2]) || may_unbind(a, a.bindings[1]) || may_unbind(a, a.bindings[4]) { panic("bindings") }
   open_dialog(a, "create", a.info)
   a.fields[0].set("新区")
   if allowed(a) { panic("a workspace of no team") }
@@ -757,7 +893,7 @@ test "a handover refused part way says the old station is let go and asks only f
 }
 
 test "every page's column begins at the top bar's left edge" {
-  for spec in [("overview", "recent"), ("policies", "grants"), ("settings", "general"), ("pools_stations", "poolsIntro"), ("workspace_detail", "byTreeHint")] {
+  for spec in [("overview", "recent"), ("policies", "customRoles"), ("settings", "general"), ("pools_stations", "poolsIntro"), ("workspace_detail", "byTreeHint")] {
     let a = sample(spec.0, false)
     a.lang = "zh"
     stage(a, spec.0)
@@ -786,7 +922,7 @@ test "the org tree in a workspace grants a department with one check, and change
   if inherited_from(a, "t_oncall") is Some(_) { panic("值班组 inherits nothing") }
   tree_press(a, "ws1", team(a, "t_oncall"))
   let body = get(last(sent), "body")
-  if str(last(sent), "method") != "POST" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access" || str(body, "principal_type") != "team" || str(body, "principal_id") != "t_oncall" || str(body, "role") != "member" || get(body, "expires_at") != codec::Json::Null { panic(body.stringify()) }
+  if str(last(sent), "method") != "POST" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings" || str(body, "principal_type") != "team" || str(body, "principal_id") != "t_oncall" || str(body, "role_id") != "ws_member" || str(body, "scope_type") != "workspace" || str(body, "scope_id") != "ws1" || get(body, "expires_at") != codec::Json::Null { panic(body.stringify()) }
   ok(a, "{}")
   for _ in 0..<5 { ok(a, "{}") }
   a.busy = false
@@ -797,7 +933,7 @@ test "the org tree in a workspace grants a department with one check, and change
   // An inherited department checked is raised to admin; a checked one asks before it goes.
   let n = sent.length()
   tree_press(a, "ws1", team(a, "t_client"))
-  if str(get(last(sent), "body"), "role") != "admin" || sent.length() != n + 1 { panic("raise") }
+  if str(get(last(sent), "body"), "role_id") != "ws_admin" || sent.length() != n + 1 { panic("raise") }
   ok(a, "{}")
   for _ in 0..<5 { ok(a, "{}") }
   a.busy = false
@@ -811,16 +947,16 @@ test "the org tree in a workspace grants a department with one check, and change
   // Member to admin: the new rule first, the old one taken away after it.
   let m = sent.length()
   switch_role(a, "ws1", a.rules[0], "admin")
-  if str(last(sent), "method") != "POST" || str(get(last(sent), "body"), "role") != "admin" { panic("new rule first") }
+  if str(last(sent), "method") != "POST" || str(get(last(sent), "body"), "role_id") != "ws_admin" { panic("new rule first") }
   ok(a, "{}")
-  if sent.length() != m + 2 || str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/workspaces/ws1/access/a_1" { panic("old rule after") }
+  if sent.length() != m + 2 || str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/bindings/a_1" { panic("old rule after") }
   // A team's rule for a while stays one for that while in its new role.
   a.busy = false
   a.writing = false
   let until = json("{\"id\":\"a_9\",\"workspace\":\"ws1\",\"principal_type\":\"team\",\"principal_id\":\"t_infra\",\"role\":\"member\",\"expires_at\":1893499230}")
   switch_role(a, "ws1", until, "admin")
   let kept = get(last(sent), "body")
-  if str(last(sent), "method") != "POST" || str(kept, "role") != "admin" || str(kept, "expires_at") != "1893499230" { panic(kept.stringify()) }
+  if str(last(sent), "method") != "POST" || str(kept, "role_id") != "ws_admin" || str(kept, "expires_at") != "1893499230" { panic(kept.stringify()) }
   // A member's own rule is taken away from their row; one let in by a department has none.
   let review = rows(s.review, "members")
   match own_rule(a, review[0]) { Some(r) => if str(r, "id") != "a_3" { panic("own rule") }, None => panic("no own rule") }
@@ -1003,4 +1139,281 @@ test "a member's row joins a department and leaves the one in view, for an admin
   submit(a)
   if str(last(sent), "method") != "DELETE" || str(last(sent), "path") != "/v1/orgs/org_demo/teams/t_infra/members/alex" { panic(last(sent).stringify()) }
   t.dispose()
+}
+
+test "what a new organization's first steps and an empty key list offer follows each one's permissions" {
+  let hr = sample("hrView", false)
+  hr.lang = "zh"
+  hr.info = json("{\"name\":\"Acme Robotics\",\"roles\":[\"admin\"],\"my_permissions\":{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}},\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0,\"rigs\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10}}")
+  hr.teams = []
+  hr.page = "overview"
+  if !setup_open(hr) || first_open(hr) != "stepPeople" || step_allowed(hr, "stepSpace") || step_allowed(hr, "stepStation") { panic("hr steps") }
+  let t = ui::Tester::tree(fn(root) { render(root, hr) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.query(view::Role::Button, label=tr(hr, "teamNew")).is_some() { panic("hr cannot make a team") }
+  for key in ["create", "enroll", "adoptShort"] { if t.query(view::Role::Button, label=tr(hr, key)).is_some() { panic("hr offered " + key) } }
+  t.dispose()
+  // (an auditor takes no step: the setup is not shown at all)
+  let au = sample("readOnly", false)
+  au.info = json("{\"roles\":[\"auditor\"],\"my_permissions\":{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}},\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0}}")
+  if setup_open(au) { panic("an auditor's setup") }
+  let k = sample("hrView", false)
+  k.page = "settings"
+  k.keys = []
+  let u = ui::Tester::tree(fn(root) { render(root, k) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if makes_keys(k) || u.query(view::Role::Button, label=tr(k, "newKey")).is_some() { panic("hr offered a key") }
+  u.dispose()
+  // (who runs one team's machines alone makes keys for its compute nodes, the mode chosen for it and no choice offered)
+  let it = sample("infraView", false)
+  it.info = json("{\"roles\":[\"admin\"],\"my_permissions\":{\"owner\":false,\"org\":[],\"teams\":{\"t_infra\":[\"infra.manage\"]}}}")
+  if !makes_keys(it) || enrolls_agents(it) { panic("infra keys") }
+  open_dialog(it, "newKey", json(obj([("mode", q("agent"))])))
+  if it.mode != "compute" { panic("infra mode") }
+}
+
+test "the directory reads the roles its drawer names, and an admin of teams lets no agent station go to the inventory" {
+  let sent : Array[String] = []
+  let a = owner_app(sent)
+  a.page = "teams"
+  load_page(a)
+  for _ in 0..<6 { ok(a, "{}") }
+  let paths : Array[String] = []
+  for s in sent { paths.push(str(json(s), "path")) }
+  if !has(paths, "/v1/orgs/org_demo/roles") || !has(paths, "/v1/orgs/org_demo/bindings") || !has(paths, "/v1/orgs/org_demo/pools") { panic(paths.join(",")) }
+  for pair in [("teamAdmin", false), ("overview", true)] {
+    let b = sample(pair.0, false)
+    b.page = "workspaces"
+    b.subview = "ws"
+    b.sub_id = "ws1"
+    b.sub_tab = "infra"
+    let t = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+    t.frame(ms=250.0)
+    if t.query(view::Role::Button, label=tr(b, "actions") + " acme-agent-client").is_some() != pair.1 { panic("agent menu for " + pair.0) }
+    t.dispose()
+  }
+}
+
+test "a stretched segmented track's choices share it equally, the last one at its end, on both widths" {
+  let sets : Array[Array[String]] = [binding_spans, ["user", "team"], role_scopes, ["remove", "suspend"], ["sandboxed", "shared_os"], ["agent", "compute"], intervene_spans]
+  for narrow in [false, true] {
+    for keys in sets {
+      let a = sample("overview", false)
+      a.lang = "zh"
+      a.narrow = narrow
+      let labels : Array[String] = []
+      for k in keys { labels.push(if k == "" { "永久" } else { k }) }
+      let tracks : Array[comma_ui::SegmentedTrack] = []
+      let t = ui::Tester::tree(fn(root) {
+        root.box(fn(b) { b.width(if narrow { 358.0 } else { 412.0 }); segments(b, a, "t", keys, labels, fn() { keys[0] }, fn(_) { () }, stretch=true, in_dialog=true, made=fn(x) { tracks.push(x) }) })
+      }, w=if narrow { 390.0 } else { 1440.0 }, h=844.0)
+      t.frame(ms=250.0)
+      let track = tracks[tracks.length() - 1]
+      let rail = match track.items[0].1.parent() { Some(r) => r, None => panic("no rail") }
+      let (rx, _, rw, _) = rail.placed_window_base_now()
+      let (lx, _, lw, _) = track.items[track.items.length() - 1].1.placed_window_base_now()
+      if rx + rw - (lx + lw) > 8.0 { panic("an empty end of " + (rx + rw - (lx + lw)).to_string() + " after " + keys.join(",")) }
+      let (_, _, w0, _) = track.items[0].1.placed_window_base_now()
+      for item in track.items {
+        let (_, _, w, _) = item.1.placed_window_base_now()
+        if (w - w0).abs() > 2.0 { panic("unequal choices in " + keys.join(",")) }
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "roles are the workflow's centre: copied, assigned and taken back from their drawer, a team given one from the tree" {
+  let a = sample("rbac_role_drawer", false)
+  a.lang = "zh"
+  stage(a, "rbac_role_drawer")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.query(view::Role::Button, label=tr(a, "revokeRole")).is_some() || !t.query(view::Role::Button, label=tr(a, "roleCopy")).is_some() { panic("drawer actions") }
+  if t.drawn_of(tr(a, "rbac.role.ws_member")) is Some(_) || t.drawn_of(tr(a, "toWorkspaces")) is None { panic("workspace roles listed") }
+  // Assigning from the drawer chooses its role; the drawer stays on it after.
+  t.click(view::Role::Button, label=tr(a, "bindingAdd"))
+  t.frame(ms=250.0)
+  if a.dialog != "bindingAdd" || a.role != "people_admin" || a.reach != "org" || a.mode != "user" { panic("assign from the drawer: " + a.role + " " + a.reach) }
+  if binding_preview(a) != tr(a, "preview.pending") { panic(binding_preview(a)) }
+  a.option = "maya"
+  a.reach = "t_rd"
+  a.span = "604800"
+  if binding_preview(a) != "Maya Patel 将在「研发部」及下级部门获得「人事与组织管理员」的权限，有效期 7 天。" { panic(binding_preview(a)) }
+  t.dispose()
+  // A copy of a role is a new one made from it.
+  open_dialog(a, "roleCopy", role_of(a, "owner"))
+  if a.dialog != "roleNew" || a.fields[0].text() != "组织所有者（副本）" || a.selected.length() != 7 || !org_scoped(a.selected) { panic("copy of the owner's role") }
+  open_dialog(a, "roleCopy", role_of(a, "r_rd_director"))
+  if a.reach != "team" || a.selected.join(",") != "people.manage,workspaces.manage" { panic("copy of a team role") }
+  // A team given a role from its menu in the tree: the team chosen and the scope it is.
+  open_dialog(a, "bindingAdd", json(obj([("team", q("t_client"))])))
+  if a.mode != "team" || a.option != "t_client" || a.role != "" { panic("from the tree") }
+  a.role = "people_admin"
+  a.reach = "t_client"
+  if binding_preview(a) != "「客户端」部门成员将在「客户端」及下级部门获得「人事与组织管理员」的权限，永不过期。" { panic(binding_preview(a)) }
+  if !binds_team(a, "t_client") || binds_team(sample("hrView", false), "t_client") { panic("who may give a team a role") }
+  // (a role of an organization-wide permission says its scope; one of teams' offers the three)
+  let r = sample("rbac_role_new", false)
+  r.lang = "zh"
+  stage(r, "rbac_role_new")
+  let u = ui::Tester::tree(fn(root) { render(root, r) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if u.drawn_of(tr(r, "roleScopeLocked")) is None || u.query(view::Role::Radio, label=tr(r, "roleScope.both")).is_some() { panic("a locked scope offered") }
+  u.dispose()
+  let s = sample("rbac_role_new_scoped", false)
+  s.lang = "zh"
+  stage(s, "rbac_role_new_scoped")
+  let v = ui::Tester::tree(fn(root) { render(root, s) }, w=1440.0, h=900.0)
+  v.frame(ms=250.0)
+  if !v.query(view::Role::Radio, label=tr(s, "roleScope.both")).is_some() || v.drawn_of(tr(s, "roleScopeLocked")) is Some(_) { panic("the three scopes") }
+  v.dispose()
+}
+
+test "org tree trailing slot right edge has zero shift across all rows, selected menu and plus button" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let (px, _, pw, _) = t.get(view::Role::Button, label=tr(a, "teamNew")).rect
+  let (ax, _, aw, _) = t.get(view::Role::Button, label=tr(a, "allMembers")).rect
+  let (ux, _, uw, _) = t.get(view::Role::Button, label="正式员工").rect
+  let (mx, _, mw, _) = t.get(view::Role::Button, label=tr(a, "actions") + " 研发部").rect
+  let plus_r = px + pw
+  let all_r = ax + aw
+  let unsel_r = ux + uw
+  let menu_r = mx + mw
+  if (all_r - plus_r).abs() > 2.0 || (unsel_r - plus_r).abs() > 2.0 || (menu_r - plus_r).abs() > 2.0 {
+    panic("right edge shift: plus=" + plus_r.to_string() + " all=" + all_r.to_string() + " unsel=" + unsel_r.to_string() + " menu=" + menu_r.to_string())
+  }
+  // (the counts share one centre line with the plus and the actions buttons, and every name starts where 全部成员's does)
+  let axis = px + pw / 2.0
+  if (mx + mw / 2.0 - axis).abs() > 1.0 { panic("menu centre " + (mx + mw / 2.0).to_string() + " plus " + axis.to_string()) }
+  let tree = match ui::view_tree() { Some(v) => v, None => panic("no tree") }
+  let mut counts = 0
+  let mut all_x = -1.0
+  let mut staff_x = -1.0
+  for d in tree.drawn() {
+    if d.x > 460.0 && d.x < 512.0 && (d.words == "10" || d.words == "8" || d.words == "3" || d.words == "2") {
+      counts += 1
+      if (d.x + d.w / 2.0 - axis).abs() > 1.0 { panic("count " + d.words + " centre " + (d.x + d.w / 2.0).to_string() + " plus " + axis.to_string()) }
+    }
+    if d.x > 250.0 && d.x < 520.0 {
+      if d.words == tr(a, "allMembers") { all_x = d.x }
+      if d.words == "正式员工" { staff_x = d.x }
+    }
+  }
+  if counts == 0 { panic("no counts in the tree's right column") }
+  if all_x < 0.0 || staff_x < 0.0 || (all_x - staff_x).abs() > 1.0 { panic("names start at all=" + all_x.to_string() + " staff=" + staff_x.to_string()) }
+  t.dispose()
+}
+
+test "org tree collapses and expands a subtree without changing the selected department" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  a.team_filter = "t_staff"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if !t.query(view::Role::Button, label="客户端").is_some() || !t.query(view::Role::Button, label="基础设施").is_some() { panic("children missing before collapse") }
+  t.click(view::Role::Button, label=tr(a, "collapse") + " 研发部")
+  t.frame(ms=100.0)
+  if a.team_filter != "t_staff" { panic("collapse changed selection: " + a.team_filter) }
+  if t.query(view::Role::Button, label="客户端").is_some() || t.query(view::Role::Button, label="基础设施").is_some() { panic("children still visible after collapse") }
+  t.click(view::Role::Button, label=tr(a, "expand") + " 研发部")
+  t.frame(ms=100.0)
+  if a.team_filter != "t_staff" { panic("expand changed selection: " + a.team_filter) }
+  if !t.query(view::Role::Button, label="客户端").is_some() || !t.query(view::Role::Button, label="基础设施").is_some() { panic("children did not reappear after expand") }
+  t.dispose()
+}
+
+test "the navigation folds away from the top bar, giving its width to the page, and stays folded across pages" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let before = match t.drawn_of(tr(a, "allMembers")) { Some(p) => p.0, None => panic("no roster column") }
+  if !t.query(view::Role::Button, label=tr(a, "workspaces")).is_some() { panic("no sidebar before folding") }
+  let (fx, _, _, _) = t.get(view::Role::Button, label=tr(a, "collapseSidebar")).rect
+  t.click(view::Role::Button, label=tr(a, "collapseSidebar"))
+  t.frame(ms=100.0)
+  if !a.nav_collapsed { panic("not folded") }
+  if t.query(view::Role::Button, label=tr(a, "workspaces")).is_some() { panic("sidebar still shown") }
+  let after = match t.drawn_of(tr(a, "allMembers")) { Some(p) => p.0, None => panic("no roster column folded") }
+  // (228pt of sidebar given back, less the 8pt the surface now keeps from the window's left edge)
+  if (before - after - 220.0).abs() > 0.5 { panic("column moved " + before.to_string() + " -> " + after.to_string()) }
+  // (the fold stays where it was, unfolding it a second click in place)
+  let (gx, _, _, _) = t.get(view::Role::Button, label=tr(a, "expandSidebar")).rect
+  if (gx - (fx - 220.0)).abs() > 0.5 { panic("fold moved " + fx.to_string() + " -> " + gx.to_string()) }
+  t.assert_ui_craft(label="nav folded")
+  go(a, "workspaces")
+  t.frame(ms=100.0)
+  if !a.nav_collapsed || !t.query(view::Role::Button, label=tr(a, "expandSidebar")).is_some() { panic("fold lost across pages") }
+  t.click(view::Role::Button, label=tr(a, "expandSidebar"))
+  t.frame(ms=100.0)
+  if a.nav_collapsed || !t.query(view::Role::Button, label=tr(a, "teams")).is_some() { panic("sidebar not back") }
+  t.dispose()
+}
+
+test "the org tree folds away into the roster's bar, which keeps the chosen department" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let who = title_of(a, "members", shown(a)[0])
+  let x0 = match t.drawn_of(who) { Some(p) => p.0, None => panic("no table") }
+  t.click(view::Role::Button, label=tr(a, "collapse") + " " + tr(a, "teamTree"))
+  t.frame(ms=100.0)
+  if !a.tree_collapsed || a.team_filter != "t_rd" { panic("not folded, or the department lost") }
+  if t.query(view::Role::Button, label="正式员工").is_some() { panic("tree still shown") }
+  if !t.query(view::Role::Button, label="研发部").is_some() { panic("no department picker in the bar") }
+  // (the table starts where the tree did, its 256pt and the 24pt beside it its own now)
+  let x1 = match t.drawn_of(who) { Some(p) => p.0, None => panic("no table folded") }
+  if (x0 - x1 - 280.0).abs() > 0.5 { panic("table moved " + x0.to_string() + " -> " + x1.to_string()) }
+  t.assert_ui_craft(label="tree folded")
+  t.click(view::Role::Button, label=tr(a, "collapseSidebar"))
+  t.frame(ms=100.0)
+  t.assert_ui_craft(label="both folded")
+  inspect(a, a.members[1])
+  draw(a)
+  t.frame(ms=250.0)
+  t.assert_ui_craft(label="both folded with drawer")
+  a.detail = ""
+  draw(a)
+  t.frame(ms=100.0)
+  t.click(view::Role::Button, label=tr(a, "expand") + " " + tr(a, "teamTree"))
+  t.frame(ms=100.0)
+  if a.tree_collapsed || !t.query(view::Role::Button, label="正式员工").is_some() { panic("tree not back") }
+  t.dispose()
+}
+
+test "offboard suspend mode shows dedicated warning and impact counts, and teamDelete summarizes bindings, workspaces and pools" {
+  let a = sample("offboard", false)
+  a.lang = "zh"
+  stage(a, "offboard")
+  a.mode = "suspend"
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if tr(a, "offboardSuspendNote") == tr(a, "suspendNote") { panic("offboard suspend reused ordinary suspend note") }
+  if !t.find(tr(a, "offboardSuspendNote")).is_some() { panic("missing offboard suspend note") }
+  if !t.find(tr(a, "offboardClearTeams").replace("{n}", "1")).is_some() { panic("missing offboard team count") }
+  if !t.find(tr(a, "offboardClearRoles").replace("{n}", "3")).is_some() { panic("missing offboard direct role count") }
+  t.dispose()
+  let b = sample("teams", false)
+  b.lang = "zh"
+  stage(b, "teams")
+  // t_vendor has b_4 (both principal and scope, deduped to 1), ws4 (1 workspace), 0 pools.
+  if team_delete_impact(b, "t_vendor") != (1, 1, 0) { panic("t_vendor impact") }
+  // t_infra has 0 bindings, ws2 (1 workspace), p_build (1 pool).
+  if team_delete_impact(b, "t_infra") != (0, 1, 1) { panic("t_infra impact") }
+  open_dialog(b, "teamDelete", team(b, "t_infra"))
+  let u = ui::Tester::tree(fn(root) { render(root, b) }, w=1440.0, h=900.0)
+  u.frame(ms=250.0)
+  if !u.find(tr(b, "teamDeleteBindings").replace("{n}", "0")).is_some() || !u.find(tr(b, "teamDeleteSpaces").replace("{n}", "1")).is_some() || !u.find(tr(b, "teamDeletePools").replace("{n}", "1")).is_some() {
+    panic("missing teamDelete impact summary")
+  }
+  u.dispose()
 }
