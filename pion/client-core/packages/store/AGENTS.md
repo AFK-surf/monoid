@@ -50,6 +50,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 
 - Use `store::DbKeyedCache` or `store::DbGuard` for new read caches. Do not repeat `db_id`, `table_generation` and
   `soon_rollback_count` checks by hand. A failed deferred commit can undo a row the cache read.
+- A logical generation kept by key (a station's row, part or column) is a `keyed_gen_*` table (`keyed_cache.pion`), never
+  a `db.row_caches` map of its own: it moves only the key its own write moved, fails closed on any other, and stays
+  bounded, so a key let go of comes back as the table's generation, never below one handed out.
 - Write a keyed row with `sql_guarded_upsert` (`upsert.pion`), never `INSERT OR REPLACE`: a row written again the same
   then writes nothing (its pages, indexes and WAL untouched), its nullable columns compared with `IS NOT`. Never turn a
   table whose `BEFORE INSERT` trigger takes back what a replaced row counted (`entry`, `md_kept`) into `ON CONFLICT DO
