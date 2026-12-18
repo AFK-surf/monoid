@@ -101,7 +101,7 @@ pub fn drawable_node(parent : view::View, name : String, w : Double, tint? : () 
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   parent.box(made_for=loc, fn(v) {
     made.v = Some(v)
-    match collections::ordered_map_get_mapkey(drawables.v, name) {
+    match drawable_vector(name) {
       Some(d) => {
         let tinted = match tint {
           Some(f) => signals::untracked(f) is Some(_)
@@ -182,7 +182,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
       let (id, ink, scale) = w
       let mono = mono_makers.contains(id)
       let key = if id == "stillfail_mark" || id == "stillfail_mark_dark" { id } else { "maker_" + id.replace("-", "_") }
-      match collections::ordered_map_get_mapkey(drawables.v, key) {
+      match drawable_vector(key) {
         Some(d) => {
           v.height(.Is(Some(size * d.h / d.w)), loc="src/controls/marks_node.pion@ui") |> ignore
           if mono {
@@ -218,7 +218,7 @@ pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : 
 /// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
 fn maker_of(maker : String, runtime : String) -> String {
   if runtime == "mar" { return "mar" }
-  if maker != "" && collections::ordered_map_contains_mapkey(drawables.v, "maker_" + maker.replace("-", "_")) {
+  if maker != "" && has_drawable("maker_" + maker.replace("-", "_")) {
     maker
   } else {
     match runtime {
@@ -249,12 +249,12 @@ pub fn origin_mark_node(parent : view::View, kind : () -> String, size : Double,
     d
     .width(.Is(Some(size)), loc="src/controls/marks_node.pion@ui")
     .height(.By(fn() {
-      match collections::ordered_map_get_mapkey(drawables.v, name()) {
+      match drawable_vector(name()) {
         Some(v) => Some(size * v.h / v.w)
         Option::None => Some(size)
       }
     }), loc="src/controls/marks_node.pion@ui")
-    .picture(.By(fn() { collections::ordered_map_get_mapkey(drawables.v, name()) }), loc="src/controls/marks_node.pion@ui")
+    .picture(.By(fn() { drawable_vector(name()) }), loc="src/controls/marks_node.pion@ui")
     |> ignore
   }, loc="src/controls/marks_node.pion@ui")
 }
@@ -413,7 +413,7 @@ pub fn provider_logo_node(parent : view::View, runtime : String, kind : String, 
 
 pub fn tool_mark_node(parent : view::View, mark : String, size : Double, loc~ : String = "") -> Unit {
   let name = "tool_" + mark.replace("-", "_")
-  if mark == "" || !collections::ordered_map_contains_mapkey(drawables.v, name) {
+  if mark == "" || !has_drawable(name) {
     station_mark_node(loc=loc, parent, fn() { "" }, fn() { "glyph:terminal" }, size, fn() { theme().p.muted }, fn() { 0 })
     return
   }

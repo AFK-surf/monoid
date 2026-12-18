@@ -4120,6 +4120,14 @@ let drawables : signals::Ref[collections::OrderedMap[String, pixels::Vector]] = 
 // origin: picture.mbt:13:1:49:80
 let station_glyphs : signals::Ref[collections::OrderedMap[String, String]] = signals::ref_new(collections::ordered_map_new())
 
+// monoid-process-global: the host app's drawables as text (register_drawable_lines), registered once as it starts and
+// the same in every window; where each line is, found as the first is asked for
+let drawable_lines : signals::Ref[LinesTable] = signals::ref_new(LinesTable::{ text: "", at: Option::None })
+
+// monoid-process-global: the host app's station glyphs as text (register_station_glyph_lines), registered once as it
+// starts and the same in every window; where each line is, found as the first is asked for
+let glyph_lines : signals::Ref[LinesTable] = signals::ref_new(LinesTable::{ text: "", at: Option::None })
+
 // origin: picture.mbt:71:1:35:35
 let mono_makers : Array[String] = ["anthropic", "openai", "kimi", "xai", "mistral", "xiaomi", "ant-ling", "openrouter", "command-code", "open-design", "vercel", "cloudflare", "azure", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "dsh", "cursor", "devin", "hermes", "copilot", "github", "kiro", "fx", "meta", "stepfun", "tencent", "meituan", "ollama", "lmstudio", "llamacpp"]
 
