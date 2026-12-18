@@ -189,7 +189,7 @@ export const RigLive = (control: Control) =>
       };
       time.after(DISK_EVERY_MS, relieving); // timer: a sample of this machine (its disk)
 
-      // Its own release, read at start and as the cloud says one is out; updated by itself while nothing runs.
+      // Check the signed station feed at startup, on release notifications and every six hours.
       const updates = makeUpdates({
         app, data, config, origin: () => plane.releaseBase(), running: () => 0, stationOnly: true,
         ...(control.runInstaller ? { launcherInstaller: control.runInstaller } : {}),

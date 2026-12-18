@@ -117,8 +117,8 @@ export type SoftwareVersion = {
 
 /// How long things take, given so tests can be quick.
 export type Timing = {
-  /// How often the runtimes' latest versions (other registries': npm, Devin's manifest) are read again. The station's
-  /// own release is read as still.fail cloud says one is out (`check`), never on a timer.
+  /// Read the runtimes' latest versions and the station's signed feed every six hours by default.
+  /// This also finds releases when the cloud cannot deliver notifications.
   every: number;
   /// How long a runtime's update may take; the station's installer.
   runtimeLimit: number;
@@ -494,9 +494,8 @@ export class Updates {
 
   // ---- the life of the part ----
 
-  /// Reads them at once and every few hours after (every ten minutes while the station updates itself); an update of
-  /// the station started before this process (by the one it took over from, or the one before a restart) is followed
-  /// to its end. The config edited elsewhere (the channel, updating by itself) is heard as it changes.
+  /// Check at startup and every six hours. Follow an update started by the previous process to its end.
+  /// Listen for changes to the update settings.
   start() {
     if (this.closed) return;
     this.lastSetting = this.setting();
@@ -564,13 +563,10 @@ export class Updates {
     this.tick = null;
     try {
       const every = this.timing.every;
-      // A reading under way (asked from a page) is waited for, not looked at again and again. Until the runtimes were
-      // read (the first reading, or one that failed), all of it; the station's release not read since, it alone; those
-      // after, the runtimes'.
+      // Check both sources when due, even if the channel is unknown. An early look needs only the missing feed.
       if (this.checking) await this.checking;
-      else if (this.lastCheck === null || this.checkedAt === null) await this.check();
+      else if (this.lastCheck === null || this.checkedAt === null || this.fibers.now() - this.lastCheck >= every) await this.check();
       else if (this.items.station.channel === null) await this.check(true, false);
-      else if (this.fibers.now() - this.lastCheck >= every) await this.check(false);
       // An observation window just over with no newer release known: the feed read again now, as what was read before
       // it ended may be hours old.
       if ((await this.reconcileOverrideWait()) && !this.checking && this.toUpdateTo() === null) await this.check(true, false);
@@ -707,14 +703,11 @@ export class Updates {
     return backTo(item.earlier, buildOf(item.version), platform()).map((r) => r.version);
   }
 
-  /// Reads every version and what is out, now (once at a time); a newer release of the station's channel is installed
-  /// when it updates itself. `station`: its own release read too (at the start, asked from a page, a release said to
-  /// be out, an update ended); `runtimes`: the runtimes' versions too (at the start, asked from a page, when due). A
-  /// release said to be out, a setting changed or an update ended reads the station's feed alone: the runtimes' versions
-  /// (their commands, npm's registry) did not change with it. Asked while a reading goes on: the runtimes' alone is that
-  /// reading; with the station's, one more after it (that reading took the station's release as it began, maybe before
-  /// what this is asked for, and goes on while the runtimes' versions come), every such ask meanwhile the same one, the
-  /// runtimes read in it if any of them asked for them.
+  /// Check the signed station feed and runtime versions at startup, on request from a page and every six hours.
+  /// Release notifications, settings changes and the end of an update read only the feed. On stations with
+  /// runtimes this keeps lastCheck and checkedAt unchanged so the next runtime check stays on schedule.
+  /// During a check, combine all requests for the feed into one follow-up check. Include runtimes if any of
+  /// those requests needs them. A request for runtimes alone needs no follow-up.
   check(station = true, runtimes = true): Promise<void> {
     if (!station && !runtimes) return Promise.resolve();
     if (this.checking) {
