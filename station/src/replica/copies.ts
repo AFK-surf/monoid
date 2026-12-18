@@ -1414,7 +1414,7 @@ export class Copies {
     for (const { workspace: ws } of this.#d.places().workspaces) {
       for (const s of this.#d.roster(ws) ?? []) {
         if (s.id === here) continue;
-        void this.#sayHello(ws, s.id, formerly, acceptCopies);
+        void this.#sayHello(ws, s.id, { formerly, acceptCopies });
       }
     }
   }
@@ -1442,9 +1442,9 @@ export class Copies {
     }
   }
 
-  #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
+  #sayHello(ws: string, peer: string, { formerly = this.#was, acceptCopies = this.#acceptingCopies(), probe = false }: { formerly?: string[]; acceptCopies?: boolean; probe?: boolean } = {}): Promise<"up" | "old" | "away"> {
     const asked = ++this.#hellosAsked;
-    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
+    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, ...(probe && { probe }), encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
       (answer) => {
         this.#old.delete(peer);
         this.#online.add(peer);
@@ -1491,7 +1491,7 @@ export class Copies {
 
   /// Another station is up (`replica.hello`): it is brought what it keeps of this one; what this station keeps and
   /// should hand over may go to it now. What this station once was, said back.
-  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[], heads?: string[]): string[] {
+  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[], heads?: string[], probe = false): string[] {
     this.#heardFormerly(ws, peer, formerly);
     this.#old.delete(peer);
     const wasOnline = this.#online.has(peer);
@@ -1505,6 +1505,8 @@ export class Copies {
     this.#peerAccepts.set(peer, acceptCopies);
     this.#refusedAt.set(peer, this.#hellosAsked);
     if (prev !== acceptCopies) this.#changed(0);
+    // A liveness probe must leave the reverse transfer and its backoff alone.
+    if (probe) return this.#was;
     // (it is up: what it holds asked of it again, and brought level where it is one of those that keep this one's)
     const k = this.#keeping.get(`${ws}\n${peer}`);
     if (k !== undefined) k.known = null;
@@ -1548,7 +1550,7 @@ export class Copies {
     return serve({
       place: this.kept,
       inWorkspace: (peer, ws) => this.inWorkspace(peer, ws),
-      hello: (peer, ws, formerly, acceptCopies, encodings, heads) => this.heard(peer, ws, formerly, acceptCopies, encodings, heads),
+      hello: (peer, ws, formerly, acceptCopies, encodings, heads, probe) => this.heard(peer, ws, formerly, acceptCopies, encodings, heads, probe),
       acceptOthers: () => this.#backup().acceptOthers,
       diskLow: () => this.#diskLowPaused,
       guardWrite: (ws, origin, fn) => this.#guardWrite(ws, origin, fn),
@@ -1724,7 +1726,7 @@ export class Copies {
       return { reason: "offline", answers: false };
     }
     if (this.#closed) return { reason: "error", answers: false };
-    const said = await this.#sayHello(ws, peer);
+    const said = await this.#sayHello(ws, peer, { probe: true });
     if (said === "up") return { reason: "error", answers: true };
     return { reason: said === "old" ? "old" : "offline", answers: false };
   }

@@ -9,13 +9,42 @@ export interface MeView extends UserView { beta?: true; own_picture?: true; cons
 /** `relays`: the workspace's own relays, used besides still.fail's (absent from a cloud from before them). `ways_off`: the
  * ways its devices do not go to its stations (relay URLs, `lan`, `tailnet`, `direct`), only when some are turned off.
  * `hub_url`: Monoid Hub WebSocket URL when this workspace is enabled for Hub in the admin console. */
-export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: { id: string; name: string }; /** What the operator turned off of its members' app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+export interface WorkspaceSummary { id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; stations: number; members: number; relays?: string[]; ways_off?: string[]; hub_url?: string; /** Connected Monoid Garden summary; absent when disconnected. */ garden?: WorkspaceGarden | null; /** The enterprise org it belongs to (directory/orgs.ts); absent for a workspace of no org. */ org?: WorkspaceOrgRef; /** What the operator or the org turned off of this member's app (`WorkspaceUiConfig`); absent with nothing turned off. */ ui_config?: WorkspaceUiConfig }
+/** The org an org's workspace belongs to, with what its guardrails let the workspace do now (directory/orgs.ts
+ * `allows`): guests let in, members' own stations, sharing outside the org. Absent for a workspace of no org. */
+export interface WorkspaceOrgRef { id: string; name: string; allow_guests: boolean; allow_byod_station: boolean; allow_external_xshare: boolean }
 
-/** What the operator's console turned off of a workspace's app for its members (`POST /v1/admin/workspaces/:id/ui-config`).
- * Only keys turned on are said, and none at all for a workspace with none: clients from before it know no such field.
- * `chats_mine_only`: its chat lists show only the chats the member takes part in; it holds members only, so it is
- * never said to the workspace's owners and admins, who still see every chat (`directory/types.ts` `uiConfigForRole`). */
-export interface WorkspaceUiConfig { chats_mine_only?: true }
+/** The parts of the app a workspace's people may be shown or not (`WorkspaceUiPolicy.features`), in the order the
+ * org console groups them: chats and working together, usage and progress, assets and infrastructure, agents. */
+export const CLIENT_FEATURE_KEYS = [
+  "board", "attention", "archive", "chat_share",
+  "usage", "progress",
+  "files", "remote", "stations", "profiles", "connects", "vault",
+  "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
+] as const;
+export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
+/** What an org's workspace keeps from its people's app until its console opens it (`directory/types.ts`
+ * `defaultFeatureRule`): its running and managing. The rest is shown to everyone until it is narrowed. */
+export const ORG_DEFAULT_OFF_FEATURES = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"] as const satisfies readonly ClientFeatureKey[];
+/** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
+ * under it), these accounts, and with `managers` the workspace's owners and admins. */
+export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
+/** `all` (everyone), `off` (no one), `managers` (its owners and admins alone), or an audience. Only what differs from
+ * the workspace's default (`directory/types.ts` `defaultFeatureRule`) is kept. */
+export type ClientFeatureRule = "all" | "off" | "managers" | ClientFeatureAudience;
+/** A workspace's `ui_config` as it is kept: what the operator and the org's console (`chats_mine_only`) and the org's
+ * console (`features`) set apart from the workspace's defaults. A workspace of no org shows every chat and feature; an
+ * org's shows its members their own chats alone (`chats_mine_only: false` shows them all) and keeps
+ * `ORG_DEFAULT_OFF_FEATURES` off. Read by the org's console alone; a member is told what it comes to for them
+ * (`WorkspaceUiConfig`), never whom it names. */
+export interface WorkspaceUiPolicy { chats_mine_only?: boolean; features?: Partial<Record<ClientFeatureKey, ClientFeatureRule>> }
+
+/** What is turned off of a workspace's app for the one reading it (`WorkspaceUiPolicy` as it holds them:
+ * `directory/types.ts` `resolveUiConfig`). Only keys turned on are said, and none at all with none: clients from before
+ * it know no such field. `chats_mine_only`: its chat lists show only the chats the member takes part in; it holds
+ * members only, so it is never said to the workspace's owners and admins, who still see every chat. `hidden`: the
+ * features not shown to them, in `CLIENT_FEATURE_KEYS`' order. */
+export interface WorkspaceUiConfig { chats_mine_only?: true; hidden?: ClientFeatureKey[] }
 /** One way a workspace's devices reach its stations, on or turned off: a relay (still.fail's, `name` as still.fail calls
  * it; or the workspace's own, `own`), or a kind of way that is no relay (`id` the kind). */
 export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "direct"; name?: string; own?: true; on: boolean }
@@ -24,10 +53,11 @@ export interface WayView { id: string; kind: "relay" | "lan" | "tailnet" | "dire
  * name, emoji, icon, enrolled_*: in this workspace. joined: the station is in another workspace too, which it joined
  * first (its home, whose owners and admins manage the machine); absent where this is its home.
  */
-export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true }
+export interface StationView { id: string; name: string; emoji: string | null; icon?: string | null; enrolled_at: number; enrolled_by: string; last_seen: number | null; version: string | null; joined?: true; /** An org's own station (`org_stations`); absent for anyone else's. */ managed?: "org" }
 /** A rig (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's (`owner`, who added it). */
 export interface RigView { managed?: "org"; pool_id?: string; pool_name?: string; isolation_mode?: OrgIsolation; vault_allow?: boolean; id: string; name: string; enrolled_at: number; owner: string; owner_email: string; owner_name: string; last_seen: number | null; version: string | null }
-export interface MemberView extends UserView { role: Role; added_at: number }
+/** `source`: in an org's workspace alone, whether its rules let them in (`iam`) or they are a guest. */
+export interface MemberView extends UserView { role: Role; added_at: number; source?: "iam" | "guest" }
 export interface InvitationView { id: string; role: Role; email: string | null; created_by: string; expires_at: number }
 /** An invitation waiting for the signed-in account's email. */
 export interface PendingInvitation { id: string; workspace: string; name: string; role: Role; inviter: string; expires_at: number }
@@ -54,7 +84,7 @@ export interface WorkspaceGarden { origin: string; tenant_slug: string; handle: 
 /** A station still.fail runs for the workspace at its connected provider (directory/l4es.ts): `station` once it enrolled. */
 export interface ManagedStationView { id: string; provider: "l4es"; name: string; size: "standard" | "large"; /** Absent for Linux (and from a cloud before macOS ones). */ system?: "macos"; station?: string; /** A create went wrong and what it may have made at L4ES is not deleted yet: delete it again. */ failed?: true; created_at: number }
 
-export interface WorkspaceView { org?: { id: string; name: string }; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
+export interface WorkspaceView { org?: WorkspaceOrgRef; /** As `WorkspaceSummary`'s: absent with nothing turned off. */ ui_config?: WorkspaceUiConfig; l4es?: WorkspaceL4es; /** Read-only Monoid Garden summary visible to all members; absent when disconnected. */ garden?: WorkspaceGarden | null; /** Absent with none. */ managed?: ManagedStationView[]; /** Manager-only active workspace provisioning keys; absent with none. */ provision_keys?: ProvisionKeyView[]; rev?: number; id: string; name: string; emoji?: string; icon?: string; role: Role; created_at: number; members: MemberView[]; stations: StationView[]; /** Absent with none (and from a cloud before them). */ rigs?: RigView[]; /** Manager-only, computed live on GET alone (never in mutation responses or pushed events): workspaces each shared station/rig in this workspace belongs to, with each workspace's owners. */ station_memberships?: StationMembershipsEntry[]; invitations: InvitationView[]; added: AddedView[]; relays?: string[]; ways_off?: string[]; /** Every way, on or off (setWay). */ ways?: WayView[]; lock?: LockHead | null; /** In security mode now: a lock not turned off. */ locked?: true; lock_requests?: number }
 
 /** How far the workspace's lock goes as the cloud keeps it: null, none. */
 export interface LockHead { seq: number; hash: string; genesis: string }
@@ -249,8 +279,8 @@ export interface AdminWorkspace {
   rigs?: RigView[];
   /** Whether this workspace is on the Monoid Hub allowlist (admin console). */
   hub_enabled?: boolean;
-  /** What the operator turned off of its members' app; absent with nothing. */
-  ui_config?: WorkspaceUiConfig;
+  /** What the operator and its org turned off of its members' app, as kept; absent with nothing. */
+  ui_config?: WorkspaceUiPolicy;
   l4es?: WorkspaceL4es;
   garden?: WorkspaceGarden;
 }
@@ -498,6 +528,8 @@ export interface OrgWorkspaceView {
   agent_station: string | null;
   /** The compute pools serving it. */
   pools: { id: string; allow_vault_inject: boolean }[];
+  /** What of its members' app is turned off, as kept (`WorkspaceUiPolicy`); null with nothing. */
+  ui_config: WorkspaceUiPolicy | null;
 }
 
 export interface OrgMemberView {

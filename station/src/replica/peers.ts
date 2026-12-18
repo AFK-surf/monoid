@@ -414,7 +414,7 @@ export const DISK_LOW_REFUSAL = "disk is low; not accepting copies";
 export type Serving = {
   place: FolderPlace;
   inWorkspace: (peer: string, ws: string) => boolean;
-  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[], heads?: string[]) => string[];
+  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[], heads?: string[], probe?: boolean) => string[];
   acceptOthers?: () => boolean;
   diskLow?: () => boolean;
   guardWrite?: <T>(ws: string, origin: string, fn: () => Promise<T>) => Promise<T>;
@@ -444,6 +444,7 @@ export function serve(s: Serving) {
             acceptCopies,
             encodings,
             heads,
+            request.probe === true,
           );
           const accepting = (s.acceptOthers ? s.acceptOthers() : true) && !(s.diskLow ? s.diskLow() : false);
           return { formerly, acceptCopies: accepting, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] };

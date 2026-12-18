@@ -14,7 +14,7 @@ fn ps_run(stop : AtomicInt, fails : Int, stopping : Bool, unreached : Bool, stop
     stop,
     fn() -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
       asks[0] = asks[0] + 1
-      if asks[0] <= fails { return Err((Failed::{why:"the other station's process stopped",unreached:unreached}, stopping)) }
+      if asks[0] <= fails { return Err((Failed::{refused: false, why:"the other station's process stopped",unreached:unreached}, stopping)) }
       Ok(ps_answer())
     },
     fn(ms : Int) -> Unit {

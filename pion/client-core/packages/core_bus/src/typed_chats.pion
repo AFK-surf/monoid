@@ -17,7 +17,7 @@ import "base_codec"
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
-/// the archive by day.
+/// the archive by day, or an agent's history.
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -32,6 +32,7 @@ pub enum TypedView {
   ChatThings(TypedChatThingsView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
+  History(TypedHistoryView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).

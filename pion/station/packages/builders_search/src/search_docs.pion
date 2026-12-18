@@ -103,8 +103,12 @@ pub struct ReadingStepper {
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
   mut batch_messages : Bool
-  // The store has `entries_letters` (as a batched search began): each window asks whether it holds a letter at all.
+  // The store has `entries_letters` (as a search of messages or chats began): each window asks whether it holds a
+  // letter at all.
   mut letters_index : Bool
+  // The store has `entries_edits` (as a search of messages or chats began): each window asks whether it holds an edit
+  // at all, and an edited thread's pages take their edits from it (dropped once it is found gone).
+  mut edits_index : Bool
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
   mut phase : ReadingPhase
@@ -218,6 +222,7 @@ pub fn ReadingStepper::new(
     window_revision: None,
     batch_messages: false,
     letters_index: false,
+    edits_index: false,
     has_runtime_sessions_ordered: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
@@ -657,6 +662,15 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
   )
 }
 
+/// Whether a page read with `entries_edits` (`messages_sql`, `thread_message_scan`) failed for the index being dropped
+/// since the search began: SQLite refuses such a statement before its first row, so the page is read again through
+/// `merged`, and no later page names the index. Asking the schema at each page instead costs a `PRAGMA` a page.
+fn ReadingStepper::edits_index_gone(self : ReadingStepper, edits_index : Bool, rows : Int, e : sql_db::SqlError) -> Bool {
+  if !edits_index || rows != 0 || !e.message.contains("no such index: entries_edits") { return false }
+  self.edits_index = false
+  true
+}
+
 /// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
 fn ReadingStepper::step_thread_batch(
   self : ReadingStepper,
@@ -694,15 +708,16 @@ fn ReadingStepper::step_thread_batch(
   let desc = self.bounded
   // Unbounded pages go up `(after, end]`; bounded ones down from `end`, then below the lowest key read (`after`).
   let (range, limit, params) = if desc {
-    (if first { "n <= ?2" } else { "n < ?2" }, "?3", [st.id, if first { st.end } else { st.after }])
+    (if first { KeyRange::AtMost } else { KeyRange::Below }, "?3", [st.id, if first { st.end } else { st.after }])
   } else if first {
-    ("n <= ?2", "?3", [st.id, st.end])
+    (KeyRange::AtMost, "?3", [st.id, st.end])
   } else {
-    ("n > ?2 AND n <= ?3", "?4", [st.id, st.after, st.end])
+    (KeyRange::After, "?4", [st.id, st.after, st.end])
   }
   params.push(base_codec::json_int(SEARCH_BATCH))
+  let edits_index = st.wants_messages && edited && self.edits_index
   let sql = if st.wants_messages {
-    messages_sql(range, limit, self.legacy, desc~, letters~)
+    messages_sql(range, limit, self.legacy, desc~, letters~, edited~, edits_index~)
   } else {
     message_times_sql(range, limit, self.legacy, desc~, letters~)
   }
@@ -711,7 +726,7 @@ fn ReadingStepper::step_thread_batch(
   let wants_messages = st.wants_messages
   let wants_chat = st.wants_chat
   let words = self.words
-  match db.each_row(sql, params, fn(c : sql_db::RowCursor) -> Unit {
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
     scan.count = scan.count + 1
     scan.last_n = c.json(0)
     if !wants_messages || wants_chat {
@@ -724,9 +739,16 @@ fn ReadingStepper::step_thread_batch(
       })
     }
     if wants_messages { match_message(c, words, scan.matched) }
-  }) {
+  }
+  match db.each_row(sql, params, on_row) {
     Ok(_) => ()
-    Err(e) => return Err(e.message)
+    Err(e) => {
+      if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+      match db.each_row(messages_sql(range, limit, self.legacy, desc~, letters~, edited~, edits_index=false), params, on_row) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
   }
   if scan.count == 0 {
     self.finish_thread(st)
@@ -799,7 +821,8 @@ fn ReadingStepper::step_thread_candidates(
       Err(e) => return Err(e.message)
     }
   }
-  let candidate = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some())
+  let edits_index = edited && self.edits_index
+  let candidate = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some(), edits_index~)
   let params = match boundary {
     Some(b) => if desc { [st.id, b, top] } else if first { [st.id, b] } else { [st.id, st.after, b] }
     None => if desc || first { [st.id, top] } else { [st.id, st.after, st.end] }
@@ -808,13 +831,22 @@ fn ReadingStepper::step_thread_candidates(
   for arg in candidate.args { params.push(arg) }
   let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
   let words = self.words
-  match db.each_row(candidate.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+  let on_row = fn(c : sql_db::RowCursor) -> Unit {
     scan.count = scan.count + 1
     scan.last_n = c.json(0)
     match_message(c, words, scan.matched)
-  }) {
+  }
+  match db.each_row(candidate.sql, params, on_row) {
     Ok(_) => ()
-    Err(e) => return Err(e.message)
+    Err(e) => {
+      if !self.edits_index_gone(edits_index, scan.count, e) { return Err(e.message) }
+      // The same statement through `merged`, its parameters as they were.
+      let merged = thread_message_scan(self.words, edited, !first, desc~, letters~, low=boundary.is_some(), edits_index=false)
+      match db.each_row(merged.sql, params, on_row) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
   }
   self.add_messages(db, st, scan.matched)?
   let next = match boundary {
@@ -903,18 +935,18 @@ pub fn ReadingStepper::step(
           Ok(leg) => self.legacy = leg
           Err(e) => return ReadStepResult::Failed(e)
         }
-        if self.prefilter && self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
-          self.batch_messages = match db.has_schema("index", "entries_edits") {
+        if (self.wants("chat") || self.wants("message")) && !self.legacy {
+          self.edits_index = match db.has_schema("index", "entries_edits") {
             Ok(v) => v
             Err(e) => return ReadStepResult::Failed(e.message)
           }
-          if self.batch_messages {
-            self.letters_index = match db.has_schema("index", "entries_letters") {
-              Ok(v) => v
-              Err(e) => return ReadStepResult::Failed(e.message)
-            }
+          self.letters_index = match db.has_schema("index", "entries_letters") {
+            Ok(v) => v
+            Err(e) => return ReadStepResult::Failed(e.message)
           }
         }
+        self.batch_messages = self.prefilter && self.wants("message") && !self.legacy && self.edits_index &&
+        search_filter(self.words, false, 0).sql != ""
         if !self.bounded {
           self.phase = ReadingPhase::ThreadsBegin
           continue

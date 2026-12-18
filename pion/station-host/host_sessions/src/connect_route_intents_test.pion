@@ -25,7 +25,7 @@ fn cri_pin(db : sql_db::Db, thread : String) -> String {
 fn cri_marked(db : sql_db::Db, thread : String) -> String { route_intent_of(db, "c1", "C1", thread).unwrap_or("") }
 
 fn cri_reply(result : Result[host_mesh::PeerAnswer, String], unreached : Bool, stopped : Bool) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result, unreached, stopped, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result, refused: false, unreached, stopped, stopping: false, no_bytes: false }
 }
 
 fn cri_answer(j : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {

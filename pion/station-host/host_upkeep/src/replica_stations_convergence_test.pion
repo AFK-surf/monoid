@@ -68,11 +68,11 @@ fn rsc_mesh_ask(
   fn(ws : String, peer : String, request : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     asks_count[0] = asks_count[0] + 1
     if online.get(peer) != Some(true) {
-      return Err(Failed::{ why: "peer unavailable: offline", unreached: true })
+      return Err(Failed::{ refused: false, why: "peer unavailable: offline", unreached: true })
     }
     let root = match roots.get(peer) {
       Some(r) => r
-      None => return Err(Failed::{ why: "unknown peer", unreached: true })
+      None => return Err(Failed::{ refused: false, why: "unknown peer", unreached: true })
     }
     let method = jstr(request, "method")
     let origin = jstr(request, "origin")
@@ -85,8 +85,8 @@ fn rsc_mesh_ask(
       let name = jstr(request, "name")
       return match kept_read(root, ws, origin, gen, name) {
         Ok(Some(b)) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(b)))
-        Ok(None) => Err(Failed::{ why: name + " is not kept here", unreached: false })
-        Err(e) => Err(Failed::{ why: e, unreached: false })
+        Ok(None) => Err(Failed::{ refused: false, why: name + " is not kept here", unreached: false })
+        Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
       }
     }
     if method == "replica.put" {
@@ -111,17 +111,17 @@ fn rsc_mesh_ask(
       }
       return match done {
         Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
-        Err(e) => Err(Failed::{ why: e, unreached: false })
+        Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
       }
     }
     if method == "replica.drop" {
       let gen = jstr(request, "gen")
       return match kept_drop(root, ws, origin, gen, json_strings(jget(request, "batches")), json_strings(jget(request, "files")), allow_current_gen_transcripts=jtrue(request, "allowCurrentGenTranscripts")) {
         Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
-        Err(e) => Err(Failed::{ why: e, unreached: false })
+        Err(e) => Err(Failed::{ refused: false, why: e, unreached: false })
       }
     }
-    Err(Failed::{ why: "unsupported method " + method, unreached: false })
+    Err(Failed::{ refused: false, why: "unsupported method " + method, unreached: false })
   }
 }
 
@@ -727,27 +727,27 @@ test "replica level parity: large head coalesces burst pushes to PEER_LEVEL_MIN_
     let m = jstr(r, "method")
     if m == "replica.held" {
       held_calls += 1
-      return Err(Failed::{ why: "unexpected replica.held on coalesced timer expiry", unreached: false })
+      return Err(Failed::{ refused: false, why: "unexpected replica.held on coalesced timer expiry", unreached: false })
     }
     if m == "replica.put" && jstr(r, "kind") == "head" {
       let enc = jstr(r, "encoding")
       put_encodings.push(enc)
       if reject_zstd && enc == "zstd" {
-        return Err(Failed::{ why: "unsupported replica encoding", unreached: false })
+        return Err(Failed::{ refused: false, why: "unsupported replica encoding", unreached: false })
       }
       if enc == "zstd" {
         match b {
           Some(comp) => match replica_zstd_decompress_bounded(comp, PLACE_MOST) {
             Ok(plain) => debug_assert(plain.length() > comp.length(), "zstd head must be smaller than raw")
-            Err(e) => return Err(Failed::{ why: e, unreached: false })
+            Err(e) => return Err(Failed::{ refused: false, why: e, unreached: false })
           }
-          None => return Err(Failed::{ why: "missing zstd body", unreached: false })
+          None => return Err(Failed::{ refused: false, why: "missing zstd body", unreached: false })
         }
       }
       put_head_calls += 1
       return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
     }
-    Err(Failed::{ why: "unexpected rpc: " + m, unreached: false })
+    Err(Failed::{ refused: false, why: "unexpected rpc: " + m, unreached: false })
   }
   rsc_level(cp_a, ws, st_b, false, false, ask, fn() -> Int64 { 105000L })
   debug_assert(held_calls == 0 && put_head_calls == 0, "burst within PEER_LEVEL_MIN_MS does not push immediately")

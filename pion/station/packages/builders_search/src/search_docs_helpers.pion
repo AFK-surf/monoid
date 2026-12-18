@@ -1149,6 +1149,12 @@ fn ReadingStepper::read_thread_window(
     end_ids.push(searched[i].id)
     end_keys.push(thread_key(searched[i].id))
   }
+  // Whether the store holds any edit, or any letter, one seek of each partial index: none (as most stores) leaves every
+  // thread of the window to the message indexes alone, else each thread is asked (none known where an index is
+  // missing). What it says holds only while the store is as the window read it (`window_revision`).
+  let want_edits = !self.legacy && self.edits_index && (self.batch_messages || self.wants("message"))
+  let want_letters = !self.legacy && self.letters_index && (self.batch_messages || self.wants("message") || self.wants("chat"))
+  let track_rev = self.batch_messages || want_edits || want_letters
   let read = fn(tx : sql_db::Db) -> Result[Unit, String] {
     self.window_revision = None
     let (marks, params) = in_list(end_ids)
@@ -1156,35 +1162,44 @@ fn ReadingStepper::read_thread_window(
     let edited : Array[base_codec::Json] = []
     let mut max_end : Option[Int64] = None
     for st in searched { win.set(thread_key(st.id), ThreadPrep::Ready(st)) }
-    // Whether the store holds any letter, one seek of its partial index: none (as most stores) leaves every thread of
-    // the window to `entries_said` alone, else each thread is asked (none known where the index is missing).
-    let mut letters : Option[Bool] = None
-    if self.batch_messages && self.letters_index {
-      match tx.each_row("SELECT 1 FROM entries INDEXED BY entries_letters WHERE letter IS NOT NULL LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit {
-        letters = Some(true)
-      }) {
-        Ok(_) => if letters.is_none() { letters = Some(false) }
-        Err(_) => ()
+    let any = fn(sql : String) -> Option[Bool] {
+      let mut found = false
+      match tx.each_row(sql, [], fn(_c : sql_db::RowCursor) -> Unit { found = true }) {
+        Ok(_) => Some(found)
+        Err(_) => None
       }
     }
-    let ends = thread_ends_sql(marks, self.batch_messages, letters=letters == Some(true))
+    let mut edits : Option[Bool] = None
+    if want_edits && self.edits_index {
+      edits = any("SELECT 1 FROM entries INDEXED BY entries_edits WHERE target IS NOT NULL LIMIT 1")
+      if edits.is_none() { self.edits_index = false }
+    }
+    let mut letters : Option[Bool] = None
+    if want_letters && self.letters_index {
+      letters = any("SELECT 1 FROM entries INDEXED BY entries_letters WHERE letter IS NOT NULL LIMIT 1")
+      if letters.is_none() { self.letters_index = false }
+    }
+    let ask_edits = edits == Some(true)
+    let ask_letters = letters == Some(true)
+    let ends = thread_ends_sql(marks, self.batch_messages, letters=ask_letters, edits=Some(ask_edits))
+    // Columns after `_tid` and `n`: the first key (batched), then whether it holds an edit, then a letter, as asked.
+    let low_col = 2
+    let edits_col = if self.batch_messages { 3 } else { 2 }
+    let letters_col = edits_col + (if ask_edits { 1 } else { 0 })
     match tx.each_row(ends, params, fn(c : sql_db::RowCursor) -> Unit {
       let st = match win.get(thread_key(c.json(0))) {
         Some(ThreadPrep::Ready(t)) => t
         _ => return
       }
       st.end = c.json(1)
-      if !self.batch_messages || c.is_null(1) { return }
-      let has_edits = c.is_one(3)
-      st.has_edits = Some(has_edits)
-      st.has_letters = match letters {
-        Some(true) => Some(c.is_one(4))
-        other => other
-      }
-      st.low_n = exact_key(c.json(2))
+      if c.is_null(1) { return }
+      st.has_edits = if ask_edits { Some(c.is_one(edits_col)) } else { edits }
+      st.has_letters = if ask_letters { Some(c.is_one(letters_col)) } else { letters }
+      if !self.batch_messages { return }
+      st.low_n = exact_key(c.json(low_col))
       // Read long threads in separate pages. Negative n is legal.
-      if c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
-      if has_edits { edited.push(st.id) } else { plain.push(st.id) }
+      if c.double(1) - c.double(low_col) >= (SEARCH_BATCH - 1).to_double() { return }
+      if st.has_edits == Some(false) { plain.push(st.id) } else { edited.push(st.id) }
       let n = c.raw_i64(1)
       max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
     }) {
@@ -1192,7 +1207,7 @@ fn ReadingStepper::read_thread_window(
       Err(e) => return window_broken(win, end_keys, e.message)
     }
     // A window of only long threads also needs a revision for the per-thread scan.
-    if self.batch_messages {
+    if track_rev {
       self.window_revision = match tx.data_version() {
         Ok(v) => Some((v, tx.total_changes()))
         Err(_) => return Ok(())
@@ -1207,8 +1222,8 @@ fn ReadingStepper::read_thread_window(
     }
     Ok(())
   }
-  // A later P2 window can see new edits. Probe the partial index in the same snapshot as the body read.
-  if self.batch_messages {
+  // A later P2 window can see new edits. Probe the partial indexes in the same snapshot as the body read.
+  if track_rev {
     db.savepoint_swallow_err("search_messages", read, fn(e : sql_db::SqlError) -> String { e.message })?
   } else {
     read(db)?

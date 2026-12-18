@@ -92,7 +92,9 @@ export async function orgSetUp(h: Harness, max: { max_seats?: number; max_worksp
   await json(calls.olga("POST", `/v1/orgs/${org}/members`, { emails: ["adam@example.test", "aud@example.test", "mia@example.test", "max@example.test"] }));
   await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.adam, role: "admin", scope_type: "org" }));
   await json(calls.olga("POST", `/v1/orgs/${org}/grants`, { principal_type: "user", principal_id: sub.aud, role: "auditor" }));
-  return { operator, org, sub, ...calls };
+  // (each one's sign-in too, so a test opens their events without signing in again)
+  const signedIn = Object.fromEntries(people.map((p, i) => [p, tokens[i]!])) as Record<(typeof people)[number], (typeof tokens)[number]>;
+  return { operator, org, sub, signedIn, ...calls };
 }
 
 /** A team made in the org by `call` (under `parent`), its id. */

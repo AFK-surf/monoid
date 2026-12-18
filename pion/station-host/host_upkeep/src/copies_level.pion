@@ -51,6 +51,7 @@ enum Levelled {
 
 // A request's failure: `unreached` where the other station could not be reached (peer.ts `NoLink`), never a refusal.
 struct Failed {
+  refused : Bool
   why : String
   unreached : Bool
 }
@@ -74,31 +75,31 @@ fn ask_place_with_retry(
       Err((f, stopping)) => {
         if !stopping || stop.load() != 0 || attempt >= REPLICA_HANDOVER_BACKOFF_MS.length() { return Err(f) }
         sleep_ms(REPLICA_HANDOVER_BACKOFF_MS[attempt])
-        if stop.load() != 0 { return Err(Failed::{why:"station stopping",unreached:true}) }
+        if stop.load() != 0 { return Err(Failed::{refused: false, why:"station stopping",unreached:true}) }
         attempt = attempt + 1
       }
     }
   }
-  Err(Failed::{why:"unreachable",unreached:false})
+  Err(Failed::{refused: false, why:"unreachable",unreached:false})
 }
 
 // One ask of a place: its failure, and whether the other's process stopped or handed over as it was asked.
 fn ask_place_once(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes], meter : Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
-  if stop.load() != 0 { return Err((Failed::{why:"station stopping",unreached:true}, false)) }
+  if stop.load() != 0 { return Err((Failed::{refused: false, why:"station stopping",unreached:true}, false)) }
   let queue = host_mesh::ReplyQueue::new(1)
   let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
   let _ = match meter { Some(m) => plane.ask_metered(Some(ws), peer, request, bytes, reply, m); None => plane.ask_to(Some(ws), peer, request, bytes, reply) }
   // (waited for a while at most, and no longer once the station stops: its copies wait for nothing then)
   let mut waited = 0
   while waited < 600 {
-    if stop.load() != 0 { return Err((Failed::{why:"station stopping",unreached:true}, false)) }
+    if stop.load() != 0 { return Err((Failed::{refused: false, why:"station stopping",unreached:true}, false)) }
     match queue.recv_timeout(250L) {
-      Ok(Some(r)) => return match r.result { Ok(a) => Ok(a); Err(e) => Err((Failed::{why:e,unreached:r.unreached}, r.stopping)) }
-      Ok(None) => return Err((Failed::{why:"station mesh stopped",unreached:true}, false))
+      Ok(Some(r)) => return match r.result { Ok(a) => Ok(a); Err(e) => Err((Failed::{refused:r.refused,why:e,unreached:r.unreached}, r.stopping)) }
+      Ok(None) => return Err((Failed::{refused: false, why:"station mesh stopped",unreached:true}, false))
       Err(_) => waited += 1
     }
   }
-  Err((Failed::{why:"peer request timed out",unreached:false}, false))
+  Err((Failed::{refused: false, why:"peer request timed out",unreached:false}, false))
 }
 
 // `ms` waited in steps of 50 ms at most, ended at once as the station stops.
@@ -124,7 +125,7 @@ fn ask_place_closing(
   plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String,
   request : base_codec::Json, bytes : Option[Bytes], meter : host_mesh::AskMeter, until_us : Int64,
 ) -> Result[host_mesh::PeerAnswer, Failed] {
-  let stopped = Failed::{why:"station stopping",unreached:true}
+  let stopped = Failed::{refused: false, why:"station stopping",unreached:true}
   if stop.load() != COPIES_DRAINING || clock_monotonic_us() >= until_us { return Err(stopped) }
   let queue = host_mesh::ReplyQueue::new(1)
   let reply = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
@@ -134,9 +135,9 @@ fn ask_place_closing(
   let answer = queue.recv_timeout(left)
   if stop.load() != COPIES_DRAINING || clock_monotonic_us() >= until_us { return Err(stopped) }
   match answer {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a); Err(e) => Err(Failed::{why:e,unreached:r.unreached}) }
-    Ok(None) => Err(Failed::{why:"station mesh stopped",unreached:true})
-    Err(_) => Err(Failed::{why:"peer request timed out",unreached:true})
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(a); Err(e) => Err(Failed::{refused:r.refused,why:e,unreached:r.unreached}) }
+    Ok(None) => Err(Failed::{refused: false, why:"station mesh stopped",unreached:true})
+    Err(_) => Err(Failed::{refused: false, why:"peer request timed out",unreached:true})
   }
 }
 
@@ -279,18 +280,18 @@ fn place_held_with(
   let enc = jstr(got.json(), "encoding")
   let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
   let bytes = if enc == "" {
-    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{why:"too large",unreached:false}) }
+    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{refused: false, why:"too large",unreached:false}) }
     on_zstd(advertised_zstd)
     raw_bytes
   } else if enc == "zstd" {
     match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
       Ok(plain) => { on_zstd(true); plain }
-      Err(e) => return Err(Failed::{why:"invalid compressed holdings: " + e,unreached:false})
+      Err(e) => return Err(Failed::{refused: false, why:"invalid compressed holdings: " + e,unreached:false})
     }
   } else {
-    return Err(Failed::{why:"unsupported replica encoding: " + enc,unreached:false})
+    return Err(Failed::{refused: false, why:"unsupported replica encoding: " + enc,unreached:false})
   }
-  let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{why:"unreadable holdings",unreached:false}) }
+  let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{refused: false, why:"unreadable holdings",unreached:false}) }
   let gens : Array[station_replica::Holding] = []
   match jget(held, "gens") {
     Arr(items) => { for g in items {
@@ -510,7 +511,7 @@ fn put_head_known(
   let base = if peer_patch { k.head } else { None }
   k.head_digest = ""
   k.head = None
-  let moved = fn(why : String) -> Failed { Failed::{why:"head moved: " + why,unreached:false} }
+  let moved = fn(why : String) -> Failed { Failed::{refused: false, why:"head moved: " + why,unreached:false} }
   if !peer_patch {
     // (a base confirmed by a place that says now it takes no heads put onto another: rolled back since; only a
     // levelling from what it holds may put a head there unconditionally)
@@ -523,8 +524,8 @@ fn put_head_known(
     for f in more { fields.push(f) }
     match ask(req("replica.put", ws, h.origin, fields), Some(body)) {
       Ok(a) => match answered_digest(a) { Some(d) => Ok(d); None => Err(moved("a place taking patches answered no digest")) }
-      Err(f) if f.why.contains("head base mismatch") || f.why.contains("head patch does not apply") => Err(moved(f.why))
-      Err(f) if kind != "head" && f.why.contains("not a kind of copy") => { on_patch(false); Err(moved("the place no longer takes heads put onto another")) }
+      Err(f) if f.why.contains("head base mismatch") || f.why.contains("head patch does not apply") => Err(Failed::{..f,why:"head moved: " + f.why})
+      Err(f) if kind != "head" && f.why.contains("not a kind of copy") => { on_patch(false); Err(Failed::{..f,why:"head moved: the place no longer takes heads put onto another"}) }
       Err(f) => Err(f)
     }
   }
@@ -609,7 +610,7 @@ fn level_place_with(
       k
     }
   }
-  let fail = fn(why : String) -> Failed { Failed::{why:why,unreached:false} }
+  let fail = fn(why : String) -> Failed { Failed::{refused: false, why:why,unreached:false} }
   let mut uploaded = 0
   progress(k, 0)
   for b in own.batches {

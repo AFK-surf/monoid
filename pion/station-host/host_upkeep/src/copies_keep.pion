@@ -1,3 +1,4 @@
+import "host_shim"
 import "base_codec"
 import "host_mesh"
 import "station_common"
@@ -68,7 +69,7 @@ fn Copies::level_newest_on(
   sources : (Array[String]) -> Result[Map[String, String], String],
   pass_export : () -> Option[Array[String]],
 ) -> Result[(station_replica::Head,Levelled),Failed] {
-  let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{why:"no copy of this workspace's",unreached:false}) }
+  let mut cur = match self.heads.get(ws) { Some(h) => h; None => return Err(Failed::{refused: false, why:"no copy of this workspace's",unreached:false}) }
   let mut known = initial
   let mut from_initial = initial is Some(_)
   let mut no_progress = 0
@@ -110,21 +111,28 @@ fn Copies::level_newest_on(
       Err(f) => return Err(f)
     }
   }
-  Err(Failed::{why:"not levelled",unreached:false})
+  Err(Failed::{refused: false, why:"not levelled",unreached:false})
+}
+
+fn is_old_replica_refusal(why : String) -> Bool {
+  why.contains("no such replica request") || why.contains("is required") || why.contains("are required") || why.contains("unknown")
 }
 
 // Why a failure kept `peer` from being brought level, and whether it answers all the same (copies.ts `#failedWhy`):
-// only a station no link to which opens is not reached; any other failure asks it `replica.hello`, a few bytes its
-// process answers, and taken back, it is up and slow.
+// A refusal already proves the peer answered. Only ambiguous failures need a liveness probe.
 fn Copies::failed_why(self : Copies, w : World, ws : String, peer : String, f : Failed, was_away : Bool) -> (String,Bool) {
   if self.old.contains(peer) { return ("old",false) }
+  if f.refused {
+    if is_old_replica_refusal(f.why) { self.old.set(peer,true); return ("old",false) }
+    return ("error",false)
+  }
   if f.unreached || (was_away && !self.online.contains(peer)) {
     let _ = self.online.remove(peer)
     return ("offline",false)
   }
-  match ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws),None) {
+  match ask_place(self.plane,self.stop,ws,peer,self.hello_request(w,ws,probe=true),None) {
     Ok(_) => { self.online.set(peer,true); ("error",true) }
-    Err(e) if !e.unreached => { self.old.set(peer,true); ("old",false) }
+    Err(e) if e.refused => { self.old.set(peer,true); ("old",false) }
     Err(_) => { let _ = self.online.remove(peer); ("offline",false) }
   }
 }
@@ -255,11 +263,11 @@ fn Copies::level_once_on(
           Ok(_) => {
             match pass_export() { Some(wss) => { for x in wss { self.relevel.set(x,true) } }; None => () }
             result = match self.level_newest_on(ws, peer, None, ask, sources, pass_export) {
-              Ok((_,Behind)) => Err(Failed::{why:"that station keeps more of this station's than it has",unreached:false})
+              Ok((_,Behind)) => Err(Failed::{refused: false, why:"that station keeps more of this station's than it has",unreached:false})
               other => other
             }
           }
-          Err(e) => result = Err(Failed::{why:e,unreached:false})
+          Err(e) => result = Err(Failed::{refused: false, why:e,unreached:false})
         }
       }
     }
@@ -339,7 +347,15 @@ fn Copies::on_level_error(
   if self.stop.load() == 0 {
     replica_level_station_failed(on_trace, if start_ms >= 0L { start_ms } else { now_after }, now_after, f.why, not_lan, reason, answers, refused_copies)
   }
-  if reason != "old" && !not_lan && was_error is None { log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why) }
+  if reason != "old" && !not_lan && was_error is None {
+    log_err("copies: a place not brought level (" + ws + ", " + peer + "): " + f.why)
+    match host_shim::world() {
+      Some(w) => station_log_warn(w, "copies", "a place not brought level", [
+        ("ws", base_codec::json_str(ws)), ("place", base_codec::json_str(peer)), ("error", base_codec::json_str(f.why)),
+      ])
+      None => ()
+    }
+  }
   if (was_error is None || reason != was_reason) && !not_lan {
     if !self.handle.history.record(ws, now_after, "sync", "station", peer, peer_name, false, (0, 0, 0, 0L), reason, Some(f.why)) { log_err("copies: backup history not saved") }
   }

@@ -17,18 +17,98 @@ fn message_keys_sql(range : String, limit : String, legacy : Bool, desc~ : Bool 
   said + lettered + "\n  ORDER BY n" + (if desc { " DESC" } else { "" }) + " LIMIT " + limit
 }
 
-fn messages_sql(range : String, limit : String, legacy : Bool, desc~ : Bool = false, letters~ : Bool = true) -> String {
-  "SELECT n, author_kind, author, text, attachments, agent_identity, created_at FROM merged WHERE thread = ?1 AND n IN (" +
-  message_keys_sql(range, limit, legacy, desc~, letters~) +
-  "\n) ORDER BY n" +
-  (if desc { " DESC" } else { "" })
+/// The range of keys one page of a thread's messages reads: `n <= ?2` (`AtMost`), `n < ?2` (`Below`) or
+/// `n > ?2 AND n <= ?3` (`After`); `on` writes it on any column (`m.n`, an edit's `target`) with the same parameters.
+pub enum KeyRange {
+  AtMost
+  Below
+  After
 }
 
-fn message_times_sql(range : String, limit : String, legacy : Bool, desc~ : Bool = false, letters~ : Bool = true) -> String {
+fn KeyRange::on(self : KeyRange, col : String) -> String {
+  match self {
+    AtMost => col + " <= ?2"
+    Below => col + " < ?2"
+    After => col + " > ?2 AND " + col + " <= ?3"
+  }
+}
+
+/// The last edit of each message of a thread with `target` in `bounds` (`entries_edits` alone), as `merged` takes it:
+/// a message keyed `target` reads the text and attachments of the entry `en`. Bounded on `target`, never `n`: an edit
+/// made after the page's last key still edits a message within it. One walk of the page's edits on the index, then a
+/// Bloom filter and an automatic index on `ed` per message, where `merged` seeks each message's last edit.
+fn last_edits_cte(bounds : String) -> String {
+  "WITH ed AS MATERIALIZED (SELECT target, MAX(n) AS en FROM entries INDEXED BY entries_edits WHERE thread = ?1 AND target IS NOT NULL AND " +
+  bounds +
+  " GROUP BY target) "
+}
+
+/// A message `m` with its last edit (`last_edits_cte`) as `merged` gives it, `n` to `created_at`.
+fn edited_columns() -> String {
+  "SELECT m.n, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, m.agent_identity, m.at AS created_at"
+}
+
+fn edited_joins() -> String {
+  " LEFT JOIN ed ON ed.target = m.n LEFT JOIN entries e ON e.thread = ?1 AND e.n = ed.en"
+}
+
+/// One page of a thread's messages as `merged` gives them. `edited: false` (a thread known to hold no edit in the
+/// snapshot read) and `letters: false` (no letter) read the message indexes alone, never `merged`; an edited thread
+/// takes its page's edits from `entries_edits` (`edits_index`) at once, where `merged` would look each message up.
+fn messages_sql(
+  range : KeyRange,
+  limit : String,
+  legacy : Bool,
+  desc~ : Bool = false,
+  letters~ : Bool = true,
+  edited~ : Bool = true,
+  edits_index~ : Bool = true,
+) -> String {
+  let order = " ORDER BY n" + (if desc { " DESC" } else { "" })
+  if legacy || (edited && !edits_index) {
+    return "SELECT n, author_kind, author, text, attachments, agent_identity, created_at FROM merged WHERE thread = ?1 AND n IN (" +
+    message_keys_sql(range.on("n"), limit, legacy, desc~, letters~) +
+    "\n)" +
+    order
+  }
+  if !edited {
+    let plain = "SELECT n, author_kind, author, text, attachments, agent_identity, at AS created_at FROM entries"
+    let said = plain + " INDEXED BY entries_said WHERE thread = ?1 AND " + range.on("n") + " AND kind = 'message' AND letter IS NULL"
+    let lettered = if letters {
+      "\n  UNION ALL\n  " + plain + " WHERE thread = ?1 AND " + range.on("n") + " AND kind = 'message' AND letter IS NOT NULL"
+    } else { "" }
+    return said + lettered + order + " LIMIT " + limit
+  }
+  let source = if letters {
+    " FROM entries m" + edited_joins() + " WHERE m.thread = ?1 AND m.kind = 'message' AND m.n IN (" +
+    message_keys_sql(range.on("n"), limit, false, desc~) +
+    "\n)"
+  } else {
+    " FROM entries m INDEXED BY entries_said" + edited_joins() + " WHERE m.thread = ?1 AND " + range.on("m.n") +
+    " AND m.kind = 'message' AND m.letter IS NULL"
+  }
+  last_edits_cte(range.on("target")) + "SELECT n, author_kind, author, text, attachments, agent_identity, created_at FROM (" +
+  edited_columns() +
+  source +
+  ")" +
+  order +
+  (if letters { "" } else { " LIMIT " + limit })
+}
+
+/// The time of each message of one page. `letters: false` reads `entries_said` alone, no key looked up twice.
+fn message_times_sql(range : KeyRange, limit : String, legacy : Bool, desc~ : Bool = false, letters~ : Bool = true) -> String {
+  let order = " ORDER BY n" + (if desc { " DESC" } else { "" })
+  if !legacy && !letters {
+    return "SELECT n, at FROM entries INDEXED BY entries_said WHERE thread = ?1 AND " + range.on("n") +
+    " AND kind = 'message' AND letter IS NULL" +
+    order +
+    " LIMIT " +
+    limit
+  }
   "SELECT n, at FROM entries WHERE thread = ?1 AND kind = 'message' AND n IN (" +
-  message_keys_sql(range, limit, legacy, desc~, letters~) +
-  "\n) ORDER BY n" +
-  (if desc { " DESC" } else { "" })
+  message_keys_sql(range.on("n"), limit, legacy, desc~, letters~) +
+  "\n)" +
+  order
 }
 
 /// The key of the last message of one page of a long thread (`SEARCH_BATCH` messages from its cursor), as a seek of
@@ -42,12 +122,18 @@ pub fn search_message_boundary_sql(after : Bool, desc : Bool, letters : Bool) ->
 }
 
 /// A bounded search's first page of a thread's messages, newest first (`n <= ?2`, then `n < ?2` below the last read).
-pub fn search_bounded_messages_sql(first : Bool, legacy : Bool = false) -> String {
-  messages_sql(if first { "n <= ?2" } else { "n < ?2" }, "?3", legacy, desc=true)
+pub fn search_bounded_messages_sql(
+  first : Bool,
+  legacy : Bool = false,
+  edited~ : Bool = true,
+  letters~ : Bool = true,
+  edits_index~ : Bool = true,
+) -> String {
+  messages_sql(if first { KeyRange::AtMost } else { KeyRange::Below }, "?3", legacy, desc=true, letters~, edited~, edits_index~)
 }
 
-pub fn search_bounded_message_times_sql(first : Bool, legacy : Bool = false) -> String {
-  message_times_sql(if first { "n <= ?2" } else { "n < ?2" }, "?3", legacy, desc=true)
+pub fn search_bounded_message_times_sql(first : Bool, legacy : Bool = false, letters~ : Bool = true) -> String {
+  message_times_sql(if first { KeyRange::AtMost } else { KeyRange::Below }, "?3", legacy, desc=true, letters~)
 }
 
 /// A bounded search's page of a scope's threads, newest first: `thread <= end` on the first, `thread < after` after.
@@ -80,24 +166,25 @@ pub fn search_thread_candidates_sql(
   desc : Bool,
   letters~ : Bool = true,
   low~ : Bool = true,
+  edits_index~ : Bool = true,
 ) -> String {
-  thread_message_scan(words, edited, after, desc~, letters~, low~).sql
+  thread_message_scan(words, edited, after, desc~, letters~, low~, edits_index~).sql
 }
 
-pub fn search_first_messages_sql(legacy : Bool = false) -> String {
-  messages_sql("n <= ?2", "?3", legacy)
+pub fn search_first_messages_sql(legacy : Bool = false, edited~ : Bool = true, letters~ : Bool = true, edits_index~ : Bool = true) -> String {
+  messages_sql(KeyRange::AtMost, "?3", legacy, letters~, edited~, edits_index~)
 }
 
-pub fn search_next_messages_sql(legacy : Bool = false) -> String {
-  messages_sql("n > ?2 AND n <= ?3", "?4", legacy)
+pub fn search_next_messages_sql(legacy : Bool = false, edited~ : Bool = true, letters~ : Bool = true, edits_index~ : Bool = true) -> String {
+  messages_sql(KeyRange::After, "?4", legacy, letters~, edited~, edits_index~)
 }
 
-pub fn search_first_message_times_sql(legacy : Bool = false) -> String {
-  message_times_sql("n <= ?2", "?3", legacy)
+pub fn search_first_message_times_sql(legacy : Bool = false, letters~ : Bool = true) -> String {
+  message_times_sql(KeyRange::AtMost, "?3", legacy, letters~)
 }
 
-pub fn search_next_message_times_sql(legacy : Bool = false) -> String {
-  message_times_sql("n > ?2 AND n <= ?3", "?4", legacy)
+pub fn search_next_message_times_sql(legacy : Bool = false, letters~ : Bool = true) -> String {
+  message_times_sql(KeyRange::After, "?4", legacy, letters~)
 }
 
 pub fn job_scope_sessions_sql() -> String {
@@ -325,12 +412,14 @@ pub fn small_job_scope_of(
 
 /// Last entry of each thread in `marks` (an `IN` list): one seek of the `entries` primary key a thread (SQLite's
 /// `MAX` on an index), never a walk of its entries as `GROUP BY` would make; null for a thread with none.
-/// `letters`: also whether each holds a letter (one seek of `entries_letters`), asked only where the store holds one.
-pub fn thread_ends_sql(marks : String, batch : Bool = false, letters~ : Bool = false) -> String {
-  let extra = if batch {
-    ", (SELECT MIN(e.n) FROM entries e WHERE e.thread = t.id), EXISTS(SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread = t.id AND target IS NOT NULL)" +
-    (if letters { ", EXISTS(SELECT 1 FROM entries INDEXED BY entries_letters WHERE thread = t.id AND letter IS NOT NULL)" } else { "" })
-  } else { "" }
+/// `batch`: also its first key. `edits` (as `batch` where not given): also whether each holds an edit (one seek of
+/// `entries_edits`), asked only where the store holds one. `letters`: also whether each holds a letter (one seek of
+/// `entries_letters`), asked only where the store holds one. Columns in that order.
+pub fn thread_ends_sql(marks : String, batch : Bool = false, letters~ : Bool = false, edits~ : Option[Bool] = None) -> String {
+  let ask_edits = match edits { Some(b) => b; None => batch }
+  let extra = (if batch { ", (SELECT MIN(e.n) FROM entries e WHERE e.thread = t.id)" } else { "" }) +
+  (if ask_edits { ", EXISTS(SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread = t.id AND target IS NOT NULL)" } else { "" }) +
+  (if letters { ", EXISTS(SELECT 1 FROM entries INDEXED BY entries_letters WHERE thread = t.id AND letter IS NOT NULL)" } else { "" })
   "SELECT t.id AS _tid, (SELECT MAX(e.n) FROM entries e WHERE e.thread = t.id) AS n" + extra + " FROM threads t WHERE t.id IN (" +
   marks +
   ")"
@@ -460,7 +549,8 @@ fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool
 /// The candidate scan of one page of a thread's messages. A bounded search (`desc`) reads pages newest first, each
 /// `?2 <= n <= ?3` on its first page and `?2 <= n < ?3` after (`after`), the page's lowest key read first; the
 /// thread's last page has no lowest key (`low: false`): `n <= ?2`, then `n < ?2`. `letters: false` reads a thread known
-/// to hold no letter on `entries_said` alone.
+/// to hold no letter on `entries_said` alone. An edited thread takes its page's edits from `entries_edits` at once
+/// (`edits_index`), else looks each message up in `merged`.
 fn thread_message_scan(
   words : Array[String],
   edited : Bool,
@@ -468,30 +558,43 @@ fn thread_message_scan(
   desc~ : Bool = false,
   letters~ : Bool = true,
   low~ : Bool = true,
+  edits_index~ : Bool = true,
 ) -> SearchFilter {
-  let (bounds, limit) = if desc && low {
-    (if after { "n >= ?2 AND n < ?3" } else { "n >= ?2 AND n <= ?3" }, 4)
-  } else if desc {
-    (if after { "n < ?2" } else { "n <= ?2" }, 3)
-  } else if after { ("n > ?2 AND n <= ?3", 4) } else { ("n <= ?2", 3) }
+  let bounds = fn(col : String) -> String {
+    if desc && low {
+      col + " >= ?2 AND " + col + (if after { " < ?3" } else { " <= ?3" })
+    } else if desc {
+      col + (if after { " < ?2" } else { " <= ?2" })
+    } else if after { col + " > ?2 AND " + col + " <= ?3" } else { col + " <= ?2" }
+  }
+  let limit = if (desc && low) || (!desc && after) { 4 } else { 3 }
   let filter = search_filter(words, false, limit)
   if filter.sql == "" { return filter }
   let columns = "author_kind, author, text, attachments, agent_identity, "
-  let predicate = " WHERE thread = ?1 AND " + bounds + " AND kind = 'message' AND letter IS "
+  let predicate = " WHERE thread = ?1 AND " + bounds("n") + " AND kind = 'message' AND letter IS "
   // Merge the two message indexes in n order. A range scan alone can also visit every edit.
   let branch = fn(letter : Bool) -> String {
     let source = if letter { " FROM entries" } else { " FROM entries INDEXED BY entries_said" }
-    let keys = source + predicate + (if letter { "NOT NULL" } else { "NULL" })
-    if edited {
+    let named = if letter { " FROM entries m" } else { " FROM entries m INDEXED BY entries_said" }
+    let null = if letter { "NOT NULL" } else { "NULL" }
+    if edited && edits_index {
+      "SELECT n, " + columns + "created_at FROM (" + edited_columns() + named + edited_joins() + " WHERE m.thread = ?1 AND " +
+      bounds("m.n") +
+      " AND m.kind = 'message' AND m.letter IS " +
+      null +
+      ") WHERE " +
+      filter.sql
+    } else if edited {
       // CROSS JOIN keeps the keys first, with one merged lookup per message.
-      "SELECT seq AS n, " + columns + "created_at FROM (SELECT n AS seq" + keys +
+      "SELECT seq AS n, " + columns + "created_at FROM (SELECT n AS seq" + source + predicate + null +
       ") CROSS JOIN (SELECT * FROM merged WHERE thread = ?1) ON n = seq WHERE " + filter.sql
     } else {
-      "SELECT n, " + columns + "at AS created_at" + keys + " AND " + filter.sql
+      "SELECT n, " + columns + "at AS created_at" + source + predicate + null + " AND " + filter.sql
     }
   }
   let messages = if letters { branch(false) + " UNION ALL " + branch(true) } else { branch(false) }
-  SearchFilter::{ sql: messages + " ORDER BY n" + (if desc { " DESC" } else { "" }) + " LIMIT ?" + limit.to_string(), args: filter.args }
+  let head = if edited && edits_index { last_edits_cte(bounds("target")) } else { "" }
+  SearchFilter::{ sql: head + messages + " ORDER BY n" + (if desc { " DESC" } else { "" }) + " LIMIT ?" + limit.to_string(), args: filter.args }
 }
 
 /// A bounded search's job scan: the newest jobs of the store first (`rowid <= ?1`, then `rowid < ?1` below the last

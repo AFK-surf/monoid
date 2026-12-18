@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback", "workspace_client", "workspace_client_daily", "workspace_client_auditor", "clientAudience", "clientReset"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -2557,4 +2557,172 @@ test "on the log, rights kept and a new row together still offer the row" {
   receive(a, obj([("op", q("orgEvent")), ("org", q(a.org)), ("lists", "[\"bindings\",\"audit\"]")]))
   ok(a, a.info.stringify())
   if a.page != "audit" || a.changed != "audit" { panic("the new row not offered: " + a.changed) }
+}
+
+// ---- a workspace's client features ----
+
+fn client_app(sent : Array[String], page : String) -> App {
+  let a = owner_app(sent)
+  let s = sample(page, false)
+  a.lang = "zh"
+  a.info = s.info
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  a.page = "workspaces"
+  a.subview = "ws"
+  a.sub_id = "ws1"
+  a.sub_tab = "client"
+  a
+}
+
+fn idle(a : App) -> Unit {
+  a.busy = false
+  a.writing = false
+}
+
+fn ui_body(sent : Array[String]) -> codec::Json {
+  let call = last(sent)
+  if str(call, "method") != "PATCH" || str(call, "path") != "/v1/orgs/org_demo/workspaces/ws1" { panic(call.stringify()) }
+  get(get(call, "body"), "ui_config")
+}
+
+test "client features: each mode read apart from the org's defaults, each change one key, an audience chosen in its dialog, all reset at once" {
+  let sent : Array[String] = []
+  let a = client_app(sent, "workspace_client")
+  let ws = current_space(a)
+  // What runs and manages a workspace is off and the rest on with nothing kept; what is kept stands apart.
+  if feature_mode(ws, "usage") != "some" || feature_mode(ws, "vault") != "managers" || feature_mode(ws, "stations") != "all" || feature_mode(ws, "chat_share") != "off" { panic("modes kept") }
+  if feature_mode(ws, "backup") != "off" || feature_mode(ws, "mcp") != "off" || feature_mode(ws, "board") != "all" || feature_mode(ws, "files") != "all" { panic("modes by default") }
+  if !feature_custom(ws, "stations") || !feature_custom(ws, "chat_share") || feature_custom(ws, "backup") || feature_custom(ws, "board") { panic("set apart") }
+  if opened_count(ws) != 3 || narrowed_count(ws) != 1 { panic("counts " + opened_count(ws).to_string() + " " + narrowed_count(ws).to_string()) }
+  if managed_features.length() + daily_features.length() != 20 { panic("every feature in one group") }
+  // Members to their own chats unless turned off.
+  if !mine_only(ws) || !client_customized(ws) { panic("switch") }
+  if mine_only(json("{\"ui_config\":{\"chats_mine_only\":false}}")) || !mine_only(json("{\"ui_config\":null}")) { panic("mine only by default") }
+  if narrowed_count(json("{\"ui_config\":{\"chats_mine_only\":false}}")) != 1 || narrowed_count(json("{\"ui_config\":null}")) != 0 { panic("the chat switch counted") }
+  if audience_summary(a, feature_rule(ws, "usage")) != "研发部 等 2 个部门、3 位成员、含管理员" { panic(audience_summary(a, feature_rule(ws, "usage"))) }
+  // Everyone, its managers, no one: at once, the one key alone; what it is already sends nothing.
+  set_feature(a, ws, "vault", "off")
+  if ui_body(sent).stringify() != "{\"features\":{\"vault\":\"off\"}}" { panic(ui_body(sent).stringify()) }
+  idle(a)
+  set_feature(a, ws, "backup", "all")
+  if ui_body(sent).stringify() != "{\"features\":{\"backup\":\"all\"}}" { panic(ui_body(sent).stringify()) }
+  idle(a)
+  let before = sent.length()
+  set_feature(a, ws, "board", "all")
+  set_feature(a, ws, "mcp", "off")
+  if sent.length() != before { panic("sent what it is already") }
+  set_mine_only(a, ws, false)
+  if ui_body(sent).stringify() != "{\"chats_mine_only\":false}" { panic(ui_body(sent).stringify()) }
+  idle(a)
+  // Those chosen: a new audience begins with the managers in, and is never saved naming no one.
+  let n = sent.length()
+  set_feature(a, ws, "progress", "some")
+  if sent.length() != n || a.dialog != "clientAudience" || str(a.item, "key") != "progress" || !a.checked || a.selected.length() != 0 { panic("a new audience") }
+  a.checked = false
+  if allowed(a) { panic("saved naming no one") }
+  a.selected = ["t_rd"]
+  a.team_added = ["jun"]
+  if !allowed(a) { panic("chosen") }
+  if audience_summary(a, audience_rule(a)) != "研发部、1 位成员" { panic(audience_summary(a, audience_rule(a))) }
+  submit(a)
+  if ui_body(sent).stringify() != "{\"features\":{\"progress\":{\"teams\":[\"t_rd\"],\"users\":[\"jun\"],\"managers\":false}}}" { panic(ui_body(sent).stringify()) }
+  idle(a)
+  close(a)
+  // One chosen before opens as it is.
+  open_audience(a, ws, "usage")
+  if a.selected.join(",") != "t_rd,t_research" || a.team_added.join(",") != "chen,jun,maya" || !a.checked { panic("prefilled") }
+  // A department under one checked is in through it; one checked alone is its own.
+  match checked_above(a, team(a, "t_client")) { Some(up) => if str(up, "id") != "t_rd" { panic("through " + str(up, "id")) }, None => panic("客户端 not through 研发部") }
+  if checked_above(a, team(a, "t_rd")) is Some(_) || checked_above(a, team(a, "t_oncall")) is Some(_) { panic("through nothing") }
+  // The people chosen come first, one no longer active too, so each can be taken out; then the other active ones.
+  a.team_added = ["noor", "chen", "gone"]
+  let people = audience_people(a)
+  let subs : Array[String] = []
+  for m in people { subs.push(str(m, "sub")) }
+  let mut chen = 0
+  for x in subs { if x == "chen" { chen += 1 } }
+  if subs.length() < 3 || subs[0] != "noor" || subs[1] != "chen" || subs[2] != "gone" || chen != 1 || has(subs, "riley") { panic(subs.join(",")) }
+  close(a)
+  // Every default back in one write.
+  open_dialog(a, "clientReset", ws)
+  if !allowed(a) { panic("reset") }
+  submit(a)
+  if ui_body(sent) != codec::Json::Null { panic("reset body") }
+}
+
+fn page_words(p : String, script~ : String = "") -> Array[String] {
+  let t = ui::Tester::tree(fn(root) { demo(root, p, false, lang="zh") }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  if script != "" {
+    match t.find_last(script) { Some(at) => t.tap(at.0, at.1), None => panic("no " + script + " on " + p) }
+    t.frame(ms=250.0)
+  }
+  let out : Array[String] = []
+  for r in t.text_runs() { out.push(r.text) }
+  t.dispose()
+  out
+}
+
+test "client features: its managers change them from each row's menu, whoever else reads the workspace sees where each stands and changes nothing" {
+  let sent : Array[String] = []
+  let a = client_app(sent, "workspace_client_auditor")
+  a.info = sample("workspace_client_auditor", false).info
+  let ws = current_space(a)
+  if manages_space(a, ws) { panic("an auditor manages") }
+  set_feature(a, ws, "vault", "off")
+  set_mine_only(a, ws, false)
+  open_audience(a, ws, "usage")
+  if sent.length() != 0 || a.dialog != "" { panic("an auditor wrote") }
+  let read = page_words("workspace_client_auditor")
+  if has(read, "工作区设置") || !has(read, "客户端功能") || !has(read, "企业受控功能") || !has(read, "已开放 3 / 10") { panic("an auditor's page: " + read.join("|")) }
+  if has(read, "恢复企业默认") || !has(read, "全员可见") || !has(read, "指定范围") || !has(read, "已关闭") || !has(read, "仅管理员") { panic("an auditor's controls") }
+  // The audience dialog's title is its own; the feature, and each person's name and address, are said apart, never joined by a dot.
+  let dialog = page_words("clientAudience")
+  if !has(dialog, "指定可见范围") || !has(dialog, "用量统计") || !has(dialog, "Chen Wei") || !has(dialog, "chen@example.com") || !has(dialog, "继承自 研发部") || !has(dialog, "生效范围：研发部 等 2 个部门、3 位成员、含管理员") { panic("the audience dialog: " + dialog.join("|")) }
+  for w in dialog { if w.contains(" · ") || w.contains("·") { panic("joined by a dot: " + w) } }
+  let own = page_words("workspace_client")
+  if !has(own, "工作区设置") || !has(own, "恢复企业默认") || has(own, "指定部门或成员…") { panic("a manager's controls") }
+  // A row's control opens the four, each default marked, the one it is checked.
+  let menu = page_words("workspace_client", script="仅管理员")
+  if !has(menu, "指定部门或成员…") || !has(menu, "默认") || !has(menu, "已关闭") { panic("the menu: " + menu.join("|")) }
+}
+
+test "client features: every row's control and the audience dialog's columns stay inside the page and apart, on a phone and a wide screen" {
+  let scopes = ["全员可见", "仅管理员", "指定范围", "已关闭", "已隐藏"]
+  for narrow in [false, true] {
+    for p in ["workspace_client", "workspace_client_daily", "clientAudience"] {
+      let w = if narrow { 390.0 } else { 1440.0 }
+      let t = ui::Tester::tree(fn(root) { demo(root, p, false, lang="zh") }, w=w, h=if narrow { 844.0 } else { 900.0 })
+      t.frame(ms=250.0)
+      let runs = t.text_runs()
+      let mut seen = 0
+      for r in runs {
+        if r.x0 < 0.0 || r.x1 > w { panic(p + " cut: " + r.text + " at " + r.x0.to_string() + ".." + r.x1.to_string()) }
+        // (beneath a dialog the page's own words lie under the dialog's: only the page's are held apart)
+        if !has(scopes, r.text) || p == "clientAudience" { continue }
+        seen += 1
+        for o in runs {
+          if o.text == r.text && o.x0 == r.x0 && o.top == r.top { continue }
+          if o.x0 < r.x1 && r.x0 < o.x1 && o.top < r.bottom && r.top < o.bottom { panic(p + " overlap: " + r.text + " and " + o.text) }
+        }
+      }
+      if p != "clientAudience" && seen < 4 { panic(p + " scopes not shown: " + seen.to_string()) }
+      if p == "clientAudience" {
+        // (side by side on a wide screen, the people's list beside the departments' at the same height; stacked on a phone)
+        // (the dialog's heads, below its toggle: the page's own words beneath it say the same)
+        let head = fn(s : String, below : Double) -> (Double, Double, Double) {
+          for r in runs { if r.text == s && r.top > below { return (r.x0, r.x1, r.top) } }
+          panic("no " + s)
+        }
+        let (_, _, toggle_top) = head("同时对工作区管理员可见", 0.0)
+        let (_, teams_x1, teams_top) = head("部门", toggle_top)
+        let (people_x0, _, people_top) = head("成员", toggle_top)
+        if narrow { if people_top <= teams_top { panic("stacked") } } else if people_x0 <= teams_x1 || (people_top - teams_top).abs() > 1.0 { panic("side by side: " + people_x0.to_string() + " " + teams_x1.to_string() + " " + people_top.to_string() + " " + teams_top.to_string()) }
+      }
+      t.assert_ui_craft(label=p + (if narrow { " narrow" } else { "" }))
+      t.dispose()
+    }
+  }
 }

@@ -6,7 +6,11 @@
 // overview let go of followed makes them all again too (`rows_accounted`), so a writer that forgets to say what it
 // wrote shows nothing old. In one making of them in `ROWS_SAMPLED`, a row kept is made again and held to it: one that
 // differs lets go of the workspace's rows and is told (`core.rows_memo.mismatch`). Under `rows_shadow` (the core's
-// tests) every row kept is held so.
+// tests) every row kept is held so. A row made again where its overview's version stands (its link, its listing, the
+// minute or what every row is made of moved, or its link came up or went down) reads nothing of the stations' tables:
+// what it read of them (`StationRowDb`) is kept beside it, its puts shown over it again as it is made (`held`, counted
+// by `held_reads`), and held to them read again where a kept row would be. The rows that read the tables read them at
+// once (`preload_station_row_addrs`).
 
 import "base_codec"
 import "present"
@@ -16,6 +20,14 @@ import "views"
 
 /// One making of the rows in this many holds the first row it keeps to it made again.
 let ROWS_SAMPLED : Int = 64
+
+/// What a station's row read of the stations' tables: whether its overview is readable (`station_fit`), and its
+/// `row` and `software` parts as stored (`station_part`), none where absent, before any put is shown over them.
+struct StationRowDb {
+  fit : Option[Bool]
+  row : Option[base_codec::Json]
+  software : Option[base_codec::Json]
+}
 
 /// One station's row as last made, and what it was made of.
 struct StationRowMade {
@@ -33,7 +45,106 @@ struct StationRowMade {
   // (what its silence was asked with, and said)
   silent_unreadable : Bool
   silent : Bool
+  db : StationRowDb
   row : base_codec::Json
+}
+
+/// What a station's row is made of now, read of each before any row is made (`station_row_ask`), and what of it is
+/// kept: the row whole (`kept`), or, where only what is not of the stations' tables moved, what it read of them (`held`).
+struct StationRowAsk {
+  idx : Int
+  s : present::StationInfo
+  state : String
+  cause : Option[String]
+  link_message : Option[String]
+  host_shaped : base_codec::Json
+  host_unreadable : Bool
+  way : base_codec::Json
+  shown_host : base_codec::Json
+  safe : base_codec::Json
+  legacy : Bool
+  home : Option[String]
+  key : String
+  info : String
+  link : String
+  version : Int64
+  minute : String
+  kept : Option[StationRowMade]
+  held : Option[StationRowDb]
+}
+
+/// What `s`'s row is made of now and what of it is kept (`station_rows_of`). What a row read of the stations' tables
+/// stands while its overview's version does (every overview write that moves its fit, row or software moves it:
+/// `overview_changes_station_row`, and a write no overview let go of said lets go of every row), whichever its link was
+/// (the row kept beside it, under its link's other side).
+fn ClientCore::station_row_ask(
+  self : ClientCore,
+  idx : Int,
+  s : present::StationInfo,
+  ws_prefix : String,
+  whole : String,
+  trusted : Bool,
+  safe_guard : Option[(Array[String], Array[String], Bool)],
+  owner : Bool,
+  homes : Map[String, String],
+  host : TopicHost,
+) -> StationRowAsk {
+  let address = s.address
+  let (state, _, cause) = self.station_link_of(address)
+  let (host_shaped, host_unreadable, way, shown_host) = self.host_row_parts(address)
+  let online = s.online
+  let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
+  let safe = self.station_safe_mode_block(address, safe_guard, version, owner, false)
+  let link_message = match self.station_links.get(address) { Some(seen) => seen.message; None => None }
+  let legacy = !online && !present::cj_none(safe) && self.station_legacy_lock_wait(address, cause, link_message)
+  let home = if s.joined { homes.get(s.id) } else { None }
+  let key = ws_prefix + address + "\u{1}" + online.to_string()
+  let info = rows_info(s)
+  let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + link_message.unwrap_or("\u{2}")
+  let row_version = self.overview_cache.row_versions.get(address).unwrap_or(0L)
+  let minute = rows_clock(s, host.now_ms, host.utc_offset_min, host.lang)
+  let memo = self.overview_cache.station_rows
+  let mut kept : Option[StationRowMade] = None
+  let mut held : Option[StationRowDb] = None
+  if trusted {
+    match memo.rows.get(key) {
+      Some(m) if m.version == row_version => {
+        held = Some(m.db)
+        if m.whole == whole && m.info == info && m.link == link && m.host_unreadable == host_unreadable &&
+        m.legacy == legacy && m.home == home && m.clock == minute && present::cj_eq(m.host, shown_host) &&
+        present::cj_eq(m.way, way) && present::cj_eq(m.safe, safe) &&
+        self.host_silent(address, online, present::cj_none(host_shaped), m.silent_unreadable, host.now_ms) == m.silent {
+          kept = Some(m)
+        }
+      }
+      _ =>
+      match memo.rows.get(ws_prefix + address + "\u{1}" + (!online).to_string()) {
+        Some(m) if m.version == row_version => held = Some(m.db)
+        _ => ()
+      }
+    }
+  }
+  StationRowAsk::{
+    idx,
+    s,
+    state,
+    cause,
+    link_message,
+    host_shaped,
+    host_unreadable,
+    way,
+    shown_host,
+    safe,
+    legacy,
+    home,
+    key,
+    info,
+    link,
+    version: row_version,
+    minute,
+    kept,
+    held: if kept.is_some() { None } else { held },
+  }
 }
 
 /// The stations' rows kept, by station and whether its link was up (the stations' topic and a new chat's page ask
@@ -56,6 +167,8 @@ pub struct StationRowsMemo {
   kept_by_ws : Map[String, Int]
   pub mut made : Int
   pub mut reused : Int
+  // (rows made again of what they read of the stations' tables, kept: `StationRowDb`)
+  pub mut held_reads : Int
   pub mut unaccounted : Int
   pub mut mismatched : Int
   pub mut shadow : Bool
@@ -79,6 +192,7 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     kept_by_ws: Map::new(),
     made: 0,
     reused: 0,
+    held_reads: 0,
     unaccounted: 0,
     mismatched: 0,
     shadow: false,

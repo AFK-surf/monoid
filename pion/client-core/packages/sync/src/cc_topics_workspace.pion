@@ -258,7 +258,21 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
   let rows : Array[base_codec::Json] = []
   let ws_prefix = ws + "\u{1}"
   self.preload_hosts(stations)
-  let preloaded = self.preload_station_rows(stations, ws_prefix)
+  // (what each row is made of now, then what the rows neither kept nor held read of the stations' tables, at once)
+  let asks : Array[StationRowAsk] = []
+  let reads : Array[String] = []
+  for idx in 0..<stations.length() {
+    let s = stations[idx]
+    if !self.can_read_station(s.address) {
+      continue
+    }
+    let ask = self.station_row_ask(idx, s, ws_prefix, whole, trusted, safe_guard, owner, homes, host)
+    if trusted && ask.kept.is_none() && ask.held.is_none() && self.can_read_station_key(s.address, "chats:" + s.address) {
+      reads.push(s.address)
+    }
+    asks.push(ask)
+  }
+  let preloaded = self.preload_station_row_addrs(reads)
   // (one making in `ROWS_SAMPLED` per workspace holds a rotating station's row kept to it made again; every row, under `rows_shadow`)
   let ws_kept = memo.kept_by_ws.get(ws).unwrap_or(0) + 1
   memo.kept_by_ws.set(ws, ws_kept)
@@ -267,74 +281,61 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
   } else {
     -1
   }
-  for idx in 0..<stations.length() {
-    let s = stations[idx]
+  let now = host.now_ms
+  // (a row kept that differs from it made again lets go of the workspace's: the rows after it made again of the tables)
+  let mismatched = memo.mismatched
+  for ask in asks {
+    let lost = memo.mismatched != mismatched
+    let kept = if lost { None } else { ask.kept }
+    let held = if lost { None } else { ask.held }
+    let s = ask.s
     let address = s.address
-    if !self.can_read_station(address) {
-      continue
-    }
-    let (state, _, cause) = self.station_link_of(address)
-    let (host_shaped, host_unreadable, way, shown_host) = self.host_row_parts(address)
-    let host_none = present::cj_none(host_shaped)
     let online = s.online
-    let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
-    let safe_mode_block = self.station_safe_mode_block(address, safe_guard, version, owner, false)
-    let link_message = match self.station_links.get(address) { Some(seen) => seen.message; None => None }
-    let legacy = !online && !present::cj_none(safe_mode_block) && self.station_legacy_lock_wait(address, cause, link_message)
-    let home = if s.joined { homes.get(s.id) } else { None }
-    let key = ws_prefix + address + "\u{1}" + online.to_string()
-    let info = rows_info(s)
-    let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + link_message.unwrap_or("\u{2}")
-    let row_version = self.overview_cache.row_versions.get(address).unwrap_or(0L)
-    let minute = rows_clock(s, host.now_ms, host.utc_offset_min, host.lang)
-    let now = host.now_ms
-    let kept = if !trusted {
-      None
-    } else {
-      match memo.rows.get(key) {
-        Some(m) => if m.version == row_version && m.whole == whole && m.info == info && m.link == link && m.host_unreadable == host_unreadable &&
-        m.legacy == legacy && m.home == home && m.clock == minute && present::cj_eq(m.host, shown_host) &&
-        present::cj_eq(m.way, way) && present::cj_eq(m.safe, safe_mode_block) &&
-        self.host_silent(address, online, host_none, m.silent_unreadable, now) == m.silent {
-          Some(m)
-        } else {
-          None
-        }
-        None => None
-      }
-    }
-    // (made: of what is kept beside its overview, as the station's row reads it)
-    let make = fn(use_batch : Bool) -> (base_codec::Json, Bool, Bool, Bool) {
+    let state = ask.state
+    let cause = ask.cause
+    let host_shaped = ask.host_shaped
+    let host_none = present::cj_none(host_shaped)
+    // (made: of what is kept beside its overview, as the station's row reads it; `held`: what it read of it before)
+    let make = fn(use_batch : Bool, held : Option[StationRowDb]) -> (base_codec::Json, Bool, Bool, Bool, StationRowDb) {
       self.overview_cache.station_rows_made += 1
       let mut read_err = false
-      // A rotating check must read the actual row, even when the choice has cached its fit.
-      let cached = if use_batch && self.can_read_station_key(address, "chats:" + address) { self.overview_cache.fit_readable.get(address) } else { None }
-      let fit = match cached {
-        Some(v) => v
-        None => match self.overview_readable_result(address) {
-          sql::SqlResult::Ok(v) => v
-          sql::SqlResult::Err(_) => {
-            read_err = true
-            None
+      let db_in = match held {
+        Some(d) => d
+        None => {
+          // A rotating check must read the actual row, even when the choice has cached its fit.
+          let cached = if use_batch && self.can_read_station_key(address, "chats:" + address) { self.overview_cache.fit_readable.get(address) } else { None }
+          let fit = match cached {
+            Some(v) => v
+            None => match self.overview_readable_result(address) {
+              sql::SqlResult::Ok(v) => v
+              sql::SqlResult::Err(_) => {
+                read_err = true
+                None
+              }
+            }
           }
+          let part = fn(column : String) -> Option[base_codec::Json] {
+            match store::station_view_part_text_result(self.db, address, column) {
+              sql::SqlResult::Ok(Some(t)) =>
+              match store::station_part_parsed(t) {
+                base_codec::Json::Null => None
+                v => Some(v)
+              }
+              sql::SqlResult::Ok(None) => None
+              sql::SqlResult::Err(_) => {
+                read_err = true
+                None
+              }
+            }
+          }
+          let row = part("row")
+          StationRowDb::{ fit, row, software: part("software") }
         }
       }
-      let part = fn(column : String) -> Option[base_codec::Json] {
-        match store::station_view_part_text_result(self.db, address, column) {
-          sql::SqlResult::Ok(Some(t)) =>
-          match store::station_part_parsed(t) {
-            base_codec::Json::Null => None
-            v => Some(self.puts_overview_shown(address, v))
-          }
-          sql::SqlResult::Ok(None) => None
-          sql::SqlResult::Err(_) => {
-            read_err = true
-            None
-          }
-        }
+      let shown = fn(v : Option[base_codec::Json]) -> Option[base_codec::Json] {
+        match v { Some(x) => Some(self.puts_overview_shown(address, x)); None => None }
       }
-      let row = part("row")
-      let software = part("software")
+      let software = shown(db_in.software)
       let asked : Array[(Bool, Bool)] = []
       let page = present::StationPageIn::{
         ws,
@@ -344,17 +345,17 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         link_state: state,
         link_last: None,
         link_cause: cause,
-        link_message,
-        legacy_lock_wait: legacy,
+        link_message: ask.link_message,
+        legacy_lock_wait: ask.legacy,
         link_retrying: false,
         link_old: None,
-        safe_mode_block,
+        safe_mode_block: ask.safe,
         mine: mine(s.id),
         in_beta,
-        home,
+        home: ask.home,
         host: host_shaped,
-        host_unreadable,
-        way,
+        host_unreadable: ask.host_unreadable,
+        way: ask.way,
         silent: fn(unreadable : Bool) -> Bool {
           let said = self.host_silent(address, online, host_none, unreadable, now)
           asked.push((unreadable, said))
@@ -363,49 +364,65 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
       }
       let input = present::StationRowIn::{
         page,
-        row,
-        overview_unreadable: fit == Some(false),
+        row: shown(db_in.row),
+        overview_unreadable: db_in.fit == Some(false),
         updatable: match software { Some(sw) => views::can_update_station(sw); None => false },
       }
       let made = present::station_row_view(input, clock)
       let (silent_unreadable, silent) = if asked.length() > 0 { asked[asked.length() - 1] } else { (false, false) }
-      (made, silent_unreadable, silent, read_err)
+      (made, silent_unreadable, silent, read_err, db_in)
+    }
+    // (a row kept, or made of what it read of the stations' tables, is held to it made again of them)
+    let checked = fn(kept : base_codec::Json) -> Option[base_codec::Json] {
+      let do_sample = sample_idx >= 0 && ask.idx >= sample_idx
+      if memo.shadow || do_sample {
+        if do_sample {
+          sample_idx = -1
+        }
+        let (made, _, _, sample_err, _) = make(false, None)
+        if !sample_err && !self.rows_checked(ws, kept, made) {
+          return Some(made)
+        }
+      }
+      None
     }
     match kept {
       Some(m) => {
         memo.reused += 1
-        let do_sample = sample_idx >= 0 && idx >= sample_idx
-        if memo.shadow || do_sample {
-          if do_sample {
-            sample_idx = -1
-          }
-          let (made, _, _, sample_err) = make(false)
-          if !sample_err && !self.rows_checked(ws, m.row, made) {
-            rows.push(made)
-            continue
-          }
-        }
-        rows.push(m.row)
+        rows.push(checked(m.row).unwrap_or(m.row))
       }
       None => {
         memo.made += 1
-        let (made, silent_unreadable, silent, read_err) = make(preloaded)
+        if held.is_some() {
+          memo.held_reads += 1
+        }
+        let (made, silent_unreadable, silent, read_err, db_in) = make(preloaded, held)
+        if held.is_some() {
+          match checked(made) {
+            Some(again) => {
+              rows.push(again)
+              continue
+            }
+            None => ()
+          }
+        }
         if trusted && !read_err {
           memo.rows.remove(ws_prefix + address + "\u{1}" + (!online).to_string())
-          memo.rows.set(key, StationRowMade::{
+          memo.rows.set(ask.key, StationRowMade::{
             whole,
-            version: row_version,
-            info,
-            link,
-            host: shown_host,
-            host_unreadable,
-            way,
-            safe: safe_mode_block,
-            legacy,
-            home,
-            clock: minute,
+            version: ask.version,
+            info: ask.info,
+            link: ask.link,
+            host: ask.shown_host,
+            host_unreadable: ask.host_unreadable,
+            way: ask.way,
+            safe: ask.safe,
+            legacy: ask.legacy,
+            home: ask.home,
+            clock: ask.minute,
             silent_unreadable,
             silent,
+            db: db_in,
             row: made,
           })
         }

@@ -327,9 +327,9 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let active_stop = host_runtime::CancelToken::new()
   let cancelled_stop = host_runtime::CancelToken::new()
   host_runtime::cancel(cancelled_stop)
-  let r_unreached = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false, stopping: false, no_bytes: false }
-  let r_replied = host_mesh::PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
-  let r_stopping = host_mesh::PeerReply::{ token: 0L, result: Err("peer stopping"), unreached: true, stopped: true, stopping: true, no_bytes: false }
+  let r_unreached = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let r_replied = host_mesh::PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let r_stopping = host_mesh::PeerReply::{ token: 0L, result: Err("peer stopping"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
   debug_assert(is_peer_reply_unreached(r_unreached, active_stop, "dial failed"), "transport failure marks unreached")
   debug_assert(!is_peer_reply_unreached(r_replied, active_stop, "peer request timed out"), "non-unreached reply does not mark")
   debug_assert(!is_peer_reply_unreached(r_stopping, active_stop, "peer stopping"), "handover stopping does not mark")

@@ -218,7 +218,7 @@ fn rg_copies(data : String, ws : String, peers : Array[String]) -> Copies {
 fn rg_level(c : Copies, ws : String, peer : String, now : Bool, at : Int64) -> Unit {
   c.level_on(
     ws, peer, now, false,
-    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ why: "station unreachable", unreached: true }) },
+    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ refused: false, why: "station unreachable", unreached: true }) },
     fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
     fn() -> Int64 { at },
     fn(_m : String) -> Unit { () },
@@ -237,7 +237,7 @@ test "retry gate: a keeper failing is waited for across restarts as it was, and 
   let peer = c.targets(ws)[0]
   let key = ws + "\nstation:" + peer
   let fail = fn(cp : Copies, at : Int64) -> Unit {
-    cp.on_level_error(ws, peer, cp.keeping_of(ws + "\n" + peer), Failed::{ why: "station unreachable", unreached: true }, fn() -> Int64 { at }, Some("was"), "offline", "peer",
+    cp.on_level_error(ws, peer, cp.keeping_of(ws + "\n" + peer), Failed::{ refused: false, why: "station unreachable", unreached: true }, fn() -> Int64 { at }, Some("was"), "offline", "peer",
       fn(_a : Bool) -> (String, Bool) { ("offline", false) }, fn(_m : String) -> Unit { () }, fn() -> Unit { () })
   }
   fail(c, RG_T0 - 15000L)
@@ -259,7 +259,7 @@ test "retry gate: a keeper failing is waited for across restarts as it was, and 
   let up = rg_copies(data, ws, peers)
   up.heard_on(
     peer, ws, true,
-    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ why: "station unreachable", unreached: true }) },
+    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { Err(Failed::{ refused: false, why: "station unreachable", unreached: true }) },
     fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
     fn() -> Int64 { RG_T0 + 22000L },
     fn(_m : String) -> Unit { () },
