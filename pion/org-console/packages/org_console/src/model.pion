@@ -278,7 +278,9 @@ fn reader(a : App) -> Bool { has_org_perm(a, "audit.read") }
 // What the caller may do here and how the organization stands, as one key: a view made of it is made again as it
 // changes (a role given or taken, the organization suspended, a guardrail moved).
 fn perm_key(a : App) -> String {
-  [str(a.info, "status"), my_perms(a).stringify(), str(a.info, "guests_policy"), str(a.info, "xshare_policy"), str(a.info, "oneway_policy")].join("|")
+  let key = [str(a.info, "status"), my_perms(a).stringify()]
+  for g in guardrails { key.push(str(a.info, g)) }
+  key.join("|")
 }
 
 // The roles and their holders as they stand: one replaced by another of as many changes it.
@@ -730,43 +732,8 @@ fn stay_longer(x : (Bool, Option[Int64]), y : (Bool, Option[Int64])) -> Bool {
 // Whether `x` is no longer than `y` with one more rule ending at `ends` (None: for good) beside it.
 fn stay_covers(y : (Bool, Option[Int64]), ends : Option[Int64]) -> Bool { !stay_longer((true, ends), y) }
 
-// How account `sub` is in the open workspace now (`a.review`'s sources): at all, and as its admin.
-fn review_stays(a : App, sub : String) -> ((Bool, Option[Int64]), (Bool, Option[Int64])) {
-  for m in rows(a.review, "members") {
-    if str(m, "sub") != sub { continue }
-    let any : Array[Option[Int64]] = []
-    let admin : Array[Option[Int64]] = []
-    let sources = rows(m, "sources")
-    // (a review from before its sources says the strongest role and its end alone)
-    if sources.length() == 0 {
-      any.push(secs(get(m, "expires_at")))
-      if str(m, "role") == "admin" { admin.push(secs(get(m, "expires_at"))) }
-    }
-    for x in sources {
-      any.push(secs(get(x, "expires_at")))
-      if str(x, "role") == "admin" { admin.push(secs(get(x, "expires_at"))) }
-    }
-    return (stay_of(any), stay_of(admin))
-  }
-  ((false, None), (false, None))
-}
-
-// Whether a rule over the open workspace (`role`, ending at `ends`) naming a team or a person would let one of the
-// caller's accounts in longer than it is now, at all or as its admin: the cloud's `#guardSelf` refuses it but as an
-// intervention, said here before it is asked.
-fn rule_lets_self_longer(a : App, kind : String, who : String, role : String, ends : Option[Int64]) -> Bool {
-  for sub in active_my_subs(a) {
-    let hit = if kind == "team" { sub_in_team(a, sub, who) } else { sub == who }
-    if !hit { continue }
-    let (any, admin) = review_stays(a, sub)
-    if !stay_covers(any, ends) || role == "admin" && !stay_covers(admin, ends) { return true }
-  }
-  false
-}
-
-// Whether putting account `sub` (the caller's own) into `teams` would let it into a workspace longer than it is, by
-// a workspace's rule one of those teams' line holds (but an intervention: two hours at most, with its reason), as
-// `#guardSelf` refuses it. The cloud's own word first (each team's `self_blocked_subs` in the list read, which a
+// Whether putting account `sub` (the caller's own) into `teams` would let it into a workspace the caller does not
+// manage longer than it is, by a workspace's rule one of those teams' line holds, as `#guardSelf` refuses it. The cloud's own word first (each team's `self_blocked_subs` in the list read, which a
 // reader of no workspace rules has too), then what the bindings the caller sees say of several teams together.
 fn team_enter_breaks_self(a : App, sub : String, teams : Array[String]) -> Bool {
   if !has(active_my_subs(a), sub) { return false }
@@ -779,8 +746,9 @@ fn team_enter_breaks_self(a : App, sub : String, teams : Array[String]) -> Bool 
 }
 
 // Whether account `sub`, of the teams `held` now (each with its line) and of `then` after a change, is let into a
-// workspace longer by it but as an intervention (`#guardSelf`, read of the bindings the caller sees): its own rules
-// and those of `then`'s teams after, its own and `held`'s before.
+// workspace longer by it than the caller may let it (`#guardSelf`, read of the bindings the caller sees): one it does
+// not manage at all, or manages for a while, by a rule outlasting that while (`#selfRefusal`); its own rules and those
+// of `then`'s teams after, its own and `held`'s before.
 fn held_lets_self_longer(a : App, sub : String, held : Array[String], then : Array[String]) -> Bool {
   let now = (ui::wall_ms() / 1000.0).to_int64()
   let spaces : Array[String] = []
@@ -788,10 +756,13 @@ fn held_lets_self_longer(a : App, sub : String, held : Array[String], then : Arr
     if str(b, "scope_type") == "workspace" && str(b, "principal_type") == "team" && has(then, str(b, "principal_id")) && !has(held, str(b, "principal_id")) && !has(spaces, str(b, "scope_id")) { spaces.push(str(b, "scope_id")) }
   }
   for ws in spaces {
-    // (each rule holding now: whether it is the account's already, an admin's, until when, and why)
+    let manages = can_team(a, "workspaces.manage", str(space(a, ws), "team_id"))
+    let cap = binding_cap(a, "ws_member", "workspace", ws)
+    if manages && cap is None { continue }
+    // (each rule holding now: whether it is the account's already, an admin's, and until when)
     let was_any : Array[Option[Int64]] = []
     let was_admin : Array[Option[Int64]] = []
-    let after : Array[(Bool, Option[Int64], String)] = []
+    let after : Array[(Bool, Option[Int64])] = []
     for b in a.bindings {
       if str(b, "scope_type") != "workspace" || str(b, "scope_id") != ws { continue }
       let ends = secs(get(b, "expires_at"))
@@ -803,7 +774,7 @@ fn held_lets_self_longer(a : App, sub : String, held : Array[String], then : Arr
         was_any.push(ends)
         if admin { was_admin.push(ends) }
       }
-      if own || team_id != "" && has(then, team_id) { after.push((admin, ends, str(b, "reason"))) }
+      if own || team_id != "" && has(then, team_id) { after.push((admin, ends)) }
     }
     let now_any : Array[Option[Int64]] = []
     let now_admin : Array[Option[Int64]] = []
@@ -811,18 +782,26 @@ fn held_lets_self_longer(a : App, sub : String, held : Array[String], then : Arr
       now_any.push(r.1)
       if r.0 { now_admin.push(r.1) }
     }
-    // (what lets it in longer, each level to its own end: every rule of that level then an intervention's, two hours at
-    // most with its reason, by one managing the workspace)
-    let giving : Array[(Bool, Option[Int64], String)] = []
-    if stay_longer(stay_of(now_admin), stay_of(was_admin)) { for r in after { if r.0 { giving.push(r) } } }
-    if stay_longer(stay_of(now_any), stay_of(was_any)) { for r in after { giving.push(r) } }
-    if giving.length() == 0 { continue }
-    if !can_team(a, "workspaces.manage", str(space(a, ws), "team_id")) { return true }
-    for r in giving {
-      match r.1 {
-        None => return true
-        Some(t) => if t - now > 7200L || r.2 == "" { return true }
+    // (let in longer, each level to its own end: by one not managing it at all, or by a rule past its own end)
+    let longer_admin = stay_longer(stay_of(now_admin), stay_of(was_admin))
+    let longer_any = stay_longer(stay_of(now_any), stay_of(was_any))
+    if !manages && (longer_admin || longer_any) { return true }
+    match cap {
+      Some(until) => {
+        if longer_admin && outlasts(now_admin, until) || longer_any && outlasts(now_any, until) { return true }
       }
+      None => ()
+    }
+  }
+  false
+}
+
+// Whether any of `ends` (None: for good) is past `until`.
+fn outlasts(ends : Array[Option[Int64]], until : Int64) -> Bool {
+  for e in ends {
+    match e {
+      None => return true
+      Some(t) => if t > until { return true }
     }
   }
   false
@@ -1255,12 +1234,26 @@ fn read_info(a : App) -> (String, (codec::Json) -> Unit) {
 
 // Whether the caller holds anything here a console is for: a role, or a permission over the organization or a team.
 // (an answer naming no roles at all says nothing of them: only one saying none lets the organization go)
-fn has_console_access(a : App) -> Bool {
+fn has_console_access(a : App) -> Bool { console_access(a.info) }
+
+// (the pages drawn once the organization is read, and while it gives the caller a console)
+fn console_shown(a : App) -> Bool {
   match get(a.info, "roles") {
+    codec::Json::Array(_) => console_access(a.info)
+    _ => false
+  }
+}
+
+// Whether an organization as read (`info`, or an item of `/v1/orgs`) gives its reader a console: a role of the control
+// plane there, or a permission over it or a team of it (a cloud from before saying no roles at all: as it was).
+fn console_access(info : codec::Json) -> Bool {
+  match get(info, "roles") {
     codec::Json::Array(_) => ()
     _ => return true
   }
-  rows(a.info, "roles").length() > 0 || is_owner(a) || words_of(my_perms(a), "org").length() > 0 || team_perms(a).length() > 0
+  let perms = get(info, "my_permissions")
+  let owner = match get(perms, "owner") { codec::Json::True => true, _ => false }
+  rows(info, "roles").length() > 0 || owner || words_of(perms, "org").length() > 0 || pairs(get(perms, "teams")).length() > 0
 }
 
 fn leave_audit(a : App) -> Unit {
@@ -1432,7 +1425,7 @@ fn choose(a : App, id : String, tab : String) -> Unit {
 // The organizations the caller has a console for (those it holds a role in), kept in the switcher.
 fn console_orgs(v : codec::Json) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
-  for o in rows(v, "orgs") { if rows(o, "roles").length() > 0 { out.push(o) } }
+  for o in rows(v, "orgs") { if console_access(o) { out.push(o) } }
   out
 }
 

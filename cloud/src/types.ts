@@ -452,11 +452,12 @@ export interface OrgTeamView {
   members: number;
   /** The bindings in force deleting it takes with it (on it, or over its subtree), whoever reads: a count alone. */
   bindings?: number;
-  /** In a list read: the reader's own accounts (but a suspended one) that putting into it the cloud would refuse but as an
-   * intervention (`#guardSelf`), so a console says so before asking; never which workspace or whose rule. */
+  /** In a list read: the reader's own accounts (but a suspended one) that putting into it the cloud would refuse, it
+   * opening a workspace the reader does not manage (`#guardSelf`), so a console says so before asking; never which
+   * workspace or whose rule. */
   self_blocked_subs?: string[];
   /** In a list read: the parents it may not be moved under, its subtree holding one of the reader's active accounts
-   * that the move would let in longer but as an intervention (`#guardSelf`). */
+   * that the move would let into a workspace the reader does not manage (`#guardSelf`). */
   self_move_blocked?: string[];
 }
 

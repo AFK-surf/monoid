@@ -1,7 +1,7 @@
 // RFD v4.1's control plane (src/directory/org-iam.ts, src/directory/orgs.ts `#mayBind`, `#guardInherit`, `#guardSelf`,
 // `#mayHandle`, `#mayPlace`, roles and bindings, src/org-api.ts): each red-team case of its review held, adversarially.
 // Nobody gives what they do not hold nor for longer (P0-2c), `bindings.manage` opens no workspace (P1-1), oneself into
-// a workspace is break-glass however it is done (P0-2a/b), HR moves people but borrows no role and is frozen by none
+// a workspace only by one managing it, however it is done (P0-2a/b), HR moves people but borrows no role and is frozen by none
 // (P0-1), moving a team moves its assets only between who manage them (P1-4), a role changes only within what its
 // changer holds and could bind (P1-2), HR suspends no admin (P1-3), infrastructure's people place no agent station
 // (P0-3), nothing is left naming what is gone (P1-5); bindings end on time, what the caller may do is said exactly, the
@@ -52,6 +52,36 @@ test("P0-2c a one-hour admin gives nobody anything for longer than its own hour,
   }
 });
 
+test("P0-2c a one-hour admin lets itself in by a team no longer than its own hour: joining, moving its team, or told so before", async () => {
+  const h = await harness();
+  try {
+    const { org, olga } = await orgSetUp(h);
+    const { calls: { tim }, subs } = await joined(h, olga, org, ["tim"]);
+    const now = h.now();
+    await json(bind(olga, org, userBinding(subs.tim!, "org_admin", { expires_at: now + 3600 })));
+    const ws = await orgWorkspace(olga, org, "Prod");
+    const lasting = await team(olga, org, "On call");
+    const brief = await team(olga, org, "Incident");
+    const home = await team(olga, org, "Home");
+    await json(bind(olga, org, { principal_type: "team", principal_id: lasting, role_id: "ws_admin", scope_type: "workspace", scope_id: ws }));
+    await json(bind(olga, org, { principal_type: "team", principal_id: brief, role_id: "ws_member", scope_type: "workspace", scope_id: ws, expires_at: now + 1800 }));
+    await json(olga("PUT", `/v1/orgs/${org}/teams/${home}/members/${subs.tim}`));
+    // (told before it asks, as it would be refused)
+    const teams = (await json(tim!("GET", `/v1/orgs/${org}/teams`))).teams as { id: string; self_blocked_subs: string[]; self_move_blocked: string[] }[];
+    assert.deepEqual(teams.find((t) => t.id === lasting)!.self_blocked_subs, [subs.tim]);
+    assert.deepEqual(teams.find((t) => t.id === brief)!.self_blocked_subs, []);
+    assert.deepEqual(teams.find((t) => t.id === home)!.self_move_blocked, [lasting]);
+    assert.deepEqual(await refused(tim!("PUT", `/v1/orgs/${org}/teams/${lasting}/members/${subs.tim}`)), [403, "forbidden"]);
+    assert.deepEqual(await refused(tim!("PATCH", `/v1/orgs/${org}/teams/${home}`, { parent_id: lasting })), [403, "forbidden"]);
+    assert.deepEqual(await iamOf(h, ws), []);
+    // A team's rule ending within its hour lets it in as a binding of its own would.
+    await json(tim!("PUT", `/v1/orgs/${org}/teams/${brief}/members/${subs.tim}`));
+    assert.deepEqual(await iamOf(h, ws), [`${subs.tim}:member`]);
+  } finally {
+    await h.close();
+  }
+});
+
 test("P1-1 bindings.manage opens no workspace: a binder neither lets anyone in nor out, nor gives what it does not hold", async () => {
   const h = await harness();
   try {
@@ -74,36 +104,33 @@ test("P1-1 bindings.manage opens no workspace: a binder neither lets anyone in n
   }
 });
 
-test("P0-2a an admin binding a workspace to its own team, or to one it makes of itself, steps in by break-glass alone", async () => {
+test("P0-2a an admin binding a workspace to its own team, or joining a team bound to one, is let in as by any binding, written so", async () => {
   const h = await harness();
   try {
     const { org, sub, adam, aud } = await orgSetUp(h);
     const ws = await orgWorkspace(adam, org, "Prod");
     const me = await team(adam, org, "Just me");
     await json(adam("PUT", `/v1/orgs/${org}/teams/${me}/members/${sub.adam}`));
-    const now = h.now();
-    const asTeam = (more: Record<string, unknown>) => bind(adam, org, { principal_type: "team", principal_id: me, role_id: "ws_admin", scope_type: "workspace", scope_id: ws, ...more });
-    assert.deepEqual(await refused(asTeam({})), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(asTeam({ expires_at: now + 3 * 3600, reason: "x" })), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(asTeam({ expires_at: now + 3600 })), [400, "reason_required"]);
-    assert.deepEqual(await iamOf(h, ws), []);
-    // A team made of others is no break-glass: for good.
+    // (it manages the workspace: for good, no reason asked)
+    await json(bind(adam, org, { principal_type: "team", principal_id: me, role_id: "ws_member", scope_type: "workspace", scope_id: ws }));
+    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:member`]);
     const ops = await team(adam, org, "Ops");
     await json(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.max}`));
-    await json(bind(adam, org, { principal_type: "team", principal_id: ops, role_id: "ws_member", scope_type: "workspace", scope_id: ws }));
-    // Now adding itself to that team is stepping in too.
-    assert.deepEqual(await refused(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`)), [403, "break_glass_required"]);
-    await json(asTeam({ expires_at: now + 3600, reason: "incident 7" }));
-    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`, `${sub.max}:member`].sort());
+    await json(bind(adam, org, { principal_type: "team", principal_id: ops, role_id: "ws_admin", scope_type: "workspace", scope_id: ws }));
+    await json(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`));
+    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`, `${sub.max}:admin`].sort());
     await h.settled();
-    const [event] = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.grant`))).events.filter((e: any) => JSON.parse(e.detail).self_included);
-    assert.equal(JSON.parse(event.detail).reason, "incident 7");
+    const granted = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.grant`))).events.map((e: any) => JSON.parse(e.detail));
+    assert.deepEqual(granted.map((d: any) => [d.principal_id, d.self_included ?? false]), [[ops, false], [me, true]]);
+    const [added] = (await json(aud("GET", `/v1/orgs/${org}/audit?action=org.team.member_add`))).events.filter((e: any) => JSON.parse(e.detail).sub === sub.adam && e.target_id === ops);
+    assert.deepEqual(JSON.parse(added.detail).self_included, [ws]);
+    assert.equal((await json(aud("GET", `/v1/orgs/${org}/audit?action=access.intervene`))).events.length, 0);
   } finally {
     await h.close();
   }
 });
 
-test("P0-2a a break-glass is never made lasting: by the same team binding again, a team's beside it, or a team joined after", async () => {
+test("P0-2a one managing a workspace makes its own intervention lasting as any binding: by the same team, a team's, a team joined or moved under", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, adam } = await orgSetUp(h);
@@ -115,21 +142,18 @@ test("P0-2a a break-glass is never made lasting: by the same team binding again,
     const asTeam = (t: string, more: Record<string, unknown>) => bind(adam, org, { principal_type: "team", principal_id: t, role_id: "ws_admin", ...onWs, ...more });
     // A: the same team binding given again, for good.
     await json(asTeam(me, { expires_at: now + 3600, reason: "incident" }));
-    assert.deepEqual(await refused(asTeam(me, { reason: "" })), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(asTeam(me, { expires_at: now + 7200 })), [400, "reason_required"]);
-    await json(asTeam(me, { expires_at: now + 7000, reason: "still on it" }));
-    assert.deepEqual((await rows(h, "SELECT expires_at FROM org_role_bindings WHERE principal_id = ? AND scope_id = ?", me, ws)), [{ expires_at: now + 7000 }]);
+    await json(asTeam(me, {}));
+    assert.deepEqual(await rows(h, "SELECT expires_at FROM org_role_bindings WHERE principal_id = ? AND scope_id = ?", me, ws), [{ expires_at: null }]);
     await json(olga("DELETE", `/v1/orgs/${org}/bindings/${(await rows(h, "SELECT id FROM org_role_bindings WHERE principal_id = ?", me))[0]!.id}`));
-    // B: its own two hours, then its team's for good beside them.
+    // B: its own two hours, then a team holding it for good joined, and a team of its own moved under one.
     await json(bind(adam, org, userBinding(sub.adam, "ws_admin", { ...onWs, expires_at: now + 3600, reason: "incident" })));
-    assert.deepEqual(await refused(asTeam(me, {})), [400, "invalid_expires"]);
-    // C: then into a team holding it for good, or a team of its own moved under one.
     const ops = await team(olga, org, "Ops");
     await json(olga("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.max}`));
     await json(bind(olga, org, { principal_type: "team", principal_id: ops, role_id: "ws_admin", ...onWs }));
-    assert.deepEqual(await refused(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`)), [403, "break_glass_required"]);
-    assert.deepEqual(await refused(adam("PATCH", `/v1/orgs/${org}/teams/${me}`, { parent_id: ops })), [403, "break_glass_required"]);
-    assert.deepEqual(await rows(h, "SELECT expires_at FROM org_role_bindings WHERE principal_type = 'team' AND scope_id = ? AND principal_id = ?", ws, me), []);
+    await json(adam("PATCH", `/v1/orgs/${org}/teams/${me}`, { parent_id: ops }));
+    await json(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`));
+    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`, `${sub.max}:admin`].sort());
+    // (its own binding stays as given: it ends, the team's keeps it in)
     const [own] = await rows(h, "SELECT expires_at FROM org_role_bindings WHERE principal_id = ? AND scope_id = ?", sub.adam, ws);
     assert.equal(own!.expires_at, now + 3600);
   } finally {
@@ -137,7 +161,7 @@ test("P0-2a a break-glass is never made lasting: by the same team binding again,
   }
 });
 
-test("P0-2a a passing admin's break-glass hides no lasting member's binding; a lasting member steps up as admin for two hours", async () => {
+test("P0-2a under its own passing admin's hour, one managing a workspace binds itself a member for good; a lasting member steps up as admin", async () => {
   const h = await harness();
   try {
     const { org, sub, olga, adam } = await orgSetUp(h);
@@ -147,12 +171,12 @@ test("P0-2a a passing admin's break-glass hides no lasting member's binding; a l
     const me = await team(adam, org, "Just me");
     await json(adam("PUT", `/v1/orgs/${org}/teams/${me}/members/${sub.adam}`));
     await json(bind(adam, org, userBinding(sub.adam, "ws_admin", { ...onWs, expires_at: now + 3600, reason: "incident" })));
-    // Under its hour as admin, a member's binding for good: by its team, or by joining a team holding one.
-    assert.deepEqual(await refused(bind(adam, org, { principal_type: "team", principal_id: me, role_id: "ws_member", ...onWs })), [400, "invalid_expires"]);
+    await json(bind(adam, org, { principal_type: "team", principal_id: me, role_id: "ws_member", ...onWs }));
     const ops = await team(olga, org, "Ops");
     await json(bind(olga, org, { principal_type: "team", principal_id: ops, role_id: "ws_member", ...onWs }));
-    assert.deepEqual(await refused(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`)), [403, "break_glass_required"]);
-    assert.deepEqual(await rows(h, "SELECT role_id, expires_at FROM org_role_bindings WHERE scope_id = ? AND principal_id IN (?, ?) ORDER BY role_id", ws, sub.adam, me), [{ role_id: "ws_admin", expires_at: now + 3600 }]);
+    await json(adam("PUT", `/v1/orgs/${org}/teams/${ops}/members/${sub.adam}`));
+    assert.deepEqual(await rows(h, "SELECT role_id, expires_at FROM org_role_bindings WHERE scope_id = ? AND principal_id IN (?, ?) ORDER BY role_id", ws, sub.adam, me),
+      [{ role_id: "ws_admin", expires_at: now + 3600 }, { role_id: "ws_member", expires_at: null }]);
     // A member for good by Olga's say steps up as admin for its hours, as ever.
     const mia = sub.mia;
     await json(bind(olga, org, userBinding(mia, "ws_member", onWs)));
@@ -183,29 +207,31 @@ test("P0-2a a break-glass by a team joined is written as one, and told to the wo
   }
 });
 
-test("P0-2b raising oneself from member to admin is break-glass too, directly or by a team, by any account of one's email", async () => {
+test("P0-2b raising oneself from member to admin, directly or by a team, by any account of one's email, is one managing the workspace's to do", async () => {
   const h = await harness();
   try {
-    const { org, sub, olga, adam } = await orgSetUp(h);
+    const { org, sub, olga, adam, aud } = await orgSetUp(h);
+    const { calls: { hr }, subs } = await joined(h, olga, org, ["hr"]);
+    await json(bind(olga, org, userBinding(subs.hr!, "people_admin")));
     const ws = await orgWorkspace(olga, org, "Prod");
     await json(bind(olga, org, userBinding(sub.adam, "ws_member", { scope_type: "workspace", scope_id: ws })));
     const eng = await team(olga, org, "Engineering");
     await json(olga("PUT", `/v1/orgs/${org}/teams/${eng}/members/${sub.adam}`));
-    assert.deepEqual(await refused(bind(adam, org, userBinding(sub.adam, "ws_admin", { scope_type: "workspace", scope_id: ws }))), [400, "invalid_expires"]);
-    assert.deepEqual(await refused(bind(adam, org, { principal_type: "team", principal_id: eng, role_id: "ws_admin", scope_type: "workspace", scope_id: ws })), [400, "invalid_expires"]);
-    // (another member of its team let in as admin, it by the same binding: break-glass all the same)
-    await json(olga("PUT", `/v1/orgs/${org}/teams/${eng}/members/${sub.max}`));
-    assert.deepEqual(await refused(bind(adam, org, { principal_type: "team", principal_id: eng, role_id: "ws_admin", scope_type: "workspace", scope_id: ws, reason: "x" })), [400, "invalid_expires"]);
-    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:member`]);
-    // Another account of Adam's email is Adam.
+    await json(olga("PUT", `/v1/orgs/${org}/teams/${eng}/members/${subs.hr}`));
+    await json(bind(adam, org, { principal_type: "team", principal_id: eng, role_id: "ws_admin", scope_type: "workspace", scope_id: ws }));
+    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`, `${subs.hr}:admin`].sort());
+    // Another account of Adam's email is Adam: his to let in, written as his own.
     await rows(h, "INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('adam-alt', 'adam@example.test', 'adam@example.test', 'Adam', 1)");
     await rows(h, "INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, 'adam-alt', 'active', 'test', 1)", org);
-    assert.deepEqual(await refused(bind(adam, org, userBinding("adam-alt", "ws_member", { scope_type: "workspace", scope_id: ws }))), [400, "invalid_expires"]);
-    // Olga raising Adam's team is no break-glass; Adam putting his other account into it is.
-    await json(bind(olga, org, { principal_type: "team", principal_id: eng, role_id: "ws_admin", scope_type: "workspace", scope_id: ws }));
-    assert.deepEqual(await iamOf(h, ws), [`${sub.adam}:admin`, `${sub.max}:admin`].sort());
-    assert.deepEqual(await refused(adam("PUT", `/v1/orgs/${org}/teams/${eng}/members/adam-alt`)), [403, "break_glass_required"]);
-    assert.ok(!(await iamOf(h, ws)).includes("adam-alt:admin"));
+    await json(bind(adam, org, userBinding("adam-alt", "ws_member", { scope_type: "workspace", scope_id: ws })));
+    await h.settled();
+    const [own] = (await json(aud("GET", `/v1/orgs/${org}/audit?action=access.grant`))).events;
+    assert.deepEqual([JSON.parse(own.detail).principal_id, JSON.parse(own.detail).self_included], ["adam-alt", true]);
+    // HR, managing people alone, puts none of its own accounts into a department a workspace lets in.
+    await rows(h, "INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('hr-alt', 'hr@example.test', 'hr@example.test', 'HR', 1)");
+    await rows(h, "INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, 'hr-alt', 'active', 'test', 1)", org);
+    assert.deepEqual(await refused(hr!("PUT", `/v1/orgs/${org}/teams/${eng}/members/hr-alt`)), [403, "forbidden"]);
+    assert.ok(!(await iamOf(h, ws)).includes("hr-alt:admin"));
   } finally {
     await h.close();
   }

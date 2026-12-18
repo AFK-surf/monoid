@@ -155,8 +155,7 @@ fn inherited_from(a : App,id : String) -> Option[(codec::Json,codec::Json)] {
 
 // Checking a department lets it in at once; one its parent already lets in is raised to admin; one let in by its own
 // rule asks before it goes (its people's credentials go with it). What it gives ends no later than the caller's own
-// hold on the workspace; one letting the caller in longer than it is is an intervention's, never a department's
-// lasting rule (directory/orgs.ts `#guardSelf`), said before anything is asked.
+// hold on the workspace (one of the caller's departments among them, as any).
 fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
   if a.busy || !writer(a) {return}
   let id=str(t,"id")
@@ -165,18 +164,9 @@ fn tree_press(a : App,ws : String,t : codec::Json) -> Unit {
     None => {
       let role=if inherited_from(a,id) is Some(_) {"admin"} else {"member"}
       let ends=binding_cap(a,"ws_member","workspace",ws)
-      if self_glass(a,"team",id,role,ends) {return}
       write(a,"POST","/bindings",ws_binding("team",id,ws,role,expires=match ends {Some(cap) => cap.to_string(),None => "null"}))
     }
   }
-}
-
-// (a rule that would let the caller in for longer than it is: refused before it is asked, with the way that works)
-fn self_glass(a : App,kind : String,who : String,role : String,ends : Option[Int64]) -> Bool {
-  if !rule_lets_self_longer(a,kind,who,role,ends) {return false}
-  a.error=tr(a,"err.break_glass_required")
-  draw(a)
-  true
 }
 
 // The open workspace's rule already giving the same principal `role`, if one does (not `r` itself).
@@ -221,7 +211,6 @@ fn switch_role(a : App,ws : String,r : codec::Json,role : String) -> Unit {
     return
   }
   let ends=secs(get(r,"expires_at"))
-  if self_glass(a,str(r,"principal_type"),str(r,"principal_id"),role,ends) {return}
   write_chain(a,[("POST","/bindings",ws_binding(str(r,"principal_type"),str(r,"principal_id"),ws,role,expires=match ends {Some(t) => t.to_string(),None => "null"})),("DELETE","/bindings/"+str(r,"id"),"")])
 }
 
@@ -631,7 +620,10 @@ fn space_settings(n : view::View,a : App,ws : codec::Json) -> Unit {
       setting_row(box,a,tr(a,"name"),"",fn(k){live_save(k,a,fn(){str(current_space(a),"name")},fn(v){write(a,"PATCH","/workspaces/"+id,obj([("name",q(v))]))})})
       comma_ui::divider_node(box)
       setting_row(box,a,tr(a,"col.team"),tr(a,"teamOwnsHint"),fn(k){
-        command(k,a,value_of(a,ws,"team"),fn(){ if !a.busy {open_dialog(a,"spaceTeam",ws)} },leading=comma_icons::outlined_people_group_2)
+        // (offered only with two places to choose between: the organization's own, for one managing it whole, and each
+        // department it manages; none but where it is now opens a dialog that cannot save)
+        let movable=(if has_org_perm(a,"workspaces.manage") {1} else {0})+managed_teams_for(a,"workspaces.manage").length()>1
+        command(k,a,value_of(a,ws,"team"),fn(){ if !a.busy {open_dialog(a,"spaceTeam",ws)} },enabled=movable,leading=comma_icons::outlined_people_group_2)
       })
       comma_ui::divider_node(box)
       setting_row(box,a,tr(a,"hub"),tr(a,"hubHint"),fn(k){

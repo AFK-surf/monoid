@@ -92,10 +92,11 @@ fn set_dark(a : App) -> Unit {
   draw(a)
 }
 
-// (the people the roster lists once it is read, the seats the organization counts before: one number on the page)
+// (the people the roster lists, once it is read: never the seats, which count guests and invitations too, so the number
+// would change as the roster comes)
 fn nav_count(a : App, key : String) -> String {
   let used = get(a.info, "used")
-  match key { "workspaces" => str(used, "workspaces"), "teams" => if a.members.length() > 0 { a.members.length().to_string() } else { str(used, "seats") }, "infra" => str(used, "stations"), _ => "" }
+  match key { "workspaces" => str(used, "workspaces"), "teams" => if a.members.length() > 0 { a.members.length().to_string() } else { "" }, "infra" => str(used, "stations"), _ => "" }
 }
 
 fn nav_item(n : view::View, a : App, key : String) -> Unit {

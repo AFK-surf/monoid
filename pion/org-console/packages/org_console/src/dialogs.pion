@@ -120,14 +120,11 @@ fn team_choices(a : App, list : Array[codec::Json], none : String) -> Array[(Str
   out
 }
 
-// The members a rule or a grant may name (`self` false: not the caller, nor another account of its email, whose own
-// way in is an intervention).
-fn member_choices(a : App, self~ : Bool = true) -> Array[(String, String, String)] {
+// The members a rule or a grant may name: the caller too, who binds itself into a workspace it manages as anyone.
+fn member_choices(a : App) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  let mine = my_subs(a)
   for m in a.members {
     if member_status(m) != "active" { continue }
-    if !self && has(mine, str(m, "sub")) { continue }
     let name = str(m, "name")
     out.push((str(m, "sub"), if name == "" { str(m, "email") } else { name }, if name == "" { "" } else { str(m, "email") }))
   }
@@ -185,7 +182,8 @@ fn invite_teams(a : App) -> Array[codec::Json] {
 }
 
 // Whether the open dialog would put one of the caller's own accounts into a department whose workspace rules let it
-// in longer than now (directory/orgs.ts `#guardSelf`): `teamJoin` the department chosen, `teamAddMembers` its own.
+// in longer than now, into a workspace the caller does not manage (directory/orgs.ts `#guardSelf`): `teamJoin` the
+// department chosen, `teamAddMembers` its own.
 fn join_breaks_self(a : App) -> Bool {
   match a.dialog {
     "teamJoin" => a.option != "" && team_enter_breaks_self(a, str(a.item, "sub"), [a.option])
@@ -403,7 +401,8 @@ fn form(n : view::View, a : App) -> Unit {
         choice_list(n, a, mine)
         text(n, tr(a, "orById"), c.text_tertiary, role=small_type)
       }
-      entry(n, a, a.fields[0], tr(a, "wsId"))
+      // (an id typed in is the one brought in: what was picked of the list above lets go)
+      entry(n, a, a.fields[0], tr(a, "wsId"), edited=fn(t) { if t.trim() != "" && a.option != "" { a.option = ""; draw(a) } })
       label_head(n, a, "col.team")
       n.box(fn(list) {
         list.rigid()
@@ -434,8 +433,8 @@ fn form(n : view::View, a : App) -> Unit {
           }
         })
       }
-      // (one's own address into departments letting it in longer: an intervention's, said before it is asked)
-      n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
+      // (one's own address into departments letting it into a workspace it does not manage: said before it is asked)
+      n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.self_workspace_forbidden")) } })
     }
     "offboard" => {
       subject(n, a, if str(it, "name") == "" { str(it, "email") } else { str(it, "name") }, str(it, "email"))
@@ -479,8 +478,8 @@ fn form(n : view::View, a : App) -> Unit {
       let free : Array[codec::Json] = []
       for t in invite_teams(a) { if !has(mine, str(t, "id")) { free.push(t) } }
       choice_list(n, a, team_choices(a, free, ""))
-      // (oneself put where a workspace's rule lets one in longer than now: an intervention's, said before it is asked)
-      n.pick(fn() { let _ = a.form_tick.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
+      // (oneself put where a rule of a workspace it does not manage lets it in longer than now: said before it is asked)
+      n.pick(fn() { let _ = a.form_tick.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.self_workspace_forbidden")) } })
     }
     "teamAddMembers" => {
       let id = str(it, "id")
@@ -507,7 +506,7 @@ fn form(n : view::View, a : App) -> Unit {
             }
           })
         })
-        n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
+        n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.self_workspace_forbidden")) } })
       }
     }
     "spaceTeam" => {
@@ -522,8 +521,17 @@ fn form(n : view::View, a : App) -> Unit {
     "accessAdd" => {
       subject(n, a, str(it, "name"), "")
       text(n, tr(a, "accessAddHint"), c.text_secondary)
-      let people = member_choices(a, self=false)
-      if people.length() == 0 { text(n, tr(a, "noAccessCandidates"), c.text_tertiary) } else { choice_list(n, a, people) }
+      let people = member_choices(a)
+      if people.length() == 0 {
+        text(n, tr(a, "noAccessCandidates"), c.text_tertiary)
+      } else if a.narrow || people.length() <= 6 {
+        choice_list(n, a, people)
+      } else {
+        // (the organization's people in a list of its own height on a wide screen, the role and its end below kept in
+        // sight; a gutter inside its clip, as the dialog's own scroll keeps)
+        let gutter = comma_tokens::space_xs
+        comma_ui::scroll_area_node(n, fn(l) { l.pad_xy(0.0, gutter).margin((gutter, 0.0, gutter, 0.0)); choice_list(l, a, people) }).margin((-gutter, 0.0, -gutter, 0.0)).grow(0.0).basis(None).max_height(fn() { Some(300.0) }) |> ignore
+      }
       label_head(n, a, "workspaceRole")
       dialog_segments(n, a, "workspaceRole", ["member", "admin"], "ws.", fn() { a.role }, fn(r) { a.role = r })
       label_head(n, a, "lasts")
