@@ -62,10 +62,10 @@ fn sched_policy_hit(book : SchedPolicyKeptBook, id : Int64, dv : Int64, tg : Int
   }
 }
 
-/// `ws`'s row as kept of this connection where it still stands: `Some(None)` where it is known to have none, `None`
-/// where nothing is kept of it.
-fn sched_policy_try_cached(db : sql_db::Db, ws : String) -> Option[Option[SchedPolicy]] {
-  let (dv, tg) = sched_policy_marks(db)?
+/// `ws`'s row as kept of this connection at `marks` (`sched_policy_marks(db)`): `Some(None)` where it is known to have
+/// none, `None` where nothing is kept of it.
+fn sched_policy_try_cached_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[Option[SchedPolicy]] {
+  let (dv, tg) = marks?
   let id = db.id()
   let mut out : Option[Option[SchedPolicy]] = None
   SCHED_POLICY_KEPT.with_lock(fn(book) {
@@ -77,10 +77,16 @@ fn sched_policy_try_cached(db : sql_db::Db, ws : String) -> Option[Option[SchedP
   out
 }
 
-/// `ws`'s mark (`SchedPolicy::mark`) as kept of this connection where it still stands, read alone or with its row
-/// (`None`: nothing kept, or it has no row).
-fn sched_policy_try_mark(db : sql_db::Db, ws : String) -> Option[String] {
-  let (dv, tg) = sched_policy_marks(db)?
+/// `ws`'s row as kept of this connection where it still stands: `Some(None)` where it is known to have none, `None`
+/// where nothing is kept of it.
+fn sched_policy_try_cached(db : sql_db::Db, ws : String) -> Option[Option[SchedPolicy]] {
+  sched_policy_try_cached_at(db, ws, sched_policy_marks(db))
+}
+
+/// `ws`'s mark (`SchedPolicy::mark`) as kept of this connection at `marks` (`sched_policy_marks(db)`), read alone or
+/// with its row (`None`: nothing kept, or it has no row).
+fn sched_policy_try_mark_at(db : sql_db::Db, ws : String, marks : Option[(Int64, Int64)]) -> Option[String] {
+  let (dv, tg) = marks?
   let id = db.id()
   let mut out : Option[String] = None
   SCHED_POLICY_KEPT.with_lock(fn(book) {
@@ -94,6 +100,12 @@ fn sched_policy_try_mark(db : sql_db::Db, ws : String) -> Option[String] {
     }
   })
   out
+}
+
+/// `ws`'s mark (`SchedPolicy::mark`) as kept of this connection where it still stands, read alone or with its row
+/// (`None`: nothing kept, or it has no row).
+fn sched_policy_try_mark(db : sql_db::Db, ws : String) -> Option[String] {
+  sched_policy_try_mark_at(db, ws, sched_policy_marks(db))
 }
 
 // Under the lock: room for one more connection, the one asked longest ago let go.

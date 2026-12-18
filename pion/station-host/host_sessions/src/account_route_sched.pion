@@ -85,7 +85,8 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
       None => Ok(None)
     }
   }
-  match sched_policy_try_cached(db,ws) {
+  let before = sched_policy_marks(db)
+  match sched_policy_try_cached_at(db,ws,before) {
     Some(None) => {
       let _ = SCHED_ROUTE_POLICIES.remove(ws)
       return Ok(None)
@@ -99,8 +100,7 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
     }
     None => ()
   }
-  match sched_policy_try_mark(db,ws) { Some(m) if m == kept.mark => return Ok(Some(kept)); _ => () }
-  let before = sched_policy_marks(db)
+  match sched_policy_try_mark_at(db,ws,before) { Some(m) if m == kept.mark => return Ok(Some(kept)); _ => () }
   let mark = match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
     Ok(Some(r)) => (match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r,"policy_hash")
     Ok(None) => {
