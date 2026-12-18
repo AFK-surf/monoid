@@ -1,6 +1,7 @@
 // A plan names chats by thread. Resolve those to the station's pin keys only when applied.
 // The station compares the expected state inside the write transaction, including on undo.
 import "base_codec" as b
+import "i18n"
 import "present"
 import "protocol"
 import "sql"
@@ -60,7 +61,8 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     let chats = present::cj_arr(body,"chats")
     if chats.length() == 0 { return Some(protocol::CoreEvent::Ok(id,organize_plan_of(ws,b::json_obj([]),[]),None)) }
     let preferred = j_opt_str(p,"station")
-    if preferred is Some(st) && (choose_scope_of(st) != ws || !self.folders_enabled(st)) { return Some(protocol::CoreEvent::Err(id,invalid_params("station"))) }
+    if preferred is Some(st) && choose_scope_of(st) != ws { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"station"))) }
+    if preferred is Some(st) && !self.folders_enabled(st) { return Some(protocol::CoreEvent::Err(id,invalid_params(i18n::tr(self.lang,"core-misc.folders.station_unsupported",[])))) }
     self.organize_ask_ws(ws,preferred,"POST","/folders/organize-plan",body,fn(r) {
       match r {
         Err(e) => self.reply_later(protocol::CoreEvent::Err(id,e))
@@ -71,7 +73,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
   }
   let undoing = name == "folders.organizeUndo"
   let moves = present::cj_arr(p,if undoing && j_has(p,"undo") { "undo" } else { "moves" })
-  if moves.length() > ORGANIZE_CHATS_MOST { return Some(protocol::CoreEvent::Err(id,invalid_params("moves"))) }
+  if moves.length() > ORGANIZE_CHATS_MOST { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"moves"))) }
   let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0}
   let added : Array[(String,b::Json)] = []
   if !undoing {
@@ -108,7 +110,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     run.originals.get(st).unwrap_or([]).push(m)
   }
   if added.length() > 0 {
-    if self.folder_take(ws,b::json_obj([("folders",b::json_obj(added))])).is_none() { return Some(protocol::CoreEvent::Err(id,invalid_params("newFolders"))) }
+    if self.folder_take(ws,b::json_obj([("folders",b::json_obj(added))])).is_none() { return Some(protocol::CoreEvent::Err(id,folder_refused(self.lang,"newFolders"))) }
     self.folders_carry_all(ws,None)
   }
   self.folder_batch_step(run,0)

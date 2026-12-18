@@ -1,5 +1,6 @@
 import "base_codec" as b
 import "effect"
+import "i18n"
 import "present"
 import "sql"
 import "store"
@@ -226,4 +227,201 @@ test "personal Arc limits a folder to its window and respects manual order" {
   let _ = gp_call(core,2,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"blue\":[\"" + DL_ST + "/f19\",\"" + DL_ST + "/f18\"]}}")
   let v = arc_groups_of(core,3,2)
   gp_must(fo_ids(v,"folder:blue") == ["f19","f18"],arc_shape(v))
+}
+
+/// A personal chat row whose station session differs from its id (`chat:<id>`, as real chats are).
+fn pfd_chat(id : String,thread : Int,folder : String) -> b::Json {
+  j_set_field(gp_chat(id,thread,folder,1790000000000L),"session",b::json_str("chat:" + id))
+}
+
+/// A core on a station that keeps folders, its chats as `rows` (`project` is the personal folder each is in).
+fn pfd_core(rt : effect::Runtime,st : FileStation,rows : Array[b::Json]) -> ClientCore {
+  let core = personal_core(rt,st,rows)
+  let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"folders\"]}")])
+  core.set_online(true)
+  core
+}
+
+/// `chat.pin` asked of the station (answered later), its `place` as given.
+fn pfd_pin(core : ClientCore,rt : effect::Runtime,id : Int,session : String,folder : String,place : String) -> Unit {
+  let f = if folder == "" { "null" } else { "\"" + folder + "\"" }
+  let ask = "{\"id\":" + id.to_string() + ",\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"" + session + "\",\"pinned\":true,\"folder\":" + f + ",\"place\":" + place + "}}"
+  match core.handle_wire(ask) {
+    Some((txt,_)) => panic("answered at once: " + txt)
+    None => ()
+  }
+  let _ = rt.run_ready()
+}
+
+fn pfd_keys(order : b::Json,folder : String) -> Array[String] {
+  let list = if folder == "" { present::cj_arr(order,"top") } else { present::cj_arr(shared_field(order,"byFolder"),folder) }
+  let out : Array[String] = []
+  for k in list { if k is Str(s) { out.push(s) } }
+  out
+}
+
+fn pfd_order(core : ClientCore) -> b::Json { shared_field(core.folder_doc(OPS_WS),"order") }
+
+fn pfd_place(side : String,key : String) -> String { "{\"" + side + "\":\"" + key + "\"}" }
+
+/// The Arc list's group keys, unclassified aside.
+fn pfd_groups(core : ClientCore,id : Int) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(arc_groups_of(core,id,40),"groups") {
+    let k = present::cj_string(g,"key").unwrap_or("?")
+    if k != "unclassified" { out.push(k) }
+  }
+  out
+}
+
+test "personal folders: a chat whose session is not its id lands in the slot it was dropped on" {
+  for side in ["before","after"] {
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue"),pfd_chat("c-9",10,"")])
+    // (what an older core kept of it under its session: let go of as it is put)
+    let stale = DL_ST + "/chat:c-9"
+    let seeded = gp_call(core,700,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"top\":[\"" + stale + "\"],\"byFolder\":{\"blue\":[\"" + stale + "\"]}}")
+    gp_must(j_has(seeded,"ok"),b::json_stringify(seeded))
+    gp_must(fo_ids(arc_groups_of(core,701,40),"folder:blue") == ["f0","f1","f2"],"natural")
+    pfd_pin(core,rt,702,"chat:c-9","blue",pfd_place(side,fr_k("f1")))
+    let want = if side == "before" { ["f0","c-9","f1"] } else { ["f0","f1","c-9"] }
+    let kept : Array[String] = []
+    for w in want { kept.push(fr_k(w)) }
+    let order = pfd_order(core)
+    gp_must(pfd_keys(order,"blue") == kept,side + " kept " + b::json_stringify(order))
+    gp_must(!b::json_stringify(order).contains("chat:c-9"),side + " stale session key left " + b::json_stringify(order))
+    let shown = fo_ids(arc_groups_of(core,703,40),"folder:blue")
+    let expect = if side == "before" { ["f0","c-9","f1","f2"] } else { ["f0","f1","c-9","f2"] }
+    gp_must(shown == expect,side + " shown " + shown.join(","))
+  }
+}
+
+test "personal folders: a drop beside a chat filed here but not yet said by its station lands in its slot" {
+  for side in ["before","after"] {
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue"),pfd_chat("c-8",9,""),pfd_chat("c-9",10,"")])
+    pfd_pin(core,rt,710,"chat:c-8","blue","{\"at\":\"first\"}")
+    // (the order as another device last wrote it: naming none of this folder's chats)
+    let cleared = gp_call(core,711,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{}}")
+    gp_must(j_has(cleared,"ok"),b::json_stringify(cleared))
+    gp_must(fo_ids(arc_groups_of(core,712,40),"folder:blue") == ["c-8","f0","f1","f2"],"optimistic natural " + fo_ids(arc_groups_of(core,714,40),"folder:blue").join(","))
+    gp_must(core.folder_natural(OPS_WS,"blue",personal=true) == [fr_k("c-8"),fr_k("f0"),fr_k("f1"),fr_k("f2")],"natural with what is asked here " + core.folder_natural(OPS_WS,"blue",personal=true).join(","))
+    pfd_pin(core,rt,716,"chat:c-9","blue",pfd_place(side,fr_k("c-8")))
+    let shown = fo_ids(arc_groups_of(core,717,40),"folder:blue")
+    let expect = if side == "before" { ["c-9","c-8","f0","f1","f2"] } else { ["c-8","c-9","f0","f1","f2"] }
+    gp_must(shown == expect,side + " shown " + shown.join(","))
+  }
+}
+
+test "personal folders: a natural chat archived or moved out here leaves the folder's natural order" {
+  let rt = effect::Runtime::new()
+  let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("f2",1,"blue")])
+  pfd_pin(core,rt,720,"chat:f1","","{\"at\":\"first\"}")
+  gp_must(core.folder_natural(OPS_WS,"blue",personal=true) == [fr_k("f0"),fr_k("f2")],"pinned to the top " + core.folder_natural(OPS_WS,"blue",personal=true).join(","))
+}
+
+test "personal folders: a drop among the top's natural order freezes its prefix" {
+  for side in ["before","after"] {
+    for what in ["folder","chat"] {
+      for at in [0,1] {
+        let rt = effect::Runtime::new()
+        let core = pfd_core(rt,FileStation::new(),[pfd_chat("a0",1,"fa"),pfd_chat("b0",2,"fb"),pfd_chat("c0",3,"fc"),pfd_chat("d0",4,"fd"),pfd_chat("u0",9,""),j_set_field(pfd_chat("p0",8,""),"pinned",b::json_int64(5L))])
+        let natural = pfd_groups(core,730)
+        gp_must(natural.length() == 5 && natural[0] == arc_k("p0") && pfd_keys(pfd_order(core),"").length() == 0,"natural " + natural.join(" "))
+        // (a folder, or a chat pinned to the top, dropped beside the pinned chat or the first folder: the order names a
+        // pinned chat by its `station/id`)
+        let anchor = if natural[at].starts_with("pin:") { natural[at].slice(4,natural[at].length()) } else { natural[at] }
+        let moved = if what == "folder" { natural[4] } else { arc_k("u0") }
+        if what == "folder" {
+          let r = gp_call(core,731,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"" + moved + "\",\"folder\":\"\",\"" + side + "\":\"" + anchor + "\"}")
+          gp_must(j_has(r,"ok"),b::json_stringify(r))
+        } else {
+          pfd_pin(core,rt,731,"chat:u0","",pfd_place(side,anchor))
+        }
+        let expect : Array[String] = []
+        for k in natural {
+          if k == moved { continue }
+          if k == natural[at] && side == "before" { expect.push(moved) }
+          expect.push(k)
+          if k == natural[at] && side == "after" { expect.push(moved) }
+        }
+        let shown = pfd_groups(core,732)
+        gp_must(shown == expect,side + " " + what + " beside " + natural[at] + " shown " + shown.join(" ") + " want " + expect.join(" "))
+      }
+    }
+  }
+}
+
+/// What this device asked of the station's chats and the station has not said yet (`changing`), as its rows.
+fn pfd_changing(core : ClientCore,rows : Array[String]) -> Unit {
+  for i in 0..<rows.length() {
+    match core.db.run("INSERT INTO changing(station,id,json) VALUES (?,?,?)",params=[b::json_str(DL_ST),b::json_int(i + 1),b::json_str(rows[i])]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+  }
+}
+
+test "personal folders: a folder's natural order reads what is asked of a chat by its id, session and thread together" {
+  let ks = fn(ids : Array[String]) -> Array[String] {
+    let out : Array[String] = []
+    for i in ids { out.push(fr_k(i)) }
+    out
+  }
+  let cases : Array[(String,Array[String],Array[String])] = [
+    // (filed here by its id, then archived by its thread and session: out)
+    ("archived after",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"id\":\"c-5\",\"thread\":5}",
+      "{\"kind\":\"chat.archive\",\"method\":\"POST\",\"archived\":true,\"session\":\"chat:c-5\",\"thread\":5}",
+    ],["f0","f1"]),
+    // (renamed by its id, filed here by its thread: in)
+    ("filed by thread",[
+      "{\"kind\":\"rename\",\"id\":\"c-5\",\"title\":\"Renamed\"}",
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"thread\":5}",
+    ],["c-5","f0","f1"]),
+    // (a chat of no thread filed here by its session alone: in, last)
+    ("filed by session",[
+      "{\"kind\":\"chat.pin\",\"method\":\"PUT\",\"pinned\":true,\"pinFolder\":\"blue\",\"session\":\"chat:c-7\"}",
+    ],["f0","f1","c-7"]),
+  ]
+  for c in cases {
+    let (name,changing,want) = c
+    let rt = effect::Runtime::new()
+    let core = pfd_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue"),pfd_chat("f1",2,"blue"),pfd_chat("c-5",5,""),present::cj_without(pfd_chat("c-7",7,""),"thread")])
+    pfd_changing(core,changing)
+    let got = core.folder_natural(OPS_WS,"blue",personal=true)
+    gp_must(got == ks(want),name + ": " + got.join(","))
+  }
+}
+
+test "personal folders: refusals say what is wrong in the reader's language, never a bare field" {
+  for lang in ["en","zh"] {
+    let rt = effect::Runtime::new()
+    let core = personal_core(rt,FileStation::new(),[pfd_chat("f0",3,"blue")])
+    core.lang = lang
+    core.set_online(true)
+    let ask = fn(id : Int,folder : String) -> b::Json {
+      match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"chat:f0\",\"pinned\":true,\"folder\":\"" + folder + "\"}}") {
+        Some((txt,_)) => gp_parse(txt)
+        None => panic("asked of the station")
+      }
+    }
+    let said = fn(r : b::Json) -> String { j_str(shared_field(r,"error"),"message") }
+    let old = ask(740,"blue")
+    gp_must(gp_code(old) == "invalid_params" && said(old) == i18n::tr(lang,"core-misc.folders.station_unsupported",[]),lang + " old station " + b::json_stringify(old))
+    let _ = core.db.run(sql_station_overview_upsert(),params=[b::json_str(DL_ST),b::json_str("{\"features\":[\"folders\"]}")])
+    let gone = ask(741,"f_gone")
+    gp_must(gp_code(gone) == "invalid_params" && said(gone) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " gone " + b::json_stringify(gone))
+    let upd = gp_call(core,742,"folder.update","{\"scope\":\"" + OPS_WS + "\",\"id\":\"f_gone\",\"name\":\"X\"}")
+    gp_must(gp_code(upd) == "invalid_params" && said(upd) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " update " + b::json_stringify(upd))
+    let mv = gp_call(core,743,"folder.reorder","{\"scope\":\"" + OPS_WS + "\",\"move\":\"folder:blue\",\"folder\":\"f_gone\"}")
+    gp_must(gp_code(mv) == "invalid_params" && said(mv) == i18n::tr(lang,"core-misc.folders.missing",[]),lang + " reorder " + b::json_stringify(mv))
+    let rows : Array[(String,b::Json)] = []
+    for i in 0..<200 { rows.push((legacy_folder_id("F" + i.to_string()),legacy_folder("F" + i.to_string(),b::json_obj([]),10L))) }
+    gp_must(core.folder_take(OPS_WS,b::json_obj([("folders",b::json_obj(rows))])).is_some(),"full")
+    let full = gp_call(core,744,"folder.create","{\"scope\":\"" + OPS_WS + "\",\"name\":\"One more\"}")
+    gp_must(gp_code(full) == "invalid_params" && said(full) == i18n::tr(lang,"core-misc.folders.limit",[]),lang + " limit " + b::json_stringify(full))
+    let order = gp_call(core,745,"folder.reorder","{\"scope\":\"" + OPS_WS + "\"}")
+    gp_must(gp_code(order) == "invalid_params" && said(order) == i18n::tr(lang,"core-misc.params.invalid",[("error","order")]),lang + " order " + b::json_stringify(order))
+  }
 }
