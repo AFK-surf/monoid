@@ -143,6 +143,14 @@ const bounded = (v: string, code: string): string => {
 };
 const reasonOf = (v: unknown): string => (typeof v === "string" ? bounded(v, "reason_too_long") : v === undefined ? "" : fail(400, "invalid_request"));
 const json = (values: Iterable<string>) => JSON.stringify([...values]);
+/** An invitation's inviter of each team (`initial_team_inviters_json`), its `added_by` for each team it names none of. */
+const invitersOf = (raw: unknown, teams: string[], addedBy: string | undefined): Record<string, string> => {
+  const out: Record<string, string> = {};
+  const kept = typeof raw === "string" ? (JSON.parse(raw) as unknown) : null;
+  if (kept && typeof kept === "object" && !Array.isArray(kept)) for (const [t, by] of Object.entries(kept)) if (typeof by === "string") out[t] = by;
+  if (addedBy !== undefined) for (const t of teams) out[t] ??= addedBy;
+  return out;
+};
 
 /** Where a binding holds: the org, a team's subtree or a workspace; `path` the team's whose managers manage it (null:
  * the org's alone). */
@@ -157,6 +165,11 @@ type Stay = { adminExp: number | null | undefined; anyExp: number | null | undef
 const latest = (rules: Rule[]): number | null | undefined => (rules.length === 0 ? undefined : rules.some((r) => r.expires_at === null) ? null : Math.max(...rules.map((r) => r.expires_at!)));
 /** Whether `a` holds longer than `b` (undefined: not at all, before any end; null: for good, after every end). */
 const longer = (a: number | null | undefined, b: number | null | undefined) => a !== undefined && (b === undefined || (b !== null && (a === null || a > b)));
+/** The rules that, after a change, let an account in at all or as admin longer than `was` did (each level to its own end). */
+const selfGiving = (was: Stay | undefined, afterAll: Rule[]): Rule[] => {
+  const admin = afterAll.filter((r) => r.role === "admin");
+  return [...(longer(latest(admin), was?.adminExp) ? admin : []), ...(longer(latest(afterAll), was?.anyExp) ? afterAll : [])];
+};
 /** A workspace one stepped into by break-glass, until when and why. */
 type Intervention = { ws: string; expires: number | null; reason: string };
 type Held = Row & { role_id: string; scope_type: ScopeType; scope_id: string; principal_type: "user" | "team"; expires_at: number | null };
@@ -170,6 +183,8 @@ const permsOf = (v: unknown): OrgPerm[] => {
 export class DirectoryOrgs {
   #db: DirectoryDb;
   #host: DirectoryHost;
+  /** Each org's control-plane readers as its writes began, until `#told` says what changed (to those it left too). */
+  #heldBefore = new Map<string, Set<string>>();
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -200,6 +215,10 @@ export class DirectoryOrgs {
     const c = this.#ctl(sub, org);
     if (!c.any) fail(403, "forbidden");
     orgWritable(this.#org(org));
+    // (who reads its control plane before the change: one the change leaves with no role is told so too, `#told`)
+    const held = this.#heldBefore.get(org) ?? new Set<string>();
+    for (const h of controlHolders(this.#db, org, nowSeconds())) held.add(h);
+    this.#heldBefore.set(org, held);
     return c;
   }
 
@@ -343,23 +362,37 @@ export class DirectoryOrgs {
   #guardSelf(c: Control, mine: Set<string>, before: Map<string, Map<string, Stay>>, now: number, by: "bind" | "team"): Intervention[] {
     const out: Intervention[] = [];
     for (const [ws, was] of before) {
-      const after = this.#stays(c.org, ws, mine, now);
       const giving: Rule[] = [];
-      for (const [m, a] of after) {
-        const b = was.get(m);
-        if (longer(a.adminExp, b?.adminExp)) giving.push(...a.adminRules);
-        if (longer(a.anyExp, b?.anyExp)) giving.push(...a.allRules);
-      }
+      for (const [m, a] of this.#stays(c.org, ws, mine, now)) giving.push(...selfGiving(was.get(m), a.allRules));
       if (giving.length === 0) continue;
-      this.#need(c, "workspaces.manage", this.#workspace(c.org, ws).team_path);
-      for (const r of giving) {
-        if (r.expires_at === null || r.expires_at - now > INTERVENTION_MAX_S) fail(by === "bind" ? 400 : 403, by === "bind" ? "invalid_expires" : "break_glass_required");
-        if (!r.reason) fail(by === "bind" ? 400 : 403, by === "bind" ? "reason_required" : "break_glass_required");
-      }
+      const refused = this.#selfRefusal(c, this.#workspace(c.org, ws).team_path as string | null, giving, now);
+      if (refused === "forbidden") fail(403, "forbidden");
+      if (refused) fail(by === "bind" ? 400 : 403, by === "bind" ? refused : "break_glass_required");
       giving.sort((x, y) => y.expires_at! - x.expires_at!);
       out.push({ ws, expires: giving[0]!.expires_at, reason: giving[0]!.reason });
     }
     return out;
+  }
+
+  /**
+   * Why what lets one of the caller's accounts into a workspace (of team path `wsPath`) longer than before (`giving`,
+   * `selfGiving`) stands refused: not managing the workspace, or a rule of it no intervention (two hours at most, with
+   * its reason); null where it may stand. `#guardSelf` and what the console is told before it asks (`#selfBlocked`) both.
+   */
+  #selfRefusal(c: Control, wsPath: string | null, giving: Rule[], now: number): "forbidden" | "invalid_expires" | "reason_required" | null {
+    if (giving.length === 0) return null;
+    if (!can(c, "workspaces.manage", wsPath)) return "forbidden";
+    for (const r of giving) {
+      if (r.expires_at === null || r.expires_at - now > INTERVENTION_MAX_S) return "invalid_expires";
+      if (!r.reason) return "reason_required";
+    }
+    return null;
+  }
+
+  /** Whether an account let in as `was` and then by the rules `afterAll` would be refused by `#guardSelf`. */
+  #checkSelfStays(c: Control, wsPath: string | null, was: Stay | undefined, afterAll: Rule[], now: number): "forbidden" | "break_glass_required" | null {
+    const refused = this.#selfRefusal(c, wsPath, selfGiving(was, afterAll), now);
+    return refused === null ? null : refused === "forbidden" ? "forbidden" : "break_glass_required";
   }
 
   /** The admins of a workspace the caller stepped into (but the caller's own accounts) told so, at once. */
@@ -383,6 +416,12 @@ export class DirectoryOrgs {
   #told(org: string, ...lists: OrgList[]): void {
     const readers = controlHolders(this.#db, org, nowSeconds());
     if (readers.length > 0) this.#host.tell(readers, { type: "org", id: org, lists: [...new Set([...lists, "audit" as const])] });
+    // (one who read it before the change and holds no role now: told, so its console lets the organization go at once)
+    const before = this.#heldBefore.get(org);
+    this.#heldBefore.delete(org);
+    const active = new Set(readers);
+    const left = before ? [...before].filter((s) => !active.has(s)) : [];
+    if (left.length > 0) this.#host.tell(left, { type: "org", id: org, lists: [...new Set([...lists, "overview" as const, "bindings" as const, "audit" as const])] });
     this.#host.adminChanged("orgs");
   }
 
@@ -603,8 +642,108 @@ export class DirectoryOrgs {
   // ── its teams ───────────────────────────────────────────────────────
 
   orgTeams(sub: string, id: string): OrgTeamView[] {
-    this.#reader(sub, id);
-    return this.#teams(id);
+    const c = this.#reader(sub, id);
+    const { join, move } = this.#selfBlocked(c, id, sub);
+    return this.#teams(id).map((t) => ({ ...t, self_blocked_subs: [...(join.get(t.id) ?? [])].sort(), self_move_blocked: [...(move.get(t.id) ?? [])].sort() }));
+  }
+
+  /**
+   * Writing nothing, what `#guardSelf` would refuse the caller ("team"), checked by `#checkSelfStays` as each change
+   * would leave its accounts: `join`, for each team, which of them put into it (as joining it or an invitation of
+   * their email would: every account of the email but a suspended one, one not in the org too); `move`, for each team
+   * holding an active one in its subtree, which parents it may not be moved under (its people of it leaving the line
+   * above it for the new one's). Built from one read of the rules on teams, of the teams and of the caller's accounts.
+   */
+  #selfBlocked(c: Control, org: string, sub: string): { join: Map<string, Set<string>>; move: Map<string, Set<string>> } {
+    const join = new Map<string, Set<string>>();
+    const move = new Map<string, Set<string>>();
+    const now = nowSeconds();
+    const mine = [...this.#mine(sub)];
+    const status = new Map(this.#db.rows("SELECT sub, status FROM org_members WHERE org = ? AND sub IN (SELECT value FROM json_each(?))", org, JSON.stringify(mine))
+      .map((r) => [r.sub as string, r.status as string]));
+    const eligible = mine.filter((m) => status.get(m) !== "suspended");
+    const active = mine.filter((m) => status.get(m) === "active");
+    if (eligible.length === 0) return { join, move };
+    type Held = Rule & { ws: string };
+    const push = <K, V>(map: Map<K, V[]>, key: K, value: V) => {
+      let list = map.get(key);
+      if (!list) map.set(key, (list = []));
+      list.push(value);
+    };
+    // (every rule in force over a workspace on a team, and on one of the caller's accounts: one read each)
+    const byTeam = new Map<string, Held[]>();
+    const byUser = new Map<string, Held[]>();
+    for (const r of this.#db.rows(`SELECT principal_type AS kind, principal_id AS who, scope_id AS ws, CASE role_id WHEN 'ws_admin' THEN 'admin' ELSE 'member' END AS role, expires_at, reason
+        FROM org_role_bindings WHERE org = ? AND scope_type = 'workspace' AND role_id IN ('ws_admin', 'ws_member') AND (expires_at IS NULL OR expires_at > ?)
+        AND (principal_type = 'team' OR principal_id IN (SELECT value FROM json_each(?)))`, org, now, JSON.stringify(mine))) {
+      const rule = { ws: r.ws as string, role: r.role as "admin" | "member", expires_at: (r.expires_at as number | null) ?? null, reason: (r.reason as string | null) ?? "" };
+      push(r.kind === "team" ? byTeam : byUser, r.who as string, rule);
+    }
+    if (byTeam.size === 0) return { join, move };
+    const wsPath = new Map(this.#db.rows("SELECT w.id, t.path FROM workspaces w LEFT JOIN org_teams t ON t.org = w.org AND t.id = w.team_id WHERE w.org = ?", org)
+      .map((r) => [r.id as string, (r.path as string | null) ?? null]));
+    const teams = this.#db.rows("SELECT id, parent_id, path FROM org_teams WHERE org = ?", org).map((r) => ({ id: r.id as string, parent: (r.parent_id as string | null) ?? null, path: r.path as string }));
+    const pathOf = new Map(teams.map((t) => [t.id, t.path]));
+    const teamsOf = new Map<string, string[]>();
+    for (const r of this.#db.rows("SELECT sub, team_id FROM org_team_members WHERE org = ? AND sub IN (SELECT value FROM json_each(?))", org, JSON.stringify(mine))) push(teamsOf, r.sub as string, r.team_id as string);
+    // (a team's line, itself last: the ids its path is made of)
+    const line = (path: string) => path.split("/").filter(Boolean);
+    /** The rules over `ws` letting in `m` as one of `held` (teams with their lines) and by its own (`accessOf`). */
+    const rulesOf = (m: string, held: Iterable<string>, ws: string): Rule[] => [
+      ...(byUser.get(m) ?? []).filter((r) => r.ws === ws),
+      ...[...held].flatMap((t) => (byTeam.get(t) ?? []).filter((r) => r.ws === ws)),
+    ];
+    const heldNow = new Map(mine.map((m) => [m, new Set((teamsOf.get(m) ?? []).flatMap((t) => line(pathOf.get(t) ?? "")))]));
+    /** How `m` is let into `ws` now: none but as an active member of the org. */
+    const stayOf = (m: string, ws: string): Stay | undefined => {
+      if (status.get(m) !== "active") return undefined;
+      const allRules = rulesOf(m, heldNow.get(m)!, ws);
+      if (allRules.length === 0) return undefined;
+      const adminRules = allRules.filter((r) => r.role === "admin");
+      return { adminExp: latest(adminRules), anyExp: latest(allRules), adminRules, allRules };
+    };
+    /** Whether `m`, of the teams `then` after a change (with their lines), would be refused by `#guardSelf`. */
+    const refused = (m: string, then: Set<string>) => {
+      const spaces = new Set<string>();
+      for (const t of then) if (!heldNow.get(m)!.has(t)) for (const r of byTeam.get(t) ?? []) spaces.add(r.ws);
+      for (const ws of spaces) {
+        if (this.#checkSelfStays(c, wsPath.get(ws) ?? null, stayOf(m, ws), rulesOf(m, then, ws), now) !== null) return true;
+      }
+      return false;
+    };
+    for (const t of teams) {
+      const ids = line(t.path);
+      if (!ids.some((x) => byTeam.has(x))) continue;
+      for (const m of eligible) {
+        if (!refused(m, new Set([...heldNow.get(m)!, ...ids]))) continue;
+        let set = join.get(t.id);
+        if (!set) join.set(t.id, (set = new Set()));
+        set.add(m);
+      }
+    }
+    // Moves: a team holding one of the caller's active accounts in its subtree, under each other parent; its teams
+    // there under `dest`'s line after it, the rest as they are (the old parent's rules gone where nothing else holds them).
+    for (const s of teams) {
+      const inside = active.filter((m) => (teamsOf.get(m) ?? []).some((t) => (pathOf.get(t) ?? "").startsWith(s.path)));
+      if (inside.length === 0) continue;
+      const tail = s.path.length - s.id.length - 1;
+      for (const dest of teams) {
+        if (dest.path.startsWith(s.path) || dest.id === s.parent) continue;
+        const blocked = inside.some((m) => {
+          const then = new Set<string>();
+          for (const t of teamsOf.get(m) ?? []) {
+            const p = pathOf.get(t) ?? "";
+            for (const x of p.startsWith(s.path) ? [...line(dest.path), ...line(p.slice(tail))] : line(p)) then.add(x);
+          }
+          return refused(m, then);
+        });
+        if (!blocked) continue;
+        let set = move.get(s.id);
+        if (!set) move.set(s.id, (set = new Set()));
+        set.add(dest.id);
+      }
+    }
+    return { join, move };
   }
 
   #teamView(org: string, team: string): OrgTeamView {
@@ -854,10 +993,16 @@ export class DirectoryOrgs {
       for (const email of emails) {
         const accounts = this.#db.byEmail(email);
         if (accounts.length === 0) {
-          const kept = this.#db.one("SELECT initial_teams_json FROM org_invited WHERE org = ? AND email = ?", id, email);
-          const all = [...new Set([...(kept ? (JSON.parse(kept.initial_teams_json as string) as string[]) : []), ...teamIds])];
-          this.#db.run(`INSERT INTO org_invited (org, email, initial_teams_json, added_by, added_at) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (org, email) DO UPDATE SET initial_teams_json = excluded.initial_teams_json`, id, email, JSON.stringify(all), sub, now);
+          const kept = this.#db.one("SELECT initial_teams_json, initial_team_inviters_json, added_by FROM org_invited WHERE org = ? AND email = ?", id, email);
+          const was = kept ? (JSON.parse(kept.initial_teams_json as string) as string[]) : [];
+          const all = [...new Set([...was, ...teamIds])];
+          // (each team keeps who invited into it, checked for their own at the first sign-in: one inviting again, who may
+          // now, stands for it)
+          const inviters = invitersOf(kept?.initial_team_inviters_json, was, kept?.added_by as string | undefined);
+          for (const t of teamIds) inviters[t] = sub;
+          this.#db.run(`INSERT INTO org_invited (org, email, initial_teams_json, initial_team_inviters_json, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org, email) DO UPDATE SET initial_teams_json = excluded.initial_teams_json, initial_team_inviters_json = excluded.initial_team_inviters_json`,
+            id, email, JSON.stringify(all), JSON.stringify(inviters), sub, now);
           invited.push(email);
           continue;
         }
@@ -999,7 +1144,7 @@ export class DirectoryOrgs {
   /** An account signing in with an email invited to orgs: their member from now on, in the teams and role it was given
    * (workspaces.ts upsertUser). */
   joinOrgInvited(sub: string, email: string): void {
-    const rows = this.#db.rows("SELECT org, initial_teams_json, initial_role_id, added_by FROM org_invited WHERE email = ? AND org IN (SELECT id FROM orgs WHERE status = 'active')", email.toLowerCase());
+    const rows = this.#db.rows("SELECT org, initial_teams_json, initial_team_inviters_json, initial_role_id, added_by FROM org_invited WHERE email = ? AND org IN (SELECT id FROM orgs WHERE status = 'active')", email.toLowerCase());
     if (rows.length === 0) return;
     const moved: Moved[] = [];
     this.#db.ctx.storage.transactionSync(() => {
@@ -1009,9 +1154,15 @@ export class DirectoryOrgs {
         this.#db.run("INSERT INTO org_members (org, sub, status, added_by, added_at) VALUES (?, ?, 'active', ?, ?) ON CONFLICT (org, sub) DO NOTHING", org, sub, r.added_by, now);
         // (into the teams its inviter may still put people in, as `setTeamMember` would let them now: the rest skipped)
         const given = this.#db.rows("SELECT id, path FROM org_teams WHERE org = ? AND id IN (SELECT value FROM json_each(?))", org, r.initial_teams_json);
-        const inviter = controlOf(this.#db, org, r.added_by as string, now);
-        const self = this.#mine(r.added_by as string).has(sub);
-        const teams = given.filter((t) => inviter !== null && this.#mayInherit(inviter, t.path as string, self));
+        // (each team by who invited into it, as they may now)
+        const inviters = invitersOf(r.initial_team_inviters_json, JSON.parse(r.initial_teams_json as string) as string[], r.added_by as string);
+        const by = new Map<string, { c: Control | null; self: boolean }>();
+        const teams = given.filter((t) => {
+          const who = inviters[t.id as string] ?? (r.added_by as string);
+          let x = by.get(who);
+          if (!x) by.set(who, x = { c: controlOf(this.#db, org, who, now), self: this.#mine(who).has(sub) });
+          return x.c !== null && this.#mayInherit(x.c, t.path as string, x.self);
+        });
         const skipped = given.filter((t) => !teams.includes(t)).map((t) => t.id as string);
         for (const t of teams) this.#db.run("INSERT INTO org_team_members (org, team_id, sub, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", org, t.id, sub, now);
         // (an owner's role the operator gave, its first owner's: none of the org's people gives one by email)
@@ -1740,7 +1891,7 @@ export class DirectoryOrgs {
     const team = input.team_id === undefined || input.team_id === null ? null : this.#team(id, input.team_id);
     this.#need(c, "infra.manage", team?.path ?? null);
     const isolation = input.isolation_mode === undefined ? "shared_os" : this.#isolation(input.isolation_mode);
-    const description = typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : "";
+    const description = input.description === undefined ? "" : typeof input.description === "string" ? bounded(input.description, "description_too_long") : fail(400, "invalid_request");
     if (this.#db.one("SELECT 1 AS x FROM org_pools WHERE org = ? AND name = ?", id, name)) fail(409, "name_taken");
     const pool = `p_${ulid()}`;
     this.#db.ctx.storage.transactionSync(() => {
@@ -1758,7 +1909,7 @@ export class DirectoryOrgs {
     const p = this.#pool(id, pool);
     this.#need(c, "infra.manage", p.team_path);
     const name = input.name === undefined ? undefined : cleanName(input.name) ?? fail(400, "invalid_name");
-    const description = input.description === undefined ? undefined : typeof input.description === "string" ? input.description.trim().slice(0, REASON_MAX) : fail(400, "invalid_request");
+    const description = input.description === undefined ? undefined : typeof input.description === "string" ? bounded(input.description, "description_too_long") : fail(400, "invalid_request");
     const team = input.team_id === undefined ? undefined : input.team_id === null ? null : this.#team(id, input.team_id);
     if (team !== undefined) this.#need(c, "infra.manage", team?.path ?? null);
     const isolation = input.isolation_mode === undefined ? undefined : this.#isolation(input.isolation_mode);

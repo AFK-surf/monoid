@@ -54,6 +54,9 @@ export function stepped(key: Quota, text: string, up: boolean): number {
   return Math.min(QUOTA_MAX[key], Math.max(1, next));
 }
 
+/** An owner's email as the cloud takes it (cloud/src/directory/types.ts `emailsOf`). */
+const OWNER = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
+
 /**
  * What a save sends: a new organization its name, owner and all four; an edited one only what changed. Null while
  * something is missing or wrong, or (editing) nothing changed.
@@ -61,7 +64,7 @@ export function stepped(key: Quota, text: string, up: boolean): number {
 export function saveInput(org: { name: string; status: "active" | "suspended"; max: Pool } | null,
   form: { name: string; owner: string; active: boolean; values: Written }): Record<string, string | number> | null {
   const name = form.name.trim();
-  if (!name || (!org && !form.owner.trim())) return null;
+  if (!name || (!org && !OWNER.test(form.owner.trim().toLowerCase()))) return null;
   if (QUOTAS.some((key) => valid(key, form.values[key]) === null)) return null;
   const input: Record<string, string | number> = {};
   if (name !== org?.name) input.name = name;

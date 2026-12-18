@@ -288,6 +288,8 @@ export function migrateOrgs(db: DirectoryDb): void {
     db.run("INSERT INTO migrations (name, at) VALUES ('org-iam-v31', ?)", nowSeconds());
   }
   db.ctx.storage.sql.exec(ORG_TABLES);
+  // (who invited an email into each team, so each inviter is checked for their own at its first sign-in)
+  add("org_invited", ["initial_team_inviters_json TEXT"]);
   migrateOrgRbac(db);
 }
 
@@ -355,10 +357,11 @@ const ORG_TABLES = `
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, sub));
   CREATE INDEX IF NOT EXISTS org_members_by_user ON org_members (sub);
-  -- (initial_role_id: the role an email is bound to as it first signs in, as the operator's first owner is: an owner's alone)
+  -- (initial_role_id: the role an email is bound to as it first signs in, as the operator's first owner is: an owner's alone;
+  -- initial_team_inviters_json: each team's inviter, added_by for a team it does not name)
   CREATE TABLE IF NOT EXISTS org_invited (
     org TEXT NOT NULL REFERENCES orgs(id), email TEXT NOT NULL, initial_teams_json TEXT NOT NULL DEFAULT '[]',
-    added_by TEXT NOT NULL, added_at INTEGER NOT NULL,
+    added_by TEXT NOT NULL, added_at INTEGER NOT NULL, initial_team_inviters_json TEXT,
     initial_role_id TEXT CHECK (initial_role_id IS NULL OR initial_role_id = 'owner'), PRIMARY KEY (org, email));
   CREATE INDEX IF NOT EXISTS org_invited_by_email ON org_invited (email);
   CREATE TABLE IF NOT EXISTS org_teams (

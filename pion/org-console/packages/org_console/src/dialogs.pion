@@ -119,12 +119,14 @@ fn team_choices(a : App, list : Array[codec::Json], none : String) -> Array[(Str
   out
 }
 
-// The members a rule or a grant may name (`self` false: not the caller, whose own way in is an intervention).
+// The members a rule or a grant may name (`self` false: not the caller, nor another account of its email, whose own
+// way in is an intervention).
 fn member_choices(a : App, self~ : Bool = true) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
+  let mine = my_subs(a)
   for m in a.members {
     if member_status(m) != "active" { continue }
-    if !self && str(m, "sub") == str(a.me, "sub") { continue }
+    if !self && has(mine, str(m, "sub")) { continue }
     let name = str(m, "name")
     out.push((str(m, "sub"), if name == "" { str(m, "email") } else { name }, if name == "" { "" } else { str(m, "email") }))
   }
@@ -144,6 +146,14 @@ fn pool_choices(a : App, list : Array[codec::Json], except : String) -> Array[(S
 }
 
 // The workspaces an agent station may serve: those with none yet (and the one it serves).
+// Where agent station `s` may be moved to: a choice other than where it is (unassigned too, for who keeps the inventory).
+fn station_targets(a : App, s : codec::Json) -> Array[(String, String, String)] {
+  let here = str(s, "workspace_id")
+  let out : Array[(String, String, String)] = []
+  for c in agent_space_choices(a, here, none_for(a, "unassigned")) { if c.0 != here { out.push(c) } }
+  out
+}
+
 fn agent_space_choices(a : App, keep : String, none : String) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   if none != "" { out.push(("", tr(a, none), "")) }
@@ -165,6 +175,115 @@ fn dialog_perm(key : String) -> String {
 
 // The teams the open dialog may choose (those the caller holds its permission over).
 fn managed_teams(a : App) -> Array[codec::Json] { managed_teams_for(a, dialog_perm(a.dialog)) }
+
+// The teams the caller may put people into: those whose line's roles it could give too (model.pion `team_can_add`).
+fn invite_teams(a : App) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for t in managed_teams_for(a, "people.manage") { if team_can_add(a, str(t, "id")) { out.push(t) } }
+  out
+}
+
+// Whether the open dialog would put one of the caller's own accounts into a department whose workspace rules let it
+// in longer than now (directory/orgs.ts `#guardSelf`): `teamJoin` the department chosen, `teamAddMembers` its own.
+fn join_breaks_self(a : App) -> Bool {
+  match a.dialog {
+    "teamJoin" => a.option != "" && team_enter_breaks_self(a, str(a.item, "sub"), [a.option])
+    "teamAddMembers" => {
+      for s in a.selected { if team_enter_breaks_self(a, s, [str(a.item, "id")]) { return true } }
+      false
+    }
+    // (inviting one's own address: its accounts put into the departments chosen as they join)
+    // (the cloud names, for each department, the caller's accounts it would refuse there: every one of the email but a
+    // suspended one, one outside the organization too, which an invitation brings in; a cloud from before, worked out)
+    "add" => {
+      if !invites_self(a) { return false }
+      for t in a.selected { if words_of(team(a, t), "self_blocked_subs").length() > 0 { return true } }
+      // (each alone may be let through where several together are not: the rules seen of them all at once)
+      for s in active_my_subs(a) { if team_enter_breaks_self(a, s, a.selected) { return true } }
+      false
+    }
+    _ => false
+  }
+}
+
+// Whether the invitation open names the caller's own address.
+fn invites_self(a : App) -> Bool {
+  let mine = lower_email(str(a.me, "email"))
+  if mine == "" { return false }
+  for e in emails(a) { if lower_email(e) == mine { return true } }
+  false
+}
+
+// Whether the caller may invite anyone: who manages the organization's people, or a department it may put people in.
+fn can_invite(a : App) -> Bool { writer(a) && (has_org_perm(a, "people.manage") || invite_teams(a).length() > 0) }
+
+// (an adoption's guests the organization lets in nowhere: the cloud's `workspace_has_external_members`)
+fn adopt_blocked(a : App) -> Bool { a.dialog == "adoptConfirm" && rows(a.item, "guests").length() > 0 && str(a.info, "guests_policy") == "deny" }
+
+// The scopes the open role dialog gives (one of the organization's own permissions settles it).
+fn dialog_kinds(a : App) -> Array[String] {
+  if org_scoped(a.selected) { ["org"] } else { match a.reach { "team" => ["team"], "both" => ["org", "team"], _ => ["org"] } }
+}
+
+// (a role's scopes narrowed past where it is held: the cloud's `role_in_use`)
+fn rescope_breaks(a : App) -> Bool {
+  if a.dialog != "roleEdit" { return false }
+  let kinds = dialog_kinds(a)
+  for b in a.bindings { if str(b, "role_id") == str(a.item, "id") && !has(kinds, str(b, "scope_type")) { return true }
+  }
+  false
+}
+
+// Why the open role's change would be refused (directory/orgs.ts `updateRole`), its words' key, "" for none: each
+// permission added or taken held by the caller over the organization, and every binding of it one the caller could
+// give as it becomes (one added to ending no later than the caller holds what it now asks).
+fn role_edit_refusal(a : App) -> String {
+  if a.dialog != "roleEdit" { return "" }
+  if rescope_breaks(a) { return "err.role_in_use" }
+  let was = words_of(a.item, "permissions")
+  let now : Array[String] = []
+  for p in org_perms { if has(a.selected, p) { now.push(p) } }
+  let kinds = dialog_kinds(a)
+  let added : Array[String] = []
+  for p in now { if !has(was, p) { added.push(p) } }
+  let removed : Array[String] = []
+  for p in was { if !has(now, p) { removed.push(p) } }
+  let was_kinds = words_of(a.item, "scope_kinds")
+  let mut rescoped = kinds.length() != was_kinds.length()
+  for k in kinds { if !has(was_kinds, k) { rescoped = true } }
+  if added.length() == 0 && removed.length() == 0 && !rescoped { return "" }
+  for p in added { if !has_org_perm(a, p) { return "forbidden" } }
+  for p in removed { if !has_org_perm(a, p) { return "forbidden" } }
+  let ks : Array[String] = []
+  for k in kinds { ks.push(q(k)) }
+  let ps : Array[String] = []
+  for p in now { ps.push(q(p)) }
+  let after = json(obj([("id", q(str(a.item, "id"))), ("kind", q("control")), ("scope_kinds", list_of(ks)), ("permissions", list_of(ps))]))
+  for b in a.bindings {
+    if str(b, "role_id") != str(a.item, "id") { continue }
+    let st = str(b, "scope_type")
+    let sid = str(b, "scope_id")
+    if !may_bind(a, after, st, sid) { return "forbidden" }
+    if added.length() == 0 { continue }
+    let mut cap : Option[Int64] = None
+    let need = ["bindings.manage"]
+    need.extend(now)
+    for p in need {
+      match perm_cap(a, p, st, sid) {
+        Some(t) => { cap = match cap { Some(o) => Some(if t < o { t } else { o }), None => Some(t) } }
+        None => ()
+      }
+    }
+    match cap {
+      Some(limit) => match secs(get(b, "expires_at")) {
+        Some(t) => { if t > limit { return "err.invalid_expires" } }
+        None => { return "err.invalid_expires" }
+      }
+      None => ()
+    }
+  }
+  ""
+}
 
 // (an empty choice offered to who holds the dialog's permission over the whole organization: what belongs to no team;
 // no workspace yet, to who keeps the inventory)
@@ -296,23 +415,26 @@ fn form(n : view::View, a : App) -> Unit {
       subject(n, a, tr(a, "workspace"), str(it, "workspace"))
       let guests = rows(it, "guests").length()
       text(n, tr(a, "adoptGuests").replace("{n}", guests.to_string()), c.text_primary)
-      if guests > 0 && str(a.info, "guests_policy") == "deny" { caution(n, tr(a, "err.workspace_has_external_members")) }
-      option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
+      // (guests the organization lets in nowhere: never brought in, as the cloud would refuse it)
+      if adopt_blocked(a) { caution(n, tr(a, "err.workspace_has_external_members")) }
+      else { option_row(n, a, tr(a, "confirm"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) }) }
     }
     "add" => {
       entry(n, a, a.fields[0], tr(a, "emails"), multi=true)
       text(n, tr(a, "inviteHint"), c.text_tertiary, role=small_type)
-      if managed_teams(a).length() > 0 {
+      if invite_teams(a).length() > 0 {
         // (an admin of teams invites into a team it manages, so the choice is not optional for it)
         label_head(n, a, if has_org_perm(a, "people.manage") { "inviteTeams" } else { "inviteTeamsNeeded" })
         n.box(fn(list) {
           list.rigid()
-          for t in managed_teams(a) {
+          for t in invite_teams(a) {
             let id = str(t, "id")
             option_row(list, a, lineage_of(a, id), fn() { has(a.selected, id) }, fn() { a.selected = toggle(a.selected, id); draw(a) })
           }
         })
       }
+      // (one's own address into departments letting it in longer: an intervention's, said before it is asked)
+      n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
     }
     "offboard" => {
       subject(n, a, if str(it, "name") == "" { str(it, "email") } else { str(it, "name") }, str(it, "email"))
@@ -344,17 +466,20 @@ fn form(n : view::View, a : App) -> Unit {
     "teamMove" => {
       subject(n, a, str(it, "name"), lineage_of(a, str(it, "id")))
       text(n, tr(a, "teamMoveHint"), c.text_secondary)
+      let ok = team_destinations(a, it)
       let under : Array[codec::Json] = []
-      for t in move_targets(a, str(it, "id")) { if can_team(a, "people.manage", str(t, "id")) { under.push(t) } }
-      choice_list(n, a, team_choices(a, under, none_for(a, "topLevel")))
+      for t in a.teams { if has(ok, str(t, "id")) { under.push(t) } }
+      choice_list(n, a, team_choices(a, under, if has(ok, "") { "topLevel" } else { "" }))
     }
     "teamJoin" => {
       subject(n, a, if str(it, "name") == "" { str(it, "email") } else { str(it, "name") }, str(it, "email"))
       text(n, tr(a, "teamJoinHint"), c.text_secondary)
       let mine = words_of(it, "teams")
       let free : Array[codec::Json] = []
-      for t in managed_teams(a) { if !has(mine, str(t, "id")) { free.push(t) } }
+      for t in invite_teams(a) { if !has(mine, str(t, "id")) { free.push(t) } }
       choice_list(n, a, team_choices(a, free, ""))
+      // (oneself put where a workspace's rule lets one in longer than now: an intervention's, said before it is asked)
+      n.pick(fn() { let _ = a.form_tick.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
     }
     "teamAddMembers" => {
       let id = str(it, "id")
@@ -381,6 +506,7 @@ fn form(n : view::View, a : App) -> Unit {
             }
           })
         })
+        n.pick(fn() { let _ = a.form_tick.get(); let _ = a.redraw.get(); join_breaks_self(a) }, fn(box, breaks) { box.gap(comma_tokens::space_lg); if breaks { caution(box, tr(a, "err.break_glass_required")) } })
       }
     }
     "spaceTeam" => {
@@ -390,7 +516,8 @@ fn form(n : view::View, a : App) -> Unit {
     "accessAdd" => {
       subject(n, a, str(it, "name"), "")
       text(n, tr(a, "accessAddHint"), c.text_secondary)
-      choice_list(n, a, member_choices(a, self=false))
+      let people = member_choices(a, self=false)
+      if people.length() == 0 { text(n, tr(a, "noAccessCandidates"), c.text_tertiary) } else { choice_list(n, a, people) }
       label_head(n, a, "workspaceRole")
       dialog_segments(n, a, "workspaceRole", ["member", "admin"], "ws.", fn() { a.role }, fn(r) { a.role = r })
       label_head(n, a, "lasts")
@@ -415,7 +542,8 @@ fn form(n : view::View, a : App) -> Unit {
     "stationWorkspace" => {
       subject(n, a, str(it, "name"), str(it, "id"))
       text(n, tr(a, "agentPickHint"), c.text_secondary)
-      choice_list(n, a, agent_space_choices(a, str(it, "workspace_id"), none_for(a, "unassigned")))
+      // (nowhere else to put it: said, not an empty list)
+      if station_targets(a, it).length() == 0 { caution(n, tr(a, "noAgentSpaces")) } else { choice_list(n, a, agent_space_choices(a, str(it, "workspace_id"), none_for(a, "unassigned"))) }
     }
     "stationMove" => {
       subject(n, a, str(it, "name"), str(it, "id"))
@@ -456,8 +584,11 @@ fn form(n : view::View, a : App) -> Unit {
       n.pick(fn() { let _ = a.form_tick.get(); a.mode }, fn(box, m) {
         box.gap(comma_tokens::space_lg)
         text(box, tr(a, if m == "agent" { "modeAgentHint" } else { "modeComputeHint" }), c.text_tertiary, role=small_type)
-        if m == "agent" { choice_list(box, a, agent_space_choices(a, "", none_for(a, "unassigned"))) }
-        else if a.pools.length() == 0 { caution(box, tr(a, "noPoolsYet")) }
+        if m == "agent" {
+          let spaces = agent_space_choices(a, "", none_for(a, "unassigned"))
+          if spaces.length() == 0 { caution(box, tr(a, "noAgentSpaces")) } else { choice_list(box, a, spaces) }
+        }
+        else if pool_choices(a, a.pools, "").length() == 0 { caution(box, tr(a, "noPoolsYet")) }
         else { choice_list(box, a, pool_choices(a, a.pools, "")) }
       })
     }
@@ -567,7 +698,8 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
       comma_ui::cause(fn(){opened.set(false)})
       close(a)
       // (a one-time key or command shown, or a change that stood part way: the page reads its lists again)
-      if key=="once" || a.changed==a.page { load_page(a) }
+      if key=="once" || a.changed==a.page || a.reload_pending { load_page(a) }
+      settle_orgs(a)
       draw(a)
     }
   }
@@ -802,6 +934,8 @@ fn role_form(n : view::View, a : App) -> Unit {
     for k in role_scopes { labels.push(tr(a, "roleScope." + k)) }
     segments(box, a, tr(a, "roleScope"), role_scopes, labels, fn() { a.reach }, fn(k) { a.reach = k; draw(a) }, in_dialog=true, stretch=true)
   })
+  // (a scope taken from where someone holds the role now is refused: said before it is saved)
+  n.pick(fn() { let _ = a.form_tick.get(); role_edit_refusal(a) }, fn(box, why) { box.gap(comma_tokens::space_lg); if why != "" { caution(box, tr(a, why)) } })
 }
 
 // The permissions a team's subtree can be given (the rest hold over the organization alone).

@@ -8,7 +8,7 @@ let quota_keys : Array[String] = ["seats", "workspaces", "stations", "rigs"]
 
 fn settings_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let c=page_colors()
-  let owner=has_org_perm(a,"org.settings.write")
+  let owner=writer(a) && has_org_perm(a,"org.settings.write")
   let (w,px,py)=page_width(a)
   frame(p,a,w,(px,py),fn(col){
     col.gap(32.0)

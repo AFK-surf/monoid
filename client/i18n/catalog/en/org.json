@@ -147,6 +147,9 @@
   "org.ui.err.too_many_keys": "Too many keys in use: revoke one you no longer need.",
   "org.ui.err.reason_required": "Say why you step in, then try again.",
   "org.ui.err.invalid_days": "Enter a whole number from 1 to 3650 for the number of days.",
+  "org.ui.err.invalid_email": "That email address does not look right: check it and try again.",
+  "org.ui.err.invalid_limits": "Enter whole numbers within the allowed range for every quota.",
+  "org.ui.err.invalid_status": "That member state is not one the console can set: reload and try again.",
   "org.ui.err.afk_login_failed": "AFK sign-in didn't finish. Try again.",
   "org.ui.err.apple_login_failed": "Apple sign-in didn't finish. Try again or use another sign-in option.",
   "org.ui.err.google_login_failed": "Sign-in didn't finish. Try again.",
@@ -273,7 +276,7 @@
   "org.ui.err.grant_not_found": "That role was already revoked: reload to see.",
   "org.ui.err.invalid_expires": "That end time does not work: it must be in the future, stepping in lasts two hours at most, and an admin whose own access ends cannot give access lasting past it. Pick another.",
   "org.ui.err.invalid_mode": "Pick how to connect again.",
-  "org.ui.err.invalid_name": "Enter a name, then save.",
+  "org.ui.err.invalid_name": "Enter a name of up to 80 characters, then save.",
   "org.ui.err.invalid_policy": "That policy value does not work: reload and try again.",
   "org.ui.err.invalid_request": "Something is missing: check and try again.",
   "org.ui.err.invalid_role": "That role does not apply here: pick another.",
@@ -331,6 +334,8 @@
   "org.ui.noPools": "No pools yet",
   "org.ui.noPoolsHint": "Make a pool, connect its nodes, then bind the workspaces that need it.",
   "org.ui.noPoolsYet": "Make a pool first.",
+  "org.ui.noAccessCandidates": "No other active member to add yet. Invite people first, or let a department in from the org tree.",
+  "org.ui.noAgentSpaces": "Every workspace you manage already has an agent station. Free one first, or make a workspace.",
   "org.ui.noServed": "It serves no workspace yet",
   "org.ui.noTeam": "No department",
   "org.ui.noTeams": "No departments yet",
@@ -583,5 +588,6 @@
   "org.ui.teamAddFailed": "{who} was not added: {why}",
   "org.ui.teamAddLeft": "{n} more not sent yet; retry once it is fixed.",
   "org.ui.truncatedNarrow": "Only the newest events were exported; narrow the range for the rest.",
-  "org.ui.err.invalid_cursor": "The export cursor is no longer valid: start the export again."
+  "org.ui.err.invalid_cursor": "The export cursor is no longer valid: start the export again.",
+  "org.ui.inviteTooLarge": "Too many emails for one invite: split them into smaller batches."
 }

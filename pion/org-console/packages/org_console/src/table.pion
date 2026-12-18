@@ -113,7 +113,8 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
   // (each write offered only where the cloud would take it: directory/orgs.ts `#manages` and its kin)
   match kind {
     "workspaces"=>if manages_space(a,x) {["open","delete"]} else {["open"]}
-    "pools"=>if manages_pool(a,x) {["open","poolDelete"]} else {["open"]}
+    // (a pool with nodes in it is emptied before it goes: infra.pion's own danger zone says so)
+    "pools"=>if manages_pool(a,x) && words_of(x,"stations").length()==0 {["open","poolDelete"]} else {["open"]}
     // (who the caller may suspend, let back or offboard: model.pion `may_handle_member`; an owner's invitation by an owner)
     "members"=>if !has_org_perm(a,"people.manage") {[]} else {match member_status(x) {
       "pending"=>if str(x,"initial_role_id")=="owner" && !is_owner(a) {[]} else {["withdraw"]}
@@ -123,11 +124,13 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
         if may_handle_member(a,x,false) {out.push("offboard")}
         out
       }
-      _=>if may_handle_member(a,x,false) {["suspend","offboard"]} else {[]}
+      // (the organization's last owner stays: the cloud's `last_org_owner`)
+      _=>if may_handle_member(a,x,false) && !is_last_owner(a,str(x,"sub")) {["suspend","offboard"]} else {[]}
     }}
-    "agents"=>if manages_station(a,x) {["stationWorkspace","release"]} else {[]}
+    // (moved only where there is somewhere else for it)
+    "agents"=>if !manages_station(a,x) {[]} else if station_targets(a,x).length()>0 {["stationWorkspace","release"]} else {["release"]}
     "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" && manages_key(a,x) {["revoke"]}else{[]}
-    "bindings"=>if may_unbind(a,x) {["bindingRemove"]} else {[]}
+    "bindings"=>if may_take_back(a,x) {["bindingRemove"]} else {[]}
     // (a role of the organization's own, by who holds `roles.manage`; a built-in one is code)
     "roles"=>if !has_org_perm(a,"roles.manage") || str(x,"kind")=="workspace" {[]} else if str(x,"builtin")!="true" {["roleCopy","roleEdit","roleDelete"]} else {["roleCopy"]}
     _=>[]
@@ -193,7 +196,7 @@ fn team_moves(a : App,x : codec::Json) -> Array[(String,codec::Json)] {
   if !writer(a) || sub=="" {return out}
   if member_status(x)=="active" && joinable(a,x) {out.push(("teamJoin",x))}
   let t=a.team_filter
-  if t!="" && has(words_of(x,"teams"),t) && can_team(a,"people.manage",t) {
+  if t!="" && has(words_of(x,"teams"),t) && team_can_remove(a,t) {
     out.push(("teamLeaveHere",json(obj([("sub",q(sub)),("email",q(str(x,"email"))),("team",q(t)),("name",q(team_name(a,t)))]))))
   }
   out
@@ -513,7 +516,7 @@ fn inspector(panel : view::View,a : App) -> Unit {
       if !a.narrow {comma_ui::close_button_node(h,fn(){tr(a,"close")},back) |> ignore}
     })
     comma_ui::divider_node(column)
-    column.pick(fn(){let _=a.redraw.get();(a.record.stringify(),a.members.length(),a.spaces.length(),a.bindings.length())},fn(content,_){
+    column.pick(fn(){let _=a.redraw.get();(a.record.stringify(),a.members.length(),a.spaces.length(),bindings_sig(a),(perm_key(a),teams_sig(a)))},fn(content,_){
       let x=a.record
       content.fill().min_height(0.0)
       match kind {
