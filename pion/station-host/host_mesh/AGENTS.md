@@ -45,12 +45,11 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
 - `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
   `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it while concurrently
   listening for an early peer answer (`Promise.race([sending, answered])` via duplex `read_call_id`/`write_call_id`),
-  aborting immediately on early structured errors without degrading to `unreached`; the bytes after a request of a
-  method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in the part's
-  `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why nothing was
-  kept), which its part takes away by a rename or is removed once answered, all of it as the part registers. Only a
-  request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part before it
-  answers what opens it) has a byte written; `SpoolBudget` enforces the 1 GiB free-space floor pre-write across
+  preserving early wire refusals (`PeerReply.refused`). For methods registered as `spooled`, hash each chunk
+  and write it under the real data directory. `PeerRequest.spool` gives the path and SHA-256 or the error.
+  Publish by rename or discard after handling. Clear leftovers on registration. Where set, `SpoolGate` must
+  admit the station, workspace and request id before any write. `replica.put` uses workspace admission and a
+  256 MiB cap. Only `replica.*` replies get the same cap. `SpoolBudget` keeps 1 GiB free across
   concurrent writers on the same filesystem (`st_dev`) and fails closed if `disk_of_json`/`lstat_raw` fails. Early
   refusals, disk-budget breaches, write failures, handover drops (`SpoolGate::set(..., false)`/`reset` firing the
   in-flight stream's `CancelToken`), and peer membership revocations (`peer_exchanges_check`) abort immediately without

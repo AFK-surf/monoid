@@ -265,8 +265,8 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
   match queue.recv_timeout(75000L) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: true, stopped: true, stopping: false, no_bytes: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
   }
 }
 

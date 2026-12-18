@@ -189,10 +189,10 @@ struct ClosePeerTraffic {
 }
 
 fn ClosePeerSender::ask(self : ClosePeerSender, w : World, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-  if !self.allowed() { return Err(Failed::{why:"station stopping",unreached:true}) }
+  if !self.allowed() { return Err(Failed::{refused: false, why:"station stopping",unreached:true}) }
   if let Some(body) = bytes {
     if !try_close_upload(body.length(),self.upload_mbps) {
-      return Err(Failed::{why:"no backup bandwidth immediately available",unreached:false})
+      return Err(Failed::{refused: false, why:"no backup bandwidth immediately available",unreached:false})
     }
   }
   let meter = host_mesh::AskMeter::new(lan_only=true).during_close(self.until_us,self.stop,COPIES_DRAINING)

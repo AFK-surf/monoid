@@ -589,3 +589,79 @@ pub fn kept_forget_workspaces(data : String, workspaces : Array[String]) -> Unit
     }
   }
 }
+
+// The mesh closed this file after hashing it. Sync the regular file without opening a link,
+// then publish it once. The request owns the source until the rename succeeds.
+fn sync_kept_part(root : String, rel : String) -> Result[Int64,String] {
+  match station_sys::write_at_put_under_nofollow(root,rel,0L,Bytes::new(0),false,None,None,true) {
+    Ok((size,_)) if size <= KEPT_MOST.to_int64() => Ok(size)
+    Ok(_) => Err("too large")
+    Err(_) => Err("cannot sync copy")
+  }
+}
+
+fn copy_kept_part(root : String, src : String, part : String, size : Int64) -> Result[Unit,String] {
+  let from = match station_sys::file_open_ro_under_nofollow(root,src) { Ok(f) => f; Err(_) => return Err("cannot open copy") }
+  let out = match station_sys::create_excl_open_under_nofollow(root,part) {
+    Ok(h) => h
+    Err(_) => { let _ = from.close(); return Err("cannot create copy") }
+  }
+  let mut offset = 0L
+  while offset < size {
+    let n = if size-offset < 1048576L { size-offset } else { 1048576L }
+    let bytes = match from.pread(offset,n) { Ok(b) if b.length() > 0 => b; _ => break }
+    if station_sys::file_pwrite(out,offset,bytes).is_err() { break }
+    offset += bytes.length().to_int64()
+  }
+  let _ = from.close()
+  if !station_sys::file_rw_close(out) || offset != size {
+    gone_under(root,part)
+    return Err("cannot copy spool")
+  }
+  Ok(())
+}
+
+fn publish_kept_spool(root : String, path : String, dir : String, name : String) -> Result[Unit,String] {
+  let prefix = root + "/.spool/"
+  if !path.starts_with(prefix) { return Err("invalid replica spool") }
+  let file = path.slice(prefix.length(),path.length())
+  if file.contains("/") || file.contains("\\") || !file.ends_with(".part") { return Err("invalid replica spool") }
+  let src = ".spool/" + file
+  let dest = dir + "/" + name
+  let size = sync_kept_part(root,src)?
+  if is_file_under(root,dest) { return Ok(()) }
+  let published = match station_sys::publish_noreplace_under_nofollow(root,src,dest) {
+    Err(-8) => {
+      // Another filesystem: stage in the destination directory before the exclusive rename.
+      let part = dir + "/." + file
+      copy_kept_part(root,src,part,size)?
+      let result = match sync_kept_part(root,part) {
+        Ok(_) => station_sys::publish_noreplace_under_nofollow(root,part,dest)
+        Err(_) => Err(-1)
+      }
+      if result.is_err() { gone_under(root,part) }
+      result
+    }
+    other => other
+  }
+  match published {
+    Ok(_) => if station_sys::sync_dir(root + "/" + dir,false) { Ok(()) } else { Err("cannot sync " + dir) }
+    Err(-7) if is_file_under(root,dest) => Ok(())
+    Err(-5) => Err("a link in a copy's path")
+    Err(_) => Err("cannot write " + dest)
+  }
+}
+
+fn kept_put_file_from_spool(root : String, ws : String, origin : String, hash : String, path : String, actual : String) -> Result[Unit,String] {
+  copy_named(ws,origin)?
+  if !station_replica::is_hash(hash) { return Err("not a file's hash") }
+  if actual != hash { return Err("refusing to store CAS object with sha256 mismatch: expected " + hash + ", got " + actual) }
+  publish_kept_spool(root,path,ws + "/" + origin + "/files",hash)
+}
+
+fn kept_put_batch_from_spool(root : String, ws : String, origin : String, gen : String, name : String, path : String) -> Result[Unit,String] {
+  copy_named(ws,origin)?
+  if !station_replica::is_gen(gen) { return Err("not a copy's name") }
+  if !station_replica::is_batch(name) { return Err("not a batch's name") }
+  publish_kept_spool(root,path,ws + "/" + origin + "/" + gen + "/log",name)
+}

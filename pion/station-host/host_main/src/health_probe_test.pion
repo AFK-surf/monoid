@@ -53,7 +53,7 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
       // Reply arrives 14ms later (never delayed to 1s heartbeat).
       clock_ms += 14L
       let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
-      let _ = q.try_send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), unreached: false, stopped: false, stopping: false, no_bytes: false })
+      let _ = q.try_send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
       true
     },
   }
@@ -264,13 +264,13 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
     sample_peer_rtts: fn() -> Array[(String, Double)] { [] },
     ask_describe: fn(_ws : String, _peer : String, q : host_mesh::ReplyQueue, tok : Int64) -> Bool {
       if sched_mode[0] == "hub_disconnected" {
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("the Hub is not connected"), unreached: true, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("the Hub is not connected"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
       } else if sched_mode[0] == "busy" {
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err(host_mesh::PEER_TRANSPORT_BUSY), unreached: true, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
       } else {
         sched_clock += 7L
         let ans = host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
-        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), unreached: false, stopped: false, stopping: false, no_bytes: false })
+        let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Ok(ans), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
       }
       true
     },

@@ -294,7 +294,7 @@ test "parity(replica-low-disk): direct DISK_LOW_REFUSAL marks peer non-accepting
   debug_assert(c.targets("ws1") == [primary0, primary1], "initial auto targets are top 2 ranked keepers")
 
   // Simulate direct DISK_LOW_REFUSAL from primary0 (same predicate as Copies::level_once line 161-163):
-  let f = Failed::{ why: DISK_LOW_REFUSAL, unreached: false }
+  let f = Failed::{ refused: false, why: DISK_LOW_REFUSAL, unreached: false }
   let refused_copies = !f.unreached && (f.why.contains("not accepting copies") || f.why.contains("disk is low"))
   debug_assert(refused_copies, "DISK_LOW_REFUSAL classified as refused_copies")
   let was_accepting = c.accepts.get(primary0) != Some(false)

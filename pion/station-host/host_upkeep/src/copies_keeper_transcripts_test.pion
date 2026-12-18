@@ -167,7 +167,7 @@ test "a backup's requests are counted by what the plane says each carried, by ki
         Some(x) => { let _ = x.sent.fetch_add(sent); let _ = x.recv.fetch_add(recv); x.path.store(path) }
         None => debug_assert(sent == 0 && recv == 0, "an uncounted request has no meter")
       }
-      if ok { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)) } else { Err(Failed::{ why: "cut", unreached: true }) }
+      if ok { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)) } else { Err(Failed::{ refused: false, why: "cut", unreached: true }) }
     }
   }
   let mut now = 1000L
