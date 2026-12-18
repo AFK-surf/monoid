@@ -12,6 +12,7 @@ import "present"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 /// The most places of files kept: the oldest go (`PLACES_KEPT`).
 pub let DRIVE_PLACES_KEPT : Int = 500
@@ -20,6 +21,10 @@ pub let DRIVE_PLACES_KEPT : Int = 500
 /// told since the runtime last asked (`take_device_touched`).
 struct DevicePages {
   fonts : FontsState
+  /// The `prefs` view made last and its dear parts (`views::project_prefs`), and the shape it was sent in and of what
+  /// (`evaluate_prefs_topic`).
+  prefs_memo : views::PrefsViewMemo
+  mut prefs_shaped : Option[(base_codec::Json, base_codec::Json)]
   /// `device/drive_place` as read, in its order (`None`: not read, or not read whole: nothing written over it).
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
@@ -43,7 +48,7 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+  DevicePages::{ fonts: FontsState::new(), prefs_memo: views::PrefsViewMemo::new(), prefs_shaped: None, places: None, on_places_saved: None, touched: [], grouped_workspaces: [], window_keys: Map::new(), focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
 }
 
 /// A topic of the device's pages told again.

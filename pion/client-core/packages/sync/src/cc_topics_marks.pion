@@ -26,17 +26,7 @@ fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, top
 fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
   let sparse = summary && !dense && !self.db.is_read_only()
   let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
-    Some(_) => match views::project_prefs(
-      self.db,
-      default_workspace=self.workspace,
-      device_app=self.device_app,
-      device_locale=self.device_locale,
-      device_phone=self.device_phone,
-      stored_override=self.prefs_override,
-    ) {
-      sql::SqlResult::Ok(pj) => Some(pj)
-      sql::SqlResult::Err(_) => None
-    }
+    Some(doc) => Some(views::marks_prefs_of(doc))
     None => views::marks_prefs_cached(self.db, self.workspace_marks)
   }
   match views::project_workspace_marks(

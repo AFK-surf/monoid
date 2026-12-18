@@ -405,10 +405,11 @@ test "comma-outflow-chats-cache: SQLite publishes chat writes and unknown statem
   }
   let gen = sql_db::outflow_chats_write_gen()
   debug_assert(db.exec("DELETE FROM jobs; DELETE FROM usage").is_ok() && sql_db::outflow_chats_write_gen() == gen + 1, "multiple statements")
-  debug_assert(db.first("UPDATE turns SET x=2 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 2, "first")
-  debug_assert(db.each_row("UPDATE turns SET x=3 RETURNING x", [], fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "each_row")
-  // (of `threads` and `sessions` only a column an answer reads)
+  debug_assert(db.first("UPDATE entries SET x=2 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 2, "first")
+  debug_assert(db.each_row("UPDATE entries SET x=3 RETURNING x", [], fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "each_row")
+  // (of `threads`, `sessions` and `turns` only a column an answer reads)
   debug_assert(db.first("UPDATE threads SET x=4 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "a column no answer reads")
+  debug_assert(db.first("UPDATE turns SET x=5 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "a turn's column no answer reads")
   db.close()
 }
 

@@ -23,6 +23,7 @@ let FG_BUCKETS_US : Array[Int64] = [2000L, 4000L, 8000L, 16000L, 32000L, 64000L,
 let FG_BUCKETS : Int = 8
 /// A turn this long or longer misses a 60 Hz frame (`core.fg`'s `*_over_16`).
 let FG_OVER_US : Int64 = 16000L
+let FG_EXTRA_MAX_BYTES : Int = 1024
 
 struct HeldTurns {
   mut rounds : Int
@@ -483,8 +484,14 @@ fn fg_add(by : Map[String, (Int, Int64)], key : String, us : Int64) -> Unit {
   by.set(key, (n + 1, total + us))
 }
 
-/// Keep five leaders. Subtract their exact totals before rounding the remainder to ms.
-fn fg_top(by : Map[String, (Int, Int64)]) -> base_codec::Json {
+/// Rank once per window. Keep the totals in microseconds until we know which leaders fit.
+struct FgTop {
+  best : Array[(String, Int, Int64)]
+  count : Int
+  us : Int64
+}
+
+fn fg_rank(by : Map[String, (Int, Int64)]) -> FgTop {
   let best : Array[(String, Int, Int64)] = []
   let mut remaining = 0
   let mut micros = 0L
@@ -503,11 +510,17 @@ fn fg_top(by : Map[String, (Int, Int64)]) -> base_codec::Json {
     best[i] = (key, n, us)
     if best.length() > 5 { let _ = best.pop() }
   }
+  FgTop::{best, count:remaining, us:micros}
+}
+
+fn fg_top(top : FgTop) -> base_codec::Json {
+  let mut remaining = top.count
+  let mut micros = top.us
   let entry = fn(k : String, n : Int, us : Int64) -> base_codec::Json {
     base_codec::json_obj([("k", base_codec::json_str(k)), ("n", base_codec::json_int(n)), ("ms", base_codec::json_int64(us / 1000L))])
   }
   let out : Array[base_codec::Json] = []
-  for item in best {
+  for item in top.best {
     let (k, n, us) = item
     out.push(entry(k, n, us))
     remaining -= n
@@ -515,6 +528,90 @@ fn fg_top(by : Map[String, (Int, Int64)]) -> base_codec::Json {
   }
   if remaining > 0 { out.push(entry("other", remaining, micros)) }
   base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out)))
+}
+
+struct FgExtra {
+  prefix : String
+  top : FgTop
+  mut detail : Option[base_codec::Json]
+  attrs : Array[(String, base_codec::Json)]
+  mut bytes : Int
+}
+
+fn FgExtra::encode(self : FgExtra) -> Unit {
+  self.attrs.clear()
+  self.attrs.push((self.prefix + "_over16_top", fg_top(self.top)))
+  if self.detail is Some(j) {
+    self.attrs.push((self.prefix + "_worst_detail", base_codec::json_str(base_codec::json_stringify(j))))
+  }
+  // Appending to a nonempty object replaces the two braces with one comma.
+  self.bytes = base_codec::json_stringify(base_codec::json_obj(self.attrs)).to_bytes().length() - 1
+}
+
+fn FgExtra::new(prefix : String, by : Map[String, (Int, Int64)], detail : Option[base_codec::Json]) -> FgExtra {
+  let side = FgExtra::{prefix, top:fg_rank(by), detail, attrs:[], bytes:0}
+  side.encode()
+  side
+}
+
+enum FgTrim {
+  Rows(String)
+  Leaders(Int)
+  Detail
+}
+
+fn FgExtra::trim(self : FgExtra, stage : FgTrim) -> Bool {
+  match stage {
+    FgTrim::Rows(key) => {
+      let fields = match self.detail { Some(base_codec::Json::Obj(fs)) => fs.copy(); _ => return false }
+      for i in 0..<fields.length() {
+        if fields[i].0 == key && fields[i].1 is base_codec::Json::Arr(rows) && rows.length() > 0 {
+          let kept = rows.copy()
+          let _ = kept.pop()
+          fields[i] = (key, base_codec::json_arr(kept))
+          self.detail = Some(base_codec::json_obj(fields))
+          return true
+        }
+      }
+      false
+    }
+    FgTrim::Leaders(minimum) => {
+      if self.top.best.length() <= minimum { return false }
+      let _ = self.top.best.pop()
+      true
+    }
+    FgTrim::Detail => {
+      if self.detail.is_none() { return false }
+      self.detail = None
+      true
+    }
+  }
+}
+
+fn fg_append_extra(h : HeldTurns, attrs : Array[(String, base_codec::Json)]) -> Unit {
+  let sides : Array[FgExtra] = []
+  if h.fg_sub_over_16 > 0 { sides.push(FgExtra::new("stillfail.sub", h.fg_sub_over16_by, h.fg_sub_worst_detail)) }
+  if h.fg_call_over_16 > 0 { sides.push(FgExtra::new("stillfail.call", h.fg_call_over16_by, h.fg_call_worst_detail)) }
+  let mut bytes = 0
+  for side in sides { bytes += side.bytes }
+  // At zero leaders only two fixed "other" keys and their integer totals can remain.
+  for stage in [FgTrim::Rows("sql"), FgTrim::Rows("steps"), FgTrim::Leaders(1), FgTrim::Detail, FgTrim::Leaders(0)] {
+    while bytes > FG_EXTRA_MAX_BYTES {
+      let first = if sides.length() == 2 && sides[1].bytes > sides[0].bytes { 1 } else { 0 }
+      let mut side = sides[first]
+      if !side.trim(stage) {
+        if sides.length() == 1 { break }
+        side = sides[1 - first]
+        if !side.trim(stage) { break }
+      }
+      bytes -= side.bytes
+      side.encode()
+      bytes += side.bytes
+    }
+  }
+  for side in sides {
+    for pair in side.attrs { attrs.push(pair) }
+  }
 }
 
 /// Count foreground turns by band. Only a new maximum at or above 16 ms needs a snapshot.
@@ -582,19 +679,8 @@ fn fg_record(h : HeldTurns, now : Int64, held_us : Int64, raw : base_codec::Json
     ("stillfail.call_worst", base_codec::json_str(h.fg_call_worst)),
     ("stillfail.call_buckets", base_codec::json_str(fg_buckets_said(h.fg_call_buckets))),
   ]
-  if h.fg_sub_over_16 > 0 {
-    attrs.push(("stillfail.sub_over16_top", fg_top(h.fg_sub_over16_by)))
-    match h.fg_sub_worst_detail {
-      Some(j) => attrs.push(("stillfail.sub_worst_detail", base_codec::json_str(base_codec::json_stringify(j))))
-      None => ()
-    }
-  }
-  if h.fg_call_over_16 > 0 {
-    attrs.push(("stillfail.call_over16_top", fg_top(h.fg_call_over16_by)))
-    match h.fg_call_worst_detail {
-      Some(j) => attrs.push(("stillfail.call_worst_detail", base_codec::json_str(base_codec::json_stringify(j))))
-      None => ()
-    }
+  if h.fg_sub_over_16 > 0 || h.fg_call_over_16 > 0 {
+    fg_append_extra(h, attrs)
   }
   h.fg_sub_n = 0
   h.fg_sub_over_16 = 0

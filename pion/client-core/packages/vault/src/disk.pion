@@ -317,13 +317,6 @@ fn bj_is_arr(j : Option[base_codec::Json]) -> Bool {
   }
 }
 
-fn bj_is_obj_at(j : Option[base_codec::Json]) -> Bool {
-  match j {
-    Some(base_codec::Json::Obj(_)) => true
-    _ => false
-  }
-}
-
 /// A person's vault recovery keys on this device (`VaultRecoveryState`): which recovery key each vault made or
 /// reconciled here is sealed to, and those whose certificate is not yet confirmed kept by a station.
 #derive(Eq)

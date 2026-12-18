@@ -910,7 +910,7 @@ test "finder search fixed panel, keyboard scopes, field focus and exit snapshot"
   finder_dismiss(t)
   stable()
   t.run_for(ui::move_most_ms)
-  if sfpages::finder_filters_height() != 78.0 { panic("Missing filter count or strip") }
+  if sfpages::finder_filters_height() != 76.0 { panic("Missing filter count or strip") }
   finder_clear_filter(t, "不含已归档")
   stable()
   t.type_text("签")
@@ -1204,7 +1204,7 @@ test "finder search filter anchor is stationary and dismissal restores the field
       let tab = t.get(.Tab, label="全部").rect
       if tab.0 - left != 24.0 || tab.1 + tab.3 / 2.0 != y + h / 2.0 { panic("Scope rail drifted") }
       let tint = ui::tree_theme().color(.Tint)
-      if !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(b) { b.ground == tint && b.h == 18.0 && b.w == 20.0 && b.x == left + 24.0 }) { panic("Footer off left rail") }
+      if !collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).any(fn(b) { b.ground == tint && b.h == 20.0 && b.w == 20.0 && b.x == left + 24.0 }) { panic("Footer off left rail") }
       finder_funnel(t)
       t.tap(x + w / 2.0, y + h / 2.0)
       settle()
@@ -1321,61 +1321,75 @@ test "finder search phone timestamps share a trailing edge with or without a sub
 }
 
 // The topic and commands can arrive in either order, even between two layouts.
-fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
+fn finder_stream(reloads? : Array[String], h? : Double, chat_count? : Int, delay_files? : Bool, start? : String, remote? : Bool, history? : Bool, partial? : Bool, comma? : Bool, dark? : Bool) -> (ui::Tester, signals::Signal[Int], () -> Unit) {
   new_run()
-  let base = sffixture::fixture("home")
   let wave = signals::signal(0)
   let calls : Array[Made] = []
-  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
-    if name != "search" { return (base.topic_read)(name, params) }
-    let n = wave.get()
-    let args = Some(codec::Json::Object(params))
-    let query = settings::text(args, "query")
-    if query == "" && remote.unwrap_or(false) {
-      let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
-      let queries : Array[codec::Json] = if history.unwrap_or(false) && (n == 1 || n == 3) { [.String("first query"), .String("last query")] } else { [] }
-      return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
-    }
-    if query == "" || n == 0 || (query == "qzxy" && n < 3) {
-      return sfbase::Topic::{ value: None, error: None, version: 0 }
-    }
-    let chats : Array[codec::Json] = []
-    let messages : Array[codec::Json] = []
-    let groups : Array[codec::Json] = []
-    if settings::text(args, "kind") == "file" {
-      if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
-      let files : Array[codec::Json] = []
-      let add = fn(title : String) {
-        files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
+  // (made as the window's tree is first made, its env in place: what the fixture reads of the look and the theme)
+  let made_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match made_src.v {
+      Some(s) => s
+      None => {
+        let base = sffixture::fixture("home")
+        let s = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+          if name != "search" { return (base.topic_read)(name, params) }
+          let n = wave.get()
+          let args = Some(codec::Json::Object(params))
+          let query = settings::text(args, "query")
+          if query == "" && remote.unwrap_or(false) {
+            let recent = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("old")), ("session", codec::Json::String("old")), ("title", codec::Json::String("Recent chat"))])
+            let queries : Array[codec::Json] = if history.unwrap_or(false) && (n == 1 || n == 3) { [.String("first query"), .String("last query")] } else { [] }
+            return sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([recent])), ("recentQueries", .Array(queries))])), version: n + 1, error: None }
+          }
+          if query == "" || n == 0 || (query == "qzxy" && n < 3) {
+            return sfbase::Topic::{ value: None, error: None, version: 0 }
+          }
+          let chats : Array[codec::Json] = []
+          let messages : Array[codec::Json] = []
+          let groups : Array[codec::Json] = []
+          if settings::text(args, "kind") == "file" {
+            if delay_files.unwrap_or(false) && n == 2 { return sfbase::Topic::{ value: None, error: None, version: 0 } }
+            let files : Array[codec::Json] = []
+            let add = fn(title : String) {
+              files.push(settings::obj([("kind", codec::Json::String("file")), ("key", codec::Json::String(title)), ("title", codec::Json::String(title))]))
+            }
+            if n > 1 { for i in 1..<5 { add("File_New\{i}") } }
+            for i in 1..<7 { add("File_Old\{i}") }
+            groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
+          } else {
+            for i in 1..<(if partial.unwrap_or(false) { 4 } else { 6 }) {
+              let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
+              if n > 1 && (n == 4 || i <= chat_count.unwrap_or(5)) { chats.push(chat) }
+              messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
+            }
+          }
+          if n == 5 && messages.length() > 1 {
+            let first = messages[0]
+            messages[0] = messages[1]
+            messages[1] = first
+          }
+          let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("messagesMore", if partial.unwrap_or(false) { .True } else { .False }), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
+          sfbase::Topic::{ value: Some(value), version: n, error: None }
+        }, call: fn(name, params, done) {
+          if name == "commands.find" {
+            calls.push(Made::{ name: name, params: params, bytes: None, done: done })
+          } else { (base.call)(name, params, done) }
+        } }
+        made_src.v = Some(s)
+        s
       }
-      if n > 1 { for i in 1..<5 { add("File_New\{i}") } }
-      for i in 1..<7 { add("File_Old\{i}") }
-      groups.push(settings::obj([("kind", codec::Json::String("file")), ("items", codec::Json::Array(files))]))
-    } else {
-      for i in 1..<(if partial.unwrap_or(false) { 4 } else { 6 }) {
-        let chat = settings::obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("c\{i}")), ("session", codec::Json::String("s\{i}")), ("title", codec::Json::String(if n == 3 { "Updated\{i}" } else { "Chat\{i}" }))])
-        if n > 1 && (n == 4 || i <= chat_count.unwrap_or(5)) { chats.push(chat) }
-        messages.push(settings::obj([("chat", settings::obj([("session", codec::Json::String("s\{i}")), ("title", codec::Json::String("Thread\{i}"))])), ("station", codec::Json::String("ws1/st1")), ("seq", codec::Json::Number(i.to_double(), None)), ("text", codec::Json::String("Msg\{i}"))]))
-      }
     }
-    if n == 5 && messages.length() > 1 {
-      let first = messages[0]
-      messages[0] = messages[1]
-      messages[1] = first
-    }
-    let value = settings::obj([("items", codec::Json::Array(chats)), ("messages", codec::Json::Array(messages)), ("messagesMore", if partial.unwrap_or(false) { .True } else { .False }), ("groups", codec::Json::Array(groups)), ("localReading", if n == 1 { codec::Json::True } else { codec::Json::False }), ("wait", settings::obj([("reading", if n == 1 || remote.unwrap_or(false) { codec::Json::True } else { codec::Json::False })]))])
-    sfbase::Topic::{ value: Some(value), version: n, error: None }
-  }, call: fn(name, params, done) {
-    if name == "commands.find" {
-      calls.push(Made::{ name: name, params: params, bytes: None, done: done })
-    } else { (base.call)(name, params, done) }
-  } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
-    (app_tree(src))(root)
+  }
+  let env : Array[(String, String)] = []
+  if dark.unwrap_or(false) { env.push(("STILLFAIL_DARK", "1")) }
+  if comma.unwrap_or(false) { env.push(("STILLFAIL_LOOK", "comma")) }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) {
+    (app_tree(made()))(root)
     if reloads is Some(log) {
       sfbase::surface_register(root, fn() { Some(.FullTab) }, fn() { true }, fn(action) { log.push(action); true })
     }
-  }, w=1280.0, h=h.unwrap_or(405.0), platform=0, loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
+  }, w=1280.0, h=h.unwrap_or(405.0), platform=0, dark=dark.unwrap_or(false), env=env, keeps_sources=comma.unwrap_or(false), loc="src/sfapp/finder_wbtest_test.pion:1370@stillfail")
   t.draw()
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
@@ -2199,14 +2213,78 @@ fn finder_pending_chats() -> ui::Tester {
   t.run_for(sf::later_ms)
   if t.find(sf::t("common.reading")) is Some(_) { panic("The station already replied") }
   if board_words_at(t, "Chat1").is_some() { panic("Late chats displaced the selected message before refresh") }
-  if t.find("对话 3") is Some(_) || t.find("有 3 条新结果 · 更新") is None { panic("Expected pending chats and unchanged tab count") }
+  if t.find("对话 3") is Some(_) || t.find("3 条新结果") is None { panic("Expected pending chats and unchanged tab count") }
   finder_stream_selected(t, "Msg2", top=false)
   t
 }
 
+// The late results' pill as it is drawn: the innermost box round its words the height of the pill (its face, not
+// the press target round it).
+fn finder_late_face(label : String) -> Option[view::Drawn] {
+  let ds = collections::opt_unwrap(ui::view_tree()).drawn()
+  guard collections::arr_iter(ds).find_first(fn(d) { d.words == label }) is Some(w) else { return None }
+  let round = collections::arr_filter(ds, fn(d) {
+    d.words == "" && d.h == 32.0 && d.radius >= 16.0 && d.x <= w.x && d.x + d.w >= w.x + w.w && d.y <= w.y && d.y + d.h >= w.y + w.h
+  })
+  collections::arr_get(round, round.length() - 1)
+}
+
+test "finder late pill stays opaque under the hand and falls in short" {
+  let label = "3 条新结果"
+  for comma in [false, true] {
+    for dark in [false, true] {
+      let (t, wave, _) = finder_stream(h=900.0, chat_count=3, comma=comma, dark=dark)
+      wave.set(1)
+      t.run_for(sfpages::finder_local_batch_ms)
+      t.key(ui::key_code_down)
+      t.run_for(ui::move_most_ms)
+      wave.set(2)
+      // (where it is as it comes in, against where it rests: a short fall from above, never a fly-in)
+      let mut first : Option[Double] = None
+      for _ in 0..<40 {
+        t.run_for(8.0)
+        if first is None && finder_late_face(label) is Some(f) { first = Some(f.y) }
+      }
+      t.run_for(sf::later_ms)
+      let rest = match finder_late_face(label) {
+        Some(f) => f
+        None => panic("No late pill (comma \{comma}, dark \{dark})")
+      }
+      match first {
+        Some(y) => if y - rest.y < -6.5 || y - rest.y > 0.0 { panic("Late pill came in from \{y - rest.y}pt") }
+        None => panic("Late pill never seen coming in")
+      }
+      let hover = sf::theme().p.hover
+      for pointed in [false, true] {
+        if pointed {
+          t.move_to(rest.x + rest.w / 2.0, rest.y + rest.h / 2.0)
+          t.run_for(ui::move_most_ms)
+        }
+        let f = collections::opt_unwrap(finder_late_face(label))
+        if (f.ground & 0xFFL) != 0xFFL || f.ground == hover { panic("Late pill ground see-through (comma \{comma}, dark \{dark}, pointed \{pointed}): \{f.ground}") }
+        let cast = if comma { sf::comma_shadow_sm() } else { sf::float_shadow() }
+        if f.shadow != cast { panic("Late pill shadow \{f.shadow.0} \{f.shadow.1} \{f.shadow.2}") }
+        if dark && f.ground == sf::panel_ground() { panic("Late pill lost on the dark panel \{f.ground} \{sf::panel_ground()} \{sf::theme().dark} \{f.x} \{f.w} \{comma}") }
+      }
+      // (taken: it goes with the words it came with, and is gone by its leave)
+      t.tap(rest.x + rest.w / 2.0, rest.y + rest.h / 2.0)
+      let mut waited = 0.0
+      while waited < sfpages::finder_late_leave_ms + 16.0 {
+        t.run_for(8.0)
+        waited = waited + 8.0
+        if t.find("排序已更新") is Some(_) { panic("Late pill said the order changed as it went") }
+        if waited <= sfpages::finder_late_leave_ms / 2.0 && finder_late_face(label) is None { panic("Late pill cut at \{waited}ms instead of fading out") }
+      }
+      t.run_for(ui::move_most_ms)
+      if finder_late_face(label) is Some(_) { panic("Late pill stayed") }
+      finder_stream_selected(t, "Chat1")
+    }
+  }
+}
+
 test "finder late results wait for refresh after keyboard navigation" {
   let t = finder_pending_chats()
-  t.tap_text("有 3 条新结果 · 更新")
+  t.tap_text("3 条新结果")
   t.run_for(ui::move_most_ms)
   finder_no_banner(t)
   finder_stream_selected(t, "Chat1")
@@ -2233,7 +2311,7 @@ test "finder late results coalesce while scrolling until keyboard refresh" {
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
   let y = collections::opt_unwrap(board_words_at(t, "Msg4")).1
-  for batch in [(2, "有 3 条新结果 · 更新"), (4, "有 5 条新结果 · 更新")] {
+  for batch in [(2, "3 条新结果"), (4, "5 条新结果")] {
     let (n, label) = batch
     wave.set(n)
     t.run_for(ui::move_most_ms)
@@ -2286,12 +2364,12 @@ test "finder search window reorder refresh takes precedence over web reload" {
   t.run_for(ui::move_most_ms)
   wave.set(5)
   t.run_for(ui::move_most_ms)
-  if t.find("结果排序已更新 · 更新") is None { panic("Missing reorder notice") }
+  if t.find("排序已更新") is None { panic("Missing reorder notice") }
   finder_stream_selected(t, "Msg2", top=false)
   for _ in 0..<2 {
     t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
     t.run_for(ui::move_most_ms)
-    if log.length() != 0 || t.find("结果排序已更新 · 更新") is Some(_) { panic("Finder refresh leaked or stayed pending") }
+    if log.length() != 0 || t.find("排序已更新") is Some(_) { panic("Finder refresh leaked or stayed pending") }
     finder_stream_selected(t, "Msg2")
   }
   t.key(ui::key_escape); t.run_for(ui::move_most_ms); t.key(ui::key_escape)

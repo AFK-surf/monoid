@@ -753,7 +753,7 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
   let groups : Array[codec::Json] = []
   for p in named {
     match collections::ordered_map_get_mapkey(by_proj, p) {
-      Some(rows) => groups.push(mk("folder:" + p, "folder", p, Some(p), rows))
+      Some(rows) => groups.push(mk("folder:" + p, "folder", collections::ordered_map_get_mapkey(fx_arc_labels, p).unwrap_or(p), Some(p), rows))
       Option::None => ()
     }
   }

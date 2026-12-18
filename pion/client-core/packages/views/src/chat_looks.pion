@@ -27,13 +27,6 @@ fn cl_is_true(j : base_codec::Json, k : String) -> Bool {
   }
 }
 
-fn cl_is_false(j : base_codec::Json, k : String) -> Bool {
-  match cl_get(j, k) {
-    Some(base_codec::Json::Bool(false)) => true
-    _ => false
-  }
-}
-
 fn cl_arr(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
   match cl_get(j, k) {
     Some(base_codec::Json::Arr(xs)) => xs

@@ -117,43 +117,6 @@ pub fn chat_info_pin_node(parent : view::View, src : sfbase::Source, r : sfbase:
   chat_info_tags_node(parent, src, r, view, in_sheet?=in_sheet)
 }
 
-pub fn chat_pin_bar_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tips : sf::TipLayer) -> Unit {
-  chat_pin_control(row, src, r, view, tips=tips)
-  chat_bar_tags_node(row, src, r, view, tips)
-}
-
-fn chat_pin_control(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tips? : sf::TipLayer) -> Unit {
-  let on = fn() { chat_folder_on(src, r, view) }
-  row.show(on, along_row=tips.is_some(), fn(attrs) {
-    let current = fn() { collections::opt_bind(view(), fn(cv) { cv.pin_folder }) }
-    let label = fn() { pin_label(src, r, view) }
-    sf::action_box_node(attrs, label, fn(at) {
-      guard signals::untracked(on) && signals::untracked(view) is Some(cv) else { return }
-      open_info_pin_picker(src, r, cv, from=.Node(at))
-    }, fn(b) {
-      b
-      .row(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .min_height(.Is(Some(sf::bar_key_side())), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .padding(.Is((proj_s2, 0.0, proj_s2, 0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .gap(.Is(proj_s1), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .radius(.Is(sf::icon_key_corner(999.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .max_width(.By(fn() { Some(sf::node_sp(b, 148.0)) }), loc="src/sfpages/chat_project_node.pion@stillfail")
-      |> ignore
-      sf::hover_ground_node(b)
-      sf::focus_ring_node(b)
-      sf::icon_node(b, "pin", 13.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if current().is_some() { "folder" } else { "pin" } }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-      sf::words_node(b, label, fn() {
-        if sf::lit_node(b) { proj_bar_words_hot } else { proj_bar_words }
-      }, loc="src/sfpages/chat_project_node.pion@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfpages/chat_project_node.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_project_node.pion@stillfail")
-      |> ignore
-      if tips is Some(layer) { sf::tip_node(layer, b, label) |> ignore }
-    }, loc="src/sfpages/chat_project_node.pion@stillfail") |> ignore
-  }, loc="src/sfpages/chat_project_node.pion@stillfail")
-}
-
 fn proj_rule_node(parent : view::View) -> Unit {
   parent.box(fn(r) {
     sf::style_node(r, fn() { proj_rule_style() }, loc="src/sfpages/chat_project_node.pion@stillfail")

@@ -120,7 +120,12 @@ fn recap_collect_topic_ms(topic_val : Option[codec::Json], out : Array[Double]) 
         recap_collect_item_ms(item, out)
       }
     }
-    Some(_) => {
+    Some(v) => {
+      if sfbase::archive_typed_of(v) is Some(snap) {
+        for day in snap.days {
+          for item in day.items { recap_push_valid_ms(item.at, out) }
+        }
+      }
       for item in settings::items(topic_val, "items") {
         recap_collect_item_ms(item, out)
       }

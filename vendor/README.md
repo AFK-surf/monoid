@@ -82,14 +82,16 @@ the same.
     anew, reads back; each lookup of an endpoint asked, first answered, done), lines per DHT kept for the app's
     performance record while it is on (client/shell's `dht.said`), bounded and rate-limited. Ours alone.
 
-- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, look up the
-  default-route interface via `netdev::interface::get_default_interface()` (Win32 IP Helper API `GetAdaptersAddresses`
-  and UDP route lookup, reusing `iface.default` from `get_state()`) instead of out-of-process WMI/COM
-  (`Win32_IP4RouteTable`). Under Windows WMI/memory pressure, `WMIConnection::new()` / `Win32_IP4RouteTable` hung for
-  10–33+ minutes across every `iroh::Endpoint::bind()` (`bindStation`, `Scopes::configure`, `keep::probe`, `keep::hold`),
-  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`. On Linux and Android
-  (`Cargo.toml`), the netlink crates are aligned to upstream 0.20.0 (`netlink-packet-core 0.9`, `netlink-packet-route
-  0.33`, `netlink-proto 0.13`, `netlink-sys 0.9`, matching `netdev 0.46`) so only one copy is linked.
+- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, the
+  default-route interface and the home router come from the routing table (`GetBestRoute2`, a local lookup that sends
+  nothing) and interfaces from `netdev` built without its `gateway` feature. Upstream asked WMI/COM
+  (`Win32_IP4RouteTable`), which under WMI/memory pressure hung for 10–33+ minutes across every
+  `iroh::Endpoint::bind()` and named `"0.0.0.0"` rather than the adapter GUID `State.interfaces` keys. `netdev`'s
+  `gateway` lookup calls `SendARP` for each gateway on every enumeration, and tcpip.sys answers it by resetting the
+  gateway's neighbor entry and resolving it again (ETW TCPIP 1592), dropping the machine's outbound packets meanwhile;
+  never turn that feature on for Windows. On Linux and Android (`Cargo.toml`), the netlink crates are aligned to
+  upstream 0.20.0 (`netlink-packet-core 0.9`, `netlink-packet-route 0.33`, `netlink-proto 0.13`, `netlink-sys 0.9`,
+  matching `netdev 0.46`) so only one copy is linked.
 
 - **noq-udp 1.3.0** (src/linux.rs): no UDP segmentation offload (GSO) on Android, each datagram sent on its own. An
   Android emulator's network accepts a segmented burst and drops all of it; QUIC on a direct path then got nothing

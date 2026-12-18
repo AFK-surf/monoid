@@ -91,13 +91,6 @@ fn act_has(a : base_codec::Json, k : String) -> Bool {
   }
 }
 
-fn act_num(a : base_codec::Json, k : String) -> Option[Double] {
-  match base_codec::json_get(a, k) {
-    Some(base_codec::Json::Num(n, _)) => Some(n)
-    _ => None
-  }
-}
-
 fn act_is(a : base_codec::Json, k : String, v : String) -> Bool {
   act_str(a, k) == Some(v)
 }
@@ -324,11 +317,6 @@ fn act_cut_short(json : String) -> Option[base_codec::Json] {
     }
   }
   if comma < 0 { None } else { act_object(close_cut(json.slice(0, comma))) }
-}
-
-/// `phrase`: words whose trailing detail may be none, said without the space left behind.
-fn act_phrase(lang : String, key : String, args : Array[(String, String)]) -> String {
-  js_trim(i18n::tr(lang, key, args=args))
 }
 
 let g_act_setup_line : regex::Regex = ts_re("^(#|set" + "[\\t\\n\\x0B\\f\\r \\u{a0}\\u{1680}\\u{2000}-\\u{200a}\\u{2028}\\u{2029}\\u{202f}\\u{205f}\\u{3000}\\u{feff}]" + "+-|exec[\\t\\n\\x0B\\f\\r \\u{a0}\\u{1680}\\u{2000}-\\u{200a}\\u{2028}\\u{2029}\\u{202f}\\u{205f}\\u{3000}\\u{feff}]+[0-9]*[<>])")
@@ -561,11 +549,6 @@ fn act_basename(p : String) -> String {
     parts.push(p.slice(from, p.length()))
   }
   if parts.length() > 0 { parts[parts.length() - 1] } else { p }
-}
-
-/// A JavaScript number as its words say it (`String(n)`).
-fn act_num_text(n : Double) -> String {
-  ch_num_text(n)
 }
 
 /// `told`: a call of still.fail's own tools said in words rather than by its name; none for any other.

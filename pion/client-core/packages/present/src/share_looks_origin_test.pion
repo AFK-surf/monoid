@@ -30,3 +30,15 @@ test "share looks: the 2026 Christmas recap is a file of the site's looks, check
   }
   slo_must(share_looks_files().contains("2026/christmas-recap.html.gz"), "recap in share_looks_files")
 }
+
+test "share looks: the recap's v2 sits beside the first, each checked by its own size and hash" {
+  match share_looks_want("2026/christmas-recap-v2.html.gz") {
+    Some((n, sha)) => {
+      slo_must(n == 2047278L, "recap v2 size")
+      slo_must(sha == "50b5d5f42a95373b9bddc60db2f8175068226ee498bef93d15bdfaa21ddc88ee", "recap v2 hash")
+    }
+    None => panic("recap v2 not in share_looks_want")
+  }
+  slo_must(share_looks_files().contains("2026/christmas-recap-v2.html.gz"), "recap v2 in share_looks_files")
+  slo_must(share_looks_files().contains("2026/christmas-recap.html.gz"), "the first recap kept for older apps")
+}

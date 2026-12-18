@@ -4758,6 +4758,22 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
+      # (sql_native's WAL worker on the SQLite the apps ship: the prebuilt shell's bundled SQLite and its `sf_sqlite3_*`
+      # exports, so no SQLite is built here; the bench is not run)
+      - name: WAL worker on the shell's SQLite (ASan/UBSan)
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          SHELL_DIR="$(node scripts/native.ts path shell linux-x64 | tr -d '\r')"
+          N=pion/client-core/packages/sql_native/native
+          W="$(mktemp -d)"
+          cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer \
+            -DSTQ_USE_SF_SQLITE3 "$N/sql_native_wal_worker_test.c" pion/station/packages/sqlite_ffi/native/station_sqlite.c \
+            -L"$SHELL_DIR" -lstillfail_shell -Wl,-rpath,"$SHELL_DIR" -lpthread -o "$W/sql_native_wal_worker_test"
+          (cd "$W" && TMPDIR="$W" ./sql_native_wal_worker_test)
+          rm -rf "$W"
+          echo "WAL worker test: $(( $(date +%s) - T0 ))s"
+
       - name: Live contract against the cloud's and the station's sources, and the core's gates beside it
         run: |
           set -euo pipefail

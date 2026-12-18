@@ -117,12 +117,15 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 }
 
 /// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
-/// `vaultUses`, `usageWorkload` and `drive`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
+/// `vaultUses`, `usageWorkload`, `drive`, `wsRecords`, `archive` and `chatLetters`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
 /// the router says its base goes.
 struct RouterTyped {
   vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
   workloads : Map[Int64, core_bus::TypedWorkloadView]
   drives : Map[Int64, core_bus::TypedDriveView]
+  ws_records : Map[Int64, core_bus::TypedWsRecordsView]
+  chat_letters : Map[Int64, core_bus::TypedChatLettersView]
+  archives : Map[Int64, core_bus::TypedArchiveView]
   job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
 }
 
@@ -133,12 +136,18 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
       self.vault_uses.remove(i)
       self.workloads.remove(i)
       self.drives.remove(i)
+      self.ws_records.remove(i)
+      self.chat_letters.remove(i)
+      self.archives.remove(i)
     }
     None => {
       self.job_logs.clear()
       self.vault_uses.clear()
       self.workloads.clear()
       self.drives.clear()
+      self.ws_records.clear()
+      self.chat_letters.clear()
+      self.archives.clear()
     }
   }
 }
@@ -156,9 +165,15 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`, `usageWorkload`).
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`, `usageWorkload`, `archive`, `chatLetters`, and
+/// `wsRecords` asked for 远程's kinds alone: one asked for others goes whole as JSON).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload"
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload" ||
+  topic.name == "chatLetters" || topic.name == "archive" ||
+  (topic.name == "wsRecords" && (match topic.param("kinds") {
+    None | Some(base_codec::Json::Str("")) | Some(base_codec::Json::Str("remote_folder,remote_item")) => true
+    _ => false
+  }))
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
@@ -181,11 +196,26 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if state.workloads.get(id) is Some(w) && core_bus::typed_workload_same(w, snap) { return true }
     state.workloads.set(id, snap)
     core_bus::TypedView::UsageWorkload(snap)
+  } else if topic.name == "wsRecords" {
+    let snap = core_bus::typed_ws_records_from_base(v)
+    if state.ws_records.get(id) is Some(w) && core_bus::typed_ws_records_same(w, snap) { return true }
+    state.ws_records.set(id, snap)
+    core_bus::TypedView::WsRecords(snap)
   } else if topic.name == "drive" {
     let snap = core_bus::typed_drive_from_base(v)
     if state.drives.get(id) is Some(w) && core_bus::typed_drive_same(w, snap) { return true }
     state.drives.set(id, snap)
     core_bus::TypedView::Drive(snap)
+  } else if topic.name == "chatLetters" {
+    let snap = core_bus::typed_chat_letters_from_base(v)
+    if state.chat_letters.get(id) is Some(w) && core_bus::typed_chat_letters_same(w, snap) { return true }
+    state.chat_letters.set(id, snap)
+    core_bus::TypedView::ChatLetters(snap)
+  } else if topic.name == "archive" {
+    let snap = core_bus::typed_archive_from_base(v)
+    if state.archives.get(id) is Some(w) && core_bus::typed_archive_same(w, snap) { return true }
+    state.archives.set(id, snap)
+    core_bus::TypedView::Archive(snap)
   } else {
     let (memo, was) = match state.job_logs.get(id) { Some(e) => e; None => (Map::new(), None) }
     let snap = core_bus::typed_job_log_from_base(v, memo)

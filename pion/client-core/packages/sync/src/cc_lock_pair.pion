@@ -297,10 +297,6 @@ fn ClientCore::pair_told(self : ClientCore, prompts : Bool, lock : Bool) -> Unit
   }
 }
 
-fn ClientCore::pair_random(self : ClientCore) -> Option[(Int) -> Bytes] {
-  self.pair.random
-}
-
 fn ClientCore::pair_next_serial(self : ClientCore) -> Int {
   self.pair.serial += 1
   self.pair.serial

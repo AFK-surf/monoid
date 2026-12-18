@@ -43,16 +43,6 @@ fn tg_points_slice(s : String, pts : Array[(Int, Int, Int)], from : Int, to : In
   s.slice(a, b)
 }
 
-/// How many UTF-16 units code points `from..to` of `pts` are.
-fn tg_units(pts : Array[(Int, Int, Int)], from : Int, to : Int) -> Int {
-  let mut n = 0
-  for i in from..<to {
-    let (cp, _, _) = pts[i]
-    n += if cp >= 0x10000 { 2 } else { 1 }
-  }
-  n
-}
-
 /// The code point at which UTF-16 unit `u` falls (`pts.length()` past the end).
 fn tg_point_at_unit(pts : Array[(Int, Int, Int)], u : Int) -> Int {
   let mut n = 0

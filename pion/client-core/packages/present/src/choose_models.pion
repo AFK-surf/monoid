@@ -952,30 +952,6 @@ fn quota_line(quota : base_codec::Json, lang : String) -> base_codec::Json {
 
 // ── the workspace's models on a station (借用) ──
 
-/// `stationsOf`: the rows a model's choice reads.
-fn choose_stations_of(stations : Array[base_codec::Json]) -> Array[ChooseStation] {
-  let out : Array[ChooseStation] = []
-  for i in 0..<stations.length() {
-    let s = stations[i]
-    match (cj_string(s, "station"), cj_string(s, "id")) {
-      (Some(st), Some(id)) =>
-      out.push(ChooseStation::{
-        station: st,
-        id,
-        name: match cj_string(s, "name") { Some(n) => n; None => if id.length() > 8 { id.slice(0, 8) } else { id } },
-        online: cj_true(s, "online"),
-        joined: cj_true(s, "joined"),
-        unprotected: cj_true(s, "unprotected"),
-        overview: cj_at(s, "overview"),
-        emoji: cj_string(s, "emoji"),
-        icon: cj_string(s, "icon"),
-      })
-      _ => ()
-    }
-  }
-  out
-}
-
 /// `markOf`: a station as an option names it.
 fn station_mark_of(s : Option[ChooseStation], name : String) -> base_codec::Json {
   match s {

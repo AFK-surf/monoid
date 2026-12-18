@@ -393,10 +393,6 @@ fn shared_object_column(value : base_codec::Json) -> base_codec::Json {
   }
 }
 
-fn shared_object_from_sql(row : Array[base_codec::Json], col : Int) -> base_codec::Json {
-  shared_object_of_text(sql::col_text(row, col))
-}
-
 fn shared_object_of_text(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(value) => value
