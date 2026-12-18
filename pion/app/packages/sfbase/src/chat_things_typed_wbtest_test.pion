@@ -1,0 +1,18 @@
+import "core_bus"
+
+test "chat things and pulls alone agree with JSON for duplicate keys, odd rows and missing files" {
+  let text = "{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1},\"media\":[],\"media\":[{\"key\":\"m\",\"seq\":2,\"by\":\"B\",\"createdAt\":11,\"updatedAt\":12,\"words\":\"hidden\",\"file\":{\"name\":\"old\",\"name\":\"M\",\"path\":\"P\",\"size\":8,\"width\":9,\"height\":10,\"thumbhash\":\"H\",\"owner\":\"O\",\"upload\":\"U\",\"duration\":7,\"frames\":6.5,\"held\":true,\"sub\":1,\"unsigned\":true}}],\"files\":[{\"file\":3},false,{\"file\":{\"name\":\"F\"}}],\"links\":[{\"site\":\"S\",\"url\":\"L\",\"count\":3,\"title\":\"X\"}],\"pulls\":[{\"number\":5.4,\"state\":\"open\",\"repository\":\"R\",\"peek\":\"A\",\"checks\":{\"failed\":2.7,\"passed\":1,\"pending\":2},\"time\":{\"createdAt\":{\"ago\":\"C\",\"full\":\"D\",\"until\":1,\"past\":true},\"updatedAt\":{\"ago\":\"E\",\"full\":\"G\"}}}],\"mediaDays\":[{\"day\":\"today\",\"groups\":[{\"clock\":\"12\",\"by\":\"Y\",\"seq\":77,\"words\":\"caption\",\"items\":[{\"key\":\"n\"},null]},false]},1]}"
+  let snap = core_bus::typed_chat_things_from_base(tt_base(text))
+  let head = tt_codec("{\"title\":\"T\",\"whole\":true,\"counts\":{\"media\":1}}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatThings(snap)) } else { Option::None } }
+  let typed = chat_things_of(Some(head))
+  let pulls = chat_things_pulls_of(Some(head))
+  let plain = Some(tt_codec(text))
+  let rows = chat_things_of(plain)
+  let fallback = chat_things_pulls_of(plain)
+  chats_typed_lookup.v = was
+  if typed != rows || pulls != rows.pulls || fallback != pulls || pulls[0].checks_failed != 2 { panic("different rows") }
+  if typed.files[0] != chat_thing_empty() || typed.files[1] != chat_thing_empty() || typed.media[0].file.name != "M" || typed.media_days[0].groups[0].items[0].key != "n" { panic("file or day") }
+  if chat_things_of(Some(head)) != chat_things_empty() || chat_things_of(Option::None) != chat_things_empty() { panic("no rows") }
+}
