@@ -730,22 +730,36 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
+          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: contains(matrix.parts, 'mesh:')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-rescue-cargo
         if: contains(matrix.parts, 'rescue:')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      # (actions/checkout dates every file now, so a restored target finds its path crates (vendor/*, mesh-transport)
+      # older than their sources and Cargo rebuilds them and iroh above them: give each source whose bytes the cache's
+      # build read its mtime back, .github/cargo_mtime.py)
+      - if: steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != ''
+        env:
+          SHELL_HIT: ${{ steps.native-shell-cargo.outputs.cache-matched-key }}
+          MESH_HIT: ${{ steps.native-mesh-cargo.outputs.cache-matched-key }}
+          RESCUE_HIT: ${{ steps.native-rescue-cargo.outputs.cache-matched-key }}
+        run: |
+          parts=()
+          if [ -n "$SHELL_HIT" ]; then parts+=(shell-station shell); fi
+          if [ -n "$MESH_HIT" ]; then parts+=("mesh-$TARGET"); fi
+          if [ -n "$RESCUE_HIT" ]; then parts+=("rescue-$TARGET"); fi
+          python3 .github/cargo_mtime.py restore "${parts[@]}"
       - if: (contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:') || contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -808,7 +822,7 @@ jobs:
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py shell-station shell; fi
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record shell-station shell; python3 .github/cargo_cache.py shell-station shell; fi
           for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
             [ -d "$d" ] || continue
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -821,11 +835,11 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('client/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py mesh-$TARGET; fi
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record mesh-$TARGET; python3 .github/cargo_cache.py mesh-$TARGET; fi
           d="$RUNNER_TEMP/native-target/native/mesh-$TARGET"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -836,11 +850,11 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
-          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_cache.py rescue-$TARGET; fi
+          if [ "${{ steps.build.outcome }}" = success ]; then python3 .github/cargo_mtime.py record rescue-$TARGET; python3 .github/cargo_cache.py rescue-$TARGET; fi
           d="$RUNNER_TEMP/native-target/native/rescue-$TARGET"
           if [ -d "$d" ]; then
             find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
@@ -851,7 +865,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
 
   # Cross-platform native targets (linux-arm64, win32-x64, win32-arm64, android-arm64) run alongside natives-build-linux.
   natives-build:

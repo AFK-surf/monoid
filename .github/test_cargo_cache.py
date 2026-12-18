@@ -1,11 +1,14 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from cargo_cache import trim
+import cargo_mtime
 
 
 def artifact(*files, fresh=True):
@@ -108,7 +111,7 @@ class CargoCacheTest(unittest.TestCase):
             text = (workflows / filename).read_text()
             self.assertEqual(text.count('STILLFAIL_CARGO_REPORT: "1"'), 1)
             calls = [line for line in text.splitlines() if "python3 .github/cargo_cache.py" in line]
-            self.assertEqual(len(calls), 3 if pipeline else 2)
+            self.assertEqual(len(calls), 3)
             for part, call in zip(["shell-station shell", "mesh-", "rescue-"], calls):
                 self.assertIn("cargo_cache.py " + part, call)
                 if pipeline:
@@ -158,6 +161,169 @@ class CargoCacheTest(unittest.TestCase):
         screen = (root.parent / "station/native/screen/Cargo.toml").read_text()
         profile = screen[screen.index("[profile.dev.package.opus-rs]\n"):].split("\n\n")[0]
         self.assertIn("\nopt-level = 3", profile)
+
+
+class CargoMtimeTest(unittest.TestCase):
+    OLD = 1_700_000_000_123_456_789
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve() / "repo"
+        self.native = Path(tmp.name).resolve() / "target" / "native"
+        self.part = "mesh-linux-x64"
+        self.root = self.native / self.part
+        self.files = {
+            "vendor/noq-udp/Cargo.toml": "[package]\n",
+            "vendor/noq-udp/src/lib.rs": "pub fn a() {}\n",
+            "libs/mesh-transport/src/lib.rs": "pub fn b() {}\n",
+            # (read through #[path] from another crate: found by the rustc dep-info alone)
+            "client/shell/src/mesh.rs": "pub fn c() {}\n",
+            "client/shell/src/unread.rs": "pub fn d() {}\n",
+        }
+        for rel, text in self.files.items():
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            os.utime(path, ns=(self.OLD, self.OLD))
+        # (a hook's GIT_DIR / GIT_INDEX_FILE would point these at the outer repository)
+        clean = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, clear=True)
+        clean.start()
+        self.addCleanup(clean.stop)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        deps = self.root / "x86_64-unknown-linux-gnu/release/deps"
+        deps.mkdir(parents=True)
+        (deps / "stillfail_mesh-0123.d").write_text(f"{deps}/libstillfail_mesh.rlib: {self.repo}/client/shell/src/mesh.rs /usr/lib/x.rs\n")
+        package = {"reason": "compiler-artifact", "fresh": False, "filenames": [],
+                   "package_id": f"path+file://{self.repo}/vendor/noq-udp#1.3.0",
+                   "manifest_path": f"{self.repo}/vendor/noq-udp/Cargo.toml"}
+        registry = {"reason": "compiler-artifact", "fresh": True, "filenames": [],
+                    "package_id": "registry+https://github.com/rust-lang/crates.io-index#noq@1.3.0",
+                    "manifest_path": "/home/x/.cargo/registry/src/noq-1.3.0/Cargo.toml"}
+        self.report = self.native / f"{self.part}.1234.jsonl"
+        self.report.write_text(report(package, registry, {"reason": "compiler-message"}))
+
+    def checkout(self):
+        for rel in self.files:
+            os.utime(self.repo / rel, ns=(self.OLD + 10**12, self.OLD + 10**12))
+
+    def mtime(self, rel):
+        return (self.repo / rel).stat().st_mtime_ns
+
+    def manifest(self):
+        return json.loads((self.root / cargo_mtime.NAME).read_text())
+
+    def test_record_then_restore_unchanged_sources(self):
+        cargo_mtime.record(self.repo, self.root, self.report)
+        files = self.manifest()["files"]
+        self.assertEqual(sorted(files), ["client/shell/src/mesh.rs", "vendor/noq-udp/Cargo.toml", "vendor/noq-udp/src/lib.rs"])
+        self.checkout()
+        self.assertEqual(cargo_mtime.restore(self.repo, self.root), (3, 0))
+        for rel in files:
+            self.assertEqual(self.mtime(rel), self.OLD, rel)
+        # (no build read it: Cargo's own judgement stays)
+        self.assertEqual(self.mtime("client/shell/src/unread.rs"), self.OLD + 10**12)
+
+    def test_one_changed_byte_keeps_the_checkout_time(self):
+        cargo_mtime.record(self.repo, self.root, self.report)
+        self.checkout()
+        changed = self.repo / "vendor/noq-udp/src/lib.rs"
+        changed.write_text("pub fn A() {}\n")
+        os.utime(changed, ns=(self.OLD + 10**12, self.OLD + 10**12))
+        self.assertEqual(cargo_mtime.restore(self.repo, self.root), (2, 1))
+        self.assertEqual(self.mtime("vendor/noq-udp/src/lib.rs"), self.OLD + 10**12)
+        self.assertEqual(self.mtime("vendor/noq-udp/Cargo.toml"), self.OLD)
+
+    def test_escaping_absolute_and_symlinked_entries_are_never_touched(self):
+        outside = self.repo.parent / "outside.rs"
+        outside.write_text("x")
+        os.utime(outside, ns=(self.OLD + 10**12, self.OLD + 10**12))
+        (self.repo / "vendor/link.rs").symlink_to(outside)
+        sha = cargo_mtime.digest(outside)
+        self.root.mkdir(parents=True, exist_ok=True)
+        for rel in ["../outside.rs", str(outside), "vendor/link.rs", "vendor/./link.rs", "vendor\\link.rs", ""]:
+            with self.subTest(rel=rel):
+                (self.root / cargo_mtime.NAME).write_text(json.dumps({"v": 1, "files": {rel: [sha, self.OLD]}}))
+                self.assertEqual(cargo_mtime.restore(self.repo, self.root), (0, 1))
+                self.assertEqual(outside.stat().st_mtime_ns, self.OLD + 10**12)
+
+    def test_bad_or_missing_manifest_changes_nothing(self):
+        cargo_mtime.record(self.repo, self.root, self.report)
+        good = self.manifest()
+        self.checkout()
+        first = next(iter(good["files"].values()))
+        bad_last = dict(good["files"], **{"zzz": [first[0], -1]})
+        for data in ["", "{", "[]", json.dumps({"v": 2, "files": good["files"]}), json.dumps({"v": 1, "files": []}),
+                     json.dumps({"v": 1, "files": bad_last}), json.dumps({"v": 1, "files": dict(good["files"], zzz=["x" * 64, 1])}),
+                     json.dumps({"v": 1, "files": dict(good["files"], zzz=[first[0], 1.5])})]:
+            with self.subTest(data=data[:40]):
+                (self.root / cargo_mtime.NAME).write_text(data)
+                with self.assertRaises((ValueError, TypeError)):
+                    cargo_mtime.restore(self.repo, self.root)
+                for rel in self.files:
+                    self.assertEqual(self.mtime(rel), self.OLD + 10**12, rel)
+        (self.root / cargo_mtime.NAME).unlink()
+        with self.assertRaises(OSError):
+            cargo_mtime.restore(self.repo, self.root)
+
+    def test_record_needs_a_successful_build(self):
+        self.report.write_text(report(success=False))
+        with self.assertRaises(ValueError):
+            cargo_mtime.record(self.repo, self.root, self.report)
+        self.assertFalse((self.root / cargo_mtime.NAME).exists())
+
+    def test_cli_fails_closed(self):
+        script = Path(__file__).with_name("cargo_mtime.py")
+        env = dict(os.environ, CARGO_TARGET_DIR=str(self.native.parent))
+        for args in [["restore", self.part], ["restore", "../x"], ["record", "mesh-linux-x64"], ["bogus", self.part]]:
+            with self.subTest(args=args):
+                if args[0] == "record":
+                    self.report.unlink()
+                result = subprocess.run([sys.executable, script, *args], cwd=self.repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("skipped", result.stderr)
+        for rel in self.files:
+            self.assertEqual(self.mtime(rel), self.OLD, rel)
+
+    def test_workflows_restore_before_build_and_record_before_cleanup(self):
+        workflows = Path(__file__).parent / "workflows"
+        for filename, build in [("pipeline.yml", "node scripts/native.ts ensure"), ("native-cargo-cache.yml", "node scripts/native.ts build"),
+                                ("main-natives-linux.yml", "node scripts/native.ts ensure --publish")]:
+            text = (workflows / filename).read_text()
+            with self.subTest(workflow=filename):
+                restores = [i for i in range(len(text)) if text.startswith("python3 .github/cargo_mtime.py restore", i)]
+                self.assertTrue(restores)
+                first_build = text.index(build)
+                self.assertTrue(all(i < first_build for i in restores))
+                for line in [l for l in text.splitlines() if "python3 .github/cargo_cache.py" in l]:
+                    part = line.split("python3 .github/cargo_cache.py ")[1].split(";")[0].strip()
+                    at = text.index(line) + line.index("python3 .github/cargo_cache.py")
+                    record = text.rfind("python3 .github/cargo_mtime.py record " + part, 0, at)
+                    self.assertGreater(record, text.rfind(build, 0, at), line)
+                    self.assertLess(at, text.index('find "$d"', at))
+
+    def test_target_keys_stay_one_hash_of_lock_and_path_sources(self):
+        # chk cache-prune (pion/tools/apptools/packages/chk/src/cache_prune.pion family_of) reads
+        # native-<part>-cargo-v<N>-<target>-<rust>-<one hash>: the sources go into the same hashFiles, never a second part.
+        inputs = {
+            "shell": "hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**')",
+            "mesh": "hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**')",
+            "rescue": "hashFiles('station/native/rescue/Cargo.lock', 'vendor/**')",
+        }
+        workflows = Path(__file__).parent / "workflows"
+        for filename in ["pipeline.yml", "native-cargo-cache.yml", "main-natives-linux.yml"]:
+            for line in (workflows / filename).read_text().splitlines():
+                for part, hashed in inputs.items():
+                    head = f"native-{part}-cargo-v2-${{{{ matrix.target }}}}-${{{{ env.RUST_TOOLCHAIN }}}}-"
+                    if "key: " + head not in line:
+                        continue
+                    with self.subTest(workflow=filename, line=line.strip()):
+                        tail = line.split(head, 1)[1]
+                        self.assertEqual(tail.count("${{"), 1)
+                        self.assertTrue(tail.endswith("}}"))
+                        self.assertIn(hashed, tail)
+                        self.assertEqual(tail.count("hashFiles("), 1)
 
 if __name__ == "__main__":
     unittest.main()

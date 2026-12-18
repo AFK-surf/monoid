@@ -1,5 +1,5 @@
-# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v2 and
-# native-mesh-cargo-v2) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
+# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v2,
+# native-mesh-cargo-v2 and native-rescue-cargo-v2) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
 # shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
@@ -13,6 +13,10 @@ on:
       - 'client/Cargo.lock'
       - 'station/native/mesh/Cargo.toml'
       - 'station/native/mesh/Cargo.lock'
+      - 'station/native/rescue/Cargo.toml'
+      - 'station/native/rescue/Cargo.lock'
+      - 'vendor/**'
+      - 'libs/mesh-transport/**'
       - 'station/native/launcher/Cargo.toml'
       - 'station/native/launcher/Cargo.lock'
       - 'station/native/screen/Cargo.toml'
@@ -47,6 +51,10 @@ jobs:
           - { target: linux-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: win32-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: win32-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
+          - { target: linux-x64, slot: rescue, part: rescue, family: rescue, lockfile: station/native/rescue/Cargo.lock }
+          - { target: linux-arm64, slot: rescue, part: rescue, family: rescue, lockfile: station/native/rescue/Cargo.lock }
+          - { target: win32-x64, slot: rescue, part: rescue, family: rescue, lockfile: station/native/rescue/Cargo.lock }
+          - { target: win32-arm64, slot: rescue, part: rescue, family: rescue, lockfile: station/native/rescue/Cargo.lock }
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -87,17 +95,34 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
+          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: matrix.slot == 'mesh'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - id: native-rescue-cargo
+        if: matrix.slot == 'rescue'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+      - id: warm
+        if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true')
+        run: echo "warm=true" >> "$GITHUB_OUTPUT"
+      # (a prefix-restored target: only what changed since it rebuilds, .github/cargo_mtime.py)
+      - if: steps.warm.outputs.warm == 'true' && (steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != '')
+        env:
+          SLOT: ${{ matrix.slot }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$SLOT" = shell ]; then python3 .github/cargo_mtime.py restore shell-station shell; else python3 .github/cargo_mtime.py restore "$SLOT-$TARGET"; fi
       - name: Warm Cargo target cache
-        if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true')
+        if: steps.warm.outputs.warm == 'true'
         env:
           STILLFAIL_CARGO_REPORT: "1"
           PART: ${{ matrix.part }}
@@ -105,6 +130,7 @@ jobs:
         run: node scripts/native.ts build "$PART" "$TARGET"
       - if: matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_mtime.py record shell-station shell
           python3 .github/cargo_cache.py shell-station shell
           for d in "$RUNNER_TEMP/native-target/native/shell-station" "$RUNNER_TEMP/native-target/native/shell"; do
             [ -d "$d" ] || continue
@@ -118,9 +144,10 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock') }}
+          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         run: |
+          python3 .github/cargo_mtime.py record mesh-${{ matrix.target }}
           python3 .github/cargo_cache.py mesh-${{ matrix.target }}
           d="$RUNNER_TEMP/native-target/native/mesh-${{ matrix.target }}"
           if [ -d "$d" ]; then
@@ -132,7 +159,22 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+      - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
+        run: |
+          python3 .github/cargo_mtime.py record rescue-${{ matrix.target }}
+          python3 .github/cargo_cache.py rescue-${{ matrix.target }}
+          d="$RUNNER_TEMP/native-target/native/rescue-${{ matrix.target }}"
+          if [ -d "$d" ]; then
+            find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
+            find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          fi
+      - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
+          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
 
   # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
   # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
