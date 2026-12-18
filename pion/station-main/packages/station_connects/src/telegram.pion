@@ -18,6 +18,8 @@ pub let TG_API_DEADLINE_MS : Int = 30000
 pub let TG_MAX_CHUNK : Int = 3500
 pub let TG_MAX_SENT : Int = 4096
 pub let TG_MAX_LABEL : Int = 64
+/// What a photo's caption holds (units, as Telegram counts it once its markup is read).
+pub let TG_MAX_CAPTION : Int = 1024
 /// Telegram's limits for a bot: what it downloads, what it uploads (a photo by its own, smaller one).
 pub let TG_MAX_DOWNLOAD_BYTES : Int64 = 20971520L
 pub let TG_MAX_UPLOAD_BYTES : Int64 = 52428800L
@@ -194,6 +196,73 @@ struct TgFlags {
   links : Bool
 }
 
+/// `[text](url)` whose `[` is at `open`: its text, its url (no spaces, not empty) and the index after its `)`. The text is
+/// empty only where `empty_text` allows it (an image's alt).
+struct TgBracket {
+  text : Array[Int]
+  url : Array[Int]
+  next : Int
+}
+
+fn tg_bracketed(s : Array[Int], open : Int, empty_text : Bool) -> Option[TgBracket] {
+  let mid = tg_find(s, [93, 40], open + 1)
+  if mid < open + (if empty_text { 1 } else { 2 }) { return None }
+  let mut depth = 1
+  let mut end = -1
+  let mut j = mid + 2
+  while j < s.length() {
+    if s[j] == 40 {
+      depth = depth + 1
+    } else if s[j] == 41 {
+      depth = depth - 1
+      if depth == 0 {
+        end = j
+        break
+      }
+    }
+    j = j + 1
+  }
+  if end < 0 { return None }
+  let url = tg_slice(s, mid + 2, end)
+  if url.length() == 0 { return None }
+  for k in 0..<url.length() {
+    if tg_is_js_space(url[k]) { return None }
+  }
+  Some(TgBracket::{ text: tg_slice(s, open + 1, mid), url: url, next: end + 1 })
+}
+
+/// Whether `s` starts with `d` (lower case) in any case (an ASCII scheme).
+fn tg_starts_ci(s : Array[Int], d : Array[Int]) -> Bool {
+  if d.length() > s.length() { return false }
+  for k in 0..<d.length() {
+    if tg_ascii_lower_unit(s[k]) != d[k] { return false }
+  }
+  true
+}
+
+/// A target Telegram cannot link, in words: the text and the target's last name in code (the whole target where nothing
+/// follows its last `/` or `\`). Never longer than what it replaces.
+fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
+  let mut cut = 0
+  for k in 0..<url.length() {
+    if url[k] == 47 || url[k] == 92 { cut = k + 1 }
+  }
+  let name = if cut >= url.length() { url } else { tg_slice(url, cut, url.length()) }
+  if text.length() > 0 {
+    tg_inline(text, TgFlags::{ bold: flags.bold, links: false }, out)
+    out.push(32)
+    out.push(92)
+    out.push(40)
+  }
+  out.push(96)
+  for k in 0..<name.length() { tg_push_escaped(out, name[k], TgPlace::Code) }
+  out.push(96)
+  if text.length() > 0 {
+    out.push(92)
+    out.push(41)
+  }
+}
+
 /// One line's inline markup, left to right.
 fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
   let mut i = 0
@@ -220,39 +289,48 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       i = i + n
       continue
     }
-    if c == 91 && flags.links {
-      let mid = tg_find(s, [93, 40], i + 1)
-      if mid > i + 1 {
-        let mut depth = 1
-        let mut end = -1
-        let mut j = mid + 2
-        while j < s.length() {
-          if s[j] == 40 {
-            depth = depth + 1
-          } else if s[j] == 41 {
-            depth = depth - 1
-            if depth == 0 {
-              end = j
-              break
+    if c == 33 && tg_at(s, i + 1) == 91 && flags.links {
+      match tg_bracketed(s, i + 1, true) {
+        Some(img) => {
+          if tg_starts_ci(img.url, js_json::utf16_units("http://")) || tg_starts_ci(img.url, js_json::utf16_units("https://")) {
+            out.push(91)
+            if img.text.length() == 0 {
+              for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Text) }
+            } else {
+              tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
             }
+            out.push(93)
+            out.push(40)
+            for k in 0..<img.url.length() { tg_push_escaped(out, img.url[k], TgPlace::Url) }
+            out.push(41)
+          } else if tg_starts_ci(img.url, js_json::utf16_units("data:")) {
+            tg_inline(img.text, TgFlags::{ bold: flags.bold, links: false }, out)
+          } else {
+            tg_said(out, img.text, img.url, flags)
           }
-          j = j + 1
-        }
-        let url = if end < 0 { [] } else { tg_slice(s, mid + 2, end) }
-        let mut spaced = false
-        for k in 0..<url.length() {
-          if tg_is_js_space(url[k]) { spaced = true }
-        }
-        if url.length() > 0 && !spaced {
-          out.push(91)
-          tg_inline(tg_slice(s, i + 1, mid), TgFlags::{ bold: flags.bold, links: false }, out)
-          out.push(93)
-          out.push(40)
-          for k in 0..<url.length() { tg_push_escaped(out, url[k], TgPlace::Url) }
-          out.push(41)
-          i = end + 1
+          i = img.next
           continue
         }
+        None => ()
+      }
+    }
+    if c == 91 && flags.links {
+      match tg_bracketed(s, i, false) {
+        Some(link) => {
+          if tg_starts_ci(link.url, js_json::utf16_units("http://")) || tg_starts_ci(link.url, js_json::utf16_units("https://")) || tg_starts_ci(link.url, js_json::utf16_units("tg://")) {
+            out.push(91)
+            tg_inline(link.text, TgFlags::{ bold: flags.bold, links: false }, out)
+            out.push(93)
+            out.push(40)
+            for k in 0..<link.url.length() { tg_push_escaped(out, link.url[k], TgPlace::Url) }
+            out.push(41)
+          } else {
+            tg_said(out, link.text, link.url, flags)
+          }
+          i = link.next
+          continue
+        }
+        None => ()
       }
     }
     if c == 42 && tg_at(s, i + 1) == 42 && !tg_space(tg_at(s, i + 2)) && !flags.bold {
@@ -495,6 +573,10 @@ pub fn tg_markdown_chunks(md : String, limit : Int) -> Array[TgChunk] {
       continue
     }
     let v2 = tg_to_markdown_v2(piece)
+    // (words that come to nothing, an image of data: alone, are no message: Telegram refuses an empty one)
+    if tg_trim_units(js_json::utf16_units(v2)).length() == 0 {
+      continue
+    }
     if js_json::utf16_len(v2) <= TG_MAX_SENT || limit <= 1 {
       out.push(TgChunk::{ md: piece, v2: v2 })
     } else {

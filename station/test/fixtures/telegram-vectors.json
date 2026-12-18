@@ -80,6 +80,86 @@
    "name": "cjk",
    "input": "**粗体**和 *斜体*，`代码`。",
    "v2": "*粗体*和 _斜体_，`代码`。"
+  },
+  {
+   "name": "local image",
+   "input": "see ![shot](out/shot.png) now",
+   "v2": "see shot \\(`shot.png`\\) now"
+  },
+  {
+   "name": "image no alt",
+   "input": "see ![](out/shot.png) now",
+   "v2": "see `shot.png` now"
+  },
+  {
+   "name": "external image",
+   "input": "![logo](https://x.com/a_b.png)",
+   "v2": "[logo](https://x.com/a_b.png)"
+  },
+  {
+   "name": "external image no alt",
+   "input": "![](HTTP://x.com/a.png)",
+   "v2": "[HTTP://x\\.com/a\\.png](HTTP://x.com/a.png)"
+  },
+  {
+   "name": "data image",
+   "input": "a ![pixel](data:image/png;base64,AAAA) b ![](data:image/png;base64,AAAA) c",
+   "v2": "a pixel b  c"
+  },
+  {
+   "name": "image in code span",
+   "input": "run `![a](b.png)` now",
+   "v2": "run `![a](b.png)` now"
+  },
+  {
+   "name": "image in fence",
+   "input": "```\n![a](b.png)\n```",
+   "v2": "```\n![a](b.png)\n```"
+  },
+  {
+   "name": "windows path image",
+   "input": "![w](C:\\shots\\a_b.png)",
+   "v2": "w \\(`a_b.png`\\)"
+  },
+  {
+   "name": "file url image",
+   "input": "![f](file:///tmp/a.png)",
+   "v2": "f \\(`a.png`\\)"
+  },
+  {
+   "name": "escaped image",
+   "input": "\\![a](b.png)",
+   "v2": "\\!a \\(`b.png`\\)"
+  },
+  {
+   "name": "local link",
+   "input": "get [the report](out/report.pdf) or [x](a/b/)",
+   "v2": "get the report \\(`report.pdf`\\) or x \\(`a/b/`\\)"
+  },
+  {
+   "name": "tg link kept",
+   "input": "ask [Alice](tg://user?id=5) or [a](TG://x) or [b](HTTPS://x.com)",
+   "v2": "ask [Alice](tg://user?id=5) or [a](TG://x) or [b](HTTPS://x.com)"
+  },
+  {
+   "name": "image inside bold",
+   "input": "**see ![a](b.png) now**",
+   "v2": "*see a \\(`b.png`\\) now*"
+  },
+  {
+   "name": "image with spaces",
+   "input": "![a](my shot.png)",
+   "v2": "\\!\\[a\\]\\(my shot\\.png\\)"
+  },
+  {
+   "name": "link without scheme",
+   "input": "[site](example.com)",
+   "v2": "site \\(`example.com`\\)"
+  },
+  {
+   "name": "image in heading",
+   "input": "# ![a](b.png) *x*",
+   "v2": "*a \\(`b.png`\\) \\*x\\**"
   }
  ],
  "chunks": [
@@ -132,6 +212,12 @@
      "v2": "\\.\\.\\.\\.\\.\\.\\.\\.\\.\\.\\.\\."
     }
    ]
+  },
+  {
+   "name": "words that come to nothing",
+   "input": "![](data:image/png;base64,AAAA)",
+   "limit": 100,
+   "out": []
   }
  ],
  "fallbacks": [
@@ -1637,5 +1723,497 @@
     "due": false
    }
   ]
- }
+ },
+ "posts": [
+  {
+   "name": "images only",
+   "chunks": [],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "photo 0"
+   ]
+  },
+  {
+   "name": "images only album",
+   "chunks": [],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    },
+    {
+     "name": "p1.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 0,1"
+   ]
+  },
+  {
+   "name": "short text and one image",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "photo 0 caption"
+   ]
+  },
+  {
+   "name": "short text, three images and a pdf",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    },
+    {
+     "name": "p1.png",
+     "size": 1000
+    },
+    {
+     "name": "p2.png",
+     "size": 1000
+    },
+    {
+     "name": "a.pdf",
+     "size": 5
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 0,1,2 caption",
+    "document 3"
+   ]
+  },
+  {
+   "name": "text over 1024",
+   "chunks": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "photo 0"
+   ]
+  },
+  {
+   "name": "text of exactly 1024",
+   "chunks": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "photo 0 caption"
+   ]
+  },
+  {
+   "name": "text over 1024 in UTF-16",
+   "chunks": [
+    "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "photo 0"
+   ]
+  },
+  {
+   "name": "two chunks",
+   "chunks": [
+    "a",
+    "b"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "text 1",
+    "photo 0"
+   ]
+  },
+  {
+   "name": "text and documents only",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "a.pdf",
+     "size": 5
+    },
+    {
+     "name": "b.txt",
+     "size": 5
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "document 0",
+    "document 1"
+   ]
+  },
+  {
+   "name": "options card and images",
+   "chunks": [
+    "pick"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    },
+    {
+     "name": "p1.png",
+     "size": 1000
+    }
+   ],
+   "asked": true,
+   "keyboard": true,
+   "out": [
+    "text 0 keyboard",
+    "album 0,1"
+   ]
+  },
+  {
+   "name": "text card and image",
+   "chunks": [
+    "your key?"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": true,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "photo 0"
+   ]
+  },
+  {
+   "name": "login card and image",
+   "chunks": [
+    "sign in"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "photo 0 caption"
+   ]
+  },
+  {
+   "name": "eleven images",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 1000
+    },
+    {
+     "name": "p1.png",
+     "size": 1000
+    },
+    {
+     "name": "p2.png",
+     "size": 1000
+    },
+    {
+     "name": "p3.png",
+     "size": 1000
+    },
+    {
+     "name": "p4.png",
+     "size": 1000
+    },
+    {
+     "name": "p5.png",
+     "size": 1000
+    },
+    {
+     "name": "p6.png",
+     "size": 1000
+    },
+    {
+     "name": "p7.png",
+     "size": 1000
+    },
+    {
+     "name": "p8.png",
+     "size": 1000
+    },
+    {
+     "name": "p9.png",
+     "size": 1000
+    },
+    {
+     "name": "p10.png",
+     "size": 1000
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 0,1,2,3,4,5,6,7,8,9 caption",
+    "photo 10"
+   ]
+  },
+  {
+   "name": "ten 8 MB images",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 8388608
+    },
+    {
+     "name": "p1.png",
+     "size": 8388608
+    },
+    {
+     "name": "p2.png",
+     "size": 8388608
+    },
+    {
+     "name": "p3.png",
+     "size": 8388608
+    },
+    {
+     "name": "p4.png",
+     "size": 8388608
+    },
+    {
+     "name": "p5.png",
+     "size": 8388608
+    },
+    {
+     "name": "p6.png",
+     "size": 8388608
+    },
+    {
+     "name": "p7.png",
+     "size": 8388608
+    },
+    {
+     "name": "p8.png",
+     "size": 8388608
+    },
+    {
+     "name": "p9.png",
+     "size": 8388608
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 0,1,2,3,4,5 caption",
+    "album 6,7,8,9"
+   ]
+  },
+  {
+   "name": "six 10 MB images",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "p0.png",
+     "size": 10485760
+    },
+    {
+     "name": "p1.png",
+     "size": 10485760
+    },
+    {
+     "name": "p2.png",
+     "size": 10485760
+    },
+    {
+     "name": "p3.png",
+     "size": 10485760
+    },
+    {
+     "name": "p4.png",
+     "size": 10485760
+    },
+    {
+     "name": "p5.png",
+     "size": 10485760
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 0,1,2,3 caption",
+    "album 4,5"
+   ]
+  },
+  {
+   "name": "image over 10 MB is a document",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "big.png",
+     "size": 11534336
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "text 0",
+    "document 0"
+   ]
+  },
+  {
+   "name": "mixed order",
+   "chunks": [
+    "see"
+   ],
+   "files": [
+    {
+     "name": "a.pdf",
+     "size": 5
+    },
+    {
+     "name": "b.png",
+     "size": 5
+    },
+    {
+     "name": "c.JPG",
+     "size": 5
+    },
+    {
+     "name": "d.gif",
+     "size": 5
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "album 1,2 caption",
+    "document 0",
+    "document 3"
+   ]
+  },
+  {
+   "name": "nothing but a document",
+   "chunks": [],
+   "files": [
+    {
+     "name": "a.pdf",
+     "size": 5
+    }
+   ],
+   "asked": false,
+   "keyboard": false,
+   "out": [
+    "document 0"
+   ]
+  }
+ ],
+ "mediaGroups": [
+  {
+   "name": "caption as markup",
+   "count": 2,
+   "caption": "see \\!",
+   "plain": false,
+   "above": true,
+   "out": "[{\"type\":\"photo\",\"media\":\"attach://photo0\",\"caption\":\"see \\\\!\",\"parse_mode\":\"MarkdownV2\",\"show_caption_above_media\":true},{\"type\":\"photo\",\"media\":\"attach://photo1\",\"show_caption_above_media\":true}]"
+  },
+  {
+   "name": "caption as plain",
+   "count": 3,
+   "caption": "see !",
+   "plain": true,
+   "above": true,
+   "out": "[{\"type\":\"photo\",\"media\":\"attach://photo0\",\"caption\":\"see !\",\"show_caption_above_media\":true},{\"type\":\"photo\",\"media\":\"attach://photo1\",\"show_caption_above_media\":true},{\"type\":\"photo\",\"media\":\"attach://photo2\",\"show_caption_above_media\":true}]"
+  },
+  {
+   "name": "no caption",
+   "count": 2,
+   "caption": null,
+   "plain": false,
+   "above": true,
+   "out": "[{\"type\":\"photo\",\"media\":\"attach://photo0\"},{\"type\":\"photo\",\"media\":\"attach://photo1\"}]"
+  },
+  {
+   "name": "caption not above",
+   "count": 2,
+   "caption": "hi",
+   "plain": false,
+   "above": false,
+   "out": "[{\"type\":\"photo\",\"media\":\"attach://photo0\",\"caption\":\"hi\",\"parse_mode\":\"MarkdownV2\"},{\"type\":\"photo\",\"media\":\"attach://photo1\"}]"
+  },
+  {
+   "name": "json escapes",
+   "count": 2,
+   "caption": "say \"hi\"\n\\ \t é 粗体 😀 \u0001 </",
+   "plain": false,
+   "above": true,
+   "out": "[{\"type\":\"photo\",\"media\":\"attach://photo0\",\"caption\":\"say \\\"hi\\\"\\n\\\\ \\t é 粗体 😀 \\u0001 </\",\"parse_mode\":\"MarkdownV2\",\"show_caption_above_media\":true},{\"type\":\"photo\",\"media\":\"attach://photo1\",\"show_caption_above_media\":true}]"
+  }
+ ]
 }

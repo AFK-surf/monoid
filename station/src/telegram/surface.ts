@@ -15,8 +15,9 @@ import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import { type ChatEvent, type Handler, type InboundFile, type ThreadRef, passedEvents } from "../sessions/chat.ts";
-import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient, isPhoto } from "./client.ts";
+import { type FetchLike, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, TelegramApiError, TelegramClient } from "./client.ts";
 import { escapeV2, fallbackChunks, markdownChunks } from "./markdown.ts";
+import { mediaGroupJson, postPlan } from "./plan.ts";
 import type { TailHow, TelegramState } from "./state.ts";
 
 type Json = any;
@@ -642,15 +643,21 @@ export class TelegramSurface implements Connection {
     return e;
   }
 
+  /// The chat a refusal says a group became, where a request may still go there: once for a post (`moved`: it went to one
+  /// already), and never to the chat it was sent to.
+  private movedTo(e: TelegramApiError, chat: number | string, moved: boolean): string | null {
+    return !moved && e.migrateTo !== null && String(chat) !== e.migrateTo ? e.migrateTo : null;
+  }
+
   /// One text: as MarkdownV2, as plain words when Telegram cannot read its markup, as numbered words when it refuses its
   /// keyboard; to the supergroup a group became when Telegram says so. It answers under `replyTo` only where that is a
   /// message id: a button's answer is kept as `cb-<id>`, which Telegram refuses, and is posted plainly in the thread.
-  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo?: string): Promise<{ id: string; chat: number; how: TailHow | null }> {
+  private async sendText(address: { chat: number; topic: number | null }, chunk: { md: string; v2: string }, keyboard: Json | null, fallback: { md: string; v2: string }[] | null, replyTo: string | undefined, migrated: boolean): Promise<{ id: string; chat: number; how: TailHow | null }> {
     const base: Json = { chat_id: address.chat, ...(address.topic !== null ? { message_thread_id: address.topic } : {}), ...(replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {}) };
     // (`words` are the ones `params.text` says, as markup and as plain: what a failed parse falls back to)
     // (how the message that went was sent, for a card that ends on it later: as plain words, as numbered words, or both)
     let numbered = false;
-    const attempt = async (params: Json, words: { md: string; v2: string }): Promise<{ id: string; chat: number; how: TailHow | null }> => {
+    const attempt = async (params: Json, words: { md: string; v2: string }, moved: boolean): Promise<{ id: string; chat: number; how: TailHow | null }> => {
       try {
         const sent = await this.sending(() => this.client.sendMessage(params, this.outboundAbort.signal));
         const plain = params.parse_mode === undefined;
@@ -660,29 +667,102 @@ export class TelegramSurface implements Connection {
         if (!(e instanceof TelegramApiError)) throw e;
         if (e.status === 400 && /can't parse entities/i.test(e.description) && params.parse_mode !== undefined) {
           const { parse_mode: _, ...plain } = params;
-          return attempt({ ...plain, text: words.md }, words);
+          return attempt({ ...plain, text: words.md }, words, moved);
         }
         if (e.status === 400 && keyboard !== null && fallback !== null && fallback.length > 0 && params.reply_markup !== undefined && /button|reply markup|keyboard/i.test(e.description)) {
           // the numbered words, every message of them in order (the options are at their end), the last one's id
           const { reply_markup: _, ...bare } = params;
           numbered = true;
           let sent: { id: string; chat: number; how: TailHow | null } = { id: "", chat: params.chat_id as number, how: null };
-          for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part);
+          for (const part of fallback) sent = await attempt({ ...bare, chat_id: sent.chat, text: params.parse_mode !== undefined ? part.v2 : part.md }, part, moved || sent.chat !== address.chat);
           return sent;
         }
-        if (e.migrateTo !== null && String(params.chat_id) !== e.migrateTo) {
+        if (this.movedTo(e, params.chat_id, moved) !== null) {
           log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
-          return attempt({ ...params, chat_id: Number(e.migrateTo) }, words);
+          return attempt({ ...params, chat_id: Number(e.migrateTo) }, words, true);
         }
         throw e;
       }
     };
-    return attempt({ ...base, text: chunk.v2, parse_mode: "MarkdownV2", ...(keyboard !== null ? { reply_markup: keyboard } : {}) }, chunk);
+    return attempt({ ...base, text: chunk.v2, parse_mode: "MarkdownV2", ...(keyboard !== null ? { reply_markup: keyboard } : {}) }, chunk, migrated);
   }
 
-  /// The agent's words (a question's with its keyboard), then each file as a message of its own. Files are checked
-  /// before anything is sent, so one that cannot go leaves no words posted alone. A question gives the id of the message
-  /// that has its buttons (where it is changed when it ends), anything else its first message's.
+  /// Photos as one message (one file) or one album (more), `caption` (a chunk) the words of the first: as MarkdownV2 shown
+  /// above the photos, as plain words when Telegram cannot read its markup; to the supergroup a group became when Telegram
+  /// says so (once: `migrated` says the post went there already); an album Telegram refuses for a reason of its own (a bad
+  /// photo) as its photos one by one, the caption on the first, as it stood (plain or not). Only where there is a caption
+  /// does it answer under `replyTo`. Gives the first message's id and where the last went.
+  private async sendPhotos(address: { chat: number; topic: number | null }, files: { name: string; path: string }[], caption: { md: string; v2: string } | null, replyTo: string | undefined, migrated: boolean): Promise<{ id: string; chat: number }> {
+    const signal = this.outboundAbort.signal;
+    const reply = caption !== null && replyTo !== undefined && /^[1-9][0-9]*$/.test(replyTo) ? { reply_parameters: { message_id: Number(replyTo), allow_sending_without_reply: true } } : {};
+    const single = async (chat: number, file: { name: string; path: string }, words: { md: string; v2: string } | null, plain: boolean, moved: boolean): Promise<{ id: string; chat: number }> => {
+      const extra = words === null ? {} : { caption: plain ? words.md : words.v2, ...(plain ? {} : { parse_mode: "MarkdownV2" }), show_caption_above_media: true, ...reply };
+      try {
+        const sent = await this.sending(() => this.client.sendFile("photo", chat, address.topic, file, signal, extra));
+        return { id: String(sent.message_id), chat };
+      } catch (e) {
+        this.assertActive();
+        if (!(e instanceof TelegramApiError)) throw e;
+        if (words !== null && !plain && e.status === 400 && /can't parse entities/i.test(e.description)) return single(chat, file, words, true, moved);
+        if (this.movedTo(e, chat, moved) !== null) {
+          log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+          return single(Number(e.migrateTo), file, words, plain, true);
+        }
+        throw e;
+      }
+    };
+    if (files.length === 1) return single(address.chat, files[0]!, caption, false, migrated);
+    const album = async (chat: number, plain: boolean, moved: boolean): Promise<{ id: string; chat: number }> => {
+      const media = mediaGroupJson(files.length, caption === null ? null : plain ? caption.md : caption.v2, plain, true);
+      try {
+        const sent = await this.sending(() => this.client.sendMediaGroup(chat, address.topic, files, media, reply, signal));
+        const id = Array.isArray(sent) ? sent[0]?.message_id : sent?.message_id;
+        return { id: id != null ? String(id) : "", chat };
+      } catch (e) {
+        this.assertActive();
+        if (!(e instanceof TelegramApiError)) throw e;
+        if (caption !== null && !plain && e.status === 400 && /can't parse entities/i.test(e.description)) return album(chat, true, moved);
+        if (this.movedTo(e, chat, moved) !== null) {
+          log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+          return album(Number(e.migrateTo), plain, true);
+        }
+        // (a chat or topic that is gone, or a move already made, is no album's own fault: its photos one by one would fail the same)
+        if (e.status !== 400 || e.migrateTo !== null || this.undeliverable(e)) throw e;
+        // (an album is taken whole or not at all: nothing of it is sent twice)
+        log.warn("telegram", "an album was refused; its photos go one by one", { connect: this.connect, error: e.description });
+        let firstId: string | null = null;
+        let at = chat;
+        for (const [i, f] of files.entries()) {
+          this.assertActive();
+          const sent = await single(at, f, i === 0 ? caption : null, plain, moved || at !== chat);
+          firstId ??= sent.id;
+          at = sent.chat;
+        }
+        return { id: firstId!, chat: at };
+      }
+    };
+    return album(address.chat, false, migrated);
+  }
+
+  /// A file as a document, to the supergroup a group became where Telegram says so (once, as a post's other sends).
+  private async sendDocument(address: { chat: number; topic: number | null }, file: { name: string; path: string }, migrated: boolean): Promise<{ id: string; chat: number }> {
+    try {
+      const sent = await this.sending(() => this.client.sendFile("document", address.chat, address.topic, file, this.outboundAbort.signal));
+      return { id: String(sent.message_id), chat: address.chat };
+    } catch (e) {
+      this.assertActive();
+      if (e instanceof TelegramApiError && this.movedTo(e, address.chat, migrated) !== null) {
+        log.warn("telegram", "a group became a supergroup; sent there once", { connect: this.connect, to: e.migrateTo });
+        return this.sendDocument({ ...address, chat: Number(e.migrateTo) }, file, true);
+      }
+      throw e;
+    }
+  }
+
+  /// The agent's words (a question's with its keyboard), then its files: photos as albums (the words their caption where
+  /// they are short, one message and no question), the rest each as a document. Files are checked before anything is sent,
+  /// so one that cannot go leaves no words posted alone. A question gives the id of the message that has its buttons (where
+  /// it is changed when it ends), anything else its first message's.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
     this.assertActive();
     const address = addressOf(thread.channel, thread.threadTs);
@@ -698,25 +778,32 @@ export class TelegramSurface implements Connection {
     const chunks = markdownChunks(text);
     if (chunks.length === 0 && files.length === 0) throw new Error("nothing to post");
     const fallback = keyboard !== null ? fallbackChunks(chunks, numberedOptions(card)) : null;
+    const question = keyboard !== null || card?.type === "text" || card?.type === "options";
     let first: string | null = null;
     let asked: string | null = null;
     let chat = address.chat;
-    for (const [i, chunk] of chunks.entries()) {
+    for (const step of postPlan(chunks, files.map((f, i) => ({ name: f.name, size: sizes[i]! })), question, keyboard !== null)) {
       this.assertActive();
-      const last = i === chunks.length - 1;
-      const sent = await this.sendText({ ...address, chat }, chunk, last ? keyboard : null, last ? fallback : null, thread.replyTo);
-      chat = sent.chat;
-      first ??= sent.id;
-      // (a text card has no keyboard, and is ended on this message too: its last)
-      if (last && (keyboard !== null || card?.type === "text" || card?.type === "options")) {
-        asked = sent.id;
-        if (sent.how !== null) this.state.addTail(this.connect, `${sent.chat}:${sent.id}`, sent.how);
+      if (step.step === "text") {
+        const last = step.chunk === chunks.length - 1;
+        const sent = await this.sendText({ ...address, chat }, chunks[step.chunk]!, step.keyboard ? keyboard : null, last ? fallback : null, thread.replyTo, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
+        // (a text card has no keyboard, and is ended on this message too: its last)
+        if (last && question) {
+          asked = sent.id;
+          if (sent.how !== null) this.state.addTail(this.connect, `${sent.chat}:${sent.id}`, sent.how);
+        }
+      } else if (step.step === "document") {
+        const sent = await this.sendDocument({ ...address, chat }, files[step.file]!, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
+      } else {
+        const group = step.step === "photo" ? [step.file] : step.files;
+        const sent = await this.sendPhotos({ ...address, chat }, group.map((i) => files[i]!), step.caption ? chunks[0]! : null, thread.replyTo, chat !== address.chat);
+        chat = sent.chat;
+        first ??= sent.id;
       }
-    }
-    for (const [i, f] of files.entries()) {
-      this.assertActive();
-      const sent = await this.sending(() => this.client.sendFile(isPhoto(f.name, sizes[i]!) ? "photo" : "document", chat, address.topic, f, this.outboundAbort.signal));
-      first ??= String(sent.message_id);
     }
     return asked ?? first!;
   }
