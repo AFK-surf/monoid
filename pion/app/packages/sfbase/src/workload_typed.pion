@@ -1,0 +1,62 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+
+#derive(Eq)
+pub struct WorkloadBucket {
+  pub at : Double
+  pub label : String
+  pub tick : String
+  pub agent : Double
+  pub job : Double
+  pub task : Double
+  pub peak : Option[Double]
+  pub cpu : Option[Double]
+  pub cpu_peak : Option[Double]
+  pub mem : Option[Double]
+  pub mem_peak : Option[Double]
+  pub st : String
+}
+
+pub fn workload_typed_of(v : codec::Json) -> Option[core_bus::TypedWorkloadView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::UsageWorkload(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) {
+      match l.typed {
+        Some(core_bus::TypedView::UsageWorkload(snap)) => return Some(snap)
+        _ => ()
+      }
+    }
+    i -= 1
+  }
+  Option::None
+}
+
+pub fn workload_bucket_of_json(v : codec::Json) -> WorkloadBucket {
+  let s = Some(v)
+  WorkloadBucket::{
+    at: settings::number(s, "at"), label: settings::text(s, "label"), tick: settings::text(s, "tick"),
+    agent: settings::number(s, "agent"), job: settings::number(s, "job"), task: settings::number(s, "task"),
+    peak: opt_number(s, "peak"), cpu: opt_number(s, "cpu"), cpu_peak: opt_number(s, "cpuPeak"),
+    mem: opt_number(s, "mem"), mem_peak: opt_number(s, "memPeak"), st: settings::text(s, "st"),
+  }
+}
+
+pub fn workload_buckets_of(v : Option[codec::Json]) -> Array[WorkloadBucket] {
+  guard v is Some(head) else { return [] }
+  guard workload_typed_of(head) is Some(snap) else { return collections::arr_map(settings::items(v, "buckets"), workload_bucket_of_json) }
+  let out : Array[WorkloadBucket] = Array::with_capacity(snap.buckets.length())
+  for b in snap.buckets {
+    out.push(WorkloadBucket::{
+      at: b.at, label: b.label, tick: b.tick, agent: b.agent, job: b.job, task: b.task,
+      peak: b.peak, cpu: b.cpu, cpu_peak: b.cpu_peak, mem: b.mem, mem_peak: b.mem_peak, st: b.st,
+    })
+  }
+  out
+}

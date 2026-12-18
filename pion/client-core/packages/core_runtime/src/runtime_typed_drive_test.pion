@@ -85,6 +85,7 @@ test "runtime: a drive folder goes whole and typed, nothing where only what no p
   if rtd_frames(now[0]) != "t4" || sess.router_typed.drives.length() != 1 { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
   if sess.router_typed.drives.length() != 0 { panic("switch db") }
+  if refresh(rtd_value("refill", "edit", false)) != "refill" || sess.router_typed.drives.length() != 1 { panic("refill") }
   core_bus::disable()
   let _ = refresh(rtd_value("t5", "edit", false))
   if emitted("\"entries\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.drives.length() != 0 { panic("bus off: " + emitted_text()) }

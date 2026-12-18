@@ -117,10 +117,11 @@ fn bus_sink(ev : protocol::CoreEvent, gen : Option[protocol::WireOutGen]) -> Boo
 }
 
 /// What went typed of a router's subscriptions (`install_bus_sinks`), by subscription: the view that went last of each
-/// `vaultUses` and `drive`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
+/// `vaultUses`, `usageWorkload` and `drive`, and of each `jobLog` that view with its lines as last read, by their number; let go of as
 /// the router says its base goes.
 struct RouterTyped {
   vault_uses : Map[Int64, core_bus::TypedVaultUsesView]
+  workloads : Map[Int64, core_bus::TypedWorkloadView]
   drives : Map[Int64, core_bus::TypedDriveView]
   job_logs : Map[Int64, (Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)], Option[core_bus::TypedJobLogView])]
 }
@@ -130,11 +131,13 @@ fn RouterTyped::forget(self : RouterTyped, id : Option[Int64]) -> Unit {
     Some(i) => {
       self.job_logs.remove(i)
       self.vault_uses.remove(i)
+      self.workloads.remove(i)
       self.drives.remove(i)
     }
     None => {
       self.job_logs.clear()
       self.vault_uses.clear()
+      self.workloads.clear()
       self.drives.clear()
     }
   }
@@ -153,9 +156,9 @@ fn install_bus_sinks(core : sync::ClientCore, state : RouterTyped) -> Unit {
   })
 }
 
-/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`).
+/// The router's topics whose values go typed (`jobLog`, `vaultUses`, `drive`, `usageWorkload`).
 fn router_typed_topic(topic : protocol::Topic) -> Bool {
-  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive"
+  topic.name == "jobLog" || topic.name == "vaultUses" || topic.name == "drive" || topic.name == "usageWorkload"
 }
 
 /// A value of a router's typed topic (`router_typed_topic`) said typed and whole, nothing where the page would show
@@ -173,6 +176,11 @@ fn bus_router_sub_said(state : RouterTyped, topic : protocol::Topic, ev : protoc
     if state.vault_uses.get(id) is Some(w) && core_bus::typed_vault_uses_same(w, snap) { return true }
     state.vault_uses.set(id, snap)
     core_bus::TypedView::VaultUses(snap)
+  } else if topic.name == "usageWorkload" {
+    let snap = core_bus::typed_workload_from_base(v)
+    if state.workloads.get(id) is Some(w) && core_bus::typed_workload_same(w, snap) { return true }
+    state.workloads.set(id, snap)
+    core_bus::TypedView::UsageWorkload(snap)
   } else if topic.name == "drive" {
     let snap = core_bus::typed_drive_from_base(v)
     if state.drives.get(id) is Some(w) && core_bus::typed_drive_same(w, snap) { return true }

@@ -48,7 +48,10 @@ pub fn typed_drive_from_base(j : base_codec::Json) -> TypedDriveView {
 pub fn typed_drive_same(a : TypedDriveView, b : TypedDriveView) -> Bool {
   if a.entries.length() != b.entries.length() { return false }
   for i in 0..<a.entries.length() {
-    if a.entries[i] != b.entries[i] { return false }
+    let x = a.entries[i]
+    let y = b.entries[i]
+    if x.name != y.name || x.dir != y.dir || !bdouble_eq(x.size, y.size) || !bdouble_eq(x.mtime, y.mtime) ||
+    x.mime != y.mime || x.kind != y.kind || x.size_text != y.size_text || x.time_text != y.time_text { return false }
   }
   bus_json_equal(a.head, b.head)
 }
