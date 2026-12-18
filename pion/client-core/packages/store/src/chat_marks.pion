@@ -105,7 +105,7 @@ pub struct MarksRowPending {
   mut db : Option[sql::Sql]
   mut gen : Int64
   mut losses : Int64
-  mut sums : Array[(String, String, String)]
+  mut sums : Array[(String, String, Int, String)]
   mut fills : Array[MarksRowFill]
   seen : Map[String, Bool]
 }
@@ -156,9 +156,10 @@ fn MarksRowPending::start_snapshot(self : MarksRowPending, db : sql::Sql) -> Uni
   }
 }
 
-pub fn MarksRowPending::hold_sum(self : MarksRowPending, db : sql::Sql, station : String, viewer : String, base : String) -> Unit {
+/// A station's counts (`base`, of the form version `ver` says: `views` `marks_cold.pion`) held to be written at `flush`.
+pub fn MarksRowPending::hold_sum(self : MarksRowPending, db : sql::Sql, station : String, viewer : String, ver : Int, base : String) -> Unit {
   self.start_snapshot(db)
-  if self.sums.length() < MARKS_ROW_PENDING_MOST { self.sums.push((station, viewer, base)) }
+  if self.sums.length() < MARKS_ROW_PENDING_MOST { self.sums.push((station, viewer, ver, base)) }
 }
 
 fn marks_row_params(fill : MarksRowFill) -> Array[sql::SqlParam] {
@@ -194,9 +195,9 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
       }
     }
     for sum in sums {
-      let (station, viewer, base) = sum
-      match b.run_typed("INSERT OR REPLACE INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,1,?)",
-        [sql::SqlParam::Text(station), sql::SqlParam::Text(viewer), sql::SqlParam::Text(base)]) {
+      let (station, viewer, ver, base) = sum
+      match b.run_typed("INSERT OR REPLACE INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?)",
+        [sql::SqlParam::Text(station), sql::SqlParam::Text(viewer), sql::SqlParam::Int64(ver.to_int64()), sql::SqlParam::Text(base)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
