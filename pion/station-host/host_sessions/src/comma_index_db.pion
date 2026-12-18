@@ -230,6 +230,18 @@ fn comma_task_title_at(data : String, eff_ws : String, key_ref : String) -> Resu
   res
 }
 
+// `bytes_hex_lower(s.to_bytes())`, read from the string's bytes in place.
+fn str_hex_lower(s : String) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder()
+  for i in 0..<s.length() {
+    let v = s.code_unit_at(i)
+    sb.write_byte(digits[(v >> 4) & 15] as Byte)
+    sb.write_byte(digits[v & 15] as Byte)
+  }
+  sb.to_string()
+}
+
 let INDEX_LOOKUP_BATCH : Int = 256
 
 // A batch of `diff_active` is padded to the next of these sizes, so the statements it prepares stay few and cached.
@@ -290,6 +302,9 @@ fn RevIndex::diff_active(self : RevIndex, rows : Array[(String, String)]) -> Res
 // the index keeps then, in this transaction. The rows looked at for tombstones are read one at a time, a given key's
 // body never read. The tombstones go after that read, in its order, so revisions, counts and errors are as when every
 // row was read before any write.
+//
+// With `cache` (a build's on its kept connection, comma_index_write_cache.pion), a key it keeps a digest of is compared
+// with that digest, never asked; it is kept true of every row written or tombstoned here.
 fn RevIndex::write(
   self : RevIndex,
   given : Array[(String, String, String)],
@@ -298,6 +313,7 @@ fn RevIndex::write(
   candidates : Option[Array[(String, String)]] = None,
   drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None,
   each_candidate : Option[((String, () -> String) -> Unit) -> Result[Unit, String]] = None,
+  cache : Option[TableWriteCache] = None,
 ) -> Result[Int, String] {
   let mut rev = self.rev()
   let mut changed = 0
@@ -316,12 +332,27 @@ fn RevIndex::write(
     let ask : Array[(String, String)] = []
     let asked_at : Map[Int, Int] = Map::new()
     let seen : Map[String, Bool] = Map::new()
+    // (a key the cache keeps a digest of, never asked: whether its body is the same, and the body's digest)
+    let hit : Map[Int, Bool] = Map::new()
+    let sums : Map[Int, BodyDigest] = Map::new()
     for i in off..<end {
       let (key, _, json) = given[i]
-      let hex = bytes_hex_lower(key.to_bytes())
+      let hex = str_hex_lower(key)
       hexes.push(hex)
       if known.contains(hex) || seen.contains(hex) { continue }
       seen.set(hex, true)
+      match cache {
+        Some(c) => match c.digest(hex) {
+          Some(prev) => {
+            let d = c.digest_of(json)
+            sums.set(i, d)
+            hit.set(i, prev.same(d))
+            continue
+          }
+          None => ()
+        }
+        None => ()
+      }
       asked_at.set(i, ask.length())
       ask.push((key, json))
     }
@@ -336,14 +367,25 @@ fn RevIndex::write(
         Some(t) => t == json
         None => match asked_at.get(i) {
           Some(at) => !differs.contains(at)
-          None => match now.get(hex) { Some(t) => t == json; None => false }
+          None => match hit.get(i) {
+            Some(b) => b
+            None => match now.get(hex) { Some(t) => t == json; None => false }
+          }
         }
       }
       if !known.contains(hex) { now.set(hex, json) }
-      if same { continue }
+      if same {
+        // (a row found as given, asked or among the candidates: its digest kept from now)
+        match cache {
+          Some(c) => if asked_at.contains(i) || (known.contains(hex) && c.digest(hex).is_none()) { c.keep_digest(hex, c.digest_of(json)) }
+          None => ()
+        }
+        continue
+      }
       rev = rev + 1L
       let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
       if known.contains(hex) { known.set(hex, json) }
+      match cache { Some(c) => c.wrote(self.db, self.name, key, hex, json, sums.get(i))?; None => () }
       changed = changed + 1
     }
     off = end
@@ -374,6 +416,7 @@ fn RevIndex::write(
     }
   }
   match first_err { Some(e) => return Err(e); None => () }
+  match cache { Some(c) => c.removed(to_drop); None => () }
   for hex in to_drop {
     rev = rev + 1L
     // (the key as its bytes are kept: a text bound from here would stop at a NUL)
