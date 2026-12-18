@@ -66,7 +66,7 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
         chosen_team_menu(r,a,layer)
       })
     }
-    segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)
+    segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;if a.detail!="" {a.detail="";route(a)};a.scroll.put(0.0);draw(a)},stretch=a.narrow)
     if bar_add && !a.narrow {gap(t);command(t,a,tr(a,"addMembers"),add_here,leading=comma_icons::outlined_plus_small)}
   })
   if bar_add && a.narrow {col.box(fn(t){t.rigid().row(true);command(t,a,tr(a,"addMembers"),add_here,leading=comma_icons::outlined_plus_small)})}
@@ -95,7 +95,7 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 fn pick_team(a : App,id : String) -> Unit {
   if a.writing {return}
   a.team_filter=id
-  a.detail=""
+  if a.detail!="" {a.detail="";route(a)}
   a.scroll.put(0.0)
   draw(a)
 }

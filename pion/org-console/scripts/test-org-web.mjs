@@ -539,3 +539,92 @@ console.log("path segments passed");
   assert.equal(v.kept.get("org.auto_tried"),undefined);
   console.log("signed-out visitors go to sign in once, never after signing out, on a callback or with the password alone");
 }
+
+// The browser's history: the person's moves push entries (the drawer in their state, never the address), everything
+// else replaces, and Back and Forward hand the entry's place to the console, which puts it back without pushing.
+{
+  const saved=new Map([["org.account",JSON.stringify({access_token:"a",refresh_token:"r"})]]);
+  const loc={origin:"https://org.example.com",hostname:"org.example.com",pathname:"/",search:"?org=o1&tab=workspaces&ws=w1&sub=client"};
+  const entries=[{state:null,url:"/"+loc.search}];
+  let at=0, pushes=0;
+  const listeners={};
+  const show=url=>{loc.search=new URL(url,loc.origin).search};
+  const history={
+    pushState(state,_,url){pushes++;entries.splice(at+1);entries.push({state:structuredClone(state),url});at++;show(url)},
+    replaceState(state,_,url){entries[at]={state:structuredClone(state),url};show(url)},
+    go(n){
+      at+=n;
+      assert.ok(at>=0 && at<entries.length,"left the console");
+      show(entries[at].url);
+      listeners.popstate?.({state:entries[at].state});
+    },
+  };
+  const notices=[];
+  const d=bridge({...page,WebSocket:undefined,location:loc,history,
+    sessionStorage:{getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v),removeItem:k=>saved.delete(k)},
+    localStorage:{getItem:()=>null,setItem(){}},
+    __mbhost:{post:(topic,data)=>notices.push([topic,JSON.parse(data)])},
+    addEventListener:(k,f)=>{listeners[k]=f},
+    fetch:async url=>Response.json(url==="/v1/auth/methods"?{afk:true}:{})});
+  const started=(await d({op:"start"})).data;
+  assert.deepEqual([started.org,started.tab,started.ws,started.pool,started.sub],["o1","workspaces","w1",null,"client"]);
+  const route=(mode,where)=>d({op:"route",body:{org:"o1",tab:"overview",ws:"",pool:"",sub:"",detail:"",item:"",lang:"en",dark:false,...where,mode}});
+  const popped=()=>notices.filter(([,m])=>m.op==="popstate").map(([,m])=>m.data);
+  // (the first word of where the console is replaces the entry it was opened at, even a move)
+  await route("push",{tab:"workspaces",ws:"w1",sub:"client"});
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].url,"/?org=o1&tab=workspaces&ws=w1&sub=client");
+  assert.equal(entries[0].state.orgConsole,1);
+  await route("push",{tab:"teams"});
+  await route("push",{tab:"teams"});
+  assert.equal(entries.length,2);
+  assert.equal(entries[1].url,"/?org=o1&tab=teams");
+  // (a drawer: an entry of its own at the same address, its person in the state alone)
+  await route("push",{tab:"teams",detail:"members",item:"lin@example.com"});
+  assert.equal(entries.length,3);
+  assert.equal(entries[2].url,"/?org=o1&tab=teams");
+  assert.ok(!entries.some(e=>e.url.includes("lin")));
+  assert.deepEqual([entries[2].state.detail,entries[2].state.item],["members","lin@example.com"]);
+  // (a language or theme changed replaces)
+  await route("replace",{tab:"teams",detail:"members",item:"lin@example.com",lang:"zh",dark:true});
+  assert.equal(entries.length,3);
+  await route("push",{tab:"infra",pool:"p1"});
+  assert.equal(entries.length,4);
+  assert.equal(entries[3].url,"/?org=o1&tab=infra&pool=p1");
+  // Back: the console told where, and putting it there (even said as a move) pushes nothing
+  const before=pushes;
+  history.go(-1);
+  assert.deepEqual(popped().at(-1),{org:"o1",tab:"teams",ws:"",pool:"",sub:"",detail:"members",item:"lin@example.com"});
+  await route("replace",{tab:"teams",detail:"members",item:"lin@example.com"});
+  await route("push",{tab:"teams",detail:"members",item:"lin@example.com"});
+  assert.equal(pushes,before);
+  history.go(-1);
+  assert.equal(popped().at(-1).detail,"");
+  await route("replace",{tab:"teams"});
+  history.go(-1);
+  assert.deepEqual(popped().at(-1),{org:"o1",tab:"workspaces",ws:"w1",pool:"",sub:"client",detail:"",item:""});
+  await route("replace",{tab:"workspaces",ws:"w1",sub:"client"});
+  assert.equal(at,0);
+  for(let i=0;i<3;i++){history.go(1);const p=popped().at(-1);await route("replace",p)}
+  assert.equal(at,3);
+  assert.equal(popped().at(-1).pool,"p1");
+  assert.equal(entries.length,4);
+  assert.equal(pushes,before);
+  // (an entry with no state of the console's: its address says where, no drawer)
+  entries[1].state=null;
+  history.go(-2);
+  assert.deepEqual(popped().at(-1),{org:"o1",tab:"teams",ws:"",pool:"",sub:"",detail:"",item:""});
+  await route("replace",{tab:"teams"});
+  // (a move after Back drops the entries ahead, as a browser does)
+  await route("push",{tab:"policies",sub:"bindings"});
+  assert.equal(entries.length,3);
+  assert.equal(entries[2].url,"/?org=o1&tab=policies&sub=bindings");
+  // Signing out lets the address go, and the history is no longer the console's to follow.
+  await d({op:"logout"});
+  assert.equal(entries[at].url,"/");
+  assert.equal(entries[at].state,null);
+  const heard=popped().length;
+  history.go(-1);
+  assert.equal(popped().length,heard);
+  console.log("browser history: moves push, the rest replaces, Back and Forward put the console back");
+}

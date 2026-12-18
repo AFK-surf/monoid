@@ -13,9 +13,11 @@ fn go(a : App, page : String) -> Unit {
   close(a)
   reset_view(a)
   leave_detail(a)
+  a.pending_detail = ""
+  a.pending_item = ""
   a.page = page
   if page == "settings" { a.edit.set(str(a.info, "name")) }
-  load_page(a)
+  load_page(a, push=true)
 }
 
 fn copy_value(a : App, value : String) -> Unit {
@@ -133,7 +135,7 @@ fn org_switch(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     let items : Array[comma_ui::MenuRow]=[]
     for org in a.orgs {
       let id = str(org,"id")
-      items.push(comma_ui::menu_item(str(org,"name"),fn(){ if !a.writing && id != a.org { choose(a,id,"overview") } },checked=id==a.org))
+      items.push(comma_ui::menu_item(str(org,"name"),fn(){ if !a.writing && id != a.org { choose(a,id,"overview",push=true) } },checked=id==a.org))
     }
     items
   },width=204.0,label=tr(a,"org"))
@@ -371,8 +373,10 @@ fn back_to_list(a : App) -> Unit {
   if a.writing || a.subview == "" { return }
   leave_detail(a)
   a.detail = ""
+  a.pending_detail = ""
+  a.pending_item = ""
   draw(a)
-  route(a)
+  route_push(a)
 }
 
 fn crumb(n : view::View, a : App, title : String) -> Unit {
@@ -519,6 +523,6 @@ fn search_box(r : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   let _ = layer
   r.box(fn(b){
     if a.narrow {b.fill()} else {b.width(200.0)}
-    toolbar_field(comma_ui::input_node(b,a.search,placeholder=tr(a,"search"),label=tr(a,"search"),leading=comma_icons::outlined_magnifying_glass,size=comma_ui::ControlSize::ControlSm,edited=fn(_){a.detail="";a.scroll.put(0.0);draw(a)}),a.narrow)
+    toolbar_field(comma_ui::input_node(b,a.search,placeholder=tr(a,"search"),label=tr(a,"search"),leading=comma_icons::outlined_magnifying_glass,size=comma_ui::ControlSize::ControlSm,edited=fn(_){if a.detail!="" {a.detail="";route(a)};a.scroll.put(0.0);draw(a)}),a.narrow)
   })
 }
