@@ -575,6 +575,7 @@ fn comma_apply_index_rows(
   yield_step : () -> Unit = fn() -> Unit { () },
   sleep_retry : (Int64) -> Unit = fn(_ms : Int64) -> Unit { () },
   task_drop : Option[CommaTaskDrop] = None,
+  write_cache : Option[IndexDbWriteCache] = None,
 ) -> Result[(Int, Int), String] {
   let stats_rows : Array[(String, String, String)] = []
   let task_rows : Array[(String, String, String)] = []
@@ -590,7 +591,7 @@ fn comma_apply_index_rows(
   let stats = RevIndex::open(idb, "stats_index")?
   let tasks = RevIndex::open(idb, "task_index")?
   let usage_scope = if usage { None } else { Some(spent_by) }
-  match comma_prepare_and_apply_stats(idb, stats, tasks, stats_rows, task_rows, unread, from_day, usage || spent_by.length() > 0, valid, yield_step, sleep_retry, task_drop=task_drop, usage_scope=usage_scope)? {
+  match comma_prepare_and_apply_stats(idb, stats, tasks, stats_rows, task_rows, unread, from_day, usage || spent_by.length() > 0, valid, yield_step, sleep_retry, task_drop=task_drop, usage_scope=usage_scope, write_cache=write_cache)? {
     Some(v) => Ok(v)
     None => Ok((0, 0))
   }
@@ -653,7 +654,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  let changed = comma_with_index(conns, data, ws, busy_ms, fn(idb : sql_db::Db) -> Result[(Int, Int), String] { comma_apply_index_rows(
+  let changed = comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -668,6 +669,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
         left = left - step
       }
     },
+    write_cache=cache,
   ) })
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
@@ -735,7 +737,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   if !still_valid() {
     return Ok((0, 0, 0))
   }
-  let changed = comma_with_index(conns, data, ws, busy_ms, fn(idb : sql_db::Db) -> Result[(Int, Int), String] { comma_apply_index_rows(
+  let changed = comma_with_index_cached(conns, data, ws, busy_ms, fn(idb : sql_db::Db, cache : Option[IndexDbWriteCache]) -> Result[(Int, Int), String] { comma_apply_index_rows(
     idb,
     stations,
     unread,
@@ -751,6 +753,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
       }
     },
     task_drop=Some(comma_moved_drop(gone, unread)),
+    write_cache=cache,
   ) })
   let (sc, tc) = changed?
   Ok((unread.length(), sc, tc))
