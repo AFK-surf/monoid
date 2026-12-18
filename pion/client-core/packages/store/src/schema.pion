@@ -685,7 +685,7 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
       }
     }
     if !had {
-      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(SAID_FILL_KEY)]) {
+      match b.run(sql_meta_put(), params=[base_codec::json_str(SAID_FILL_KEY), base_codec::json_str("1")]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -780,7 +780,7 @@ pub fn said_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool] {
     return sql::SqlResult::Ok(false)
   }
   let cur_json = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(es), base_codec::json_int(et), base_codec::json_int(en)]))
-  match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(SAID_FILL_KEY), base_codec::json_str(cur_json)]) {
+  match db.run(sql_meta_put(), params=[base_codec::json_str(SAID_FILL_KEY), base_codec::json_str(cur_json)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }

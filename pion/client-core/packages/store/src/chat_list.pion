@@ -178,8 +178,12 @@ pub fn sql_account_doc_one() -> String {
   "SELECT json FROM account_doc WHERE name = ?"
 }
 
+let ACCOUNT_DOC_PUT : String = sql_guarded_upsert("account_doc", ["name"], ["json", "confirmed"])
+
+let WORKSPACE_PUT : String = sql_guarded_upsert("workspace", ["id"], ["json", "confirmed"])
+
 pub fn sql_account_doc_put() -> String {
-  "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)"
+  ACCOUNT_DOC_PUT
 }
 
 pub fn sql_account_doc_delete() -> String {
@@ -187,7 +191,7 @@ pub fn sql_account_doc_delete() -> String {
 }
 
 pub fn sql_workspace_put() -> String {
-  "INSERT OR REPLACE INTO workspace (id, json, confirmed) VALUES (?, ?, ?)"
+  WORKSPACE_PUT
 }
 
 pub fn sql_workspace_all() -> String {
@@ -985,7 +989,7 @@ pub fn upsert_station_doc_with_tag(
     }
     if db.verified_tables.contains("sync_tag") {
       match tag {
-        Some((etag, tag_scope)) => b.run_typed("INSERT OR REPLACE INTO sync_tag (station, kind, etag, scope) VALUES (?, ?, ?, ?)", [
+        Some((etag, tag_scope)) => b.run_typed(sql_sync_tag_put(), [
           sql::SqlParam::Text(address),
           sql::SqlParam::Text(kind),
           sql::SqlParam::Text(etag),

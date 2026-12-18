@@ -6,8 +6,14 @@
 import "base_codec"
 import "sql"
 
+let DRAFT_PUT : String = sql_guarded_upsert("draft", ["station", "chat"], ["json"])
+
+let PREF_PUT : String = sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"])
+
+let META_PUT : String = sql_guarded_upsert("meta", ["key"], ["value"])
+
 pub fn sql_draft_put() -> String {
-  "INSERT OR REPLACE INTO draft (station, chat, json) VALUES (?, ?, ?)"
+  DRAFT_PUT
 }
 
 pub fn sql_draft_delete() -> String {
@@ -96,7 +102,7 @@ pub fn sql_pref_prefix() -> String {
 }
 
 pub fn sql_pref_put() -> String {
-  "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)"
+  PREF_PUT
 }
 
 pub fn sql_pref_delete() -> String {
@@ -108,7 +114,7 @@ pub fn sql_meta_get() -> String {
 }
 
 pub fn sql_meta_put() -> String {
-  "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)"
+  META_PUT
 }
 
 pub fn sql_meta_delete() -> String {
@@ -202,7 +208,7 @@ pub fn confirm_thread_read_mark(b : sql::Burst, station : String, thread : Int, 
     Some(previous) if previous >= n => return sql::SqlResult::Ok(previous)
     _ => ()
   }
-  match b.run_typed("INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)", [
+  match b.run_typed(sql_shared_mark_put(), [
     sql::SqlParam::Text(station),
     sql::SqlParam::Text("read"),
     sql::SqlParam::Text(thread.to_string()),

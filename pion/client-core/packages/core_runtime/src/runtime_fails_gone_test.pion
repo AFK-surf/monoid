@@ -134,7 +134,7 @@ test "runtime: failsGone updates chats, chatRow, and workspaceMarks via prefs_ov
   )
 
   // 2. `prefs.set({ failsGone })` while SQLite write fails -> takes effect via `prefs_override`, single window read
-  h.fail_sql.push("INSERT OR REPLACE INTO account_doc")
+  h.fail_sql.push("INSERT INTO account_doc (")
   let gone_step = r7w_step(
     h,
     sess,

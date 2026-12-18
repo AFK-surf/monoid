@@ -398,7 +398,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   let changes = overview_profile_install(db, names, station_triggers)
   if install || empty || changes.length() > 0 {
     let ddl = if install { OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";" } else { "" }
-    let done = if empty { "INSERT OR REPLACE INTO meta(key,value) VALUES('chat_opened_split_done','1');" } else { "" }
+    let done = if empty { "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;" } else { "" }
     match db.exec("SAVEPOINT chat_opened_install; " + ddl + done + changes + " RELEASE chat_opened_install;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
