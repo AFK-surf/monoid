@@ -1,0 +1,52 @@
+import "sql"
+
+fn chat_org_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_organize: " + msg) }
+}
+
+test "chat organize SQL builders use chat_recent multi-station scan and project c.json" {
+  let personal = sql_chat_organize_personal()
+  chat_org_must(personal.contains("INDEXED BY chat_recent"), "personal uses chat_recent")
+  chat_org_must(personal.contains("c.pinned_at IS NULL") && personal.contains("c.pin_folder IS NULL"), "personal predicates")
+  chat_org_must(personal.contains("c.json"), "personal selects c.json")
+  chat_org_must(
+    personal.contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"),
+    "personal chat_recent order without temp b-tree",
+  )
+
+  let unlocked = sql_chat_unlocked()
+  chat_org_must(unlocked.contains("INDEXED BY chat_recent"), "unlocked uses chat_recent")
+  chat_org_must(unlocked.contains("instr(?1, char(1) || c.station || char(1)) > 0"), "unlocked multi-station filter")
+  chat_org_must(unlocked.contains("c.json"), "unlocked selects c.json")
+  chat_org_must(
+    unlocked.contains("ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"),
+    "unlocked chat_recent order without temp b-tree",
+  )
+}
+
+test "chat organize empty stations or non-positive limit leave the database alone" {
+  let fake = FakeDb::new()
+  let db = match open_account_db(fake.shell, "acct-chat-organize-empty") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before = fake.ran.length()
+  for personal in [false, true] {
+    for include in [false, true] {
+      match query_chat_organize_rows(db, [], include, 80, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "empty stations rows")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      match query_chat_organize(db, ["ws/st1"], include, 0, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "zero limit")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      match query_chat_organize_rows(db, ["ws/st1"], include, -5, personal~) {
+        sql::SqlResult::Ok(rows) => chat_org_must(rows.length() == 0, "negative limit")
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+    }
+  }
+  chat_org_must(fake.ran.length() == before, "no SQL executed for empty/zero inputs")
+  db.close()
+}
