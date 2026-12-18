@@ -3,7 +3,7 @@ import "base_codec"
 import "sql"
 import "store"
 
-fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json) -> Unit {
+fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
   if j_bool(params, "closed") { return }
   let chat = present_focus_place(params)
   let opened = match chat {
@@ -55,7 +55,11 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     }
   } else { self.chats_windows.last_group = None }
   // The router holds both the primary subscription and each peer shadow.
-  self.push_topic_changes("workspaceMarks")
+  if defer_marks_push {
+    self.device_touch("workspaceMarks")
+  } else {
+    self.push_topic_changes("workspaceMarks")
+  }
   // (the chat open stays kept alive in its project group — collapsed or uncollapsed — so lists grouped by project are said again)
   if !base_codec::json_eq(kept, before) {
     match opened {

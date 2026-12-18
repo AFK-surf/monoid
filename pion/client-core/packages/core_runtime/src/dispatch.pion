@@ -289,7 +289,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
   // The frame refresh covers both router and runtime subscribers, including when the next wake runs it.
   let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
-  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=yield_first)
+  let defer_marks_push = yield_first || req is protocol::CoreRequest::Call(_, "client.focus", _, _) || req is protocol::CoreRequest::Call(_, "chat.read", _, _)
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=defer_marks_push)
   let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()

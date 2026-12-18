@@ -114,7 +114,7 @@ fn SendTargetCache::thread_rec_json(self : SendTargetCache, db : sql::Sql) -> sq
 }
 
 /// `client.focus`.
-fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   // (its params read whole before anything moves, as `attend-parse.ts` reads them: a window not a `u32`, or `closed`
   // not a bool, refused rather than taken for window 0)
   match focus_params_check(self.lang, params) {
@@ -124,8 +124,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   // (where this window of the page is, each window its own (`window`, `closed`): the rest of its stations' histories
   // follows the workspaces in view, a push is shown only while no window is, a notice of a chat a window in front shows
   // is not: `cc_focus_windows.pion`, `cc_history_focus.pion`)
-  self.history_focus(params)
-  self.remember_focus_place(params)
+  self.history_focus(params, defer_marks_push=defer_marks_push)
+  self.remember_focus_place(params, defer_marks_push=defer_marks_push)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
   // (the chat the sync raises: the call's own `thread`; else that of the windows still in view, so a window closed,
@@ -494,7 +494,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 }
 
 /// `chat.read`.
-fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit]) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit], defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -572,6 +572,7 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     unread_count=unread,
     keep=keep,
     read_unchanged=read_unchanged,
+    defer_marks_push=defer_marks_push,
     on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))

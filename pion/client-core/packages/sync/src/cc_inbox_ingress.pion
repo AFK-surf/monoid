@@ -165,7 +165,8 @@ fn ClientCore::inbox_auto_keep_chat_by_session(self : ClientCore, station : Stri
 /// Core-level auto-keep invariant when `experimental.inbox` is ON: reading an unread chat (including one currently in
 /// front) or answering/resolving a pending decision/alert keeps the chat in `inboxState.kept` as read/handled until
 /// explicitly deleted (`×`, `清除已读`, or archived). Zero cost when `inbox` is OFF or the chat is already kept.
-fn ClientCore::inbox_auto_keep_chat(
+/// Returns the active chat row id when `chat` was read, so callers can reuse it without re-querying SQLite.
+fn ClientCore::inbox_auto_keep_chat_id(
   self : ClientCore,
   station : String,
   thread : Int,
@@ -173,40 +174,42 @@ fn ClientCore::inbox_auto_keep_chat(
   only_if_marked~ : Bool = false,
   from_attend~ : Bool = false,
   cache~ : Option[SendTargetCache] = None,
-) -> Unit {
+  defer_marks_push : Bool = false,
+) -> Option[String] {
   if !self.inbox_feature_enabled() {
-    return
+    return None
   }
   let ws = {
     let from_addr = choose_scope_of(station)
     if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(station, fallback_ws=self.workspace) }
   }
   if !self.inbox_keeps_in(ws) {
-    return
+    return None
   }
   let sub = match self.progress_who(ws) {
     Some(s) => s
-    None => return
+    None => return None
   }
   let (rec, raw) = match cache {
     Some(c) if c.station == station && c.thread == thread => match c.chat_active_json(self.db) {
       sql::SqlResult::Ok(Some(pair)) => pair
-      _ => return
+      _ => return None
     }
     _ => {
       let rec = match store::get_chat_by_thread(self.db, station, thread) {
         sql::SqlResult::Ok(Some(r)) => r
-        _ => return
+        _ => return None
       }
       let raw = match base_codec::json_parse(rec.json) {
         base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => return
+        base_codec::JsonParseResult::Err(_) => return if rec.id.length() > 0 { Some(rec.id) } else { None }
       }
       (rec, raw)
     }
   }
+  let known_id = if rec.id.length() > 0 { Some(rec.id) } else { None }
   if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
-    return
+    return known_id
   }
   let key = if rec.id.length() > 0 {
     "chat:" + station + "/" + rec.id
@@ -214,11 +217,11 @@ fn ClientCore::inbox_auto_keep_chat(
     "chat:" + station + "/thread:" + thread.to_string()
   }
   if key.length() > INBOX_KEY_MOST {
-    return
+    return known_id
   }
   // (a chat let go of here is never kept by handling it)
   if inbox_is_dismissed(self.inbox_state_shown(ws), key, "") {
-    return
+    return known_id
   }
   // (when it is listed: its last activity, or later what it waits on them for or their failure, as 待处理 lists it)
   let listed_at = views::marks_row_effective_at(raw, 0L, self.viewer_me_json())
@@ -265,11 +268,11 @@ fn ClientCore::inbox_auto_keep_chat(
   // an agent since a later time than kept (a notice missed while away), that time kept instead.
   let shown = self.inbox_state_shown(ws)
   match shown.kept.get(key) {
-    Some(e) => if !(unread || has_wait || has_state || live_agent_entry) || active_at <= e.at { return }
+    Some(e) => if !(unread || has_wait || has_state || live_agent_entry) || active_at <= e.at { return known_id }
     None => ()
   }
   if only_if_marked && !unread && !has_wait && !has_state && !live_agent_entry {
-    return
+    return known_id
   }
   let eff_seq : Option[Int64] = match seq {
     Some(s) if s >= 0L => Some(s)
@@ -281,7 +284,21 @@ fn ClientCore::inbox_auto_keep_chat(
       None => None
     }
   }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at))
+  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), defer_marks_push=defer_marks_push)
+  known_id
+}
+
+fn ClientCore::inbox_auto_keep_chat(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  from_attend~ : Bool = false,
+  cache~ : Option[SendTargetCache] = None,
+  defer_marks_push : Bool = false,
+) -> Unit {
+  let _ = self.inbox_auto_keep_chat_id(station, thread, seq~, only_if_marked~, from_attend~, cache~, defer_marks_push=defer_marks_push)
 }
 
 /// When the chat `key` (`chat:<workspace>/<station>/<session or thread:n>`) names is listed, as its row says: its last

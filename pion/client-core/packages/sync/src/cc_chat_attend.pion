@@ -213,6 +213,23 @@ fn chat_view_shown_newest_and_short(view : base_codec::Json) -> (Int, Bool, Int)
   (newest, short, tail)
 }
 
+fn ClientCore::lookup_thread_for_session_cached(
+  self : ClientCore,
+  cache : Map[String, Option[Int]],
+  st_c : String,
+  sk : String,
+) -> Option[Int] {
+  let k = st_c + "\u{01}" + sk
+  match cache.get(k) {
+    Some(hit) => hit
+    None => {
+      let found = self.lookup_thread_for_session(st_c, sk)
+      cache.set(k, found)
+      found
+    }
+  }
+}
+
 fn ClientCore::focus_window_matches_chat(
   self : ClientCore,
   f : FocusWindow,
@@ -220,6 +237,7 @@ fn ClientCore::focus_window_matches_chat(
   canon : String,
   thread : Int,
   session : Option[String],
+  session_threads : Option[Map[String, Option[Int]]] = None,
 ) -> Bool {
   match f.chat {
     Some(c) => {
@@ -242,7 +260,11 @@ fn ClientCore::focus_window_matches_chat(
             }
           }
           Some(cs) if cs.length() > 0 && c.thread.is_none() => {
-            self.lookup_thread_for_session(c_canon, cs) == Some(thread)
+            let resolved = match session_threads {
+              Some(cache) => self.lookup_thread_for_session_cached(cache, c_canon, cs)
+              None => self.lookup_thread_for_session(c_canon, cs)
+            }
+            resolved == Some(thread)
           }
           _ => false
         }
@@ -261,12 +283,13 @@ pub fn ClientCore::focus_showing_chat(
   station : String,
   thread : Int,
   session : Option[String],
+  session_threads : Option[Map[String, Option[Int]]] = None,
 ) -> (Bool, Bool) {
   let canon = self.membership.canonicalize(station, fallback_ws=self.workspace)
   let mut any_showing = false
   let mut any_visible = false
   for f in self.focus_windows_all() {
-    if self.focus_window_matches_chat(f, station, canon, thread, session) {
+    if self.focus_window_matches_chat(f, station, canon, thread, session, session_threads=session_threads) {
       any_showing = true
       if f.visible {
         any_visible = true
@@ -337,7 +360,7 @@ pub fn ClientCore::focus_chat_at_end(self : ClientCore, station : String, thread
 }
 
 /// Update per-slot visit visibility and re-evaluate due auto-reads when `client.focus` arrives (`attend.ts:292-325, 448-464`).
-pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, prev_shown : Bool) -> Unit {
+pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::Json, prev_shown : Bool, defer_marks_push : Bool = false) -> Unit {
   if !prev_shown && self.attend_shown() {
     self.read_recovery.attend_failed.clear()
   }
@@ -345,6 +368,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let session_threads : Map[String, Option[Int]] = Map::new()
   match base_codec::json_get(params, "chat") {
     Some(base_codec::Json::Null) | None => ()
     Some(c) => match nc_chat_of(c) {
@@ -357,7 +381,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
               Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
               None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
             }
-            Some(sk) if sk.length() > 0 => self.lookup_thread_for_session(st_c, sk)
+            Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
             _ => None
           }
         }
@@ -382,7 +406,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
-        let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None)
+        let (showing, visible) = self.focus_showing_chat(slot.station, slot.thread, None, session_threads=Some(session_threads))
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
         slot.focus_clean = single && slot.view_rendered && !slot.view_had_future_unread &&
         !slot.visit_again && !slot.visit_made && slot.said_seqs.length() == 0 &&
@@ -466,7 +490,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           Some(op) => match op.made { Some((_, mth)) => Some(mth); None => None }
           None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth); None => None }
         }
-        Some(sk) if sk.length() > 0 => self.lookup_thread_for_session(st_c, sk)
+        Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
         _ => None
       }
     }
@@ -477,7 +501,7 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
         }
         match self.chat_open_sync.slots.get(cos_slot_key(st_c, th)) {
           Some(slot) if slot.view_rendered => {
-            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail)
+            self.attend_check_due_read(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail, defer_marks_push=defer_marks_push)
           }
           _ => ()
         }
