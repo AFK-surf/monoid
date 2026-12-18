@@ -504,6 +504,9 @@ jobs:
             "$RUNNER_TEMP/station_snap_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/station_with_app_test.c -o "$RUNNER_TEMP/station_with_app_test"
             "$RUNNER_TEMP/station_with_app_test"
+            # the Windows installer's dialog words: LANGID mapping and format safety (setup_lang.h, pure C)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$RUNNER_TEMP/setup_lang_test"
+            "$RUNNER_TEMP/setup_lang_test"
           ) &
           PID_STATIC_C=$!
           (

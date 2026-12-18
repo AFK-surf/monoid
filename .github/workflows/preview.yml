@@ -845,7 +845,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: pion/app/out/setup-bare/setup-bare.exe
-          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
+          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/native/setup_lang.h', 'pion/app/scripts/win.sh') }}
       - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
         run: touch pion/app/out/setup-bare/setup-bare.exe
       - name: The installer's own program
@@ -856,7 +856,7 @@ jobs:
         continue-on-error: true
         with:
           path: pion/app/out/setup-bare/setup-bare.exe
-          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
+          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/native/setup_lang.h', 'pion/app/scripts/win.sh') }}
       # (the build waited for till what follows it still fits before the job's end: the put, the installer, the checks,
       # main's signing and put, the caches)
       - name: Build (the Windows app), its installer
@@ -1134,7 +1134,7 @@ jobs:
           path: |
             pion/app/out/setup-bare/setup-bare.exe
             pion/app/out/setup-bare-arm64/setup-bare.exe
-          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/native/setup_lang.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
         run: |
           touch pion/app/out/setup-bare/setup-bare.exe pion/app/out/setup-bare-arm64/setup-bare.exe
@@ -1186,7 +1186,7 @@ jobs:
           path: |
             pion/app/out/setup-bare/setup-bare.exe
             pion/app/out/setup-bare-arm64/setup-bare.exe
-          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/native/setup_lang.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - name: Build (the Windows app, ARM64), its installer, every file checked for ARM64
         id: build
         run: |
