@@ -1433,7 +1433,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("draft", base_codec::json_obj(draft_fields)))
   out.push(("option", present::cj_opt_str(panel_option)))
   out.push(("runtimes", present::ch_str_arr(if offered.length() > 1 { offered } else { [] })))
-  out.push(("runtimesMissing", present::ch_str_arr(if offered.length() > 1 { present::runtimes_missing(overview, offered) } else { [] })))
+  let missing_runtimes = if offered.length() > 1 { present::runtimes_missing(overview, offered) } else { [] }
+  if missing_runtimes.length() > 0 {
+    out.push(("runtimesMissing", present::ch_str_arr(missing_runtimes)))
+  }
   if unrunnable > 0 {
     out.push(("unrunnable", base_codec::json_num(unrunnable.to_double())))
     out.push(("showUnrunnable", base_codec::json_bool(show_unrunnable)))
