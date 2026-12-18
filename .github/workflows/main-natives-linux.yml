@@ -359,21 +359,22 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
+          key: native-cargo-reg-v3-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
           restore-keys: |
-            native-cargo-reg-v2-${{ matrix.family }}-
-            check-rust-ubuntu-24.04-${{ matrix.family }}-
+            native-cargo-reg-v3-${{ matrix.family }}-
       - name: Restore Cargo registry cache (other)
         if: matrix.family == 'other'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
+          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-other-
       - name: Restore Zig cache (shell)
         if: (contains(matrix.parts, ':linux-') || contains(matrix.parts, ':win32-')) && matrix.slot == 'shell'
         uses: actions/cache/restore@v6
@@ -402,24 +403,30 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - name: Restore mesh Cargo target cache
         id: native-mesh-cargo
         if: matrix.slot == 'mesh'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - name: Restore rescue Cargo target cache
         id: native-rescue-cargo
         if: matrix.slot == 'rescue'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       # (the sources the restored target's build read get their mtimes back, so Cargo rebuilds only what changed:
       # .github/cargo_mtime.py)
       - if: steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != ''
@@ -555,10 +562,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-cargo-reg-v2-${{ matrix.family }}-mac-
+          key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
       # (a heavy part's target, saved only by a build cut short below, so the next run carries on from it)
       - if: runner.environment != 'self-hosted' && matrix.cache_part != ''
         uses: actions/cache/restore@v6
@@ -692,10 +700,11 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
       - name: Build and publish Mac station shell (shell-apple-station)
         env:
           GH_TOKEN: ${{ github.token }}

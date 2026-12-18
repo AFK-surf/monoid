@@ -601,78 +601,80 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-${{ hashFiles('client/Cargo.lock') }}
+          key: native-cargo-reg-v3-client-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-client-
-            check-rust-ubuntu-24.04-client-
+            native-cargo-reg-v3-client-
       - if: (contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:') || contains(matrix.parts, 'iroh-wasm:')) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-${{ hashFiles('client/Cargo.lock') }}
+          key: native-cargo-reg-v3-client-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-client-
-            check-rust-ubuntu-24.04-client-
+            native-cargo-reg-v3-client-
       - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-mesh-
-            check-rust-ubuntu-24.04-mesh-
+            native-cargo-reg-v3-mesh-
       - if: contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-mesh-
-            check-rust-ubuntu-24.04-mesh-
+            native-cargo-reg-v3-mesh-
       - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          key: native-cargo-reg-v3-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-rescue-
-            check-rust-ubuntu-24.04-rescue-
+            native-cargo-reg-v3-rescue-
       - if: contains(matrix.parts, 'rescue:') && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
+          key: native-cargo-reg-v3-rescue-${{ hashFiles('station/native/rescue/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-rescue-
-            check-rust-ubuntu-24.04-rescue-
+            native-cargo-reg-v3-rescue-
       - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
+          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-other-
       - if: ((contains(matrix.parts, 'screen:') || contains(matrix.parts, 'screen-linux:') || contains(matrix.parts, 'archive-rs:') || contains(matrix.parts, 'station-load:') || contains(matrix.parts, 'mesh-relay:')) && !contains(matrix.parts, 'shell-station:') && !contains(matrix.parts, 'shell:') && !contains(matrix.parts, 'iroh-wasm:') && !contains(matrix.parts, 'mesh:') && !contains(matrix.parts, 'rescue:')) && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
+          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-other-
       # Keep two Zig cache families per target (`shell` for Rust staticlib/build-scripts, `reader` for full exe-link
       # CRT + C/C++ stubs), removing 12 duplicate mesh/rescue/default/other copies (~266 MB on main). Executable- and
       # dylib-linking slots (`default`, `other`, `mesh`, `rescue`) restore `reader` first because `shell` staticlib
@@ -730,22 +732,28 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: contains(matrix.parts, 'mesh:')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-rescue-cargo
         if: contains(matrix.parts, 'rescue:')
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       # (actions/checkout dates every file now, so a restored target finds its path crates (vendor/*, mesh-transport)
       # older than their sources and Cargo rebuilds them and iroh above them: give each source whose bytes the cache's
       # build read its mtime back, .github/cargo_mtime.py)
@@ -835,7 +843,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
@@ -850,7 +858,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
       - if: always() && !cancelled() && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         run: |
@@ -865,7 +873,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
+          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.build.outcome == 'success' && hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') || format('{0}-{1}', github.run_id, github.run_attempt) }}
 
   # Cross-platform native targets (linux-arm64, win32-x64, win32-arm64, android-arm64) run alongside natives-build-linux.
   natives-build:
@@ -1110,18 +1118,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-cargo-reg-v2-${{ matrix.family }}-mac-
+          key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
       - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
-          restore-keys: native-cargo-reg-v2-${{ matrix.family }}-mac-
+          key: native-cargo-reg-v3-${{ matrix.family }}-mac-${{ hashFiles(matrix.lockfile) }}
+          restore-keys: native-cargo-reg-v3-${{ matrix.family }}-mac-
       # (a heavy part's target, saved only by a main build cut short below, so the next run carries on from it)
       - id: native-mac-cargo
         if: runner.environment != 'self-hosted' && matrix.cache_part != ''
@@ -1308,18 +1318,20 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
       - if: runner.environment != 'self-hosted' && github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-client-mac-
+          key: native-cargo-reg-v3-client-mac-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-client-mac-
       - name: Get or build the Mac's station shell (shell-apple-station)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2038,22 +2050,22 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
+          key: native-cargo-reg-v3-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
           restore-keys: |
-            native-cargo-reg-v2-${{ matrix.crate }}-
-            check-rust-ubuntu-24.04-${{ matrix.crate }}-
+            native-cargo-reg-v3-${{ matrix.crate }}-
       - if: github.event_name == 'merge_group'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
+          key: native-cargo-reg-v3-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
           restore-keys: |
-            native-cargo-reg-v2-${{ matrix.crate }}-
-            check-rust-ubuntu-24.04-${{ matrix.crate }}-
+            native-cargo-reg-v3-${{ matrix.crate }}-
       - run: |
           if [ "$RANGE" = all ] || git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep -qE '^\.github/actions/setup-(native-linux|linux|mac)/'; then
             exec sh scripts/check.sh all
