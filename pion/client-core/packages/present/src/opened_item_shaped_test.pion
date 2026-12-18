@@ -55,8 +55,8 @@ test "opened direct items preserve the exact wire bytes and unshaped rank" {
 
 test "opened fast checks agree with generated shapes" {
   if sh_kind_of("i64") != SH_KIND_I64 { panic("i64") }
-  match SH_Badge {
-    Shape::Words(words, _, _) => {
+  match shape_of("Badge") {
+    Some(Shape::Words(words, _, _)) => {
       let expected = ["run", "block", "failed"]
       if words.length() != expected.length() || op_badge("unknown") { panic("word count") }
       for i in 0..<words.length() {
@@ -65,8 +65,8 @@ test "opened fast checks agree with generated shapes" {
     }
     _ => panic("expected words")
   }
-  match SH_StateLead {
-    Shape::Words(words, _, _) => {
+  match shape_of("StateLead") {
+    Some(Shape::Words(words, _, _)) => {
       let expected = ["need", "done", "wait", "watch", "decision", "dismissed"]
       if words.length() != expected.length() || op_state_lead("unknown") { panic("word count") }
       for i in 0..<words.length() {
@@ -75,8 +75,8 @@ test "opened fast checks agree with generated shapes" {
     }
     _ => panic("expected words")
   }
-  match SH_RuntimeKind {
-    Shape::Words(words, _, _) => {
+  match shape_of("RuntimeKind") {
+    Some(Shape::Words(words, _, _)) => {
       let expected = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
       if words.length() != expected.length() || op_runtime_kind("unknown") { panic("word count") }
       for i in 0..<words.length() {
