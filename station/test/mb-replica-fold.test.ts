@@ -6,7 +6,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { zstdCompressSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { PeerPlace, serve } from "../src/replica/peers.ts";
@@ -25,6 +25,7 @@ import { testClock } from "./hub-fakes.ts";
 import { withoutCpuMs } from "./builder-cpu.ts";
 import { Both, type ExportOptions, type Json, MbExport, NOW, batchOf, binary, genOf, headOf, keeper, metaOf, normal, places, skip, started, state, waiting, written } from "./_mb-replica-helpers.ts";
 
+describe("mb-replica-fold", { concurrency: 4 }, () => {
 test("a member gone replayed over many passes folds whole once as it ends, across a restart; an eviction meanwhile waits for it, a deletion folds at once", { skip }, async () => {
   const made = station();
   const s = made.store;
@@ -836,4 +837,5 @@ test("a sweep or a look at the sessions told cut short goes on where it stopped,
     await both.close();
     s.close();
   }
+});
 });

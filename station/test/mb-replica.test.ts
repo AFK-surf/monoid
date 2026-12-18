@@ -11,7 +11,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { zstdCompressSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { PeerPlace, serve } from "../src/replica/peers.ts";
@@ -62,8 +62,9 @@ function work(made: ReturnType<typeof station>, round: number) {
   if (round === 8) s.deleteSession(made.deleted);
 }
 
+describe("mb-replica", { concurrency: 4 }, () => {
 test("the reader's export writes what export.ts writes, pass by pass: answers, state, heads and batches", { skip }, async () => {
-  for (const options of [{}, { fold: false }, { batchBytes: 2048 }]) {
+  await Promise.all(([{}, { fold: false }, { batchBytes: 2048 }] as const).map(async (options) => {
     const made = station();
     const both = new Both(made, options);
     await both.start();
@@ -100,7 +101,7 @@ test("the reader's export writes what export.ts writes, pass by pass: answers, s
     await both.drain(nothingTold());
     await both.close();
     made.store.close();
-  }
+  }));
 });
 
 test("the reader's export fails a pass as export.ts does, and takes up from the same place", { skip }, async () => {
@@ -272,7 +273,7 @@ function leftBy(to: string): Json {
 
 
 test("a cloud archive returns its files to the next copy and counts each message once", { skip }, async () => {
-  for (const separate of [true, false]) {
+  await Promise.all(([true, false] as const).map(async (separate) => {
     const made = station();
     const s = made.store;
     const key = "chat:a";
@@ -337,7 +338,7 @@ test("a cloud archive returns its files to the next copy and counts each message
     assert.equal((await both.pass()).wrote, 0);
     await both.close();
     s.close();
-  }
+  }));
 });
 
 test("an old export resumes below its cursor after a restart and checks the current session", { skip }, async () => {
@@ -860,6 +861,7 @@ test("a deletion keeps its generation when a surviving thread reuses log rowids 
     await both.close();
     s.close();
   }
+});
 });
 
 /// `meta(k)` of the exports (the TypeScript's: `Both.same` holds the reader's to it), null where there is none.

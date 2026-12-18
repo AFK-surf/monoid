@@ -118,6 +118,7 @@ class Mesh {
   add(nid: string, made?: { data: string; store: Store }): Node {
     const data = made?.data ?? dataDir(nid.slice(0, 4));
     const store = made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    store.db.exec("PRAGMA synchronous = OFF;");
     const bus = new PeerBus({ sleep: async () => {} });
     const node = {
       id: nid, data, store, bus, quieted: [], unquieted: [], retired: [], moved: [], connects: [], bindings: {}, took: [], down: false, free: 1e15, git: true, placeFails: 0, gathers: 0, restores: 0, gathered: null, hang: false, accounts: [], unmovable: new Set(), events: [], most: 0, answer: 0, homeIs: HOME,
@@ -298,6 +299,7 @@ class Mesh {
       node.store.close();
       takeBack(node.data, join(node.data, "stillfail.db"), 0);
       node.store = Store.open(join(node.data, "stillfail.db"), join(node.data, "archive"));
+      node.store.db.exec("PRAGMA synchronous = OFF;");
     }
     this.parts(node);
     await node.copies.start();
@@ -337,6 +339,7 @@ async function setup() {
   a.accounts = [{ id: "max", name: "Claude Max" }, { id: "kept", name: "Kept" }];
   const bData = dataDir("b");
   const bStore = Store.open(join(bData, "stillfail.db"), join(bData, "archive"));
+  bStore.db.exec("PRAGMA synchronous = OFF;");
   for (const k of ["chat:m1", "chat:m2", "chat:m3", "chat:m4", "chat:m5"]) chat(bStore, bData, k, null, 2);
   const b = mesh.add(B, { data: bData, store: bStore });
   for (const s of all) if (s !== A && s !== B) mesh.add(s);
