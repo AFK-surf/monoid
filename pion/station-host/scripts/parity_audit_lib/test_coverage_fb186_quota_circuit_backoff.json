@@ -1,0 +1,22 @@
+{
+  "files": [
+    {
+      "ts_file": "station/test/fb186-quota-circuit-backoff.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/fb186_quota_circuit_backoff_test.pion",
+          "test": "FB-186: signedOut login and blocked profiles pause routine round polling and Agy reschedule until manual refresh or sign-in"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/fb186_quota_circuit_backoff_test.pion",
+          "test": "FB-186: consecutive unanswered reads back off 5m -> 15m -> 30m -> 60m cap and clear on answer or manual refresh"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/fb186_quota_circuit_backoff_test.pion",
+          "test": "FB-186: Agy release_agy stretches due delay using unanswered backoff ladder"
+        }
+      ]
+    }
+  ]
+}

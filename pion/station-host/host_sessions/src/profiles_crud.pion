@@ -159,7 +159,9 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       }
     }),
     on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+      self.tokens.clear_quota_backoff(id)
       if prop(next_prof, "enabled") is Bool(false) {
+        let _ = self.tokens.agy.due.remove(id)
         fail_auth_recheck_for_profile(db, owner, id, "Profile " + id + " was disabled", owner.wall_ms(w))
         if is_borrowed(next_prof) { return }
       }
