@@ -10,7 +10,7 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
-// Files taking at least 15 s with six at a time on four Linux x64 vCPUs (2026-12-17, 89 files).
+// Files taking about 15 s or more with six at a time on four Linux x64 vCPUs (2026-12-18, 90 files).
 // Start them first so a late start does not leave the other workers idle.
 const SLOW_FIRST = [
   "test/org-oracle.test.ts",
@@ -18,17 +18,21 @@ const SLOW_FIRST = [
   "test/install-move.test.ts",
   "test/admin-scale.test.ts",
   "test/admin-scale-last-seen.test.ts",
-  "test/org-rbac.test.ts",
   "test/feedback.test.ts",
+  "test/org-rbac.test.ts",
   "test/install-rollback.test.ts",
   "test/lifecycle.test.ts",
+  "test/telemetry.test.ts",
   "test/workspaces.test.ts",
+  "test/memberships.test.ts",
+  "test/lock-coordination.test.ts",
+  "test/events.test.ts",
+  "test/org-security.test.ts",
   "test/sockets.test.ts",
   "test/revoked-events.test.ts",
-  "test/telemetry.test.ts",
-  "test/org-security.test.ts",
-  "test/events.test.ts",
-  "test/memberships.test.ts",
+  "test/admin.test.ts",
+  "test/install.test.ts",
+  "test/push.test.ts",
   "test/admin-scale-cursors.test.ts",
 ];
 

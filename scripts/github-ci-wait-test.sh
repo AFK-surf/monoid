@@ -36,10 +36,11 @@ chmod +x "$T/count/gh"
 # else 200 and none).
 cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
-# (a case with no clock is cut by its calls: past 300 it waits on, whatever the machine's speed)
+# (a case with no clock is cut by its calls: past 60, three times the most any case that ends makes, it waits on,
+# whatever the machine's speed)
 if [ ! -f "$S/clock" ]; then
   c=$(($(cat "$S/ghcalls" 2>/dev/null || echo 0) + 1)); echo "$c" > "$S/ghcalls"
-  [ "$c" -le 300 ] || : > "$S/cut"
+  [ "$c" -le 60 ] || : > "$S/cut"
 fi
 n=$(cat "$S/n" 2>/dev/null || echo 0)
 serve() {
@@ -125,7 +126,7 @@ DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}
 
 # Runs the script given with its arguments, CI_WAIT_EVERY, RUN_WAIT_EVERY and MQ_WAIT_EVERY 0 (no wait between looks), 3 looks in a
 # row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD, MQ_WAIT_UNREAD), cut where it would wait on (142: perl's own
-# status, its process group killed): by its clock past two days, or with none past 300 calls of gh ($S/cut), never by
+# status, its process group killed): by its clock past two days, or with none past 60 calls of gh ($S/cut), never by
 # how long it took, which is the machine's (a case cut in 5 s of it failed on a busy runner). 120 s of the wall clock
 # is a hang (143), not waiting on.
 run() {
