@@ -414,6 +414,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
           core_opt=Some(d.core),
           preserve_unmentioned_ws=true,
           keep_foreign_ws=d.accounts.length() > 1 || slots_multi(d),
+          defer_commit=true,
         )
         d.device_writes.queue(d.sh, "device/prefs", device_prefs_table_doc(d.device_writes.prefs_siblings, dev_doc))
         // (the device's prefs topic is the primary's: said again as a slot's write changed them, `drain_and_emit`
@@ -422,7 +423,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
         // The primary already reads the new place from its mirror or override. Its own focus
         // call will see no change. The peer shadow need not include this workspace.
         merged_places_changed(d, base_codec::json_get(before, "openChat"), base_codec::json_get(before, "lastChat"))
-        d.core.refresh_chat_prefs(before, dev_doc)
+        d.core.refresh_chat_prefs(before, dev_doc, defer_push=true)
       }
       return Ok(())
     }
