@@ -181,11 +181,34 @@ fn ClientCore::preload_station_rows(self : ClientCore, stations : Array[present:
     if self.can_read_station_key(st, "chats:" + st) { missing.push(st) }
   }
   if missing.length() < 2 { return false }
+  self.preload_station_row_addrs(missing)
+}
+
+/// What the rows of `stations` (each confirmed, `can_read_station_key`) read of the stations' tables, read at once
+/// where they are two or more: their parts (`store::preload_station_row_parts`) and the fits `fit_readable` keeps of
+/// none yet, kept there as one read alone is (`borrow_fit_after_sync`, for one alone). True where each row may take its
+/// fit from `fit_readable`; false, nothing kept, on a connection not trusted or where the fits' statement fails.
+fn ClientCore::preload_station_row_addrs(self : ClientCore, stations : Array[String]) -> Bool {
+  if stations.length() == 0 || !workspace_db_trusted(self.db) { return false }
   self.sync_borrow_cache()
+  // (each once: a station listed twice would read its fit twice, two rows taken as none known)
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for st in stations {
+    if !seen.contains(st) {
+      seen.set(st, true)
+      unique.push(st)
+    }
+  }
   let fits : Array[String] = []
-  for st in missing {
+  for st in unique {
     if !self.overview_cache.fit_readable.contains(st) { fits.push(st) }
   }
-  store::preload_station_row_parts(self.db, missing)
-  fits.length() < 2 || self.preload_fits(fits)
+  if unique.length() >= 2 { store::preload_station_row_parts(self.db, unique) }
+  if fits.length() == 1 {
+    let _ = self.borrow_fit_after_sync(fits[0])
+    true
+  } else {
+    fits.length() == 0 || self.preload_fits(fits)
+  }
 }
