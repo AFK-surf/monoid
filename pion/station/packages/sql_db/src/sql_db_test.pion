@@ -915,3 +915,110 @@ test "usage_range: a session made by its key names it alone, any other write to 
   writer.end_usage_range_commit()
   expect(!usage_range_committing(), "let go")
 }
+
+/// What `writer` writing `sql` of thread `thread` (none: as `Db::run` writes it) and publishing it told after `since`.
+fn answers_told(writer : Db, writes : Array[(String, Option[Int64])]) -> Option[(Int, Array[Int64])] {
+  let since = answers_told_seq()
+  for w in writes {
+    let (sql, thread) = w
+    writer.answers_thread = match thread {
+      Some(t) => if is_thread_entry_sql(sql) { Some(t) } else { None }
+      None => None
+    }
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.answers_thread = None
+  }
+  writer.publish_shared_writes()
+  answers_touched_since(since)
+}
+
+test "answers: a thread's own write tells that thread alone, any other write that may change the cards every thread" {
+  let writer = Db::mock_for_test(21L)
+  let own = [
+    "INSERT INTO entries (thread, n, kind) VALUES (?1, ?2, 'message')", "INSERT OR IGNORE INTO deliveries (thread, n, session) VALUES (?1, ?2, ?3)",
+    "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)", "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (?, ?, ?, ?)",
+    "UPDATE entries SET text = ?1 WHERE thread = ?2 AND n = ?3", "DELETE FROM entries WHERE thread = ?1 AND n = ?2",
+  ]
+  for sql in own {
+    let g = answers_write_gen()
+    match answers_told(writer, [(sql, Some(3L))]) {
+      Some((_, ids)) => expect(ids == [3L], "thread 3 alone: " + sql)
+      None => panic("named: " + sql)
+    }
+    expect(answers_write_gen() == g + 1, "moves once: " + sql)
+  }
+  // (the same write named twice, and another thread, in one commit)
+  match answers_told(writer, [(own[0], Some(3L)), (own[1], Some(3L)), (own[2], Some(999L))]) {
+    Some((_, ids)) => expect(ids == [3L, 999L], "each once")
+    None => panic("named")
+  }
+  let every = [
+    "UPDATE entries SET thread = ?1 WHERE thread = ?2", "UPDATE entries SET rowid = 9", "UPDATE OR REPLACE entries SET text = 1",
+    "INSERT OR REPLACE INTO entries (thread, n) VALUES (1, 2)", "REPLACE INTO deliveries (thread, n) VALUES (1, 2)",
+    "DELETE FROM closed_cards WHERE thread = 1", "UPDATE deliveries SET delivered_at = 1", "INSERT INTO card_posts (thread, n) VALUES (1, 2)",
+    "UPDATE card_post_scopes SET phase = 2", "DELETE FROM legacy_edit_dirty", "INSERT INTO legacy_closed_scopes (thread) VALUES (1)",
+    "UPDATE threads SET surface = 'chat' WHERE id = 1", "INSERT INTO threads (id) VALUES (1)", "DELETE FROM threads WHERE id = 1",
+    "ROLLBACK", "CREATE INDEX x ON entries(n)", "INSERT INTO entries (thread) VALUES (1); DELETE FROM entries",
+  ]
+  for sql in every {
+    let g = answers_write_gen()
+    expect(answers_told(writer, [(sql, Some(3L))]) == None, "every thread: " + sql)
+    expect(answers_write_gen() == g + 1, "moves: " + sql)
+  }
+  // (one write of every thread in the commit takes the threads named in it too)
+  expect(answers_told(writer, [(own[0], Some(3L)), ("DELETE FROM entries", None)]) == None, "unnamed in one commit")
+  let stays = [
+    "INSERT INTO turns (session) VALUES ('s')", "UPDATE usage SET calls = 1", "UPDATE sessions SET archived_at = 1",
+    "INSERT INTO jobs (id) VALUES (1)", "UPDATE threads SET title = ?1 WHERE id = ?2", "UPDATE threads SET auto_title = 1, hidden_at = 2",
+    "UPDATE threads SET home = 1, default_hidden = 1", "INSERT INTO opened_chats (child) VALUES ('c')", "SELECT * FROM entries",
+  ]
+  for sql in stays {
+    let g = answers_write_gen()
+    let since = answers_told_seq()
+    writer.note_table_write(sql, sql.starts_with("SELECT"))
+    writer.publish_shared_writes()
+    expect(answers_write_gen() == g && answers_told_seq() == since, "stays: " + sql)
+  }
+}
+
+test "answers: more threads than one commit names, or than are kept, tell every thread" {
+  let writer = Db::mock_for_test(22L)
+  let many : Array[(String, Option[Int64])] = []
+  for i in 0..<ANSWERS_THREADS_MOST {
+    many.push(("INSERT INTO entries (thread, n) VALUES (?1, ?2)", Some(i.to_int64())))
+  }
+  match answers_told(writer, many) {
+    Some((_, ids)) => expect(ids.length() == ANSWERS_THREADS_MOST, "as many as one commit names")
+    None => panic("named")
+  }
+  many.push(("INSERT INTO entries (thread, n) VALUES (?1, ?2)", Some(5000L)))
+  expect(answers_told(writer, many) == None, "one more: every thread")
+  let since = answers_told_seq()
+  for i in 0..<(ANSWERS_RING_MOST + 1) {
+    let _ = answers_told(writer, [("INSERT INTO entries (thread, n) VALUES (?1, ?2)", Some(i.to_int64()))])
+  }
+  expect(answers_touched_since(since) == None, "let go of: every thread")
+  match answers_touched_since(answers_told_seq() - 2) {
+    Some((now, ids)) => expect(now == answers_told_seq() && ids == [(ANSWERS_RING_MOST - 1).to_int64(), ANSWERS_RING_MOST.to_int64()], "the newest still told")
+    None => panic("kept")
+  }
+}
+
+test "answers: a commit held as committing moves answers_write_gen before and after it, told once" {
+  let writer = Db::mock_for_test(23L)
+  let g = answers_write_gen()
+  let since = answers_told_seq()
+  expect(capture_answers_gen() == Some(g), "still")
+  writer.answers_thread = Some(7L)
+  writer.note_table_write("INSERT INTO entries (thread, n) VALUES (?1, ?2)", false)
+  writer.answers_thread = None
+  writer.begin_answers_commit()
+  writer.begin_answers_commit()
+  expect(answers_write_gen() == g + 1 && answers_committing() && capture_answers_gen() == None, "held as it commits")
+  writer.publish_shared_writes()
+  expect(answers_write_gen() == g + 1 && answers_told_seq() == since + 1, "told, moved by its end alone")
+  writer.end_answers_commit()
+  writer.end_answers_commit()
+  expect(answers_write_gen() == g + 2 && !answers_committing() && capture_answers_gen() == Some(g + 2), "let go once")
+  expect(answers_touched_since(since) == Some((since + 1, [7L])), "thread 7")
+}

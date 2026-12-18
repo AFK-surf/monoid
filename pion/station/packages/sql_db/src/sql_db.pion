@@ -280,6 +280,14 @@ pub struct Db {
   /// The opened chats view's generation as a read snapshot (`read_snapshot_err`, `read_snapshot_within`) began on it,
   /// none once anything was written in it or it ended (`opened_view_cache_gen`).
   mut read_snap_opened_gen : Option[Int]
+  /// What this connection wrote that may change the cards answered and has not told: every thread, or those
+  /// `run_thread_entry` named; the thread the statement running names; a commit of them under way
+  /// (`begin_answers_commit`); their generation as a read snapshot began on it (`answers_cache_gen`).
+  mut pending_answers_all : Bool
+  pending_answers_threads : Array[Int64]
+  mut answers_thread : Option[Int64]
+  mut committing_answers : Bool
+  mut read_snap_answers_gen : Option[Int]
   mut pending_usage_15m_hist_write : Bool
   /// A commit that may change past usage groups is under way on this connection (table_gen.pion
   /// `begin_usage_15m_commit`): the process's `usage_15m_committing` held up till it ends.
@@ -750,6 +758,11 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_opened_view_write: false,
     committing_opened_view: false,
     read_snap_opened_gen: None,
+    pending_answers_all: false,
+    pending_answers_threads: [],
+    answers_thread: None,
+    committing_answers: false,
+    read_snap_answers_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -832,6 +845,11 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_opened_view_write: false,
     committing_opened_view: false,
     read_snap_opened_gen: None,
+    pending_answers_all: false,
+    pending_answers_threads: [],
+    answers_thread: None,
+    committing_answers: false,
+    read_snap_answers_gen: None,
     pending_usage_15m_hist_write: false,
     committing_usage_15m: false,
     read_snap_usage_gen: None,
@@ -875,6 +893,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.publish_shared_writes()
   self.end_opened_view_commit()
   self.read_snap_opened_gen = None
+  self.end_answers_commit()
+  self.read_snap_answers_gen = None
   self.end_usage_15m_commit()
   self.end_usage_range_commit()
   self.read_snap_usage_gen = None
@@ -893,6 +913,21 @@ pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_opened_gen {
     Some(g) => if !opened_view_committing() && opened_view_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The cards answered's generation (`answers_write_gen`) a cache of them may be read or kept under on this connection
+/// now, none as for `opened_view_cache_gen`.
+pub fn Db::answers_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return capture_answers_gen()
+  }
+  match self.read_snap_answers_gen {
+    Some(g) => if !answers_committing() && answers_write_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1091,6 +1126,11 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       None => true
     }
     if touches { self.begin_opened_view_commit() }
+    let answers = match sql_write_target_table(sql) {
+      Some(tbl) => answers_write_touches(tbl, sql)
+      None => true
+    }
+    if answers { self.begin_answers_commit() }
     let hist = match sql_write_target_table(sql) {
       Some(tbl) => usage_15m_hist_touches(tbl, sql)
       None => true
@@ -1103,6 +1143,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     if ranged { self.begin_usage_range_commit() }
   } else if !was_auto && is_commit_word(sql) {
     if self.pending_opened_view_write { self.begin_opened_view_commit() }
+    if self.has_pending_answers() { self.begin_answers_commit() }
     if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
     if self.has_pending_usage_range() { self.begin_usage_range_commit() }
   }
@@ -1478,6 +1519,31 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
   let out = self.run(sql, params)
   self.usage_range_session = None
   out
+}
+
+/// `Db::run` of one write of thread `thread`'s rows alone (`is_thread_entry_sql`: an `INSERT [OR IGNORE] INTO`
+/// `entries`, `deliveries` or `closed_cards`, an `UPDATE` of `entries` moving none to another thread, a `DELETE FROM
+/// entries`): what it may change of the cards answered is that thread's alone (`answers_touched_since`). The caller
+/// names the thread every row it writes is of. Any other statement runs as `Db::run` runs it, every thread taken as
+/// changed.
+pub fn Db::run_thread_entry(self : Db, sql : String, params : Array[base_codec::Json], thread : Int64) -> Result[Int, SqlError] {
+  if !is_thread_entry_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.answers_thread = Some(thread)
+  let out = self.run(sql, params)
+  self.answers_thread = None
+  out
+}
+
+/// `Db::run_thread_entry` of the thread `thread` names, where it is an integer a double holds exactly; any other runs
+/// as `Db::run` runs it.
+pub fn Db::run_thread_entry_json(self : Db, sql : String, params : Array[base_codec::Json], thread : base_codec::Json) -> Result[Int, SqlError] {
+  match thread {
+    base_codec::Json::Num(d, _) if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 =>
+    self.run_thread_entry(sql, params, d.to_int64())
+    _ => self.run(sql, params)
+  }
 }
 
 /// `Db::run` of a write to `usage_cache_15m` or `usage_cache_dirty` alone that changes what a read of the cache
@@ -1945,15 +2011,18 @@ pub fn Db::read_snapshot_err[T, E](
   f : () -> Result[T, E],
 ) -> Result[T, E] {
   let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
+  let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
   let usage_gen = if self.raw.autocommit() { capture_usage_15m_gen() } else { None }
   match self.exec("BEGIN") {
     Ok(_) => ()
     Err(e) => return Err(map_sql(e))
   }
   self.read_snap_opened_gen = snap_gen
+  self.read_snap_answers_gen = answers_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
+  self.read_snap_answers_gen = None
   self.read_snap_usage_gen = None
   match self.exec("COMMIT") {
     Ok(_) => ()
@@ -2203,6 +2272,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   }
   let t0 = clock_monotonic_us()
   let snap_gen = capture_opened_view_gen()
+  let answers_gen = capture_answers_gen()
   let usage_gen = capture_usage_15m_gen()
   self.arm(b)
   match self.exec("BEGIN") {
@@ -2210,9 +2280,11 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     Err(e) => return self.begin_failed(e, t0)
   }
   self.read_snap_opened_gen = snap_gen
+  self.read_snap_answers_gen = answers_gen
   self.read_snap_usage_gen = usage_gen
   let res = f()
   self.read_snap_opened_gen = None
+  self.read_snap_answers_gen = None
   self.read_snap_usage_gen = None
   let by = self.raw.budget_by()
   let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }

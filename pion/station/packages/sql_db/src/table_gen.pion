@@ -58,6 +58,148 @@ fn capture_opened_view_gen() -> Option[Int] {
 
 let OPENED_VIEW_SESSIONS_COLUMNS : ImmArray[String] = ["key", "title", "archived_at", "rowid", "_rowid_", "oid"]
 
+// The cards answered of some threads (readops_chats answers_cache.pion) read, of each thread, its own `entries` (and
+// `merged` over them), `card_posts`, `deliveries` and `closed_cards`, its `threads` row's `surface`, and beside them
+// the builders' own tables (`card_post_*`, `legacy_edit_*`, `legacy_closed_*`, `legacy_people_*`). The triggers on
+// `entries` write of those only the same thread's card posts and edits; those on `deliveries` and `closed_cards` none
+// of them; those on `threads` `card_post_scopes` as a thread is made or deleted. A commit of this process that may
+// change them moves the generation before SQLite commits it and after, held as committing between (as the opened
+// chats view's), and tells what it wrote (`answers_touched_since`): the threads its writes named
+// (`Db::run_thread_entry`), or every thread where any of its writes named none.
+let SHARED_ANSWERS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_ANSWERS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+/// How many threads one commit tells at most: past it, every thread.
+pub let ANSWERS_THREADS_MOST : Int = 64
+
+/// How many threads told are kept (each one a commit named, none for every thread), the oldest let go first.
+let ANSWERS_RING_MOST : Int = 256
+
+struct AnswersTouchRing {
+  /// (the commit's number, the thread it wrote or none for every thread), oldest first.
+  told : Array[(Int, Option[Int64])]
+  /// The number of the last commit told.
+  mut seq : Int
+  /// The newest commit number let go of (what was told at or before it is not known).
+  mut dropped : Int
+}
+
+let SHARED_ANSWERS_RING : Mutex[AnswersTouchRing] = Mutex::new(AnswersTouchRing::{ told: [], seq: 0, dropped: 0 })
+
+pub fn answers_write_gen() -> Int { SHARED_ANSWERS_GEN.load() }
+
+/// Whether a commit of this process that may change the cards answered is under way.
+pub fn answers_committing() -> Bool { SHARED_ANSWERS_COMMITTING.load() > 0 }
+
+/// The cards answered's generation, none while a commit that may change them is under way.
+fn capture_answers_gen() -> Option[Int] {
+  let g0 = answers_write_gen()
+  if !answers_committing() && answers_write_gen() == g0 { Some(g0) } else { None }
+}
+
+/// The number of the last commit told that may have changed the cards answered (`answers_touched_since` asks of
+/// those after one).
+pub fn answers_told_seq() -> Int {
+  let mut n = 0
+  SHARED_ANSWERS_RING.with_lock(fn(r : AnswersTouchRing) -> Unit { n = r.seq })
+  n
+}
+
+/// The number of the last commit told and the threads the commits told after `since` wrote (each once): none where one
+/// of them wrote every thread or is no longer kept.
+pub fn answers_touched_since(since : Int) -> Option[(Int, Array[Int64])] {
+  let mut out : Option[(Int, Array[Int64])] = None
+  SHARED_ANSWERS_RING.with_lock(fn(r : AnswersTouchRing) -> Unit {
+    if since < r.dropped { return }
+    let ids : Array[Int64] = []
+    let seen : Map[Int64, Bool] = Map::new()
+    for e in r.told {
+      let (g, t) = e
+      if g <= since { continue }
+      match t {
+        Some(id) =>
+        if !seen.contains(id) {
+          seen.set(id, true)
+          ids.push(id)
+        }
+        None => return
+      }
+    }
+    out = Some((r.seq, ids))
+  })
+  out
+}
+
+/// One commit told: the threads it wrote, or every thread (none).
+fn tell_answers(threads : Option[Array[Int64]]) -> Unit {
+  SHARED_ANSWERS_RING.with_lock(fn(r : AnswersTouchRing) -> Unit {
+    r.seq = r.seq + 1
+    match threads {
+      Some(ts) => {
+        for t in ts {
+          r.told.push((r.seq, Some(t)))
+        }
+      }
+      None => r.told.push((r.seq, None))
+    }
+    while r.told.length() > ANSWERS_RING_MOST {
+      let (old, _) = r.told.remove(0)
+      r.dropped = old
+    }
+  })
+}
+
+let ANSWERS_THREADS_COLUMNS : ImmArray[String] = ["id", "surface", "rowid", "_rowid_", "oid"]
+
+/// Whether a write naming `tbl` alone can change the cards answered (`answers_write_gen`): any write to the tables they
+/// read, and to `threads` all but a plain `UPDATE` whose `SET` names only other columns.
+fn answers_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "entries" | "deliveries" | "closed_cards" | "card_posts" => true
+    "threads" => update_touches_any(sql, ANSWERS_THREADS_COLUMNS)
+    _ =>
+    tbl.starts_with("card_post") ||
+    tbl.starts_with("legacy_edit") ||
+    tbl.starts_with("legacy_closed") ||
+    tbl.starts_with("legacy_people")
+  }
+}
+
+/// Whether `sql` is one write of a single thread's rows that `Db::run_thread_entry` may tell as that thread's alone: an
+/// `INSERT [OR IGNORE] INTO` `entries`, `deliveries` or `closed_cards`, or an `UPDATE` (moving no row to another thread)
+/// or `DELETE FROM` of `entries`.
+fn is_thread_entry_sql(sql : String) -> Bool {
+  let tbl = match sql_write_target_table(sql) {
+    Some(t) => t
+    None => return false
+  }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (w1, p1) = tg_next_word(sql, p0)
+  match w0 {
+    "insert" => {
+      let into = if w1 == "into" {
+        true
+      } else if w1 == "or" {
+        let (w2, p2) = tg_next_word(sql, p1)
+        let (w3, _) = tg_next_word(sql, p2)
+        w2 == "ignore" && w3 == "into"
+      } else {
+        false
+      }
+      into && (tbl == "entries" || tbl == "deliveries" || tbl == "closed_cards")
+    }
+    "update" =>
+    tbl == "entries" &&
+    w1 == "entries" &&
+    (match update_set_columns(sql) {
+      Some(cols) => !cols.contains("thread") && !cols.contains("rowid") && !cols.contains("_rowid_") && !cols.contains("oid")
+      None => false
+    })
+    "delete" => tbl == "entries"
+    _ => false
+  }
+}
+
 // The usage groups of whole past days (readops_local usage_groups_cache.pion) read `usage_15m`, which only its own
 // triggers, `usage`'s and those on `sessions`'s `key` and `ws` write (`usage_15m_session_add`, `_move`), beside what a
 // writer names itself (`usage_15m_meta`, the totals, `usage_15m_replace`). A commit of this process that may change
@@ -297,6 +439,8 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
+  let _ = SHARED_ANSWERS_GEN.fetch_add(1)
+  tell_answers(None)
 }
 
 // Exclude a table only if neither it nor its triggers can change an outflowChats answer. An answer
@@ -420,10 +564,11 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.has_pending_usage_range() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
+  self.end_answers_commit()
   self.end_usage_15m_commit()
   self.end_usage_range_commit()
 }
@@ -444,6 +589,63 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
     self.committing_opened_view = false
   }
+}
+
+/// Before SQLite commits what may change the cards answered: their generation moved and held as committing.
+fn Db::begin_answers_commit(self : Db) -> Unit {
+  if !self.committing_answers {
+    self.committing_answers = true
+    let _ = SHARED_ANSWERS_COMMITTING.fetch_add(1)
+    let _ = SHARED_ANSWERS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_answers_commit(self : Db) -> Unit {
+  if self.committing_answers {
+    let _ = SHARED_ANSWERS_GEN.fetch_add(1)
+    let _ = SHARED_ANSWERS_COMMITTING.fetch_add(-1)
+    self.committing_answers = false
+  }
+}
+
+/// Whether this connection wrote what may change the cards answered and has not told it.
+fn Db::has_pending_answers(self : Db) -> Bool {
+  self.pending_answers_all || self.pending_answers_threads.length() > 0
+}
+
+/// A write that may change the cards answered: of the thread its writer named (`run_thread_entry`), while the commit
+/// names fewer than `ANSWERS_THREADS_MOST`, or else of every thread.
+fn Db::note_answers_write(self : Db) -> Unit {
+  if self.pending_answers_all { return }
+  match self.answers_thread {
+    Some(t) => {
+      if self.pending_answers_threads.contains(t) { return }
+      if self.pending_answers_threads.length() < ANSWERS_THREADS_MOST {
+        self.pending_answers_threads.push(t)
+        return
+      }
+    }
+    None => ()
+  }
+  self.pending_answers_all = true
+  self.pending_answers_threads.clear()
+}
+
+/// What this connection wrote that may change the cards answered told (`answers_touched_since`).
+fn Db::publish_answers(self : Db) -> Unit {
+  if !self.has_pending_answers() { return }
+  if self.pending_answers_all {
+    tell_answers(None)
+  } else {
+    let ts : Array[Int64] = []
+    for t in self.pending_answers_threads { ts.push(t) }
+    tell_answers(Some(ts))
+  }
+  self.pending_answers_all = false
+  self.pending_answers_threads.clear()
+  // (a commit held as committing moves it as it ends)
+  if !self.committing_answers { let _ = SHARED_ANSWERS_GEN.fetch_add(1) }
 }
 
 /// Before SQLite commits what may change past usage groups: their generation moved and held as committing.
@@ -499,6 +701,7 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     if !self.committing_usage_15m { let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1) }
   }
   self.publish_usage_range()
+  self.publish_answers()
 }
 
 fn Db::note_all_shared_writes(self : Db) -> Unit {
@@ -510,6 +713,8 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_projects_live_write = true
   self.pending_opened_view_write = true
   self.pending_usage_15m_hist_write = true
+  self.pending_answers_all = true
+  self.pending_answers_threads.clear()
   // (every quarter of every kind, whatever the statement named)
   self.note_usage_range_in(USAGE_RANGE_ALL, USAGE_RANGE_LOWEST, USAGE_RANGE_HIGHEST)
 }
@@ -543,6 +748,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if opened_view_write_touches(tbl, sql) { self.pending_opened_view_write = true }
+      if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.pending_usage_15m_hist_write = true }
       self.note_usage_range(usage_range_kinds(tbl, sql))
     }

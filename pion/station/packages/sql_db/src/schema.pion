@@ -200,6 +200,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
   let auto = self.raw.autocommit()
   if auto || !is_tx_control_sql(sql) {
     self.read_snap_opened_gen = None
+    self.read_snap_answers_gen = None
     self.read_snap_usage_gen = None
   }
   if auto || was_auto {
@@ -223,12 +224,16 @@ fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
   self.note_table_write(sql, reads_only)
   if !reads_only || is_tx_word(sql) {
     self.read_snap_opened_gen = None
+    self.read_snap_answers_gen = None
     self.read_snap_usage_gen = None
   }
   // (held as committing while SQLite commits it: the caller's flush_shared_writes lets go)
   let commits = self.raw.autocommit() || is_commit_word(sql)
   if self.pending_opened_view_write && commits {
     self.begin_opened_view_commit()
+  }
+  if self.has_pending_answers() && commits {
+    self.begin_answers_commit()
   }
   if self.pending_usage_15m_hist_write && commits {
     self.begin_usage_15m_commit()
