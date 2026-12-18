@@ -152,6 +152,8 @@ test("old v13 store without session_count_meta backfills in background and waits
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
     language: "en",
+    autoArchiveDays: 0,
+    slackArchiveDays: 0,
     connects: [
       { id: "s1", kind: "slack", enabled: false, mode: "multi-session", bind: { runtime: "claude", profile: "p" } },
       { id: "f1", kind: "feishu", enabled: false, mode: "multi-session", bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_old", appSecret: "sec_old" } },
