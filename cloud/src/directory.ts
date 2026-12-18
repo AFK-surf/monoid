@@ -25,7 +25,7 @@ import { activityPushes, dropActivity, saveActivity, type LiveChange, type LiveP
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceUiPolicy, WorkspaceView } from "./types";
-import { DirectoryAdmin } from "./directory/admin";
+import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
@@ -355,6 +355,10 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.workspace(sub, id);
   }
 
+  revokeOperatorProvision(sub: string, workspace: string): { ok: true } {
+    return this.#workspaces.revokeOperatorProvision(sub, workspace);
+  }
+
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
     return this.#workspaces.setRelays(sub, id, input);
   }
@@ -510,16 +514,16 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.createRigEnrollment(sub, workspace, name);
   }
 
-  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
-    return this.#stations.provisionKeys(sub, workspace, revealWorkspace);
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false, allowOperatorProvision = false): ProvisionKeyView[] {
+    return this.#stations.provisionKeys(sub, workspace, revealWorkspace, allowOperatorProvision);
   }
 
-  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
-    return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace);
+  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): Promise<ProvisionKeyView & { key: string }> {
+    return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace, auditBy, allowOperatorProvision);
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
-    return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace, auditBy);
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string, allowOperatorProvision = false): { id: string; name: string; prefix: string; revoked: boolean } {
+    return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace, auditBy, allowOperatorProvision);
   }
 
   verifyProvisionKey(keyHash: string): { key_id: string; name: string; prefix: string; workspace: string; workspace_name: string; expires_at: number | null } | null {
@@ -741,8 +745,8 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminDeleteWorkspace(id, actor);
   }
 
-  adminCreateWorkspace(by: string, input: { name?: unknown; owners?: unknown; members?: unknown; stations?: unknown }): { id: string; joined: string[]; added: string[] } {
-    return this.#admin.adminCreateWorkspace(by, input);
+  adminCreateWorkspace(by: string, input: AdminCreateWorkspaceInput, auditBy: string): Promise<AdminCreatedWorkspace> {
+    return this.#admin.adminCreateWorkspace(by, input, auditBy);
   }
 
   adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {

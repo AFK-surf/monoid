@@ -667,7 +667,7 @@ jobs:
             cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
             exit 1
           fi
-          # Run the 13 app packages and sf at equal priority. sf builds three test binaries (normal, 60 and 120 fps).
+          # Run the 14 app packages and sf at equal priority. sf builds three test binaries (normal, 60 and 120 fps).
           # Run the remaining UI and console tests after the app packages so they can overlap the motion tests.
           (
             set -euo pipefail
@@ -675,7 +675,7 @@ jobs:
             "$PIONC" test --release --json pion/app \
               -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
               -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-              -p sfdesk -p sf_smoke
+              -p sfdesk -p sf_smoke -p sfnoel_threep
             t_app=$(( $(date +%s) - t ))
             t2="$(date +%s)"
             nice -n 3 "$PIONC" test --release --json pion/ui \

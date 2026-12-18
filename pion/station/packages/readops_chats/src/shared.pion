@@ -1436,12 +1436,12 @@ pub fn shared_rows(
       for i in 0..<wj.length() {
         waiting_jobs.set(readops_core::js_text(readops_core::field(wj[i], "session_key")), true)
       }
-      let wl = match db.all(readops_core::WAITING_LED_ALL_SQL, []) {
-        Ok(rs) => rs
-        Err(e) => return Err(readops_core::map_sql_err(e))
+      let wl = match waiting_led_all_cached(db) {
+        Ok(ps) => ps
+        Err(e) => return Err(e)
       }
-      for i in 0..<wl.length() {
-        waiting_led.set(readops_core::js_text(readops_core::field(wl[i], "parent")), true)
+      for p in wl {
+        waiting_led.set(p, true)
       }
     }
     Some(_) => {

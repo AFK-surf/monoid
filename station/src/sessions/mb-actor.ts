@@ -25,6 +25,7 @@ import {
   type DeclaredState, type SessionDeps, type Snapshot,
 } from "./actor.ts";
 import { code, validCode } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 
 type Json = any;
 
@@ -644,7 +645,7 @@ export class MbActor {
   /// Its runtime sessions, by the number the program knows each by.
   /// `heard`: how many requests its token had made of the station's tools as it was opened (none for one taken up).
   /// `nudgeHeard`: how many requests its token had made when the previous undeclared turn ended (checked after a nudge).
-  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number }>();
+  readonly #agents = new Map<number, { generation: number; session: AgentSession; profile: string; model: string | null; turnStartedAt?: number; heard?: number; nudgeHeard?: number; mcpMounts?: string[] }>();
   #turnStartedAt?: number;
   #generation = 0;
   #closed = false;
@@ -1310,9 +1311,9 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }), ...(opened.mcpMounts === undefined ? {} : { mcpMounts: opened.mcpMounts }) });
         this.#route(opened.session, generation);
-        const { session: _, ...rest } = opened;
+        const { session: _, mcpMounts: _m, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
@@ -1347,8 +1348,13 @@ export class MbActor {
         return null;
       }
       case "outlived": {
-        const session = this.#agents.get(args[0])?.session;
-        return session?.outlived?.() === true;
+        const entry = this.#agents.get(args[0]);
+        if (entry?.session?.outlived?.() === true) return true;
+        if (entry?.mcpMounts !== undefined && deps.mcpServersFor !== undefined) {
+          const current = normalizeMcpMounts(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []));
+          if (current.length !== entry.mcpMounts.length || current.some((v, i) => v !== entry.mcpMounts![i])) return true;
+        }
+        return false;
       }
       case "notice": {
         const [text, profile, runtime, change, about, quiet, notice] = args;

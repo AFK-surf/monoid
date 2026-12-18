@@ -786,6 +786,7 @@ export function workspace(id: string, workspaces: J, users: J, now: number): J {
     enrollable: get(w, "enrollable") === true,
     ...(isObject(get(w, "l4es")) ? { l4es: get(w, "l4es") } : {}),
     ...(typeof get(w, "hub_enabled") === "boolean" ? { hubEnabled: get(w, "hub_enabled") === true } : {}),
+    ...(get(w, "operator_provision") === true ? { operatorProvision: true } : {}),
     // (a cloud from before says neither `hub_enabled` nor what it has no switches for: no switch shown there)
     ...(typeof get(w, "hub_enabled") === "boolean" ? { uiConfig: { chatsMineOnly: get(get(w, "ui_config"), "chats_mine_only") === true } } : {}),
     members,

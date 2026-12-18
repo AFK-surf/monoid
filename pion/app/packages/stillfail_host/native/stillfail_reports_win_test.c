@@ -54,7 +54,7 @@ static void test_reports_json_roundtrip(void) {
 
   sf_win_parse_reports_json(NULL, &reporting, &comma);
   check("null defaults reporting=1", reporting == 1);
-  check("null defaults commaLook=0", comma == 0);
+  check("null defaults commaLook=1 (on by default)", comma == 1);
 
   sf_win_parse_reports_json("{}", &reporting, &comma);
   check("empty obj defaults reporting=1", reporting == 1);
@@ -62,20 +62,26 @@ static void test_reports_json_roundtrip(void) {
   sf_win_parse_reports_json(" { \"sent\" : [\"id1\", \"id2\"], \"reporting\" : false , \"account\" : \"user\\\"a\\\\b\" } ",
                             &reporting, &comma);
   check("parse reporting=false", reporting == 0);
-  check("no commaLook kept: off", comma == 0);
+  check("no commaLook kept: on (its default)", comma == 1);
 
-  const char *fmt = sf_win_format_reports_json(0, 0);
+  const char *fmt = sf_win_format_reports_json(0, 1);
   check_eq("only the preference persists", fmt, "{\"reporting\":false}");
   int r2 = 1;
   sf_win_parse_reports_json(fmt, &r2, NULL);
   check("roundtrip reporting=0", r2 == 0);
-  check_eq("reporting enabled", sf_win_format_reports_json(1, 0), "{\"reporting\":true}");
+  check_eq("reporting enabled", sf_win_format_reports_json(1, 1), "{\"reporting\":true}");
 
-  const char *both = sf_win_format_reports_json(1, 1);
-  check_eq("Comma's look kept beside it", both, "{\"reporting\":true,\"commaLook\":true}");
-  int r3 = 0, c3 = 0;
-  sf_win_parse_reports_json(both, &r3, &c3);
-  check("roundtrip commaLook=1", r3 == 1 && c3 == 1);
+  const char *off = sf_win_format_reports_json(1, 0);
+  check_eq("Comma's look turned off kept beside it", off, "{\"reporting\":true,\"commaLook\":false}");
+  int r3 = 0, c3 = 1;
+  sf_win_parse_reports_json(off, &r3, &c3);
+  check("roundtrip commaLook=0", r3 == 1 && c3 == 0);
+  int r4 = 0, c4 = 0;
+  sf_win_parse_reports_json("{\"reporting\":true,\"commaLook\":true}", &r4, &c4);
+  check("an older build's commaLook=true read on", r4 == 1 && c4 == 1);
+  int r5 = 0, c5 = 0;
+  sf_win_parse_reports_json(sf_win_format_reports_json(0, 1), &r5, &c5);
+  check("roundtrip commaLook=1 (none kept)", r5 == 0 && c5 == 1);
 }
 
 static void test_exception_names_and_crash_json(void) {

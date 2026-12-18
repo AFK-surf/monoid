@@ -15,7 +15,7 @@ pub fn toasts_node(parent : view::View, bottom : () -> Double) -> view::View {
   let toast = app.toast
   // A detached window can regain focus while the main window draws no frames.
   if ui::platform() == 5 {
-    let wid = ui::current_window_id()
+    let wid = ui::reactive_window_id()
     parent.reacts(fn() { ui::window_focused_of(wid) }, fn(focused) {
       guard focused && downloads.retry_notice is Some(owner) && owner.wid == wid && physical_equal(owner.toast, toast) else { return }
       downloads.retry_notice = None

@@ -74,8 +74,8 @@ fn arc_text(keys : Array[String]) -> String {
   base_codec::json_stringify(base_codec::json_arr(xs))
 }
 
-test "arcSidebar is an experimental switch, off by default" {
-  gp_must(store::is_experimental_feature("arcSidebar"), "experimental")
+test "arcSidebar graduated: no experimental switch, the Arc sidebar the one list" {
+  gp_must(!store::is_experimental_feature("arcSidebar"), "graduated")
 }
 
 test "an Arc list: unclassified pins first in pin order" {

@@ -96,7 +96,7 @@ fn budget_note_pages(g : Budgets,world : World) -> Result[Unit,String] {
   Ok(())
 }
 
-/// legacy long project and tag names paginate and an off-window ask updates its group
+/// legacy long project and tag names paginate
 fn budget_legacy_names(g : Budgets,world : World) -> Result[Unit,String] {
   let d = g.list(0,30)?
   let chats = ba_generate(60,fn(i : base_codec::Json) -> base_codec::Json { patch(d.row(ba_int(i)),[("project", js("docs")),("mine", jb(true))]) })
@@ -116,16 +116,6 @@ fn budget_legacy_names(g : Budgets,world : World) -> Result[Unit,String] {
     ba_bar(g,world,ba_text(topic) + " with legacy names",first,32768)?
     ensure(ba_truth(ba_prop(ba_prop(first,"value"),"nextCursor")),"first.value.nextCursor")?
   }
-  let grouped = jobj([("topic", js("chats")),("filter", js("all")),("groupBy", js("project"))])
-  let docs = fn(frame : base_codec::Json) -> base_codec::Json {
-    ba_find(ba_prop(ba_prop(frame,"value"),"groups"),fn(group : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(group,"key"),js("project:docs")) })
-  }
-  let before = docs(subscribe(grouped)?)
-  ba_eq(ba_prop(before,"askingCount"),ji(0),"before.askingCount")?
-  ensure(!(ba_truth(ba_some(ba_prop(before,"items"),fn(item : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(item,"id"),ba_prop(ba_at(chats,55),"id")) }))),"changed chat outside visible group")?
-  let changed = patch(ba_at(chats,55),[("need", jobj([("seq", ji(1)),("message", jobj([("text", js("Please confirm"))]))]))])
-  let _ = d.snapshot([changed])?
-  ba_eq(ba_prop(docs(subscribe(grouped)?),"askingCount"),ji(1),"docs(subscribe(grouped)).askingCount")?
   Ok(())
 }
 

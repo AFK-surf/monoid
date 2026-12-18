@@ -569,13 +569,14 @@ test "list_opens asks active filtered query in parallel once prefs answer withou
 
 ///|
 test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and prefs=None never overwrites cache" {
-  // 1) Parsing & allowlist validation
+  // 1) Parsing & allowlist validation (the Arc list the only one: a cache an older app wrote with no grouping is read
+  // as the Arc list of its filter; all's is the list asked anyway, so none)
   fresh_app()
   sfbase::cached_list_query.v = "ws1|mine|"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
+  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "mine", group_by: "arc", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:610: expected true") }
   if !(sfbase::cached_list_query_for("ws2") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:611: expected true") }
   sfbase::cached_list_query.v = "ws1|all|arc"
-  if !(sfbase::cached_list_query_for("ws1") == Some({ filter: "all", group_by: "arc", tag: None, unread: false })) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
+  if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:613: expected true") }
   sfbase::cached_list_query.v = "ws1|all|"
   if !(sfbase::cached_list_query_for("ws1") is Option::None) { panic("assertion failed at first_page_moment_wbtest.mbt:615: expected true") }
   sfbase::cached_list_query.v = "ws1|invalid|arc"
@@ -608,7 +609,7 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   t.frame()
   if !(saved_lq == [""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:655: default prefs clears persisted list query") }
 
-  // 3) When projects_cap != On, listGroupBy="project" is NOT persisted; sign-out clears cache
+  // 3) A listGroupBy an older app wrote (project) is persisted as the Arc list it is now; sign-out clears cache
   new_run()
   let saved_cap : Array[String] = []
   sfbase::on_list_query_pref.v = Some(fn(q) { saved_cap.push(q) })
@@ -625,12 +626,12 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   } }
   let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:675:12-675:103@stillfail")
   t2.frame()
-  if !(sfbase::cached_list_query.v == "ws1|mine|") { panic("assert_eq failed at first_page_moment_wbtest.mbt:678: projects_cap != On must not persist group_by=project") }
-  if !(saved_cap == ["ws1|mine|"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679: host persisted mine without project grouping") }
+  if !(sfbase::cached_list_query.v == "ws1|mine|arc") { panic("assert_eq failed at first_page_moment_wbtest.mbt:678: the Arc list persisted, never group_by=project: \{sfbase::cached_list_query.v}") }
+  if !(saved_cap == ["ws1|mine|arc"]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:679: host persisted mine as the Arc list: \{saved_cap.join(", ")}") }
   signed_out.set(true)
   t2.frame()
   if !(sfbase::cached_list_query.v == "") { panic("assert_eq failed at first_page_moment_wbtest.mbt:682: sign-out clears cached_list_query") }
-  if !(saved_cap == ["ws1|mine|", ""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683: host notified to clear cached_list_query on sign-out") }
+  if !(saved_cap == ["ws1|mine|arc", ""]) { panic("assert_eq failed at first_page_moment_wbtest.mbt:683: host notified to clear cached_list_query on sign-out") }
 }
 
 ///|

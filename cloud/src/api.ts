@@ -746,6 +746,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // days? }, the key in this answer alone), one revoked.
   if (kind === "provision-keys" && !target && method === "GET") return directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(sub, ws)) }));
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
+  // Its owners and admins turn off what the admin let on making it: platform operators making its keys without being its owners.
+  if (kind === "operator-provision" && !target && method === "DELETE") return directory(() => dir.revokeOperatorProvision(sub, ws));
   if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(async () => {
     const { id, name, prefix } = await dir.revokeProvisionKey(sub, ws, target);
     return { id, name, prefix, ok: true };
@@ -1268,11 +1270,10 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // One workspace's page, read alone.
   const wsItem = RE_WS_ITEM.exec(path);
   if (wsItem && method === "GET") return directory(() => dir.adminWorkspace(wsItem[1]!));
-  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }.
-  if (path === "/v1/admin/workspaces" && method === "POST") {
-    const owners = Array.isArray(input.owners) ? input.owners.map(String).join(", ") : "";
-    return audited(env, by, "workspace.create", text(input.name).trim(), owners, () => directory(() => dir.adminCreateWorkspace(actor.sub, input)));
-  }
+  // A workspace made for a company (「企业 workspace」): { name, owners: [email], members, stations }, and with
+  // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
+  // transaction. That transaction notes `workspace.create`, then `workspace.provision_key_create` (the key itself in this answer alone).
+  if (path === "/v1/admin/workspaces" && method === "POST") return directory(() => dir.adminCreateWorkspace(actor.sub, input, by));
   // Its limits: { members, stations }; { reset: true } back to its creator's plan.
   const limits = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/limits$/.exec(path);
   if (limits && method === "POST") return audited(env, by, "workspace.limits", `workspace:${limits[1]!}`, input.reset === true || input.members === null ? "reset" : `members=${String(input.members)} stations=${String(input.stations)}`, () => directory(() => dir.adminSetLimits(limits[1]!, input)));
@@ -1292,7 +1293,11 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // stable channel's installer.
   const enroll = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/enrollments$/.exec(path);
   if (enroll && method === "POST") return audited(env, by, "workspace.enroll", `workspace:${enroll[1]!}`, text(input.name).trim(), () => directory(async () => withCommands(env, await dir.adminEnrollment(actor.sub, enroll[1]!, input.name), false, enrollLang(input, request))));
-  // A workspace's provisioning keys, only for workspaces the actor owns or admins: listed, created ({ name, days? }), or revoked.
+  // A workspace's provisioning keys: listed, created ({ name, days? }), or revoked, by its owners and admins; also by a
+  // platform operator (the console's own session, or a key with `workspaces:provision`, `workspaces:admin` or `*`)
+  // when the workspace was made letting them (`operator_provision`, until its owners turn it off), never added to it.
+  // A key with `read` alone only for workspaces its account owns or admins.
+  const allowOperatorProvision = !actor.key || scopeSatisfies(actor.key.scopes, ["workspaces:provision"]);
   const logIfDenied = (response: Response) => {
     if (response.status === 403) {
       logAdminDenied({ path, method, status: 403, reason: "forbidden", actor: by, key_prefix: actor.key?.prefix ?? null });
@@ -1300,18 +1305,15 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     return response;
   };
   const provisionKeys = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys$/.exec(path);
-  if (provisionKeys && method === "GET") return logIfDenied(await directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true)) })));
-  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone).
-  if (provisionKeys && method === "POST") {
-    let made: { id: string; prefix: string; name: string; expires_at: number | null; created_at: number } | undefined;
-    const detail = () => (made ? [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ") : null);
-    return logIfDenied(await audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(async () => (made = await dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true)))));
-  }
+  if (provisionKeys && method === "GET") return logIfDenied(await directory(async () => ({ keys: await readDirectory(env, (d) => d.provisionKeys(actor.sub, provisionKeys[1]!, true, allowOperatorProvision)) })));
+  // Noted as `<prefix> · <id> · days=<n>|never · <name>` (the key itself never: it is in this answer alone), in the same
+  // SQLite transaction as the key's row.
+  if (provisionKeys && method === "POST") return logIfDenied(await directory(() => dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true, by, allowOperatorProvision)));
   // Noted as `<prefix> · <id> · <name>`, once, in the same SQLite transaction as `UPDATE revoked_at`.
   const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
   if (revokeProvisionKey && method === "POST") {
     return logIfDenied(await directory(async () => {
-      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by);
+      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by, allowOperatorProvision);
       return { id: done.id, name: done.name, prefix: done.prefix, ok: true };
     }));
   }

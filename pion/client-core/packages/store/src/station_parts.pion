@@ -443,15 +443,14 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   // (a part kept slim (`profiled` naming its profiles' count, `profiles` none) read of `station_profile` beside it,
   // where that is known made: `SimAccountDb` knows neither)
   let slim = cold && db.verified_tables.contains("station_profile")
-  let kept = "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
-  (if slim { match (column, profile) {
-    ("profiles", Some(_)) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_one("station_part_profiles") +
-    " END, CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim_one("station_part_profiles") + " THEN " +
-    slim_profile_of("station_part_profiles") + " END END"
-    ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
-    ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
-    _ => ""
-  } } else { "" }) + " FROM " + parts_table(cold) + " WHERE address = ?1"
+  // (a profile of a part kept slim: `slim_profile_part_sql`, each of its steps asked once)
+  let slim_one = slim && column == "profiles" && profile.is_some()
+  let kept = if slim_one { slim_profile_part_sql() } else { "SELECT " + ready_column + " IS NOT NULL, " + column + extract +
+    (if slim { match (column, profile) {
+      ("profiles", None) => ", CASE WHEN profiles IS NULL AND profiles_rev IS NOT NULL THEN " + cold_slim_profiles("station_part_profiles", false) + " END"
+      ("profiled", None) => ", " + cold_slim_profiles("station_part_profiles", true)
+      _ => ""
+    } } else { "" }) + " FROM " + parts_table(cold) + " WHERE address = ?1" }
   let held = if !db.is_read_only() && row_cache_trusted(db) {
     let trig_gen = station_part_trig_gen_sync(db, station)
     let part_gen = match profile {
@@ -476,6 +475,18 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   } else {
     None
   }
+  // (a part read kept slim, its slots standing, since nothing that could move that moved: its slot alone)
+  match (held, profile) {
+    (Some((cache_key, part_gen, stamp)), Some(id)) if slim_one && part_slim_known(db, station).is_some() =>
+    match slim_profile_one(db, station, id) {
+      Some(t) => {
+        station_part_val_put(db, cold, cache_key, (Some(part_gen), stamp + "1" + t))
+        return sql::SqlResult::Ok((Some(t), true))
+      }
+      None => ()
+    }
+    _ => ()
+  }
   let kept_params = match profile {
     Some(id) if slim && column == "profiles" => [params[0], params[1], sql::SqlParam::Text(id)]
     _ => params
@@ -484,7 +495,12 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
     if !slim { return (r.col_int(0) == 1, if column == "origin" { r.col_opt_text(1) } else { Some(r.col_text(1)) }) }
     match (column, profile) {
       // (a profile of a part kept slim: its slot, none where it has none)
-      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else { (r.col_opt_int64(2) == Some(1L), Some(r.col_text(3))) }
+      ("profiles", Some(_)) => if r.col_int(0) == 1 { (true, Some(r.col_text(1))) } else {
+        let ok = r.col_opt_int64(2) == Some(1L)
+        // (held kept slim where this handle holds what it reads: its next profile read of its slot alone)
+        match (ok, held, r.col_opt_int64(4)) { (true, Some(_), Some(n)) => part_slim_keep(db, station, n); _ => () }
+        (ok, Some(r.col_text(3)))
+      }
       ("profiles", None) => match r.col_opt_text(2) { Some(map) => (true, Some(map)); None => (r.col_int(0) == 1, Some(r.col_text(1))) }
       ("profiled", None) => match (r.col_int(0) == 1, r.col_opt_text(1)) {
         (true, Some(text)) => match slim_profiled_whole(text, r.col_opt_text(2)) { Some(t) => (true, Some(t)); None => (false, None) }
@@ -824,15 +840,7 @@ fn station_page_json_of(value : base_codec::Json, cache : String) -> String {
 /// Advance the per-connection `station_usage_gen` guard after a station write that does not modify
 /// any uncached `kind='usage'` row, preserving `ClientCore`'s in-memory station usage cache.
 pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_usage_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_usage_gen", (db.table_generation("station"), map))
-    }
-    _ => ()
-  }
+  keyed_gen_preserve(db, "station_usage_gen", before_gen, db.table_generation("station"), exact_step=false)
 }
 
 let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_origin", "station_enforcing"]
@@ -933,71 +941,26 @@ pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit 
     }
   }
   let prof_gen = db.table_generation("station_profile")
-  match db.row_caches.get("station_ov_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen + prof_gen => {
-      db.row_caches.set("station_ov_gen", (after_gen + prof_gen, map))
-    }
-    _ => ()
-  }
+  keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_gen + prof_gen, exact_step=false)
 }
 
 /// Logical generation of `station(kind='overview')` rows on `db`.
 /// Preserved across known non-overview station writes (`usage`, `memory\nlastSeen`, etc.) and fails open
 /// (tracks both tables) on any overview write, raw SQLite write, rollback, or read-only toggle.
 pub fn station_overview_gen_sync(db : sql::Sql) -> Int64 {
-  let cur_gen = db.table_generation("station") + db.table_generation("station_profile")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get("station_ov_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get("v") {
-        Some((Some(logical_gen), _)) => return logical_gen
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("v", (Some(cur_gen), ""))
-  db.row_caches.set("station_ov_gen", (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, "station_ov_gen", db.table_generation("station") + db.table_generation("station_profile"), "v")
 }
 
 /// Advance the per-connection `station_last_seen_gen` guard after a station write with `kind != "memory\nlastSeen"`.
 pub fn station_last_seen_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_last_seen_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set("station_last_seen_gen", (db.table_generation("station"), map))
-    }
-    _ => ()
-  }
+  keyed_gen_preserve(db, "station_last_seen_gen", before_gen, db.table_generation("station"), exact_step=false)
 }
 
 /// Logical generation of `station(kind='memory\nlastSeen')` rows on `db`.
 /// Preserved across known non-lastSeen station writes (`overview`, `usage`, etc.) and fails open
 /// (jumps to `db.table_generation("station")`) on any `memory\nlastSeen` write, raw SQLite write, rollback, or read-only toggle.
 pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
-  let cur_gen = db.table_generation("station")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get("station_last_seen_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get("v") {
-        Some((Some(logical_gen), _)) => return logical_gen
-        _ => ()
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("v", (Some(cur_gen), ""))
-  db.row_caches.set("station_last_seen_gen", (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, "station_last_seen_gen", db.table_generation("station"), "v")
 }
 
 /// Logical per-station generation of `station(kind='overview')` rows on `db`.
@@ -1005,49 +968,24 @@ pub fn station_last_seen_gen_sync(db : sql::Sql) -> Int64 {
 /// does not evict each station's `rd.kept`, and fails closed (rebuilds map at `cur_gen`) on
 /// any untracked `station` write, rollback, DDL, or read-only toggle.
 pub fn station_overview_row_gen_sync(db : sql::Sql, address : String) -> Int64 {
-  let cur_gen = db.table_generation("station") + db.table_generation("station_profile")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get(address) {
-        Some((Some(row_gen), _)) => return row_gen
-        _ => {
-          map.set(address, (Some(cur_gen), ""))
-          return cur_gen
-        }
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set(address, (Some(cur_gen), ""))
-  db.row_caches.set("station_overview_row_gen", (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, OVERVIEW_ROW_GEN, overview_row_gen_now(db), address)
+}
+
+/// Where `station_overview_row_gen_sync` is kept, guarded by the `station` and `station_profile` generations summed.
+let OVERVIEW_ROW_GEN : String = "station_overview_row_gen"
+
+fn overview_row_gen_now(db : sql::Sql) -> Int64 {
+  db.table_generation("station") + db.table_generation("station_profile")
 }
 
 /// Advance the per-connection `station_overview_row_gen` guard after writing `address`'s `overview` row,
 /// invalidating only `address` while keeping all other stations' cached generations intact.
 pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen : Int64, profiles_before : Option[Int64] = None) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) => {
-      let cur_gen = db.table_generation("station") + db.table_generation("station_profile")
-      map.set(address, (Some(cur_gen), ""))
-      db.row_caches.set("station_overview_row_gen", (cur_gen, map))
-    }
-    _ => ()
-  }
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile"))
+  keyed_gen_write(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), address, exact_step=false)
   // (its triggers may have written `address`'s parts: those read again, every other station's kept, where that one
   // statement alone wrote `station` since)
-  let cur_gen = db.table_generation("station")
-  match gen_guard_step(db, PART_TRIG_GEN, before_gen, cur_gen) {
-    Some(map) => row_cache_bounded_set(map, address, (Some(cur_gen), ""))
-    None => ()
-  }
+  keyed_gen_write(db, PART_TRIG_GEN, before_gen, db.table_generation("station"), address)
   // (an overview row alone written: what a memory document holds stands, as `station_overview_row_preserved` cannot say)
   station_doc_val_preserved(db, before_gen)
 }
@@ -1055,14 +993,9 @@ pub fn station_overview_row_written(db : sql::Sql, address : String, before_gen 
 /// Advance the per-connection `station_overview_row_gen` guard after a station write that does not modify
 /// any `overview` row (`kind != "overview"` or 0-row no-op), preserving every station's cached generation.
 pub fn station_overview_row_preserved(db : sql::Sql, before_gen : Int64, profiles_before : Option[Int64] = None) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get("station_overview_row_gen") {
-    Some((cached_gen, map)) if cached_gen == before_gen + profiles_before.unwrap_or(db.table_generation("station_profile")) => db.row_caches.set("station_overview_row_gen", (db.table_generation("station") + db.table_generation("station_profile"), map))
-    _ => ()
-  }
-  let _ = gen_guard_step(db, PART_TRIG_GEN, before_gen, db.table_generation("station"))
+  let before = before_gen + profiles_before.unwrap_or(db.table_generation("station_profile"))
+  keyed_gen_preserve(db, OVERVIEW_ROW_GEN, before, overview_row_gen_now(db), exact_step=false)
+  station_part_trig_preserved(db, before_gen)
 }
 
 /// Where `station_part_trig_gen_sync` is kept, guarded by the `station` table's generation.
@@ -1079,43 +1012,7 @@ pub fn station_part_trig_gen_sync(db : sql::Sql, address : String) -> Int64 {
 /// Keep every station's `station_part_trig_gen_sync` across the one `station` statement since `before_gen`: an
 /// overview written with `made` set, which no trigger projects (only where nothing else wrote `station` since).
 fn station_part_trig_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  let _ = gen_guard_step(db, PART_TRIG_GEN, before_gen, db.table_generation("station"))
-}
-
-/// `key`'s logical generation in the map kept as `cache`, guarded by its table's generation `cur_gen`: as kept while
-/// the guard stands, else `cur_gen` (every key's, the map made again where the guard moved). A key let go of (the map
-/// bounded) comes back as `cur_gen`, never below a generation handed out before: at worst a part read again.
-fn keyed_gen_sync(db : sql::Sql, cache : String, cur_gen : Int64, key : String) -> Int64 {
-  if db.is_read_only() { return cur_gen }
-  match db.row_caches.get(cache) {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get(key) {
-        Some((Some(g), _)) => return g
-        _ => {
-          row_cache_bounded_set(map, key, (Some(cur_gen), ""))
-          return cur_gen
-        }
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set(key, (Some(cur_gen), ""))
-  db.row_caches.set(cache, (cur_gen, map))
-  cur_gen
-}
-
-/// The map of `cache` moved on to `cur_gen`, where its guard stood at `before_gen` and one statement alone wrote its
-/// table since (`None` otherwise: the guard left behind, so every key is made again at its next read).
-fn gen_guard_step(db : sql::Sql, cache : String, before_gen : Int64, cur_gen : Int64) -> Option[Map[String, (Option[Int64], String)]] {
-  if db.is_read_only() || cur_gen != before_gen + 1L { return None }
-  match db.row_caches.get(cache) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set(cache, (cur_gen, map))
-      Some(map)
-    }
-    _ => None
-  }
+  keyed_gen_preserve(db, PART_TRIG_GEN, before_gen, db.table_generation("station"))
 }
 
 fn part_col_gen_cache(cold : Bool) -> String {
@@ -1150,26 +1047,10 @@ fn part_profile_gen_prefix(address : String) -> String {
 /// held before (at worst a profile read again).
 pub fn station_part_profile_gen_sync(db : sql::Sql, address : String, id : String) -> Int64 {
   let cur_gen = parts_gen(db, true)
-  if db.is_read_only() { return cur_gen }
-  match db.row_caches.get(PART_PROFILE_GEN) {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get(part_profile_gen_prefix(address) + id) {
-        Some((Some(g), _)) => return g
-        _ => ()
-      }
-      match map.get("s:" + address) {
-        Some((Some(g), _)) => return g
-        _ => ()
-      }
-      row_cache_bounded_set(map, "s:" + address, (Some(cur_gen), ""))
-      return cur_gen
-    }
-    _ => ()
+  if !db.is_closed() && !db.is_read_only() && db.row_caches.get(PART_PROFILE_GEN) is Some((cached_gen, map)) && cached_gen == cur_gen {
+    if map.get(part_profile_gen_prefix(address) + id) is Some((Some(g), _)) { return g }
   }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("s:" + address, (Some(cur_gen), ""))
-  db.row_caches.set(PART_PROFILE_GEN, (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, PART_PROFILE_GEN, cur_gen, "s:" + address)
 }
 
 fn station_part_row_gen_key(cold : Bool) -> String {
@@ -1181,65 +1062,25 @@ fn station_part_row_gen_key(cold : Bool) -> String {
 /// each station's part reads and revisions, and fails closed (rebuilds map at `cur_gen`) on any untracked write to the
 /// table, rollback, DDL, or read-only toggle.
 pub fn station_part_row_gen_sync(db : sql::Sql, address : String, cold : Bool) -> Int64 {
-  let cur_gen = parts_gen(db, cold)
-  if db.is_read_only() {
-    return cur_gen
-  }
-  let key = station_part_row_gen_key(cold)
-  match db.row_caches.get(key) {
-    Some((cached_gen, map)) if cached_gen == cur_gen => {
-      match map.get(address) {
-        Some((Some(row_gen), _)) => return row_gen
-        _ => {
-          map.set(address, (Some(cur_gen), ""))
-          return cur_gen
-        }
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set(address, (Some(cur_gen), ""))
-  db.row_caches.set(key, (cur_gen, map))
-  cur_gen
+  keyed_gen_sync(db, station_part_row_gen_key(cold), parts_gen(db, cold), address)
 }
 
 /// Advance the `station_part_row_gen_sync` guard after `write_parts` changed `address`'s row, invalidating only
 /// `address` while keeping every other station's generation.
 pub fn station_part_row_written(db : sql::Sql, address : String, cold : Bool, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  let key = station_part_row_gen_key(cold)
-  match db.row_caches.get(key) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      let cur_gen = parts_gen(db, cold)
-      map.set(address, (Some(cur_gen), ""))
-      db.row_caches.set(key, (cur_gen, map))
-    }
-    _ => ()
-  }
+  keyed_gen_write(db, station_part_row_gen_key(cold), before_gen, parts_gen(db, cold), address, exact_step=false)
 }
 
 /// Advance the `station_part_row_gen_sync` guard after a `write_parts` statement that changed no row, preserving
 /// every station's generation.
 pub fn station_part_row_preserved(db : sql::Sql, cold : Bool, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  let key = station_part_row_gen_key(cold)
-  match db.row_caches.get(key) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
-      db.row_caches.set(key, (parts_gen(db, cold), map))
-    }
-    _ => ()
-  }
-  // (and every column's and profile's, `station_part_col_gen_sync`'s and `station_part_profile_gen_sync`'s)
   let cur_gen = parts_gen(db, cold)
-  let _ = gen_guard_step(db, part_col_gen_cache(cold), before_gen, cur_gen)
+  keyed_gen_preserve(db, station_part_row_gen_key(cold), before_gen, cur_gen, exact_step=false)
+  // (and every column's and profile's, `station_part_col_gen_sync`'s and `station_part_profile_gen_sync`'s)
+  keyed_gen_preserve(db, part_col_gen_cache(cold), before_gen, cur_gen)
   if cold {
-    let _ = gen_guard_step(db, PART_PROFILE_GEN, before_gen, cur_gen)
-    let _ = gen_guard_step(db, PART_PROFILES_CLEAN, before_gen, cur_gen)
+    keyed_gen_preserve(db, PART_PROFILE_GEN, before_gen, cur_gen)
+    keyed_gen_preserve(db, PART_PROFILES_CLEAN, before_gen, cur_gen)
   }
 }
 

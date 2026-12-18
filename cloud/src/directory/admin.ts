@@ -3,10 +3,11 @@ import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { allReferralSteps } from "./referrals";
+import { insertProvisionKey, mintProvisionKey, provisionKeyMade, provisionKeyNote, provisionKeyTerms } from "./stations";
 import { workspaceLatestSeen } from "./schema";
 import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps, parseUiConfig, validateUiConfigPatch } from "./types";
 
@@ -334,21 +335,45 @@ export class DirectoryAdmin {
   /**
    * The admin makes a workspace for a company (「企业 workspace」): its owners by email, members at once or
    * when they first sign in, and limits of its own, the creator's plan aside. The admin is its creator but not in it.
+   * With `provision_key: true` it also gets its first provisioning key (stations.ts), made by the admin in the same
+   * transaction, so a console can enroll its machines before any owner signs in. `auditBy` (the operator) is noted in
+   * that transaction: `workspace.create` first, then the key as `workspace.provision_key_create` is for a workspace that
+   * already exists (never the key itself), both named by the workspace's clean name. With `operator_provision: true`
+   * platform operators may make its provisioning keys later without being its owners, until its owners turn that off.
    */
-  adminCreateWorkspace(by: string, input: { name?: unknown; owners?: unknown; members?: unknown; stations?: unknown }): { id: string; joined: string[]; added: string[] } {
+  async adminCreateWorkspace(by: string, input: AdminCreateWorkspaceInput, auditBy: string): Promise<AdminCreatedWorkspace> {
     const name = cleanName(input.name) ?? fail(400, "invalid_name");
     const owners = emailsOf(input.owners);
     const limits = limitsOf(input);
     if (owners.length > limits.members) fail(429, "too_many_members");
+    const issue = input.provision_key;
+    if (issue !== undefined && issue !== null && typeof issue !== "boolean") fail(400, "invalid_request");
+    const given = (v: unknown) => v !== undefined && v !== null;
+    if (issue !== true && (given(input.provision_key_name) || given(input.provision_key_days))) fail(400, "invalid_request");
+    if (input.operator_provision !== undefined && typeof input.operator_provision !== "boolean") fail(400, "invalid_request");
+    const operatorProvision = input.operator_provision === true;
+    const now = nowSeconds();
+    const terms = issue === true ? provisionKeyTerms(input.provision_key_name ?? "Auto-provisioning", input.provision_key_days, now) : null;
+    // (the key and its hash are made before the transaction, which awaits nothing)
+    const minted = terms ? await mintProvisionKey() : null;
     const id = ulid();
     let result!: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] };
+    let email = "";
+    const notes: { action: string; written: { at: number; target: string; detail: string } }[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations) VALUES (?, ?, ?, ?, ?, ?)", id, name, by, nowSeconds(), limits.members, limits.stations);
+      this.#db.run("INSERT INTO workspaces (id, name, created_by, created_at, max_members, max_stations, operator_provision) VALUES (?, ?, ?, ?, ?, ?, ?)", id, name, by, now, limits.members, limits.stations, operatorProvision ? 1 : null);
       result = this.#host.addEmailsTx(by, id, "owner", owners);
+      notes.push({ action: "workspace.create", written: this.recordAuditRow(auditBy, "workspace.create", name, `${owners.join(", ")}${operatorProvision ? " · operator_provision=on" : ""}`) });
+      if (!terms || !minted) return;
+      insertProvisionKey(this.#db, id, terms, minted, by, now);
+      email = (this.#db.one("SELECT email FROM users WHERE sub = ?", by)?.email as string | undefined) ?? "";
+      notes.push({ action: "workspace.provision_key_create", written: this.recordAuditRow(auditBy, "workspace.provision_key_create", name, provisionKeyNote({ id: minted.id, prefix: minted.prefix, name: terms.name, created_at: now, expires_at: terms.expiresAt })) });
     });
     this.#host.notifyEmailsAdded(id, "owner", result.joined, result.joinedSubs);
     this.adminChanged("workspaces", "users");
-    return { id, joined: result.joined, added: result.added };
+    for (const { action, written } of notes) this.emitAudit(auditBy, action, written.target, written.detail, written.at);
+    const made = { id, joined: result.joined, added: result.added };
+    return terms && minted ? { ...made, provision_key: provisionKeyMade(id, terms, minted, by, email, now) } : made;
   }
 
   /**
@@ -484,7 +509,7 @@ export class DirectoryAdmin {
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.org, o.max_seats AS pool_seats, o.max_stations AS pool_stations, o.max_rigs AS pool_rigs, w.max_members, w.max_stations, w.hub_enabled, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN orgs o ON o.id = w.org LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args).map((w) => ({
       id: w.id as string,
@@ -500,6 +525,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      operator_provision: w.operator_provision === 1,
       // (an org's workspace shows its members their own chats alone with nothing kept: its switch said as it stands)
       ...((policy) => (policy ? { ui_config: policy } : {}))(((kept) => (w.org ? { ...kept, chats_mine_only: kept?.chats_mine_only ?? true } : kept))(parseUiConfig(w.ui_config))),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
@@ -741,3 +767,19 @@ export class DirectoryAdmin {
 function seatsOf(caps: WorkspaceCaps): Pick<AdminWorkspace, "seats" | "station_seats" | "rig_seats" | "plan"> {
   return { seats: caps.members, station_seats: caps.stations, rig_seats: caps.rigs, plan: caps.plan };
 }
+
+/** What `POST /v1/admin/workspaces` takes (api.ts): the provisioning key fields only with `provision_key: true`; `operator_provision` a boolean. */
+export type AdminCreateWorkspaceInput = {
+  name?: unknown;
+  owners?: unknown;
+  members?: unknown;
+  stations?: unknown;
+  provision_key?: unknown;
+  provision_key_name?: unknown;
+  /** Whether platform operators may make its provisioning keys without being its owners (stations.ts). */
+  operator_provision?: unknown;
+  provision_key_days?: unknown;
+};
+
+/** A company's workspace made; `provision_key` only when one was asked for, its key shown this once. */
+export type AdminCreatedWorkspace = { id: string; joined: string[]; added: string[]; provision_key?: ProvisionKeyView & { key: string } };

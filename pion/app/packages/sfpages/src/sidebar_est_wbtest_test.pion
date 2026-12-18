@@ -181,7 +181,7 @@ test "a grouped list scrolled both ways says each day under a project as its key
   let grouped = codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("folders", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))]))
   let src = proj_test_source(fn(name, params) {
     if name == "prefs" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", codec::Json::True)])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("folder"))])))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([])))
     } else if name == "chats" {
       if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("arc")) {
         Some(grouped)
@@ -210,9 +210,6 @@ test "a grouped list scrolled both ways says each day under a project as its key
       shown: fn() { 0 },
       at: .Whole,
       watched: fn() { true },
-      section_rows: fn() { (2, 2) },
-      section_chrome_bottom: fn() { 0.0 },
-      section_chrome_suppress: fn() { false },
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_est_wbtest_test.pion@stillfail") |> ignore
@@ -273,10 +270,13 @@ test "a grouped list scrolled both ways says each day under a project as its key
 }
 
 ///|
-test "a sticky unclassified heading disables its new chat shortcut as it fades" {
+test "the unclassified under the folders on a phone, its list filtered: the rule alone, no empty line under it" {
   sf::set_words(sfbase::fill)
   let src = proj_test_source(fn(_, _) { Option::None })
-  for alpha in [1.0, 0.5] {
+  let folder = sfbase::ChatDay::{ ..hover_group("folder:alpha", 1), label: "alpha" }
+  let unfiled = sfbase::ChatDay::{ ..hover_group("unclassified", 2), label: "", group_kind: "unclassified", group_folder: None }
+  for organizes in [false, true] {
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let t = ui::Tester::new(fn(c) {
       sf::begin(c) |> ignore
       c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -284,10 +284,18 @@ test "a sticky unclassified heading disables its new chat shortcut as it fades" 
       ui::set_tree_theme(sf::ui_theme_now)
       let tips = sf::TipLayer::new(fn() { Option::None })
       root.box(fn(line) {
-        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { [] }, fn() { true }, .Side, tips, fn(_) { () }, new_chat=true, push_alpha=fn() { alpha })
+        held.v = Some(line)
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { [folder, unfiled] }, fn() { true }, .Whole, tips, fn(_) { () }, organizes=organizes, new_chat=true)
       }) |> ignore
-    }, w=288.0, h=100.0, platform=0)
+    }, w=390.0, h=200.0, platform=2)
     t.run_for(ui::move_most_ms)
-    if t.get(.Button, label=sf::t("web-main.folders.new_chat")).disabled != (alpha < 0.999) { panic("shortcut at alpha \{alpha}") }
+    // (the rule's line: its 1pt and the room even above and below it; a heading's line under it where it holds keys)
+    let tall = match held.v { Some(l) => l.rect().3; None => 0.0 }
+    if organizes {
+      if !(tall > 30.0) { panic("its keys' line under the rule: \{tall}") }
+    } else if !(tall <= 20.0) { panic("only the rule, no empty line under it: \{tall}") }
   }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
 }

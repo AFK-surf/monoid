@@ -524,7 +524,7 @@ test "a quote waiting in the composer is concentric with it: its corner the comp
           panic("\{at}: the composer's edge (drawn \{edge_at}) over the quote's ✕ (drawn \{x_at}): it cuts across it")
         }
       }
-      // (what is said of the composer and the quote in it: Comma's composer's own 20 off the default ladder the audit
+      // (what is said of the composer and the quote in it: Comma's composer's own 24 off the default ladder the audit
       // reads is the composer's, as on main, not what is in it)
       let faults = collections::arr_filter(t.audit(), fn(f) {
         f.contains("编号-1-") && !(comma && f.contains("(corner 20): something lies") && f.contains("not one of the ladder's"))

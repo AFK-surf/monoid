@@ -18,6 +18,7 @@ pub struct TypedMoveModule {
   pub items : ImmArray[TypedMoveItem]
 }
 
+#derive(Eq)
 pub struct TypedStationMoveView { pub targets : ImmArray[TypedMoveTarget], pub modules : ImmArray[TypedMoveModule], pub head : BusJson }
 
 fn bfields(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
@@ -83,6 +84,4 @@ pub fn typed_station_move_from_base(j : base_codec::Json) -> TypedStationMoveVie
 }
 
 /// Fields the page does not read (`done`, `total`, `mark`, `markText`, `paused`) send no frame when they change.
-pub fn typed_station_move_same(a : TypedStationMoveView, b : TypedStationMoveView) -> Bool {
-  a.targets == b.targets && a.modules == b.modules && bus_json_equal(a.head, b.head)
-}
+pub fn typed_station_move_same(a : TypedStationMoveView, b : TypedStationMoveView) -> Bool { a == b }

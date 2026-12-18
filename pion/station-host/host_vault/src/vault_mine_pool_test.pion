@@ -38,7 +38,7 @@ test "parity(vault-mine): carried before its chat was archived, taken after: una
   for pair in [("s1", source), ("s2", second)] {
     let (session, id) = pair
     match next.claim_locked(vm_caller(session), VM_WS, id, "proxy", w.now) {
-      Err(Refused(_, said)) => debug_assert(said.contains("no such grant"), session + ": " + said)
+      Err(Refused(_, said)) => debug_assert(said.contains("ended with its chat"), session + ": " + said)
       _ => panic(session + "'s grant came back")
     }
     debug_assert(!next.holds_session(session), session + ": nothing held")

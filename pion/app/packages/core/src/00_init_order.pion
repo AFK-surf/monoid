@@ -39,6 +39,7 @@ let engine : Engine = Engine::{
   restarts: [],
   auths: collections::ordered_map_new(),
   next_auth: 1,
+  in_receive_said: false,
 }
 
 // origin: core.mbt:41:1:49:68

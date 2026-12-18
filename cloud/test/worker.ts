@@ -710,6 +710,35 @@ export class Directory extends ProductionDirectory {
       return (error as Error).message;
     }
   }
+  /** What the Directory itself answers an operator (`allowOperatorProvision`) listing, making and revoking `workspace`'s keys. */
+  async operatorProvisionOutcomes(sub: string, workspace: string): Promise<string[]> {
+    const outcome = async (f: () => unknown) => {
+      try {
+        await f();
+        return "ok";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    return [
+      await outcome(() => this.provisionKeys(sub, workspace, true, true)),
+      await outcome(() => this.createProvisionKey(sub, workspace, "Direct", undefined, true, "test", true)),
+      await outcome(() => this.revokeProvisionKey(sub, workspace, "none", true, "test", true)),
+    ];
+  }
+  /** Starts an operator's `createProvisionKey` (`allowOperatorProvision`), then blocks `sub` or turns the workspace's
+   * `operator_provision` off before `await digest` resolves. */
+  async raceOperatorProvisionKey(sub: string, workspace: string, what: "block" | "off"): Promise<string> {
+    const pending = this.createProvisionKey(sub, workspace, "In-Flight Operator", undefined, true, undefined, true);
+    if (what === "block") this.setBlocked(sub, true);
+    else this.ctx.storage.sql.exec("UPDATE workspaces SET operator_provision = NULL WHERE id = ?", workspace);
+    try {
+      await pending;
+      return "made";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
   /** Installs or removes a trigger that aborts any `INSERT INTO admin_audit`, to verify transactional rollback. */
   failAuditInsert(on: boolean): void {
     if (on) {

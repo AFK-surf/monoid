@@ -340,7 +340,7 @@ fn auto_resume_turn_with(
     None => fn(profile : String, p : Parked) -> Bool {
       let k = lend_key(profile, text_column(srow, "ws"))
       let loan = owner.borrow.asking(k) || owner.borrow.copilot_asking.contains(k)
-      park_for_login_with(owner, profile, key, turn, p, fn() -> Result[Running, String] { held_run(profile, turn, [], "") }, wait_key=if loan { Some(k) } else { None })
+      if loan { park_for_loan(owner, profile, text_column(srow, "ws"), key, turn, p) } else { park_for_login(owner, profile, key, turn, p) }
     }
   }
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }

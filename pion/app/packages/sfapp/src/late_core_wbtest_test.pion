@@ -220,6 +220,11 @@ fn wire_chats(heard : Array[String]) -> Array[String] {
           Some(.String(s)) => s
           _ => "?"
         }
+        // (the Arc sidebar's list told apart from the workspace's whole one by its groupBy)
+        let scope_ = match collections::ordered_map_get_mapkey(t, "groupBy") {
+          Some(.String(g)) => scope_ + " " + g
+          _ => scope_
+        }
         scopes.set(n.to_int(), scope_)
         out.push("sub " + scope_)
       }
@@ -252,7 +257,7 @@ test "the workspaces' sheet open asks nothing of another workspace; its row tapp
           let start = t.time()
           t.tap(w.1 + 4.0, w.2 + 4.0)
           let frames = switch_frames(t, src, start, sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
-          if !(asked_open == ["sub ws1"]) { panic("assert_eq failed at late_core_wbtest.mbt:262") }
+          if !(asked_open == ["sub ws1", "sub ws1 arc"]) { panic("assert_eq failed at late_core_wbtest.mbt:262: " + asked_open.join(", ")) }
           if !(collections::arr_filter(frames, fn(f) { f.1 > 0 }) == []) { panic("assert_eq failed at late_core_wbtest.mbt:263") }
           if !(collections::arr_filter(frames, fn(f) { f.0 < 60.0 && f.2 != "ws1" }) == []) { panic("assert_eq failed at late_core_wbtest.mbt:264") }
           if !(collections::arr_filter(frames, fn(f) { f.0 > 60.0 && (f.2 != "ws2" || f.3 != "ws2") }) == []) { panic("assert_eq failed at late_core_wbtest.mbt:265") }
@@ -303,7 +308,7 @@ test "a workspace switched and switched back: each workspace's chats subscribed 
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfpages::switch_workspace(src, "ws1") })
   t.run_for(sfbase::switch_wait_ms + ui::move_most_ms * 2.0)
   let back = wire_chats(heard)
-  if !((there, back) == (["sub ws1", "sub ws2", "unsub ws1"], ["sub ws1", "sub ws2", "unsub ws1", "sub ws1", "unsub ws2"])) { panic("assert_eq failed at late_core_wbtest.mbt:305") }
+  if !((there, back) == (["sub ws1", "sub ws1 arc", "sub ws2", "sub ws2 arc", "unsub ws1 arc", "unsub ws1"], ["sub ws1", "sub ws1 arc", "sub ws2", "sub ws2 arc", "unsub ws1 arc", "unsub ws1", "sub ws1", "sub ws1 arc", "unsub ws2 arc", "unsub ws2"])) { panic("assert_eq failed at late_core_wbtest.mbt:305: " + there.join(", ") + " | " + back.join(", ")) }
 }
 
 ///|

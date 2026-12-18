@@ -127,7 +127,7 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
   // the next run)
   match prefs {
     Some(_) => {
-      let on = settings::feature_from(prefs, "commaLook")
+      let on = comma_look_from(prefs)
       sf::set_comma_look(on)
       cached_comma_look.v = on
       if told_comma_look.v != Some(on) {
@@ -243,10 +243,10 @@ pub fn note_workspace_pref(ws : String) -> Unit {
 // moved to 00_init_order.pion: told_list_query_pref
 
 ///|
-/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or default `"all"` + `""`) and
-/// forwards changes to `on_list_query_pref` once.
+/// Records the active workspace's list `filter` and `group_by` (empty when `ws == ""` or the default `"all"`, which
+/// frame 0 always asks) and forwards changes to `on_list_query_pref` once.
 pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> Unit {
-  let encoded = if ws == "" || (filter == "all" && group_by == "") {
+  let encoded = if ws == "" || filter == "all" {
     ""
   } else {
     ws + "|" + filter + "|" + group_by
@@ -263,8 +263,9 @@ pub fn note_list_query_pref(ws : String, filter : String, group_by : String) -> 
 }
 
 ///|
-/// Parses `cached_list_query` for workspace `ws`, returning `Some(ListQuery)` only when `ws` matches, `filter` and
-/// `group_by` are allowlisted, and the query differs from the default `"all"` time-mode list.
+/// Parses `cached_list_query` for workspace `ws`, returning the Arc list of its `filter` only when `ws` matches, `filter`
+/// is allowlisted and not the default `"all"` (frame 0 asks that one always), and `group_by` is `"arc"` (or `""`, an
+/// earlier run's list, which is the Arc sidebar's now).
 pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   if ws == "" || cached_list_query.v == "" {
     return Option::None
@@ -277,10 +278,10 @@ pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   let group_by = parts[2]
   let valid_filter = filter == "all" || filter == "mine" || filter == "watching" || filter == "hidden"
   let valid_group = group_by == "" || group_by == "arc"
-  if !valid_filter || !valid_group || (filter == "all" && group_by != "arc") {
+  if !valid_filter || !valid_group || filter == "all" {
     return Option::None
   }
-  Some(ListQuery::{ filter: filter, group_by: group_by, tag: None, unread: false })
+  Some(arc_list_query(filter))
 }
 
 ///|
@@ -304,10 +305,21 @@ fn glass_material_of(chosen : String) -> ui::GlassMaterial {
 }
 
 ///|
+/// Whether the app is in Comma's look as `prefs` say (their `features`), or before they come (none) as the host kept it
+/// from the last run (cached_comma_look): the frame's glass, theme and dark read it alike from the first frame, never a
+/// frame of liquid glass before the prefs say solid.
+fn comma_look_from(prefs : Option[codec::Json]) -> Bool {
+  match prefs {
+    Some(_) => settings::feature_from(prefs, "commaLook")
+    Option::None => cached_comma_look.v
+  }
+}
+
+///|
 /// The host uses this mode before prefs arrive on the next launch. Keep a
 /// system preference as such and never persist an in-progress Studio preview.
 fn effective_theme_pref(prefs : Option[codec::Json]) -> String {
-  if settings::feature_from(prefs, "commaLook") {
+  if comma_look_from(prefs) {
     match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
       Some(.Dark) | Some(.SignalDark) => return "dark"
       Some(.Custom) => return comma_studio_from(prefs).scheme.pref_id()
@@ -331,9 +343,9 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   })
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by Invar
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
-  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
+  ui::set_glass_material(if comma_look_from(prefs) { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"))) })
   // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
-  ui::set_glass_edge_blurs(settings::feature_from(prefs, "commaLook"))
+  ui::set_glass_edge_blurs(comma_look_from(prefs))
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)
@@ -530,12 +542,13 @@ pub fn attend(src : Source, workspace : String, new_chat : Bool) -> Unit {
 }
 
 ///|
-/// `client.focus` told the core with `params` by the window whose tree tells it (current_window_id): the first's as a
-/// UI of one window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the
-/// chat it shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it
-/// closes (focus_window_closed). Never with Source.readonly.
+/// `client.focus` told the core with `params` by the window whose tree tells it (@ui.reactive_window_id: a binding of
+/// one window's tree read again while another window is in place tells it as its own): the first's as a UI of one
+/// window tells it (no `window`), any other's with its id (`window`), so that each window's attention and the chat it
+/// shows are kept apart (the core's Attend by window: client/core-ts attend.ts), the window let go of as it closes
+/// (focus_window_closed). Never with Source.readonly.
 pub fn focus_said(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
-  focus_said_of(src, ui::current_window_id(), params)
+  focus_said_of(src, ui::reactive_window_id(), params)
 }
 
 ///|
@@ -556,6 +569,9 @@ pub fn focus_said_of(src : Source, wid : Int, params : collections::OrderedMap[S
 pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
   // (a page alone's window, or a workspace's own: window_shell.pion)
   guard wid > 0 && !src.read_only && (window_here_page(wid) is Some(_) || window_shell_of(wid) == wid) else { return }
+  // (closing: no more a window of the run, the host's word on it gone (@ui.window_visible_of false); its `closed` says
+  // the rest, what it showed handed on before it (window.pion's window_here_gone), never a moment told hidden first)
+  guard collections::arr_iter(ui::windows_open_here()).any(fn(w) { w.0 == wid }) else { return }
   let visible = ui::window_visible_of(wid)
   let focused = ui::window_focused_of(wid)
   if collections::ordered_map_get_mapkey(window_attention, wid) == Some((visible, focused, workspace)) {
@@ -570,6 +586,7 @@ pub fn attend_window(src : Source, wid : Int, workspace : String) -> Unit {
 /// attention and of the chat it showed let go of (`client.focus {window, closed}`), its alone, where it told any.
 fn focus_window_closed(wid : Int) -> Unit {
   window_attention.remove(wid)
+  chat_focus_pending_handoffs.remove(wid)
   guard collections::ordered_map_get_mapkey(focus_windows, wid) is Some(src) else { return }
   focus_windows.remove(wid)
   guard !src.read_only else { return }
@@ -860,6 +877,8 @@ fn app_frame_reset() -> Unit {
   attention.src = Option::None
   window_attention.clear()
   focus_windows.clear()
+  chat_focus_pending_handoffs.clear()
+  chat_held_beside_places.clear()
   cellular_pending.v = Option::None
   share_over.set(false)
 }
@@ -994,7 +1013,7 @@ fn comma_studio_shown(prefs : Option[codec::Json]) -> sf::CommaStudio {
 }
 
 pub fn comma_dark_from(prefs : Option[codec::Json], sys : Bool, fallback : Bool) -> Bool {
-  if !settings::feature_from(prefs, "commaLook") { return fallback }
+  if !comma_look_from(prefs) { return fallback }
   match sf::comma_theme_choice_of(settings::pref_from(prefs, "commaTheme")) {
     Some(k) => sf::comma_theme_is_dark(k, comma_studio_shown(prefs), sys)
     None => fallback

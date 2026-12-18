@@ -69,6 +69,26 @@ fn signin_origin(raw : String) -> String {
   url.scheme()+"://"+url.host_and_port()
 }
 
+fn BrowserManager::signin_tab_alive(self : BrowserManager, w : World, session : String, target : String) -> Result[Bool,String] {
+  let prefix = "browser:"
+  let target = if target.starts_with(prefix) { target.slice(prefix.length(),target.length()) } else { target }
+  if target == "" { return Ok(false) }
+  let config = chrome_browser_setting(self.data_dir)
+  let install = farview_install(w,config,self.farview_bin)
+  if browser_engine(self.data_dir,session,config,install) is browser_proto::BrowserEngine::Farview {
+    for tab in self.tabs.get(session).unwrap_or([]) {
+      if tab.active() && tab.id == target { return Ok(true) }
+    }
+    return Ok(false)
+  }
+  if let (Some(chrome),Some(context)) = (self.chrome.running(),self.chrome.contexts.get(session)) {
+    for row in chrome_tabs(w,chrome,context)? {
+      if tab_string(row,"targetId") == target { return Ok(true) }
+    }
+  }
+  Ok(false)
+}
+
 fn BrowserManager::signin_tab(self : BrowserManager, w : World, session : String, target : String, site : String) -> Result[SigninTab,String] {
   let prefix = "browser:"
   let target = if target.starts_with(prefix) { target.slice(prefix.length(),target.length()) } else { target }
@@ -127,6 +147,12 @@ fn signin_look(w : World, tab : SigninTab) -> Result[base_codec::Json,String] {
   let script = signin_inspect_script()
   if tab.agent > 0 { farview_agent_json(w,tab.agent,tab.stop,FarviewAgentCommand::Eval(script)) }
   else { chrome_signin_evaluate(w,tab,fn(eval : (String) -> Result[base_codec::Json,String]) -> Result[base_codec::Json,String] { eval(script) }) }
+}
+
+pub fn ConnectsHandle::signin_tab_alive(self : ConnectsHandle, session : String, target : String) -> Result[Bool,String] {
+  let answer : Channel[Result[Bool,String]] = Channel::new(1)
+  if !self.browser.try_send(BrowserCmd::SigninTabAlive(session,target,answer)) { return Err("the station's browser is busy or stopping") }
+  answer.recv().unwrap_or(Err("the station's browser stopped"))
 }
 
 pub fn ConnectsHandle::find_signin_page(self : ConnectsHandle, w : World, session : String, target : String, site : String) -> Result[SigninPage,String] {

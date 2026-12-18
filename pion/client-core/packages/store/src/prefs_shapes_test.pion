@@ -1,4 +1,4 @@
-// `prefs.set` of the fields `client/core-ts/src/prefs.ts` keeps that the patch engine had refused: `listGroups`,
+// `prefs.set` of the fields `client/core-ts/src/prefs.ts` keeps that the patch engine had refused:
 // `groupCollapsed`, `groundTint`, `glass`, `screenBitrate`, `screenChroma444`, `screenGamepadMouse`, `typography`, and
 // the checks `set` makes of what it keeps.
 
@@ -42,13 +42,10 @@ fn ps_field(j : base_codec::Json, k : String) -> String {
   }
 }
 
-test "prefs.set: listGroups and groupCollapsed kept by workspace as prefs.ts keeps them" {
+test "prefs.set: listGroups refused (the Arc sidebar the one list), groupCollapsed kept by workspace as prefs.ts keeps them" {
   let empty = base_codec::json_obj([])
-  let a = ps_ok(empty, "{\"listGroups\":{\"ws1\":\"project\"}}")
-  ps_must(ps_field(a, "listGroups") == "{\"ws1\":\"project\"}", "kept: " + ps_field(a, "listGroups"))
-  ps_must(ps_err(a, "{\"listGroups\":{\"ws1\":\"time\"}}") == "invalid:listGroups.ws1", "only project")
-  let b = ps_ok(a, "{\"listGroups\":{\"ws1\":null}}")
-  ps_must(ps_field(b, "listGroups") == "{}", "null takes it back: " + ps_field(b, "listGroups"))
+  ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":\"project\"}}") == "unknown_field:listGroups", "listGroups retired")
+  ps_must(ps_err(empty, "{\"listGroups\":{\"ws1\":null}}") == "unknown_field:listGroups", "listGroups retired, null too")
   // collapsed groups: deduped, normalized; the default deletes the entry
   let c = ps_ok(empty, "{\"groupCollapsed\":{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:a\\\",\\\"p:b\\\"],\\\"y\\\":1}\"}}")
   ps_must(ps_field(c, "groupCollapsed") == "{\"ws1\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"p:a\\\",\\\"p:b\\\"]}\"}", "normalized: " + ps_field(c, "groupCollapsed"))

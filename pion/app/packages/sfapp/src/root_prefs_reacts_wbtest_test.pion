@@ -468,5 +468,12 @@ test "Comma host theme cache follows the saved mode and ignores Studio previews"
   sfbase::on_theme_pref.v = Some(fn(mode) { saved.push(mode) })
   rpr_must(sfbase::appearance_from_prefs(None, false) && sf::theme().dark && sf::comma_look_now(), "cold start must use cached Comma dark on a light system")
   rpr_must(saved.is_empty(), "cold start must not write before prefs arrive")
+  // (and its glass solid from that first frame: no frame of liquid glass before the prefs say Comma's look; the look
+  // kept off, the glass as chosen)
+  rpr_must(ui::glass_material() is .Solid, "cold start in Comma's look: solid glass")
+  fresh_app()
+  sfbase::cached_comma_look.v = false
+  sfbase::appearance_from_prefs(None, false) |> ignore
+  rpr_must(!(ui::glass_material() is .Solid) && !sf::comma_look_now(), "cold start kept off: the glass chosen")
   fresh_app()
 }

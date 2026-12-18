@@ -747,6 +747,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["makers", vec("ModelMaker"), { default: true, doc: "The makers of its options, in the order their models come, none known last: what the list of\nthem all is grouped by." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when this station is unprotected in a safe-mode workspace, so accounts and models shared from protected stations cannot reach it. Absent otherwise." }],
     ["partial", opt("bool"), { skipNone: true, doc: "A Hub connect's (`<workspace>/hub`): the model picked runs on its runtime on some of the stations it routes to alone." }],
+    ["runtimesMissing", opt(vec("RuntimeKind")), { skipNone: true, doc: "Those of `runtimes` the station has not installed (its overview's `updates`): offered greyed, with a way to\nits settings to install them. Omitted when none." }],
+    ["unrunnable", opt("u32"), { skipNone: true, doc: "How many of its models none of whose runtimes is installed on the station: left out of `options`, or listed\nthere marked `unrunnable` after `pick.set {showUnrunnable:true}` (reset each time the panel opens). Omitted when none." }],
+    ["showUnrunnable", opt("bool"), { skipNone: true, doc: "Those models are listed (`pick.set {showUnrunnable:true}`). Omitted when not." }],
   ], { doc: "A model control (the `pick` topic): what runs it now (`value`), what is picked in its panel so far (`draft`,\nuntil `pick.save`), and what they say. An account kept to that does not run the model picked gives way to the\nstation's pick, said so (`dropped`, `force`)." }),
   ContextLevel: struct([
     ["id", "String", { doc: "Its tokens in digits; \"\" the model's whole window." }],
@@ -780,6 +783,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["usualText", opt("String"), { default: true, said: true, doc: "That in words after its name (DSH · 高 · Fast): the runtime by its short name (CC, DSH) where it\nruns on more than one, how hard it thinks unless the model's own, Fast; none, nothing to say." }],
     ["usualMost", opt("String"), { default: true, said: true, doc: "The widest `usualText` this option can show as a non-current row under open-panel parameter toggles\n(runtime, effort, TUI, speed including Ultrafast fallback, context, and account narrowing); used by UIs to\nkeep popover width stable without parsing `usualText`." }],
     ["liked", "bool", { default: true, doc: "In a model control: starred (`pick.like`), kept on this device for the workspace." }],
+    ["unrunnable", opt("bool"), { skipNone: true, doc: "In a model control: none of its runtimes is installed on the station, so it cannot run there now." }],
   ], { doc: "A model a station can run, as a model control lists it: its maker, the runtimes it runs on, where it comes from. The\ncore's own option (views/models.ts, choose.ts reads it) has more: for each runtime how hard it can think, how much\ncontext it can be kept to and the accounts that run it (with their allowances: 44 KB of a `pick` of 29 models at a\nworkspace's real size, the same accounts under each model), its whole window, the profile borrowing it would share.\nWhat the control's panel says of the one picked is its `PickView`'s." }),
   ModelMaker: struct([
     ["id", "String", { doc: "As ModelOption `maker.id` names it; \"\" for those of none known." }],

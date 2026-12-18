@@ -149,6 +149,9 @@ def _find_kept_names(files: Iterable[str], candidate_names: set[str]) -> set[str
     for path in files:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
+        # (every form either pattern names holds `_kept` or `.keep`: a file with neither has none)
+        if "_kept" not in text and ".keep" not in text:
+            continue
         for m in KEPT_CALL_RE.finditer(text):
             kept.add(m.group(1))
         for m in KEPT_BLOCK_RE.finditer(text):
@@ -203,7 +206,8 @@ def _classify_mutable_decl(type_part: str, rhs: str, mut_structs: set[str]) -> t
         if MUTABLE_TYPE_RE.search(type_part):
             return ("type", f"mutable type `{type_part}`")
         for sname in mut_structs:
-            if re.search(rf"\b{re.escape(sname)}\b", type_part):
+            # (a name the type does not hold at all is not in it as a word either)
+            if sname in type_part and re.search(rf"\b{re.escape(sname)}\b", type_part):
                 return ("struct", f"mutable struct `{sname}`")
         return None
     if MUTABLE_INIT_RE.search(rhs):
@@ -211,7 +215,7 @@ def _classify_mutable_decl(type_part: str, rhs: str, mut_structs: set[str]) -> t
     if rhs.startswith("["):
         return ("array", "mutable array literal")
     for sname in mut_structs:
-        if re.search(rf"\b{re.escape(sname)}\s*::", rhs):
+        if sname in rhs and re.search(rf"\b{re.escape(sname)}\s*::", rhs):
             return ("struct", f"mutable struct `{sname}` initializer")
     return None
 

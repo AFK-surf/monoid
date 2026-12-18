@@ -1,4 +1,4 @@
-// `profile_row` as the accounts' rows keep it (`kept_rows.pion`, its making version 11), on real SQLite: what a read
+// `profile_row` as the accounts' rows keep it (`kept_rows.pion`, its making version 12), on real SQLite: what a read
 // of them asks first (the rows' digest, the revision of the profiles' part they were made of, what the list reads of
 // that part beside them) stands before the rows' text, so a read whose memo holds every station's rows asks none of
 // their pages, none of the profiles' part and none of the overview; a database of the rows as made before is emptied
@@ -90,7 +90,7 @@ test "profile_row keeps the digest, revision and meta before the rows, and an ol
   let older = sci_open(s, "prm-made")
   prm_must(prm_count(older, "SELECT count(*) FROM pragma_table_info('profile_row') WHERE name = 'meta'") == 1, "made again with its meta")
   prm_must(prm_count(older, "SELECT count(*) FROM profile_row") == 0, "nothing of the older rows kept")
-  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '11'") == 1, "its making version")
+  prm_must(prm_count(older, "SELECT count(*) FROM meta WHERE key = 'kept profile_row' AND value = '12'") == 1, "its making version")
   prm_must(prm_parts(older, "w1", views::ProfilePartsMemo::new()) == again, "read as before")
   older.close()
   s.dispose()

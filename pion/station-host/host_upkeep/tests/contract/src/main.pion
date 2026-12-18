@@ -89,6 +89,9 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "copies-live" {
     match copies_live_all(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && (args[1] == "copies-live-close-delete" || args[1] == "copies-live-close-reuse") {
+    match copies_live_close_handover(w,args[2],args[1] == "copies-live-close-reuse") { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "copies-heap-bounded" {
     match copies_heap_bounded_only(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }

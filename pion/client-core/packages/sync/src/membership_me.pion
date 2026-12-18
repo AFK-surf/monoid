@@ -218,7 +218,7 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
-    } else if k == "org" || k == "ui_config" || k == "garden" || (is_non_manager && (k == "provision_keys" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
+    } else if k == "org" || k == "ui_config" || k == "garden" || (is_non_manager && (k == "provision_keys" || k == "operator_provision" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
       ()
     } else if k == "emoji" {
       match me_emoji {

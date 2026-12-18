@@ -399,11 +399,24 @@ test "usage_groups_cache: nothing read or kept within a write, a hand-begun or o
     let (f, d, h, _) = ugc_agrees(db, sp.0, sp.1, sp.2, None, past_q, "not kept " + sp.0.to_string() + " " + sp.2.to_string())
     debug_assert(f == 0 && d == 0 && h == 0, "nothing kept: " + sp.2.to_string())
   }
-  // More days than are kept: those not kept read each time, never cut, and what was kept stays.
+  // More days than are kept with empty days before the oldest quarter: clamped to oldest_quarter and hits cache.
   for _ in 0..<2 {
-    let (f, d, h, _) = ugc_agrees(db, ugc_midnight(-60L, 0L), top, 0L, None, past_q, "past the bounds")
-    debug_assert(f == 1 && d == 60 && h == 0, "the 60 days not kept read: " + d.to_string())
+    let (f, d, h, past) = ugc_agrees(db, ugc_midnight(-150L, 0L), top, 0L, None, past_q, "clamped empty past")
+    debug_assert(f == 0 && d == 0 && h == 1 && past == 0, "clamped to oldest quarter hits cache: " + f.to_string() + " " + d.to_string() + " " + h.to_string())
   }
+  // Real data spanning more than USAGE_KEPT_MAX_DAYS (140+ days): falls back to whole without breaking existing cache.
+  let wide = ugc_store(w, "ugc-wide")
+  ugc_call(wide, "c-old-140", ugc_midnight(-115L, 0L) + 1000L, "sw", "claude-opus-5-5", 1)
+  readops_local::clear_usage_groups_cache()
+  let (fw0, dw0, _, _) = ugc_agrees(wide, from, top, 0L, None, past_q, "wide warm 31d")
+  debug_assert(fw0 == 1 && dw0 == UGC_TODAY.to_int(), "wide 31d cached")
+  for _ in 0..<2 {
+    let (fw, dw, hw, _) = ugc_agrees(wide, ugc_midnight(-115L, 0L), top, 0L, None, past_q, "wide 146d over bound")
+    debug_assert(fw == 0 && dw == 0 && hw == 0, "over 128d real span falls back to whole: " + fw.to_string() + " " + dw.to_string() + " " + hw.to_string())
+  }
+  let (fw1, _, hw1, pw1) = ugc_agrees(wide, from, top, 0L, None, past_q, "wide 31d cache preserved")
+  debug_assert(fw1 == 0 && hw1 == 1 && pw1 == 0, "over-bound fallback keeps existing 31d cache")
+  wide.close()
   // A store of no file of its own.
   let mem = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(mem).is_ok(), "schema")
@@ -416,5 +429,186 @@ test "usage_groups_cache: nothing read or kept within a write, a hand-begun or o
   readops_local::clear_usage_groups_cache()
   let (fo, _, ho, _) = ugc_agrees(db, from, top, 0L, None, past_q, "no totals")
   debug_assert(fo == 0 && ho == 0, "read whole with no totals")
+  db.close()
+}
+
+/// Inserts a session through the real `station_store::insert_session_in` path (`Db::run_usage_session`).
+fn ugc_session(db : sql_db::Db, key : String, ws : Option[String]) -> Unit {
+  let row = station_store::NewSession::{ ..station_store::new_session(key, "chat", key, "claude", "cc", "/w", key, 1000L, 1000L), ws: ws }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::insert_session_in(t, row) }) {
+    Ok(_) => ()
+    Err(e) => panic("insert_session_in " + key + ": " + e.message)
+  }
+}
+
+test "usage_groups_cache: insert_session_in for a new session keeps past days across all viewers and probes at most once" (w : World) {
+  let db = ugc_store(w, "ugc-new-sess")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  let mut idx = 0
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let (f0, d0, _, _) = ugc_agrees(db, from, top, 0L, v, past_q, what + " cold")
+    debug_assert(f0 == 1 && d0 == UGC_TODAY.to_int(), what + ": cold fill")
+    let hgen = sql_db::usage_15m_hist_gen()
+    let sgen = sql_db::usage_15m_sess_gen()
+    idx += 1
+    ugc_session(db, "fresh-" + idx.to_string(), Some("W"))
+    debug_assert(sql_db::usage_15m_hist_gen() == hgen, what + ": insert_session_in must not move usage_15m_hist_gen")
+    debug_assert(sql_db::usage_15m_sess_gen() == sgen + 1, what + ": insert_session_in moves usage_15m_sess_gen")
+    let p0 = readops_local::usage_groups_cache_probes()
+    let (f1, _, h1, past1) = ugc_agrees(db, from, top, 0L, v, past_q, what + " after new session")
+    let p1 = readops_local::usage_groups_cache_probes()
+    debug_assert(f1 == 0 && h1 == 1 && past1 == 0, what + ": past days kept after new session")
+    let want_probe = match v { None => 0; Some(_) => 1 }
+    debug_assert(p1 - p0 == want_probe, what + ": probe count on 1st read " + (p1 - p0).to_string())
+    // Second read after sess_gen advanced: 0 probes even though filled == 0.
+    let (f2, _, h2, past2) = ugc_agrees(db, from, top, 0L, v, past_q, what + " 2nd read after new session")
+    let p2 = readops_local::usage_groups_cache_probes()
+    debug_assert(f2 == 0 && h2 == 1 && past2 == 0, what + ": 2nd read still hits")
+    debug_assert(p2 == p1, what + ": 2nd read runs 0 probes, got " + (p2 - p1).to_string())
+  }
+  db.close()
+}
+
+test "usage_groups_cache: orphan past-day usage re-attributed by insert_session_in is seen at once" (w : World) {
+  let db = ugc_store(w, "ugc-orphan")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  // Insert yesterday's usage for a session that does not exist yet (lands in scope='').
+  ugc_call(db, "c-orphan-1", ugc_midnight(UGC_TODAY - 1L, 0L) + 3600000L, "s-orphan", "claude-opus-5-5", 11)
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  let v_home = Some(readops_local::Viewer::{ workspace: "W", home: true })
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, from, top, 0L, v_w, past_q, "W cold")
+  let _ = ugc_agrees(db, from, top, 0L, v_home, past_q, "home cold")
+  let _ = ugc_agrees(db, from, top, 0L, None, past_q, "all cold")
+  let before_w = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  let hgen = sql_db::usage_15m_hist_gen()
+  // Creating s-orphan in workspace W fires usage_15m_session_add trigger, moving yesterday's row to scope='W'.
+  ugc_session(db, "s-orphan", Some("W"))
+  debug_assert(sql_db::usage_15m_hist_gen() == hgen, "insert_session_in keeps hist_gen")
+  let (fw, _, hw, _) = ugc_agrees(db, from, top, 0L, v_w, past_q, "W after orphan adopted")
+  debug_assert(fw == 1 && hw == 0, "W must rebuild on adopted orphan row")
+  let after_w = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  debug_assert(after_w != before_w, "W output must include newly attributed orphan row")
+  let (fh, _, hh, _) = ugc_agrees(db, from, top, 0L, v_home, past_q, "home after orphan adopted")
+  debug_assert(fh == 1 && hh == 0, "home probe sees orphan row and rebuilds")
+  let (fa, _, ha, pa) = ugc_agrees(db, from, top, 0L, None, past_q, "all after orphan adopted")
+  debug_assert(fa == 0 && ha == 1 && pa == 0, "global view unaffected by scope change")
+  db.close()
+}
+
+test "usage_groups_cache: from = 0 (all time) clamps to oldest_quarter, hits cache, and sees backfilled earlier day" (w : World) {
+  let db = ugc_store(w, "ugc-alltime")
+  let top = readops_local::i64_top()
+  let past_q = ugc_today_q(0L)
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let what = ugc_viewer_name(v)
+    let (f0, d0, _, _) = ugc_agrees(db, 0L, top, 0L, v, past_q, what + " all-time cold")
+    debug_assert(f0 == 1 && d0 == UGC_TODAY.to_int(), what + ": all-time scans only actual 31 days, got " + d0.to_string())
+    let (f1, _, h1, past1) = ugc_agrees(db, 0L, top, 0L, v, past_q, what + " all-time warm")
+    debug_assert(f1 == 0 && h1 == 1 && past1 == 0, what + ": all-time 2nd read hits cache with 0 past scans")
+  }
+  // Backfill an earlier day (-40): must be visible at once on next all-time read.
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, 0L, top, 0L, None, past_q, "all cold before backfill")
+  let before = ugc_text(readops_local::usage_groups(db, 0L, top, 0L, None))
+  ugc_call(db, "c-backfill-40", ugc_midnight(-40L, 0L) + 1000L, "sw", "claude-opus-5-5", 3)
+  let (fb, db_days, hb, _) = ugc_agrees(db, 0L, top, 0L, None, past_q, "all after backfill -40")
+  debug_assert(fb == 1 && hb == 0 && db_days == (UGC_TODAY + 40L).to_int(), "backfilled day -40 scanned: " + db_days.to_string())
+  let after = ugc_text(readops_local::usage_groups(db, 0L, top, 0L, None))
+  debug_assert(after != before, "backfilled day -40 visible at once")
+  let (fb2, _, hb2, pb2) = ugc_agrees(db, 0L, top, 0L, None, past_q, "all warm after backfill")
+  debug_assert(fb2 == 0 && hb2 == 1 && pb2 == 0, "warm hit after backfill")
+  db.close()
+}
+
+test "usage_groups_cache: midnight crossing combined with insert_session_in" (w : World) {
+  let db = ugc_store(w, "ugc-mid-sess")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, from, top, 0L, v_w, ugc_today_q(0L), "cold")
+  // Cross midnight + create clean new session: only yesterday scanned, 31 earlier days kept.
+  ugc_record(db, ugc_write("tmr-1", (ugc_midnight(UGC_TODAY + 1L, 0L) + 60000L).to_double(), 5.0, 0.0))
+  ugc_session(db, "s-mid-clean", Some("W"))
+  let q_tmr = ugc_midnight(UGC_TODAY + 1L, 0L) / 900000L
+  let (f1, d1, _, _) = ugc_agrees(db, from, top, 0L, v_w, q_tmr, "midnight + clean session")
+  debug_assert(f1 == 1 && d1 == 1, "only yesterday read: " + f1.to_string() + " " + d1.to_string())
+  let (f2, _, h2, p2) = ugc_agrees(db, from, top, 0L, v_w, q_tmr, "midnight + clean warm")
+  debug_assert(f2 == 0 && h2 == 1 && p2 == 0, "warm after midnight + clean session")
+  // Cross another midnight + adopt an orphan that had usage on UGC_TODAY + 1L (now < new tail_q0).
+  ugc_call(db, "c-mid-orphan", ugc_midnight(UGC_TODAY + 1L, 0L) + 120000L, "s-mid-orphan", "claude-opus-5-5", 2)
+  let _ = ugc_agrees(db, from, top, 0L, v_w, q_tmr, "warm before 2nd midnight")
+  ugc_record(db, ugc_write("tmr-2", (ugc_midnight(UGC_TODAY + 2L, 0L) + 60000L).to_double(), 5.0, 0.0))
+  ugc_session(db, "s-mid-orphan", Some("W"))
+  let q_tmr2 = ugc_midnight(UGC_TODAY + 2L, 0L) / 900000L
+  let (f3, _, h3, _) = ugc_agrees(db, from, top, 0L, v_w, q_tmr2, "2nd midnight + orphan adopted")
+  debug_assert(f3 == 1 && h3 == 0, "adopted orphan from yesterday detected across midnight")
+  db.close()
+}
+
+test "usage_groups_cache: >256 insert_session_in ring overflow rebuilds safely with no staleness" (w : World) {
+  let db = ugc_store(w, "ugc-ring-overflow")
+  let top = readops_local::i64_top()
+  let from = ugc_midnight(0L, 0L)
+  let past_q = ugc_today_q(0L)
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  ugc_call(db, "c-ring-orphan", ugc_midnight(UGC_TODAY - 2L, 0L) + 5000L, "s-ring-0", "claude-opus-5-5", 1)
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, from, top, 0L, v_w, past_q, "cold before overflow")
+  let before = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  for i in 0..<260 {
+    ugc_session(db, "s-ring-" + i.to_string(), Some("W"))
+  }
+  let (f1, _, h1, _) = ugc_agrees(db, from, top, 0L, v_w, past_q, "after 260 sessions overflow")
+  debug_assert(f1 == 1 && h1 == 0, "ring overflow forces safe rebuild")
+  let after = ugc_text(readops_local::usage_groups(db, from, top, 0L, v_w))
+  debug_assert(after != before, "s-ring-0 orphan row seen after overflow rebuild")
+  let (f2, _, h2, p2) = ugc_agrees(db, from, top, 0L, v_w, past_q, "warm after overflow rebuild")
+  debug_assert(f2 == 0 && h2 == 1 && p2 == 0, "warm hit after overflow rebuild")
+  db.close()
+}
+
+test "usage_groups_cache: session probe hits COVERING INDEX usage_15m_session and oldest_quarter hits index" (w : World) {
+  let db = ugc_store(w, "ugc-eqp-new")
+  let top = readops_local::i64_top()
+  let past_q = ugc_today_q(0L)
+  for v in ugc_viewers() {
+    readops_local::clear_usage_groups_cache()
+    let seen_min : Array[(String, Array[base_codec::Json])] = []
+    db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if s.starts_with("SELECT MIN") { seen_min.push((s, p)) }
+    }))
+    let _ = readops_local::usage_groups(db, 0L, top, 0L, v)
+    db.set_query_observer(None)
+    debug_assert(seen_min.length() == 1, "oldest_quarter ran once for all-time: " + ugc_viewer_name(v))
+    let min_plan = rpl_plan(db, seen_min[0].0, seen_min[0].1)
+    debug_assert(!min_plan.contains("SCAN usage_15m") && !min_plan.contains("TEMP B-TREE"), "oldest_quarter plan: " + min_plan)
+    if seen_min[0].0.contains("UNION ALL") {
+      debug_assert(min_plan.split("SEARCH usage_15m USING PRIMARY KEY").length() == 3, "oldest_quarter two seeks: " + min_plan)
+    }
+  }
+  // Verify sessions_stand probe uses COVERING INDEX usage_15m_session.
+  let v_w = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  readops_local::clear_usage_groups_cache()
+  let _ = ugc_agrees(db, ugc_midnight(0L, 0L), top, 0L, v_w, past_q, "eqp warm")
+  ugc_session(db, "s-eqp-probe", Some("W"))
+  let seen_probe : Array[(String, Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("json_each(?1)") && s.contains("usage_15m") { seen_probe.push((s, p)) }
+  }))
+  let _ = readops_local::usage_groups(db, ugc_midnight(0L, 0L), top, 0L, v_w)
+  db.set_query_observer(None)
+  debug_assert(seen_probe.length() == 1, "session probe ran once")
+  let probe_plan = rpl_plan(db, seen_probe[0].0, seen_probe[0].1)
+  debug_assert(probe_plan.contains("COVERING INDEX usage_15m_session"), "probe must hit COVERING INDEX usage_15m_session: " + probe_plan)
+  debug_assert(!probe_plan.contains("SCAN usage_15m") && !probe_plan.contains("TEMP B-TREE"), "probe no scan/temp: " + probe_plan)
   db.close()
 }

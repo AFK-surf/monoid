@@ -515,7 +515,7 @@ fn Remoting::jobs_ports(self : Remoting) -> station_sessions_host::JobsHostPorts
     pid_alive:fn(pid : Int, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(base_codec::json_bool(alive(pid,false)))) },
     pressure:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit { reply(Ok(nullable_text(self.host_pressure().unwrap_or("")))) },
     read_exit:fn(id : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(opt_int(self.jobs.read_exit_file(id))))
+      reply(Ok(opt_int(self.jobs.read_exit_for_relaunch(id))))
     },
     recorded_groups:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let out : Array[base_codec::Json] = []

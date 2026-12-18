@@ -457,6 +457,10 @@ pub fn side_toggle(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 /// others what they read as they are first drawn (side_tab_asks), through press_wait (sfbase's open_answered:
 /// open_hold_ms at most, given up as the chat is left); one there already, brought to the front at once.
 pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  // (never 后台任务 where the workspace's org hid it from the person, whatever asked it)
+  if tab == "jobs" && !sfbase::jobs_allowed_at(r.station) {
+    return
+  }
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
     return

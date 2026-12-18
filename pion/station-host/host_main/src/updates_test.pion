@@ -226,6 +226,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
   let u = Updates::{
     data: "/tmp/nonexistent-ov-test",
     app: "/tmp/nonexistent-ov-test/app",
+    station_only: false,
     door: host_upkeep::UpdatesDoor::new(),
     stop: host_runtime::CancelToken::new(),
     works: Works::{ done: Mutex::new([]) },

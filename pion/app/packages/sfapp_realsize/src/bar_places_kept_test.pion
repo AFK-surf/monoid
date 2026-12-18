@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "core"
 import "dmath"
@@ -392,6 +393,26 @@ test "bar places kept: 用量 comes back scrolled where it was left" {
 }
 
 ///|
+/// The first chat of the first folder of Home's list (the Arc sidebar's) gone from it, as an archive tells the list;
+/// whether that list was held.
+fn kept_arc_dropped(c : sfrealsize::RealSizeChanging) -> Bool {
+  for i, way in c.ways() {
+    guard sfrealsize::real_size_way(way.0, way.1) == "chats groupBy=arc" else { continue }
+    guard sfrealsize::real_size_value(way.0, way.1) is Some(codec::Json::Object(v)) &&
+    v.get("groups") is Some(codec::Json::Array(groups)) &&
+    collections::arr_get(groups, 0) is Some(codec::Json::Object(g)) &&
+    g.get("key") is Some(gkey) &&
+    g.get("items") is Some(codec::Json::Array(items)) &&
+    collections::arr_get(items, 0) is Some(codec::Json::Object(item)) &&
+    item.get("station") is Some(station) && item.get("id") is Some(id) else { continue }
+    let drop = codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("items")])), ("key", codec::Json::Array([codec::Json::String("station"), codec::Json::String("id")])), ("drop", codec::Json::Array([station, id]))]))
+    c.put(i, codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::Array([codec::Json::String("groups")])), ("key", codec::Json::Array([codec::Json::String("key")])), ("patch", gkey), ("ops", codec::Json::Array([drop]))]))]))
+    return true
+  }
+  false
+}
+
+///|
 /// Each change of the real workspace's chats' lists taken (by every cause, real_size_changed's), or with `back` each
 /// put back as it was first; whether any was.
 fn kept_chats_changed(c : sfrealsize::RealSizeChanging, back : Bool) -> Bool {
@@ -432,6 +453,9 @@ test "bar places kept: Home's rows changed as it rested are there at once as it 
     // (changed again while it is the page shown: its rows make their way as ever)
     t.run_for(sfapptest::kept_switch_over_ms)
     if !(kept_chats_changed(c, true)) { panic("assertion failed at bar_places_kept_test.mbt:447: expected true") }
+    // (the Arc list's changes of the real workspace keep each chat where it stands in its folder: one archived there
+    // moves the rows under it)
+    if !(kept_arc_dropped(c)) { panic("no Arc list held on Home") }
     t.run_for(ui::frame_period_default)
     if !(sfpages::rows_rest() > t.time()) { panic("assertion failed at bar_places_kept_test.mbt:449: kept \{kept}: rows moving as the list changes in view") }
   }

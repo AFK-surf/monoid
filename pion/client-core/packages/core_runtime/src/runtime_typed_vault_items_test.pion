@@ -48,7 +48,7 @@ test "runtime: vault items go whole, skip hidden fields and leave no base after 
     emit_topic_refresh(sess, "vaultItems")
     rtvi_frames(v)
   }
-  let n = fn() { sess.router_typed.vault_items.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
   let hl = core_bus::bus_json_len(core_bus::from_base(base_codec::json_obj([("vault", base_codec::json_str("v")), ("open", base_codec::Json::Bool(false))]))).to_string()

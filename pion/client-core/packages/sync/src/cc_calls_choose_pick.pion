@@ -31,7 +31,8 @@ fn ClientCore::choose_drop_empty_pick(self : ClientCore, key : String) -> Unit {
 }
 
 /// `set` (`pick.set`): picks in a control's panel. `open` starts from what it runs on now again (`open: false`
-/// drops a zero-account draft); `clear` starts over too; `otherStations` lists the models still to borrow.
+/// drops a zero-account draft); `clear` starts over too; `otherStations` lists the models still to borrow;
+/// `showUnrunnable` lists those none of whose runtimes the station has installed.
 fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let o = match present::choose_of(of_name, self.lang) {
     Ok(x) => x
@@ -55,6 +56,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
     self.choose.other_stations.remove(key)
+    self.choose.show_unrunnable.remove(key)
     self.choose.hand.remove(key)
     self.choose_hand_was_drop(key)
   } else if present::cj_false(params, "open") || ((ch_given(params, "model") || runtime_only) && !ch_given(params, "profiles") && !ch_given(params, "profile")) {
@@ -108,6 +110,11 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   match present::cj_bool(params, "otherStations") {
     Some(true) => self.choose.other_stations.set(key, true)
     Some(false) => self.choose.other_stations.remove(key)
+    None => ()
+  }
+  match present::cj_bool(params, "showUnrunnable") {
+    Some(true) => self.choose.show_unrunnable.set(key, true)
+    Some(false) => self.choose.show_unrunnable.remove(key)
     None => ()
   }
   let fields : Array[String] = []
@@ -1204,11 +1211,7 @@ fn ClientCore::choose_create_made(self : ClientCore, id : Int64, station : Strin
     // Keep clients that have not yet subscribed to personal folders working during migration.
     match project {
       Some(p) if p.trim() != "" => j_set_field(picked, "project", base_codec::json_str(p.trim()))
-      _ => match self.current_prefs_doc() {
-        sql::SqlResult::Ok(prefs) if store::feature_enabled("arcSidebar", prefs, cloud_channel_is_beta()) =>
-        j_set_field(picked, "autoProject", base_codec::json_bool(false))
-        _ => picked
-      }
+      _ => j_set_field(picked, "autoProject", base_codec::json_bool(false))
     }
   }
   match self.write_refused(station) {

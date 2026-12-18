@@ -36,7 +36,7 @@ struct ChatOwn {
 /// The window whose tree asks it (@ui.current_window_id)'s own chat_own: the first's, else a chat's window of its own
 /// (sfbase's window_chat.pion), its popovers and what opens them its alone, never the first window's (windows_chat_own).
 fn own_here() -> ChatOwn {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_own }
   match collections::ordered_map_get_mapkey(windows_chat_own, wid) {
     Some(o) => o
@@ -56,7 +56,7 @@ fn own_here() -> ChatOwn {
 ///|
 /// The window whose tree asks it's own chat_pops (own_here's).
 fn pops_here() -> ChatPops {
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   guard wid > 0 else { return chat_pops }
   match collections::ordered_map_get_mapkey(windows_chat_pops, wid) {
     Some(p) => p
@@ -93,7 +93,8 @@ fn chat_page_reset() -> Unit {
 /// The bar's summary of chat `r`'s services and jobs (whether it has any, none of them listed), which the bar holds,
 /// where the page reads it so (STILLFAIL_SWR_VIEWS); None else.
 fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json] {
-  if (src.swr_views)() {
+  // (none where the workspace's org hid 后台任务 from the person)
+  if (src.swr_views)() && sfbase::jobs_allowed_at(r.station) {
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   } else {
     Option::None
@@ -107,6 +108,7 @@ fn jobs_summary(src : sfbase::Source, r : sfbase::ChatRef) -> Option[codec::Json
 /// so; opened again, what was kept of it shows at once (@core.Client::show_kept). Pressed again while it waits, nothing
 /// opens.
 pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+  guard sfbase::jobs_allowed_at(r.station) else { return }
   let own_ = own_here()
   match chat_jobs_wait.v {
     Some(w) if w.waiting() => {
@@ -243,9 +245,15 @@ fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
 }
 
 ///|
-/// Whether one of the chat's agents is at work (or waiting to be): what ⌘. stops.
+/// Whether one of the chat's agents is at work (or waiting to be) or keeps watch: what ⌘. stops.
 fn agents_working(v : sfbase::ChatView) -> Bool {
-  collections::arr_iter(v.agents).any(fn(a) { a.status == "running" || a.status == "queued" })
+  collections::arr_iter(v.agents).any(fn(a) { agent_stops(a) })
+}
+
+///|
+/// Whether ⌘. stops agent `a`: at work, queued or keeping watch (sfpages' agent_can_stop, of the chat's agents).
+fn agent_stops(a : sfbase::Agent) -> Bool {
+  a.status == "running" || a.status == "queued" || a.status_lead == "watch"
 }
 
 ///|
@@ -258,7 +266,7 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
-    if a.status == "running" || a.status == "queued" {
+    if agent_stops(a) {
       sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }
@@ -394,7 +402,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
         []
       }
       let screens = view.screens
-      let screen = if sfbase::chat_has_remote(view) {
+      let screen = if sfbase::chat_has_remote(view) && sfbase::remote_allowed_at(r.station) {
         Some(
           (
             fn() {

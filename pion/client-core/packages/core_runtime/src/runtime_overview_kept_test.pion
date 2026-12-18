@@ -115,6 +115,17 @@ test "runtime: an overview is parsed again only as its own row moves" {
   rok_must(sess.core.overview_raw_cached(IT_WS2 + "/st-1").is_none(), "another workspace's station reads its own row")
 }
 
+/// What the stations' streams hold of their rows let go of, so each row is read of SQLite and kept (`OverviewCache::kept`).
+fn rok_unwarm(sess : RuntimeSession) -> Unit {
+  sess.core.events.rd.kept = None
+  for st in sess.core.extra_events.keys() {
+    match sess.core.extra_events.get(st) {
+      Some(ev) => ev.rd.kept = None
+      None => ()
+    }
+  }
+}
+
 /// Exercise the full set explicitly. Reading the scheduling flags no longer fills this cache.
 fn rok_read_all(sess : RuntimeSession, stations : Array[String]) -> Unit {
   for st in stations {
@@ -124,6 +135,7 @@ fn rok_read_all(sess : RuntimeSession, stations : Array[String]) -> Unit {
 
 test "runtime: overviews kept stay within their budget, the least lately read let go of first" {
   let (h, sess, stations) = rok_setup(12)
+  rok_unwarm(sess)
   rok_read_all(sess, stations)
   let one = sess.core.overview_cache.kept_text
   rok_must(one > 0, "the twelve overviews are kept")
@@ -187,6 +199,7 @@ test "runtime: a profile's models shown as asked parse no overview again" {
 
 test "runtime: an overview longer than the whole budget is read but not kept, the others kept as they were" {
   let (h, sess, stations) = rok_setup(2)
+  rok_unwarm(sess)
   rok_read_all(sess, stations)
   let two = sess.core.overview_cache.kept_text
   rok_must(two > 0, "the two overviews are kept")

@@ -1559,7 +1559,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         press.each(fn() {
           let ts = ticks.get()
           match judged.v {
-            Some(was) if !physical_equal(was, ts) && signals::untracked(ui::app_visible) =>
+            Some(was) if !physical_equal(was, ts) && signals::untracked(ui::this_window_visible) =>
             view::transition(within=o, fn() { })
             _ => ()
           }
@@ -1586,7 +1586,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
               let way = motion::Way::new(0.0)
               line.reacts(fn() {
                 let target = match wave.get(idx) { Some(pair) => pair.1, None => 0.0 }
-                (target, ui::reduced_motion() || !ui::app_visible())
+                (target, ui::reduced_motion() || !ui::this_window_visible())
               }, fn(state) {
                 let (target, instant) = state
                 if instant {

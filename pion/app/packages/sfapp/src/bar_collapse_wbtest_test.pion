@@ -170,16 +170,26 @@ fn assert_bar_icons_inside_capsule(t : ui::Tester, phase : String) -> Result[Uni
   let g = collections::opt_unwrap(cap)
   let (gx, gy, gw, gh) = (g.0, g.1, g.2, g.3)
   let act_left = 22.0 + (390.0 - 44.0) - bar_track - 1.0
-  // Check every visible drawn tab icon shape in the bar band (excluding the right `+` action disc)
+  // Check every visible drawn tab icon shape in the bar band (excluding the right `+` action disc): those over a tab's
+  // label, not a row of the list under the bar seen between the capsule and the disc
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let tab_xs : Array[Double] = []
+  for key in ["chats", "profiles", "stations", "files"] {
+    let lbl = place_label(key)
+    for d in tree.drawn() {
+      if d.words == lbl && d.alpha > 0.02 { tab_xs.push(d.x + d.w / 2.0) }
+    }
+  }
   for s in t.drawn_shapes() {
     let alpha_byte = s.5 & 0xFFL
     let cy = s.1 + s.3 / 2.0
-    if alpha_byte > 5L && cy >= gy - 1.0 && cy <= gy + gh + 1.0 && s.0 + s.2 < act_left {
+    let cx = s.0 + s.2 / 2.0
+    let over_tab = collections::arr_iter(tab_xs).any(fn(x) { (cx - x).abs() <= 14.0 })
+    if alpha_byte > 5L && cy >= gy - 1.0 && cy <= gy + gh + 1.0 && s.0 + s.2 < act_left && over_tab {
       if !(s.0 >= gx - 0.5 && s.0 + s.2 <= gx + gw + 0.5) { return Err(Failure("assertion failed at bar_collapse_wbtest.mbt:171: \{phase}: icon shape [\{dmath::format_double_shortest(s.0)}, \{dmath::format_double_shortest(s.0 + s.2)}] overflows capsule [\{dmath::format_double_shortest(gx)}, \{dmath::format_double_shortest(gx + gw)}] (c=\{dmath::format_double_shortest(bar.collapse_at(t.time()))})")) }
     }
   }
   // Also check every visible tab's logical 28pt icon bounds from tree.drawn()
-  let tree = collections::opt_unwrap(ui::view_tree())
   for key in ["chats", "profiles", "stations", "files"] {
     let lbl = place_label(key)
     for d in tree.drawn() {

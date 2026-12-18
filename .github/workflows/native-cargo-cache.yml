@@ -1,5 +1,5 @@
-# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v2,
-# native-mesh-cargo-v2 and native-rescue-cargo-v2) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
+# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v3,
+# native-mesh-cargo-v3 and native-rescue-cargo-v3) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
 # shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
@@ -64,12 +64,12 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
+          key: native-cargo-reg-v3-${{ matrix.family }}-${{ hashFiles(matrix.lockfile) }}
           restore-keys: |
-            native-cargo-reg-v2-${{ matrix.family }}-
-            check-rust-ubuntu-24.04-${{ matrix.family }}-
+            native-cargo-reg-v3-${{ matrix.family }}-
       - if: matrix.slot == 'shell' && matrix.target != 'android-arm64'
         uses: actions/cache@v6
         with:
@@ -95,22 +95,28 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: matrix.slot == 'mesh'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
-          restore-keys: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          restore-keys: |
+            native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-rescue-cargo
         if: matrix.slot == 'rescue'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
-          restore-keys: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
+            native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: warm
         if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true')
         run: echo "warm=true" >> "$GITHUB_OUTPUT"
@@ -144,7 +150,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         run: |
           python3 .github/cargo_mtime.py record mesh-${{ matrix.target }}
@@ -159,7 +165,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
         run: |
           python3 .github/cargo_mtime.py record rescue-${{ matrix.target }}
@@ -174,7 +180,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
 
   # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
   # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run

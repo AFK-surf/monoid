@@ -662,6 +662,74 @@ pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Dou
   out
 }
 
+/// What the repository's caches may hold before main's replaced variants stop waiting their hour: past GitHub's 10 GB
+/// it evicts the least recently read, which are main's seldom read ones, not the variants just replaced (10.15 GB on
+/// 2026-12-18 with a Pion toolchain's 18 `pion-cas-v2-*` slots there twice, 879 MB of them an hour from going, and the
+/// Windows apps' `pion-ui-cas-*` evicted).
+pub let main_hard_cap_bytes : Int64 = 9000000000L
+
+/// How long a replaced variant goes unread before it goes over `main_hard_cap_bytes`: a main run's jobs (5 minutes
+/// at most each) that began before the newer variant was made may still save the older one beside it.
+let pressed_idle_s : Double = 10.0 * 60.0
+
+/// Over `main_hard_cap_bytes`, the default branch's variants of a family only moved forward (`is_monotonic_variant`:
+/// a Pion toolchain's CAS, the natives' Cargo targets and registries by `v<N>`) that another kind of their family has
+/// replaced: the family's newest cache read since it was made (a later run used it, so it is not an older variant a
+/// run begun before saved back) and they not read since it was made, nor for `pressed_idle_s`. Never the family's most
+/// recently read, nor its most recently made one's kind, nor one under a megabyte. At or under it: none, and such a
+/// variant waits its hour in `stale_family_caches`.
+pub fn pressed_family_caches(kept : Array[Cache], default_head : String, now : Double) -> Array[Cache] {
+  let out : Array[Cache] = []
+  let mut bytes = 0L
+  for c in kept {
+    bytes = bytes + c.size
+  }
+  if bytes <= main_hard_cap_bytes {
+    return out
+  }
+  let seen : Array[Seen] = []
+  let max_read : Map[String, Double] = Map::new()
+  let newest_made : Map[String, Double] = Map::new()
+  let newest_kind : Map[String, String] = Map::new()
+  let newest_read : Map[String, Double] = Map::new()
+  for c in kept {
+    if c.ref_ != default_head || c.size < 1000000L || c.accessed <= 0.0 || c.created <= 0.0 {
+      continue
+    }
+    let kind = match kind_of(c.key) {
+      Some(k) => k
+      None => continue
+    }
+    let (fam, variant) = match family_of(c.key) {
+      Some(fv) => fv
+      None => continue
+    }
+    if !variant || !is_monotonic_variant(kind) {
+      continue
+    }
+    seen.push(Seen::{ c: c, fam: fam, kind: kind, variant: variant })
+    raise_to(max_read, fam, c.accessed)
+    if c.created > newest_made.get(fam).unwrap_or(0.0) {
+      newest_made[fam] = c.created
+      newest_kind[fam] = kind
+      newest_read[fam] = c.accessed
+    }
+  }
+  for s in seen {
+    let c = s.c
+    let made = newest_made.get(s.fam).unwrap_or(0.0)
+    if s.kind == newest_kind.get(s.fam).unwrap_or(s.kind) || c.accessed >= max_read.get(s.fam).unwrap_or(0.0) {
+      continue
+    }
+    // (GitHub gives a cache it has just saved as read then: a minute later is a run's restore)
+    let used = newest_read.get(s.fam).unwrap_or(0.0) >= made + 60.0
+    if used && c.accessed < made && now - c.accessed >= pressed_idle_s {
+      out.push(c)
+    }
+  }
+  out
+}
+
 /// A Git ref can contain shell metacharacters, including single quotes.
 pub fn shell_arg(s : String) -> String {
   "'" + s.replace("'", "'\\''") + "'"
@@ -884,6 +952,16 @@ pub fn select_prune_targets(
     }
   }
   for c in stale_family_caches(left, default_head, now) {
+    gone.push(c)
+    going[c.id] = true
+  }
+  let pressed : Array[Cache] = []
+  for c in caches {
+    if !going.contains(c.id) {
+      pressed.push(c)
+    }
+  }
+  for c in pressed_family_caches(pressed, default_head, now) {
     gone.push(c)
     going[c.id] = true
   }

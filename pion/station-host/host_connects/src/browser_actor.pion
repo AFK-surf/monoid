@@ -13,6 +13,7 @@ enum BrowserCmd {
   AgentBrowserScreens(Channel[Result[ImmArray[BrowserScreenInfo],String]])
   OpenChrome(String,Channel[Result[ChromeProxyInfo,String]])
   SigninTabFor(String,String,String,Channel[Result[SigninTab,String]])
+  SigninTabAlive(String,String,Channel[Result[Bool,String]])
   CaptureBrowserState(String,ImmArray[String],Bool,Channel[Result[String,String]])
   InstallBrowserGrant(BrowserGrant,Channel[Result[BrowserInstallReport,String]])
   BrowserGrantAvailable(String,Channel[Bool])
@@ -163,6 +164,10 @@ fn dispatch_browser_cmd(w : World, proc_scope : Scope, browser : BrowserManager,
         other => other
       })
     }
+    SigninTabAlive(session,id,reply) => {
+      let result = if browser_live_session(browser.data_dir,session) { browser.signin_tab_alive(w,session,id) } else { Err("no such chat session") }
+      let _ = reply.send(result)
+    }
     ChromeTargets(address,event) => browser.chrome_target_notice(w,address,event)
     CaptureBrowserState(session,sites,station,reply) => { let _ = reply.send(browser.browser_vault_state(w,proc_scope,session,sites,station)) }
     InstallBrowserGrant(grant,reply) => { let _ = reply.send(browser.install_grant(w,proc_scope,grant)) }
@@ -217,6 +222,7 @@ fn reject_browser_cmd(cmd : BrowserCmd) -> Unit {
     AgentBrowserScreens(reply) => { let _ = reply.send(Err(error)) }
     OpenChrome(_,reply) => { let _ = reply.send(Err(error)) }
     SigninTabFor(_,_,_,reply) => { let _ = reply.send(Err(error)) }
+    SigninTabAlive(_,_,reply) => { let _ = reply.send(Err(error)) }
     CaptureBrowserState(_,_,_,reply) => { let _ = reply.send(Err(error)) }
     InstallBrowserGrant(_,reply) => { let _ = reply.send(Err(error)) }
     BrowserGrantAvailable(_,reply) => { let _ = reply.send(false) }

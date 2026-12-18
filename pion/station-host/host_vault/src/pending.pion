@@ -306,7 +306,7 @@ pub fn VaultDoor::is_save_lost(self : VaultDoor, ws : String, id : String, body 
   !held
 }
 
-fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms : Int64, lost_save : Bool) -> Option[(String, Bool)] {
+fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms : Int64, lost_save : Bool, handover : VaultHandover) -> Option[(String, Bool)] {
   let row = match db.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
     Ok(Some(r)) => r
     _ => return None
@@ -346,7 +346,7 @@ fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms
   }
   let is_lost = lost_save && within_day
   let why = if is_lost {
-    "What it asked to keep was lost as the station restarted; ask again only if it is still needed."
+    handover.request_loss(r, "save")
   } else {
     "Nobody decided it within a day; ask again only if it is still needed."
   }
@@ -364,7 +364,7 @@ pub fn VaultDoor::expire_pending_request(self : VaultDoor, db : sql_db::Db, ws :
     }
     _ => false
   }
-  let res = expire_pending_request_core(db, ws, id, now_ms, lost)
+  let res = expire_pending_request_core(db, ws, id, now_ms, lost, self.actor.handover)
   if res.is_some() { self.actor.expired_told(db, ws, id) }
   res
 }

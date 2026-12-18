@@ -176,10 +176,17 @@ pub fn chat_tags_can_edit(src : sfbase::Source, cv : sfbase::ChatView) -> Bool {
   cv.projects_writable && !src.read_only && !cv.offline && cv.moving is None && cv.thread is Some(_)
 }
 
+///|
+/// Whether the tags of a chat of station `station` show at all: not where the workspace's org hid tags from the person
+/// (none shown, none set: the bar's, the chat's info, a row's menu and the pickers).
+pub fn chat_tags_shown(station : String) -> Bool {
+  sfbase::workspace_feature_allowed(settings::workspace_of(station), "tags")
+}
+
 pub fn chat_bar_tags_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tips : sf::TipLayer) -> Unit {
   let on = fn() {
     match view() {
-      Some(cv) => cv.projects
+      Some(cv) => cv.projects && chat_tags_shown(r.station)
       Option::None => false
     }
   }
@@ -200,7 +207,7 @@ pub fn chat_bar_tags_node(row : view::View, src : sfbase::Source, r : sfbase::Ch
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_tags_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
+        Some(cv) => chat_tags_can_edit(src, cv) && chat_tags_shown(r.station) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }
@@ -278,7 +285,7 @@ fn class_of_view(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[
   ChatClassOf::{
     tags: fn() { collections::opt_map(view(), fn(cv) { cv.tags }).unwrap_or([]) },
     thread: fn() { collections::opt_bind(view(), fn(cv) { cv.thread }) },
-    can_edit: fn() { !sfbase::chat_move_asked(r.station, r.session) && collections::opt_map(view(), fn(cv) { chat_tags_can_edit(src, cv) }).unwrap_or(false) },
+    can_edit: fn() { chat_tags_shown(r.station) && !sfbase::chat_move_asked(r.station, r.session) && collections::opt_map(view(), fn(cv) { chat_tags_can_edit(src, cv) }).unwrap_or(false) },
   }
 }
 
@@ -292,7 +299,7 @@ fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
     thread: fn() { now().thread },
     can_edit: fn() {
       let it = now()
-      !src.read_only && !row_moving(it) && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
+      !src.read_only && !row_moving(it) && it.offline is None && it.thread is Some(_) && chat_tags_shown(it.station) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
     },
   }
 }
@@ -500,7 +507,7 @@ pub fn chat_info_tags_node(parent : view::View, src : sfbase::Source, r : sfbase
 
   let on = fn() {
     match view() {
-      Some(cv) => cv.projects
+      Some(cv) => cv.projects && chat_tags_shown(r.station)
       Option::None => false
     }
   }
@@ -513,7 +520,7 @@ pub fn chat_info_tags_node(parent : view::View, src : sfbase::Source, r : sfbase
     }
     let can_edit = fn() {
       match view() {
-        Some(cv) => chat_tags_can_edit(src, cv) && !sfbase::chat_move_asked(r.station, r.session)
+        Some(cv) => chat_tags_can_edit(src, cv) && chat_tags_shown(r.station) && !sfbase::chat_move_asked(r.station, r.session)
         Option::None => false
       }
     }

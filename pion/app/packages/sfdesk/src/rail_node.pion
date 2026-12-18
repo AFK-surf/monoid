@@ -146,7 +146,7 @@ fn rail_opens(ask : (String, collections::OrderedMap[String, codec::Json]) -> sf
 /// in view; its tips in `tips`, its places' cards in `cards` (a layer over all of the window).
 fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
   // (this window's, taken as the rail is made: a binding of it may run as another window is in place)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   let ws = fn() { sfbase::workspace_in_view(src).0 }
   // Memoize glass level separately from `RailAt` so only `rail_hung_ring` subscribes during glass fade tail.
   let rail_glass : Option[() -> Double] = match glass {
@@ -215,7 +215,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     |> ignore
     // 待处理 every workspace's while 实验性功能's 收件箱 is on: the bell over the workspace's own places, never among them
     // (nor moved, taken out or added there), a hairline between
-    r.show(at_once=true, fn() { sfbase::inbox_on(src) }, fn(g) {
+    r.show(at_once=true, fn() { sfbase::inbox_on(src) && sfbase::attention_allowed(src) }, fn(g) {
       g.gap(.Is(rail_gap), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       rail_global_attention_node(g, src, tips, at, under?=under, glass?=rail_glass)
       g.box(fn(d) {

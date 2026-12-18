@@ -105,18 +105,31 @@ fn station_rename_ask(core : settings::Core, here : settings::Here, id : String,
 }
 
 ///|
+/// Whether station `s`'s ⋯ holds anything at all (station_menu_items'): its button shown only then.
+fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Bool {
+  collections::arr_iter(station_menu_items(core, here, s)).any(fn(x) { x is Some(_) })
+}
+
+///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, its things moved to another station
-/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first).
+/// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first); of
+/// one its workspace's org owns, restarting it alone.
 fn station_menu_items(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
   let address = settings::text(s, "station")
   let remove = fn() { station_remove_ask(core, here, s) }
+  // (one its workspace's org owns is named, run, retired and taken out from the org's console: only what uses it here)
+  let org = settings::text(s, "managed") == "org" || settings::station_org_managed(core, here, settings::text(s, "id"))
   // (what is done with it, those it offers now; a line; then what takes it away)
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))]
+  let items : Array[Option[sf::MenuItem]] = if org { [] } else { [Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { station_rename(core, here, s) }))] }
   if settings::flag(s, "online") {
     // (not again while one is on its way: its ring by the ⋯, station_node.pion's)
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.restart"), icon="power", disabled=settings::is_doing(core, ["station.restart"], [("station", address)]), fn() {
       settings::act(core, sf::t("web-pages.settings.stations.restartWhat"), "station.restart", settings::obj([("station", settings::str(address))]), done=sf::t("web-pages.settings.stations.restarting"))
     })))
+  }
+  // (one its org owns: restarting it alone; switching, moving, draining, retiring and removing it are the console's)
+  if org {
+    return items
   }
   // made one that only runs tasks by who added it or a workspace owner or admin, whose rig it then is (`mine`: the
   // core says, false for a plain member's view of a station another added; asked first, with how many chats it holds

@@ -11,6 +11,8 @@ import "sfbase"
 import "sfdesk"
 import "sffixture"
 import "sfapp_assets_native"
+import "sfnoel"
+import "sfnoel_threep"
 import "signals"
 import "ui"
 import "utf16"
@@ -108,6 +110,7 @@ fn main() -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_player())
   view::faults_stop.v = false
   view::fault_told.v = Some(fn(msg : String) -> Unit { film::say("fault: " + msg) })
 

@@ -20,7 +20,6 @@ import "utf16"
 
 ///|
 // kept across runs: cleared by fx_projects_reset (made.mbt fixture_reset)
-// moved to 00_init_order.pion: fx_list_groups
 
 ///|
 // kept across runs: cleared by fx_projects_reset (made.mbt fixture_reset)
@@ -51,16 +50,6 @@ import "utf16"
 // moved to 00_init_order.pion: fx_preset_projects
 
 ///|
-/// Pre-seed list grouping mode for isolated `projects-*` fixture scenes.
-pub fn fx_set_list_group(scope_ : String, group : String) -> Unit {
-  if group == "folder" {
-    fx_list_groups.set(scope_, "folder")
-  } else {
-    fx_list_groups.remove(scope_)
-  }
-}
-
-///|
 /// Pre-seed persisted group collapse JSON for isolated `projects-*` fixture scenes and restart tests.
 pub fn fx_set_group_collapsed(scope_ : String, raw : String) -> Unit {
   if raw != "" {
@@ -75,7 +64,6 @@ pub fn fx_set_group_collapsed(scope_ : String, raw : String) -> Unit {
 pub fn fx_projects_reset() -> Unit {
   fx_projects_on.v = false
   fx_projects_writable.v = true
-  fx_list_groups.clear()
   fx_group_collapsed.clear()
   fx_folder_order.clear()
   fx_folder_natural.clear()
@@ -100,15 +88,6 @@ pub fn fx_projects_reset() -> Unit {
 ///|
 /// 48-char stress tag name for chip truncation tests.
 // moved to 00_init_order.pion: fx_stress_tag_48
-
-///|
-fn fx_list_groups_json() -> codec::Json {
-  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  { let it = collections::ordered_map_iter_lazy(fx_list_groups); while true { match (it.next)() { Some((k, v)) => {
-    m.set(k, codec::Json::String(v))
-  }, None => break } } }
-  codec::Json::Object(m)
-}
 
 ///|
 fn fx_group_collapsed_json() -> codec::Json {
@@ -364,21 +343,10 @@ fn fx_folder_order_renamed(from : String, to : String) -> Unit {
 }
 
 ///|
-fn fx_apply_prefs_list_groups(params : codec::Json) -> Unit {
+fn fx_apply_prefs_list_look(params : codec::Json) -> Unit {
   match settings::field(Some(params), "listDisplay") {
     Some(codec::Json::String("compact")) => fx_list_display.v = "compact"
     Some(codec::Json::Null) => fx_list_display.v = ""
-    _ => ()
-  }
-  match settings::field(Some(params), "listGroups") {
-    Some(codec::Json::Object(m)) =>
-    { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
-      match v {
-        codec::Json::String("folder") => fx_list_groups.set(k, "folder")
-        codec::Json::Null => fx_list_groups.remove(k)
-        _ => ()
-      }
-    }, None => break } } } }
     _ => ()
   }
   match settings::field(Some(params), "groupCollapsed") {
@@ -758,7 +726,7 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
     }
   }
   if !unclass.is_empty() {
-    groups.push(mk("unclassified", "unclassified", "未归类", Option::None, unclass))
+    groups.push(mk("unclassified", "unclassified", if fx_arc_bare.v { "" } else { "未归类" }, Option::None, unclass))
   }
   groups
 }

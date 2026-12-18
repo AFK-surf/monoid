@@ -209,13 +209,17 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
         NewKind::On => new_on_node(p, v, src, w, frame, tips, topic, view, going)
         .Blocked => new_blocked_node(p, src, w, frame, tips, view)
         .AutoEmpty => new_auto_empty_node(p, src, w, frame, view)
-        NewKind::First =>
-        // (each with the one thing to do next, pressed here: this machine added in one press where the app adds it
-        // and the viewer may (本机 Station's page showing how far), else the stations' page adds the first by who may,
-        // and says why each of those there is not reached)
-        new_alone_node(p, "illus_no_station", fn() { sf::t("android-settings.station.first") }, fn() {
-          sf::t("android-settings.station.firstNote")
-        }, fn(a) { first_station_acts_node(a, frame.core, fn() { settings::here_of(frame.core, w.id, w.name) }) })
+        NewKind::First => {
+          // (each with the one thing to do next, pressed here: this machine added in one press where the app adds it
+          // and the viewer may (本机 Station's page showing how far), else the stations' page adds the first by who may,
+          // and says why each of those there is not reached)
+          // (where none is added from here, the org binding its stations or hiding them, none is asked for: that there is
+          // none, and who adds one, as the chats' list says)
+          let adds = fn() { sfbase::workspace_feature_allowed(w.id, "stations") && (frame.core.stations_own)() }
+          new_alone_node(p, "illus_no_station", fn() { if adds() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, fn() {
+            if adds() { sf::t("android-settings.station.firstNote") } else { no_station_said(frame.core) }
+          }, fn(a) { first_station_acts_node(a, frame.core, fn() { settings::here_of(frame.core, w.id, w.name) }) })
+        }
         .NoneUp => {
           // (this machine's own station among them, stopped: started here, its name said; how it stands read again
           // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
@@ -243,7 +247,10 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
               _ => sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
             }
           }, fn(a) {
-            a.pick(fn() { if stopped() is Some(_) { 1 } else if asleep() is Some(_) { 2 } else { 0 } }, fn(b, which) {
+            // (Station's page none to go to where the workspace's org hid its stations from the person)
+            a.pick(fn() { (if stopped() is Some(_) { 1 } else if asleep() is Some(_) { 2 } else { 0 }, sfbase::workspace_feature_allowed(w.id, "stations")) }, fn(b, k) {
+              let (which, stations) = k
+              let stations_shown = fn() { stations }
               if which == 2 {
                 b.box(fn(r) {
                   sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -252,7 +259,9 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
                     let station = settings::text(signals::untracked(asleep), "station")
                     settings::act(frame.core, sf::t("web-main.newChat.wakeServerless", args=[("name", settings::text(signals::untracked(asleep), "name"))]), "client.wake", settings::obj(retry_params(frame.core, here, station)))
                   }, tone=.Primary, icon="play", busy=waking, disabled=waking, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-                  sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  if stations_shown() {
+                    sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  }
                 }, loc="src/sfpages/new_chat_node.pion@stillfail")
                 |> ignore
               } else if which == 1 {
@@ -262,11 +271,15 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
                     starting.set(true)
                     local_start(frame.core, signals::untracked(stopped))
                   }, tone=.Primary, icon="play", busy=fn() { (starting.get() && settings::text(stopped(), "failed") == "") || settings::text(stopped(), "doing") != "" }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-                  sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  if stations_shown() {
+                    sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  }
                 }, loc="src/sfpages/new_chat_node.pion@stillfail")
                 |> ignore
               } else {
-                sf::button_node(b, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                if stations_shown() {
+                  sf::button_node(b, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                }
               }
             }, loc="src/sfpages/new_chat_node.pion@stillfail")
           })
@@ -720,10 +733,12 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       settings::field(v, "pick") is Option::None || settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None,
       settings::text((on.station)(), "name") != "",
       sfbase::new_chat_folder(on.w.id),
+      sfbase::workspace_feature_allowed(on.w.id, "presets"),
+      sfbase::workspace_feature_allowed(on.w.id, "profiles"),
     )
   }
   row.pick(key, at_once=true, fn(r, k) {
-    let (held, address, waiting, none, named, folder) = k
+    let (held, address, waiting, none, named, folder, presets, profiles) = k
     if floating {
       sf::style_node(r, fn() { new_choosers_row() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
@@ -742,7 +757,10 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       return
     }
     new_chat_folder_capsule(r, on.src, on.w.id, folder, floating)
-    new_preset_control_node(r, on, address, floating)
+    // (预设 none where the workspace's org hid presets from the person)
+    if presets {
+      new_preset_control_node(r, on, address, floating)
+    }
     if named {
       new_station_control_node(r, on, on.station, on.view, floating)
     }
@@ -751,6 +769,9 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       sf::waiting_node(r, fn(b) {
         model_triple_node(b, sfbase::sample_source, "sample", "new", face=fn() { settings::field(Some(new_sample_view()), "pick") }, small=true, floating=floating)
       }, fits=true, loc="src/sfpages/new_chat_node.pion@stillfail")
+    } else if none && !profiles {
+      // nothing to run it with, and no Profile's page to go to (the workspace's org hid it): said, leading nowhere
+      sf::words_node(r, fn() { sf::t("web-main.newChat.noModels") }, fn() { new_capsule_words }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     } else if none {
       // nothing to run it with: the way to where models are enabled
       new_capsule_node(r, fn() { sf::t("web-main.newChat.noModels") }, floating, fn() { false }, fn(_) {
@@ -993,8 +1014,9 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
 }
 
 ///|
-/// The page's composer (new_composer_place's) in `c`: the workspace's new chat's draft, sent to the station it is on
-/// (made again as another is picked); roomy wide, the choices in its row; locked while nothing can run it, never while
+/// The page's composer (new_composer_place's) in `c`: the workspace's new chat's draft, sent to the station it is on as
+/// it is sent (the same composer as another is picked, by hand or by the scheduler: its field, its focus and what the
+/// input method composes in it kept); roomy wide, the choices in its row; locked while nothing can run it, never while
 /// its stations are read (then it sends to the one it last started on) unless they could not be. Gone at once as the
 /// page becomes its chat: the chat's composer is where it was. Held on no station (none started on yet, the stations'
 /// first value not come): its room as it will be, nothing of it shown or in use.
@@ -1020,8 +1042,8 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
   // (gone as the page leaves (sent: it becomes its chat): its draft's composer let go of in that frame, what it read
   // with it; its room kept as tall as it was laid out, so that nothing under it moves as it goes, its choices fading
   // out in it along choices_out, as they were over it)
-  c.pick(fn() { if (on.going)() { None } else { Some(on.address()) } }, at_once=true, fn(p, addr) {
-    guard addr is Some(address) else {
+  c.pick(fn() { !(on.going)() }, at_once=true, fn(p, stays) {
+    guard stays else {
       // (its choices as wide as the composer's were as it was laid out: a room of its own would be what it holds
       // (lined up in the middle, not stretched), a composer's inset narrower each layout, its choices dropping words
       // to fit as they fade)
@@ -1038,7 +1060,8 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
     }
     p.grow(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     let name = fn() { settings::text((on.station)(), "name") }
-    new_composer_node(p, on.src, fn() { address }, ComposerNodeFor::{
+    let address = fn() { on.address() }
+    new_composer_node(p, on.src, address, ComposerNodeFor::{
       draft: new_frame_draft(on.frame, on.w),
       // (nothing said while it is away: its room alone)
       placeholder: fn() { if away() { "" } else { sf::t("web-main.newChat.placeholder") } },
@@ -1050,7 +1073,7 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
         }, loc="src/sfpages/new_chat_node.pion@stillfail")
       }),
       locked: fn() { on.locked() },
-      send: fn(d) { new_send_node(on, address, name(), d) },
+      send: fn(d) { new_send_node(on, signals::untracked(address), signals::untracked(name), d) },
       starting: fn() { new_frame_fresh(on.frame).starting.get() },
       // (narrow, its choices over it: over_choices)
       over_it: Some(over_choices),
@@ -1064,20 +1087,22 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
 }
 
 ///|
-/// By automatic assignment, the station shown at `address` asked ahead (`newChat.place` `ahead`) as the first words or
-/// files are put in, under the key the chat will be sent under, only to learn whether it has the scheduler's route on its
-/// stream now: its answer is dropped. One that answered it has none (a station from before) is asked nothing as the
-/// chat is sent, which is made there at once; one with the route, or one saying the policy is in force (never asked
-/// ahead), is asked as it is sent (cc_choose_place.pion). Nothing here waits on it or reads its answer. (To go once the
-/// new chat is addressed by its key and its station settled after it is sent: nothing is asked before the send then.)
-fn new_place_ahead(n : view::View, on : NewOn, address : String) -> Unit {
+/// By automatic assignment, the station shown (`address`, as it is now: asked again as another is shown) asked ahead
+/// (`newChat.place` `ahead`) as the first words or files are put in, under the key the chat will be sent under, only to
+/// learn whether it has the scheduler's route on its stream now: its answer is dropped. One that answered it has none
+/// (a station from before) is asked nothing as the chat is sent, which is made there at once; one with the route, or
+/// one saying the policy is in force (never asked ahead), is asked as it is sent (cc_choose_place.pion). Nothing here
+/// waits on it or reads its answer. (To go once the new chat is addressed by its key and its station settled after it
+/// is sent: nothing is asked before the send then.)
+fn new_place_ahead(n : view::View, on : NewOn, address : () -> String) -> Unit {
   let w = sfbase::writing(on.src, "new:" + on.w.id)
   n.reacts(fn() {
     let v = (on.view)()
     let some = w.text.get().trim() != "" || !w.files.get().is_empty() || !w.quotes.get().is_empty()
-    if some && settings::flag(v, "autoStation") && !(on.going)() { settings::text(v, "next") } else { "" }
-  }, fn(key) {
-    if key != "" && !on.src.read_only {
+    if some && settings::flag(v, "autoStation") && !(on.going)() { (address(), settings::text(v, "next")) } else { ("", "") }
+  }, fn(at) {
+    let (address, key) = at
+    if address != "" && key != "" && !on.src.read_only {
       (on.src.call)("newChat.place", settings::obj([("scope", settings::str(on.w.id)), ("station", settings::str(address)), ("key", settings::str(key)), ("ahead", codec::Json::True)]), fn(_) { })
     }
   })
@@ -1234,10 +1259,12 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      sf::button_node(acts, fn() { sf::t("web-main.newChat.goStations") }, fn() {
-        sfbase::open_page(.Place("stations"))
-      }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
-      |> ignore
+      acts.show(fn() { sfbase::workspace_feature_allowed(w.id, "stations") }, fn(g) {
+        sf::button_node(g, fn() { sf::t("web-main.newChat.goStations") }, fn() {
+          sfbase::open_page(.Place("stations"))
+        }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
@@ -1258,7 +1285,12 @@ fn new_machine_offered(logins : Option[codec::Json]) -> Bool {
 /// installer starts), 添加 station beside it; else 添加 station alone, the stations' page adding the first by who may.
 fn first_station_acts_node(a : view::View, core : settings::Core, here : () -> settings::Here, secondary_tone? : sf::Tone, secondary_label? : () -> String) -> Unit {
   let secondary = secondary_label.unwrap_or(fn() { sf::t("web-pages.settings.stations.add") })
-  a.pick(fn() { settings::add_here_offered(core, here()) }, fn(b, offered) {
+  // (nothing where the workspace's org hid its stations or binds them itself: no way to one it does not offer)
+  a.pick(fn() { (settings::add_here_offered(core, here()), sfbase::workspace_feature_allowed(here().workspace, "stations") && (core.stations_own)()) }, fn(b, k) {
+    let (offered, adds) = k
+    if !adds {
+      return
+    }
     if offered {
       b.box(fn(r) {
         sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")

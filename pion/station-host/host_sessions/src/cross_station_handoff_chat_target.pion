@@ -19,13 +19,72 @@ fn handoff_json_i64(obj : base_codec::Json, key : String, fallback : Int64) -> I
   }
 }
 
-/// Inserts a single lightweight chat table row into target thread `tid` / session `session_key` using `INSERT OR IGNORE`.
+/// An `opened_chats` row of the chat handed here (`session_key`) from station `from`, staged as store/handover.ts
+/// `importRows` puts one in: each station named by its station, this one's own as ''. The chat's own row (its opener's)
+/// names the opener's station (`from` for one that was `from`'s own, '' for this one's) and this station's `link`; a row of
+/// a chat it opened names where that chat is (`from` for one on `from`). What this station already kept of either (its
+/// own opener's row naming `from`, a chat here opened by it) is changed only as the chat is activated here
+/// (`handoff_chat_home_opened`), so a staging given up leaves them as they were.
+fn handoff_chat_put_opened(
+  t : sql_db::Db,
+  session_key : String,
+  r : base_codec::Json,
+  from : String,
+  here : String,
+  link : String,
+) -> Result[Int, sql_db::SqlError] {
+  let child = field(r, "child")
+  let parent = field(r, "parent")
+  let mut child_station = field(r, "child_station")
+  let mut parent_station = field(r, "parent_station")
+  let mut row_link = handoff_json_opt_val(r, "link")
+  if child_station == "" && child == session_key {
+    if parent_station == "" { parent_station = from } else if here != "" && parent_station == here { parent_station = "" }
+    if link != "" { row_link = base_codec::json_str(link) }
+  } else if parent_station == "" && parent == session_key {
+    // (a chat here it opened: kept as this station has it, made its opener's as it is activated)
+    if here != "" && child_station == here { return Ok(0) }
+    if child_station == "" { child_station = from }
+  } else {
+    return Ok(0)
+  }
+  t.run(
+    "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+    [
+      base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
+      base_codec::json_str(parent), handoff_json_opt_val(r, "key"), handoff_json_opt_val(r, "title"), row_link,
+      handoff_json_opt_val(r, "state"), handoff_json_opt_val(r, "created_at"), handoff_json_opt_val(r, "opener_title"),
+      handoff_json_opt_val(r, "led"),
+    ],
+  )
+}
+
+/// As the chat handed here from `from` becomes this station's (`session_key`): the row this station kept of it as its
+/// opener (naming `from`) gives way to the one that came, now its own (`''`), and the chats here it opened name it as
+/// this station's (store/handover.ts `importRows`, FB-109).
+fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String) -> Result[Unit, sql_db::SqlError] {
+  let k = base_codec::json_str(session_key)
+  if from != "" {
+    let _ = t.run(
+      "DELETE FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?2 AND o.parent_station='' AND o.parent=opened_chats.parent)",
+      [base_codec::json_str(from), k],
+    )?
+  }
+  let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
+  Ok(())
+}
+
+/// Inserts a single lightweight chat table row into target thread `tid` / session `session_key` using `INSERT OR IGNORE`
+/// (`opened_chats` as `handoff_chat_put_opened` says, from station `from` to this one, `here`, at `link`).
 fn handoff_chat_insert_row_in_tx(
   t : sql_db::Db,
   table : String,
   tid : Int64,
   session_key : String,
   r : base_codec::Json,
+  from~ : String = "",
+  here~ : String = "",
+  link~ : String = "",
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let sk_j = base_codec::json_str(session_key)
@@ -60,6 +119,12 @@ fn handoff_chat_insert_row_in_tx(
       [g("viewer"), tid_j, g("n"), g("at")],
     )
     "hidden_chats" => t.run("INSERT OR IGNORE INTO hidden_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
+    "shown_chats" => t.run("INSERT OR IGNORE INTO shown_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
+    "session_creators" => t.run(
+      "INSERT OR REPLACE INTO session_creators(session_key,email_lower,sub,initial_folder) VALUES(?1,?2,?3,?4)",
+      [sk_j, g("email_lower"), g("sub"), g("initial_folder")],
+    )
+    "opened_chats" => handoff_chat_put_opened(t, session_key, r, from, here, link)
     "muted_chats" => t.run("INSERT OR IGNORE INTO muted_chats(viewer,thread) VALUES(?1,?2)", [g("viewer"), tid_j])
     "thread_mentions" => {
       let v_low = jscase::lower(match g("viewer") { Str(s) => s; _ => "" })
@@ -190,7 +255,9 @@ fn handoff_handle_chat_prepare(
   let model_opt = optional(field(sess, "model"))
   let cfg = base_codec::json_obj(read_config_fields_local(data))
   let home = failover_home_ws(w_opt, data)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws)?
+  // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
+  let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
+  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, subscription_only~)?
 
   let title = field(sess, "title")
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
@@ -325,6 +392,8 @@ fn handoff_handle_chat_prepare(
     ("state", base_codec::json_str("prepared")),
     ("activatedByOrigin", base_codec::json_bool(false)),
     ("wasHanded", base_codec::json_bool(was_handed)),
+    ("here", base_codec::json_str(here)),
+    ("link", base_codec::json_str(link)),
     ("prevSession", prev_session),
     ("lastPage", base_codec::json_str("")),
     ("receivedAt", sql_db::int64_to_json(now_ms)),
@@ -399,6 +468,8 @@ fn handoff_handle_chat_rows(
     return Err("handoff rows page exceeds maximum wire size")
   }
   let tables = values(tables_j)
+  let here = field(meta, "here")
+  let link = field(meta, "link")
   let mut total = 0
   for tb in tables { total = total + values(prop(tb, "rows")).length() }
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
@@ -406,7 +477,7 @@ fn handoff_handle_chat_rows(
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
-        handoff_chat_insert_row_in_tx(t, tname, tid, session_key, r)?
+        handoff_chat_insert_row_in_tx(t, tname, tid, session_key, r, from=peer, here~, link~)?
       }
     }
     Ok(())
@@ -445,6 +516,10 @@ fn handoff_chat_activate_db(
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
     )
     let _ = t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)])
+    match handoff_chat_home_opened(t, session_key, field(prop(meta, "origin"), "station")) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     if note != "" {
       match t.run(
         "INSERT INTO moved_notes(session, text, told_at) VALUES(?1,?2,NULL) ON CONFLICT(session) DO UPDATE SET text=?2, told_at=NULL",
@@ -676,6 +751,9 @@ fn handoff_chat_cleanup_prepared(
     let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
     let _ = t.run("DELETE FROM deliveries WHERE session=?1", [k])
     let _ = t.run("DELETE FROM pins WHERE session=?1", [k])
+    // (what was staged of it alone: nothing here named it before it came)
+    let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
+    let _ = t.run("DELETE FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [k])
     let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
     let _ = t.run("DELETE FROM sessions WHERE key=?1", [k])
     if tid > 0L {
@@ -685,7 +763,7 @@ fn handoff_chat_cleanup_prepared(
         _ => false
       }
       if !still_used {
-        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"] {
+        for tbl in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed"] {
           let _ = t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j])
         }
         let _ = t.run("DELETE FROM threads WHERE id=?1", [tid_j])

@@ -115,7 +115,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     for r in all {
       let k = match r {
         .Edge => "edge"
-        StepsRow::Item(i, _) => "i/" + settings::text(Some(i), "key")
+        StepsRow::Item(i, _) => "i/" + i.key()
         .Live(_, _) => {
           live = live + 1
           "live/" + live.to_string()
@@ -217,13 +217,13 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   // pages before first (below); one 只看收发 leaves out, all of it shown again first
   v.reacts(fn() { (steps_own.focus.get(fk), rows.get().0.length()) }, fn(now) {
     guard now.0 is Some(e) else { return }
-    let loaded = settings::items(signals::untracked(fn() { src.topic("history", params).get().value }), "items")
+    let loaded = sfbase::history_items_of(signals::untracked(fn() { src.topic("history", params).get().value }))
     match steps_holding(loaded, e) {
       Some(at) => {
-        if steps_own.only_io.untracked() && settings::flag(collections::arr_get(loaded, at), "work") {
+        if steps_own.only_io.untracked() && loaded[at].work() {
           steps_own.only_io.set(false)
         }
-        let ik = settings::text(collections::arr_get(loaded, at), "key")
+        let ik = loaded[at].key()
         steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:211:9-211:35@stillfail")
         steps_own.went.put(lkey, true)
         steps_own.marked.set((lkey, ik))
@@ -236,7 +236,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       match collections::arr_get(loaded, 0) {
         // (the pages before asked below, as near its top)
         // (the pages before asked below, as near its top)
-        Some(i) if settings::flag(signals::untracked(fn() { src.topic("history", params).get().value }), "more") && e < collections::opt_map(entries_of(Some(i)), fn(x) { x.0 }).unwrap_or(0) => ()
+        Some(i) if settings::flag(signals::untracked(fn() { src.topic("history", params).get().value }), "more") && e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0) => ()
         // not there: where it opens
         // not there: where it opens
         _ => steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:225:16-225:42@stillfail")
@@ -338,8 +338,8 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   }
   let entry_before = fn() {
     guard steps_own.focus.get(fk) is Option::Some(e) else { return false }
-    match collections::arr_get(settings::items(src.topic("history", params).get().value, "items"), 0) {
-      Some(i) => e < collections::opt_map(entries_of(Some(i)), fn(x) { x.0 }).unwrap_or(0)
+    match collections::arr_get(sfbase::history_items_of(src.topic("history", params).get().value), 0) {
+      Some(i) => e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0)
       Option::None => true
     }
   }
@@ -355,7 +355,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       let make_row = fn(p : view::View, row : StepsRow) {
         let row_style = match row {
           .Edge => steps_row_first()
-          StepsRow::Item(item, _) if settings::field(Some(item), "turn") is Some(codec::Json::Object(_)) && turn_time_of(Some(item)) == "" =>
+          StepsRow::Item(item, _) if item.has_turn() && item.turn_time() == "" =>
           steps_row_turn()
           _ => steps_row()
         }
@@ -373,10 +373,10 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
                 steps_words(e, fn() { steps_head_of(src, params, lkey).edge }, steps_edge)
               }
             }, loc="src/sfpages/history_steps_node.mbt:286:15-296:17@stillfail")
-            StepsRow::Item(item, rail) =>
-            history_row_node(r, src, station, key, Some(item), rail, tips, marked=fn() {
-              lit.get() == settings::text(Some(item), "key")
-            }, on_link=on_link)
+            StepsRow::Item(item, rail) => {
+              let ik = item.key()
+              history_row_node(r, src, station, key, Some(item.json()), rail, tips, marked=fn() { lit.get() == ik }, on_link=on_link)
+            }
             .Live(l, rail) =>
             steps_main_node(r, fn(m) {
               ev_node(m, "think", "", "", rail_last=rail, fn(b) {
@@ -390,13 +390,13 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       // A new turn starts with a caption above the event. Count the first line of a received message too.
       let estimate = fn(k : String) {
         guard collections::ordered_map_get_mapkey(rows.untracked().1, k) is Some(StepsRow::Item(item, _)) else { return None }
-        let body = settings::field(Some(item), "body")
+        let (kind, messages) = item.body_kind()
         let event = 10.0 + 20.0 // Row padding and icon, the height of a folded group.
-        if turn_time_of(Some(item)) == "" {
-          return if settings::text(body, "kind") == "group" { Some(event) } else { None }
+        if item.turn_time() == "" {
+          return if kind == "group" { Some(event) } else { None }
         }
         let title = event + 12.0 + 14.0 + 8.0 // Top padding, caption and gap at the default size.
-        if settings::text(body, "kind") == "received" && !settings::items(settings::field(body, "content"), "messages").is_empty() {
+        if kind == "received" && messages {
           Some(title + 6.0 + words_line)
         } else {
           Some(title)
@@ -2311,20 +2311,17 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
 
   match row {
     Some(.Live(_, _)) => return Some(66)
-    Some(StepsRow::Item(item, _)) => {
-      let ik = settings::text(Some(item), "key")
+    Some(StepsRow::Item(it, _)) => {
+      let ik = it.key()
       if ik == "" || (!ignore_opened && steps_opened_under(steps_item_key(station, key, ik))) {
         return Option::None
       }
-      let turn_kind = match settings::field(Some(item), "turn") {
-        t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) => if settings::text(t, "time") != "" { 2 } else { 1 }
-        _ => 0
-      }
-      let body = settings::field(Some(item), "body")
+      let turn_kind = if !it.has_turn() { 0 } else if it.turn_time() != "" { 2 } else { 1 }
+      // (a group's shape is its kind alone: one that came typed never read into JSON for it)
+      if it.body_kind().0 == "group" { return Some(turn_kind) }
+      let body = settings::field(Some(it.json()), "body")
       let content = settings::field(body, "content")
       let base = match settings::text(body, "kind") {
-        // Counts can change without replacing the row.
-        "group" => 0
         "text" => {
           let words = settings::text(content, "text")
           let line = settings::text(content, "line")
@@ -2519,12 +2516,14 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
           return
         }
         let turn_kind = shape % 3
-        let item_fn = fn() {
+        // (its JSON read once for each item it is given)
+        let item_json = signals::computed(fn(_) {
           match picked.get().row {
-            Some(StepsRow::Item(item, _)) => Some(item)
+            Some(StepsRow::Item(item, _)) => Some(item.json())
             _ => None
           }
-        }
+        }, same=fn(a, b) { physical_equal(a, b) })
+        let item_fn = fn() { item_json.get() }
         let has_rail_sig = signals::computed(fn(_) {
           match picked.get().row {
             Some(StepsRow::Item(_, rail)) => rail
@@ -3825,10 +3824,9 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
   let h = signals::untracked(fn() {
     src.topic("history", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
   })
-  let loaded = settings::items(h, "items")
-  for it in loaded {
-    let ik = steps_item_key(station, key, settings::text(Some(it), "key"))
-    let body = settings::field(Some(it), "body")
+  for it in sfbase::history_items_of(h) {
+    let ik = steps_item_key(station, key, it.key())
+    let body = settings::field(Some(it.json()), "body")
     let kind = settings::text(body, "kind")
     let content = settings::field(body, "content")
     if kind == "group" {
@@ -3838,7 +3836,7 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
         if rk != current_rk && !current_rk.starts_with(rk + "/") && r.stringify().contains(t) {
           steps_own.opened.put(gk, true)
           steps_own.opened.put(rk, true)
-          match entries_of(Some(it)) {
+          match it.entries() {
             Some((e0, _)) => history_focus(station, key, e0)
             Option::None => ()
           }
@@ -3849,7 +3847,7 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
       for k, task in settings::items(content, "tasks") {
         if task.stringify().contains(t) {
           steps_own.opened.put(ik + "/task/" + k.to_string(), true)
-          match entries_of(Some(it)) {
+          match it.entries() {
             Some((e0, _)) => history_focus(station, key, e0)
             Option::None => ()
           }
@@ -4418,25 +4416,23 @@ pub fn history_focus(station : String, key : String, entry : Int) -> Unit {
 }
 
 ///|
-/// The transcript entries an item spans (HistoryItem.entries: its first and last), if it says.
-///|
 /// The first of `loaded` whose entries hold entry `e`, as a walk from the first finds it. The core lists a history's
 /// items in the order of their entries, each its own run of them (its first and last), so one past the ends is answered at once and one within them by halving
 /// (items without entries skipped over), then the run of items holding it walked back to its first; only an entry
 /// within the ends that halving does not find (a gap, items out of order) is looked for by the walk itself.
-fn steps_holding(loaded : Array[codec::Json], e : Int) -> Option[Int] {
+fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
   let n = loaded.length()
-  let holds = fn(j : Int) { collections::opt_map(entries_of(Some(loaded[j])), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) }
+  let holds = fn(j : Int) { collections::opt_map(loaded[j].entries(), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) }
   // the nearest item with entries from `j` toward `step`, within lo..=hi
   let near = fn(j : Int, step : Int, lo : Int, hi : Int) {
     let mut k = j
-    while k >= lo && k <= hi && entries_of(Some(loaded[k])) is None { k += step }
+    while k >= lo && k <= hi && loaded[k].entries() is None { k += step }
     if k >= lo && k <= hi { k } else { -1 }
   }
   let first = near(0, 1, 0, n - 1)
   if first < 0 { return None }
   let last = near(n - 1, -1, 0, n - 1)
-  match (entries_of(Some(loaded[first])), entries_of(Some(loaded[last]))) {
+  match (loaded[first].entries(), loaded[last].entries()) {
     (Some(f), Some(l)) if e < f.0 || e > l.1 => return None
     _ => ()
   }
@@ -4448,7 +4444,7 @@ fn steps_holding(loaded : Array[codec::Json], e : Int) -> Option[Int] {
     let mut at = near(mid, 1, mid, hi)
     if at < 0 { at = near(mid, -1, lo, mid) }
     if at < 0 { break }
-    match entries_of(Some(loaded[at])) {
+    match loaded[at].entries() {
       Some(x) if e < x.0 => hi = at - 1
       Some(x) if e > x.1 => lo = at + 1
       Some(_) => found = at
@@ -4458,7 +4454,7 @@ fn steps_holding(loaded : Array[codec::Json], e : Int) -> Option[Int] {
   if found >= 0 {
     // (back over the items that hold it too, or have no entries, to the first that holds it)
     let mut k = found - 1
-    while k >= 0 && (entries_of(Some(loaded[k])) is None || holds(k)) {
+    while k >= 0 && (loaded[k].entries() is None || holds(k)) {
       if holds(k) { found = k }
       k -= 1
     }
@@ -4471,18 +4467,11 @@ fn steps_holding(loaded : Array[codec::Json], e : Int) -> Option[Int] {
 }
 
 ///|
-fn entries_of(item : Option[codec::Json]) -> Option[(Int, Int)] {
-  match settings::field(item, "entries") {
-    j => match j { Option::Some(codec::Json::Array(xs)) => if xs.length() == 2 { let el = xs[0]; let first = xs[1]; match (el, first) { (codec::Json::Number(a0, _), codec::Json::Number(b0, _)) => { let a = a0; let b = b0; Some((a.to_int(), b.to_int())) }, _ => match j { _ => Option::None } } } else { match j { _ => Option::None } }, _ => match j { _ => Option::None } }
-  }
-}
-
-///|
 /// One of the history's rows: its top (where it begins, or the pages before on their way), an item (the rail running on
 /// past it), the thinking and reply streaming in, the turn's state with the model.
 enum StepsRow {
   Edge
-  Item(codec::Json, Bool)
+  Item(sfbase::HistoryItem, Bool)
   Live(codec::Json, Bool)
   Phase(codec::Json)
 }
@@ -4493,7 +4482,8 @@ impl Eq for StepsRow {
   fn equal(a : StepsRow, b : StepsRow) -> Bool {
     match (a, b) {
       (Edge, Edge) => true
-      (StepsRow::Item(j, x), StepsRow::Item(k, y)) | (Live(j, x), Live(k, y)) => x == y && signals::same_value(j, k)
+      (StepsRow::Item(j, x), StepsRow::Item(k, y)) => x == y && j == k
+      (Live(j, x), Live(k, y)) => x == y && signals::same_value(j, k)
       (Phase(j), Phase(k)) => signals::same_value(j, k)
       _ => false
     }
@@ -4545,7 +4535,7 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
       older: settings::text(h, "older"),
       rows: rows.length(),
       first: match collections::arr_get(all, 0) {
-        Option::Some(i) => settings::text(Some(i), "key")
+        Option::Some(i) => i.key()
         Option::None => ""
       },
     }
@@ -4554,7 +4544,7 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
 
 ///|
 /// Agent `key`'s history's rows (steps_rows).
-fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> (Array[codec::Json], Array[StepsRow]) {
+fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> (Array[sfbase::HistoryItem], Array[StepsRow]) {
   steps_rows.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (as steps_head_of's: what it read last till the core's first answer to it asked again)
@@ -4563,7 +4553,7 @@ fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[St
       _ => ()
     }
     let h = st.value
-    steps_rows_of(h, settings::items(h, "items"), steps_own.only_io.get())
+    steps_rows_of(h, sfbase::history_items_of(h), steps_own.only_io.get())
   }, same=fn(a, b) { a.1 == b.1 })
 }
 
@@ -4573,7 +4563,7 @@ fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[St
 fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
   match (a, b) {
     (None, None) | (Some(Edge), Some(Edge)) => true
-    (Some(StepsRow::Item(x, r)), Some(StepsRow::Item(y, s))) => physical_equal(x, y) && r == s
+    (Some(StepsRow::Item(x, r)), Some(StepsRow::Item(y, s))) => x.same_ref(y) && r == s
     (Some(Live(x, r)), Some(Live(y, s))) => physical_equal(x, y) && r == s
     (Some(Phase(x)), Some(Phase(y))) => physical_equal(x, y)
     _ => false
@@ -4583,8 +4573,8 @@ fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
 ///|
 /// An agent's history's rows (`h`, its items `loaded`), 只看收发 (`io`) or not: the items shown, and the rows (the edge's,
 /// each item's, what is in flight, the phase it is in).
-fn steps_rows_of(h : Option[codec::Json], loaded : Array[codec::Json], io : Bool) -> (Array[codec::Json], Array[StepsRow]) {
-  let all = collections::arr_filter(loaded, fn(i) { !io || !settings::flag(Some(i), "work") })
+fn steps_rows_of(h : Option[codec::Json], loaded : Array[sfbase::HistoryItem], io : Bool) -> (Array[sfbase::HistoryItem], Array[StepsRow]) {
+  let all = collections::arr_filter(loaded, fn(i) { !io || !i.work() })
   let live = if io { [] } else { settings::items(h, "live") }
   let phase = settings::field(h, "phase")
   let going = live.length() > 0 || phase is Some(codec::Json::Object(_))
@@ -4593,7 +4583,7 @@ fn steps_rows_of(h : Option[codec::Json], loaded : Array[codec::Json], io : Bool
     // the turn's rail runs on from an item to the next unless the next begins a turn of its own; from the last, to what
     // is in flight
     let rail = match collections::arr_get(all, i + 1) {
-      Some(next) => !(settings::field(Some(next), "turn") is Some(codec::Json::Object(_)))
+      Some(next) => !next.has_turn()
       Option::None => going
     }
     rows.push(StepsRow::Item(item, rail))

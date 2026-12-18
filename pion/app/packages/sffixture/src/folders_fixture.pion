@@ -59,6 +59,7 @@ pub fn fx_folders_reset() -> Unit {
   fx_arc_deletes.clear()
   fx_arc_on.v = false
   fx_arc_zero.v = false
+  fx_arc_bare.v = false
   fx_arc_folders.clear()
   fx_arc_gone.clear()
   fx_arc_sessions.clear()
@@ -82,6 +83,7 @@ pub fn fx_folders_mode(mode : String) -> Unit {
   fx_arc_on.v = true
   if mode == "projects-arc-scroll" { return }
   fx_arc_zero.v = mode.starts_with("projects-arc-zero")
+  fx_arc_bare.v = mode == "projects-arc-bare-mine"
   if !fx_arc_zero.v {
     let prompt = "设计评审：核对布局对齐、圆角层次与暗色模式细节，提交前附修改前后对比图。"
     fx_arc_folders.set("design-review", prompt)

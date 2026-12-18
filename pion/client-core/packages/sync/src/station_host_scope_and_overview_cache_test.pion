@@ -201,16 +201,18 @@ fn sho_notes(said : String) -> String {
 test "overview kept: read again only as its row's generation moved, whatever wrote it, and never of a connection it cannot trust" {
   let (core, dbs) = sho_open(12)
   core.overview_cache.clear_entries()
+  // (what the streams hold of their rows let go of: each row read of SQLite and kept)
+  ce_unwarm(core)
   let (first, cold) = sho_read_all(core, dbs, 12)
   sho_must(cold == 12, "cold: each read once: " + cold.to_string())
   for _ in 0..<3 {
     let (again, warm) = sho_read_all(core, dbs, 12)
     sho_must(warm == 0 && again.join("|") == first.join("|"), "warm: no statement, the same: " + warm.to_string())
   }
-  // (its stream writes one: that one alone read again, the new value)
+  // (its stream writes one: the new value, of what the stream holds of the row it wrote, none read)
   ce_send(core, pcs_address(4), "overview", ce_snapshot(false, "moved"))
   let (w1, n1) = sho_read_all(core, dbs, 12)
-  sho_must(n1 == 1 && sho_notes(w1[3]) == "moved" && sho_notes(w1[4]) == "st5", "a write: its own read again: " + n1.to_string() + " " + sho_notes(w1[3]))
+  sho_must(n1 == 0 && sho_notes(w1[3]) == "moved" && sho_notes(w1[4]) == "st5", "a write: its own of its stream: " + n1.to_string() + " " + sho_notes(w1[3]))
   // (written the same: its text the same, bound again, read once more and then none)
   let (_, n1b) = sho_read_all(core, dbs, 12)
   sho_must(n1b == 0, "after it: none")

@@ -1336,6 +1336,43 @@ test("what is not the cloud's answer (a page, a body cut off, not JSON, a write'
   shown();
 });
 
+test("a workspace made with provision_key is not taken for made without its key whole (a cloud from before ignores the field)", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const input = { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64, provision_key: true };
+  const made = { id: "01WS", joined: [], added: ["lin@example.com"] };
+  const key = { id: "pk_01KEY", prefix: "sfpk_EXAMPLEe", name: "Auto-provisioning", expires_at: null, key: "sfpk_EXAMPLEexampleEXAMPLEexampleEXAMPLEexample0" };
+  for (const bad of [made, { ...made, provision_key: null }, { ...made, provision_key: { ...key, key: "sfa_EXAMPLEexample" } }, { ...made, provision_key: { ...key, key: "sfpk_" } }, { ...made, provision_key: { ...key, id: "" } }]) {
+    store.resetStoreForTests();
+    calls = [];
+    answer = (c) => (c.method === "POST" ? json(bad) : json({ workspaces: [] }));
+    await assert.rejects(() => api.admin.createWorkspace("op", input), (e: { code?: string }) => e.code === "invalid_response", JSON.stringify(bad));
+    assert.deepEqual(calls.find((c) => c.method === "POST")?.body, input, "the switch is sent");
+  }
+  store.resetStoreForTests();
+  answer = (c) => (c.method === "POST" ? json({ ...made, provision_key: key }) : json({ workspaces: [] }));
+  assert.equal((await api.admin.createWorkspace("op", input)).provision_key?.key, key.key);
+  // Without the switch, an answer without a key is made as before.
+  answer = (c) => (c.method === "POST" ? json(made) : json({ workspaces: [] }));
+  assert.equal((await api.admin.createWorkspace("op", { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64 })).id, "01WS");
+  await store.settledForTests();
+});
+
+test("a workspace made with operator provisioning sends the switch, and one without sends none", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const made = { id: "01WS", joined: [], added: ["lin@example.com"] };
+  const base = { name: "Acme Ops", owners: ["lin@example.com"], members: 20, stations: 64 };
+  for (const input of [{ ...base, operator_provision: true }, base]) {
+    store.resetStoreForTests();
+    calls = [];
+    answer = (c) => (c.method === "POST" ? json(made) : json({ workspaces: [] }));
+    assert.equal((await api.admin.createWorkspace("op", input)).id, "01WS");
+    assert.deepEqual(calls.find((c) => c.method === "POST")?.body, input);
+  }
+  await store.settledForTests();
+});
+
 test("a write answers once a read begun after it is done, not the one under way as it was told", async () => {
   const { idb } = browser();
   const { store, api } = await signedIn(idb, [account()]);

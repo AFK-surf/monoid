@@ -71,7 +71,7 @@ import "view"
 
 ///|
 /// Registers a chat list's selection resolver `(canonical_share_keys, single_message_actions)` for the lifetime of `v`.
-fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])]) -> Unit {
+fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]) -> Unit {
   excerpt_resolver_seq.v += 1
   let id = excerpt_resolver_seq.v
   excerpt_resolvers.set(id, resolve)
@@ -81,8 +81,8 @@ fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String],
 ///|
 /// Returns `(canonical_share_keys, single_message_actions)` for the currently active chat selection, if any.
 /// Called by `sfdesk/context_menu.mbt` to verify the right-clicked message is part of the selected text.
-pub fn excerpt_share_for_picked() -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])] {
-  let mut found : Option[(Array[String], Option[(() -> Unit, () -> Unit)])] = Option::None
+pub fn excerpt_share_for_picked() -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])] {
+  let mut found : Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])] = Option::None
   excerpt_resolvers.each(fn(_, f) {
     if found is Option::None {
       found = f()

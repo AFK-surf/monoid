@@ -1,0 +1,423 @@
+// The page's batching builder (`si`), its lamp sprites (`ir`) and the shared primitive
+// geometries they place (`m2`, `g2`, `b2`, `x2`, `M2`, `Bd` cache, `v2` star).
+
+import "threep"
+
+///| A rotation argument of `si.put`: none, a `YXZ` Euler triple or a quaternion.
+enum Rot {
+  NoRot
+  Eul(Double, Double, Double)
+  Quat(threep::Quaternion)
+}
+
+///| `$c`, `Ud`, `ha(i, e)`: surface props (glow, gloss, ao, id).
+let props_c : Array[Double] = [0.0, 0.0, 1.0, 0.0]
+
+let props_ud : Array[Double] = [0.0, 0.78, 1.0, 0.0]
+
+fn ha(i : Double, e~ : Double = 0.0) -> Array[Double] {
+  [i, 0.1, 1.0, e]
+}
+
+///| `ru(position, scale, rotation)`.
+fn ru(i : Array[Double], e : Array[Double], t : Rot) -> threep::Matrix4 {
+  let q = match t {
+    Quat(q) => q
+    Eul(x, y, z) => threep::Quaternion::from_euler(threep::Euler::new(x, y, z, order=threep::EulerOrder::YXZ))
+    NoRot => threep::Quaternion::from_euler(threep::Euler::new(0.0, 0.0, 0.0, order=threep::EulerOrder::YXZ))
+  }
+  threep::Matrix4::compose(ge(i[0], i[1], i[2]), q, ge(e[0], e[1], e[2]))
+}
+
+///| Shared primitives, made once like the page's module constants.
+struct Prims {
+  box : threep::BufferGeometry
+  ball_lo : threep::BufferGeometry
+  ball_hi : threep::BufferGeometry
+  disc : threep::BufferGeometry
+  plane : threep::BufferGeometry
+  cache : Map[String, threep::BufferGeometry]
+}
+
+fn Prims::new() -> Prims {
+  Prims::{
+    box: threep::BoxGeometry::new(width=1.0, height=1.0, depth=1.0),
+    ball_lo: threep::SphereGeometry::new(radius=1.0, width_segments=8, height_segments=5),
+    ball_hi: threep::SphereGeometry::new(radius=1.0, width_segments=16, height_segments=10),
+    disc: threep::CircleGeometry::new(radius=1.0, segments=32),
+    plane: threep::PlaneGeometry::new(),
+    cache: Map::new(),
+  }
+}
+
+///| `Bd(key, make)`.
+fn Prims::bd(self : Prims, key : String, make : () -> threep::BufferGeometry) -> threep::BufferGeometry {
+  match self.cache.get(key) {
+    Some(g) => g
+    None => {
+      let g = make()
+      self.cache.set(key, g)
+      g
+    }
+  }
+}
+
+///| `v2(points, inner, depth)`: a faceted star (flat-shaded).
+fn v2(i : Int, e : Double, t : Double) -> threep::BufferGeometry {
+  let n : Array[Double] = []
+  let s : Array[Int] = []
+  for a in 0..<(2 * i) {
+    let o = a.to_double() * mt / i.to_double()
+    let l = if a % 2 == 1 { e } else { 1.0 }
+    n.push(o.sin() * l)
+    n.push(o.cos() * l)
+    n.push(0.0)
+  }
+  for v in [0.0, 0.0, t, 0.0, 0.0, -t] {
+    n.push(v)
+  }
+  for a in 0..<(2 * i) {
+    let o = (a + 1) % (2 * i)
+    for k in [2 * i, o, a, 2 * i + 1, a, o] {
+      s.push(k)
+    }
+  }
+  let r = sn(n, Some(s), None).to_non_indexed()
+  r.compute_vertex_normals()
+  r
+}
+
+struct Rep {
+  geom : threep::BufferGeometry
+  m : Array[Double]
+  c : Array[Double]
+  p : Array[Double]
+}
+
+///| `si`: places many small parts, instanced per shared geometry plus one merged mesh.
+struct Batch {
+  scene : threep::Object3D
+  u : Map[String, threep::Uniform]
+  prims : Prims
+  tree : Bool
+  frag : String
+  reps : Array[Rep]
+  rep_of : Map[Int, Int]
+  p : Array[Double]
+  i : Array[Int]
+  n : Array[Double]
+  uv : Array[Double]
+  c : Array[Double]
+  v : Array[Double]
+  mut frame : threep::Matrix4
+}
+
+fn Batch::new(scene : threep::Object3D, u : Map[String, threep::Uniform], prims : Prims, tree~ : Bool = false, frag~ : String = SCENE_FS) -> Batch {
+  Batch::{
+    scene,
+    u,
+    prims,
+    tree,
+    frag,
+    reps: [],
+    rep_of: Map::new(),
+    p: [],
+    i: [],
+    n: [],
+    uv: [],
+    c: [],
+    v: [],
+    frame: threep::Matrix4::identity(),
+  }
+}
+
+///| `local(position, yaw, f)`.
+fn Batch::local(self : Batch, e : Array[Double], t : Double, f : () -> Unit) -> Unit {
+  let s = self.frame
+  self.frame = s.multiply(ru(e, [1.0, 1.0, 1.0], Eul(0.0, t, 0.0)))
+  f()
+  self.frame = s
+}
+
+///| `put(geometry, position, scale, color, rotation, props)`.
+fn Batch::put(self : Batch, g : threep::BufferGeometry, t : Array[Double], n : Array[Double], s : Int, r : Rot, a~ : Array[Double] = props_c) -> Unit {
+  let ix = match self.rep_of.get(g.id) {
+    Some(k) => k
+    None => {
+      self.reps.push(Rep::{ geom: g, m: [], c: [], p: [] })
+      self.rep_of.set(g.id, self.reps.length() - 1)
+      self.reps.length() - 1
+    }
+  }
+  let o = self.reps[ix]
+  let el = self.frame.multiply(ru(t, n, r)).elements()
+  for k in 0..<16 {
+    o.m.push(el[k])
+  }
+  for x in fc(s) {
+    o.c.push(x)
+  }
+  for x in a {
+    o.p.push(x)
+  }
+}
+
+///| `box(position, scale, color, rotation, props)`.
+fn Batch::box(self : Batch, e : Array[Double], t : Array[Double], n : Int, s~ : Rot = NoRot, r~ : Array[Double] = props_c) -> Unit {
+  self.put(self.prims.box, e, t, n, s, a=r)
+}
+
+///| `ball(position, scale, color, props, rotation, fine)`.
+fn Batch::ball(self : Batch, e : Array[Double], t : Array[Double], n : Int, s~ : Array[Double] = props_c, r~ : Rot = NoRot, fine~ : Bool = false) -> Unit {
+  self.put(if fine { self.prims.ball_hi } else { self.prims.ball_lo }, e, t, n, r, a=s)
+}
+
+fn Batch::ball1(self : Batch, e : Array[Double], t : Double, n : Int, s~ : Array[Double] = props_c, r~ : Rot = NoRot, fine~ : Bool = false) -> Unit {
+  self.ball(e, [t, t, t], n, s~, r~, fine~)
+}
+
+///| `star(position, size, color, rotation, props, points, inner, depth)`.
+fn Batch::star(self : Batch, e : Array[Double], t : Double, n : Int, s : Rot, r : Array[Double], a~ : Int = 5, o~ : Double = 0.44, l~ : Double = 0.32) -> Unit {
+  let key = "s" + a.to_string() + "," + num_key(o) + "," + num_key(l)
+  self.put(self.prims.bd(key, fn() { v2(a, o, l) }), e, [t, t, t], n, s, a=r)
+}
+
+///| `ring(position, radius, tube, color, rotation, props, segments)`.
+fn Batch::ring(self : Batch, e : Array[Double], t : Double, n : Double, s : Int, r : Rot, a : Array[Double], o~ : Int = 28) -> Unit {
+  let l = js_round(n / t * 100.0) / 100.0
+  let key = "t" + num_key(l) + "," + o.to_string()
+  self.put(self.prims.bd(key, fn() { threep::TorusGeometry::new(radius=1.0, tube=l, radial_segments=5, tubular_segments=o) }), e, [t, t, t], s, r, a~)
+}
+
+///| `cylinder(position, top, bottom, height, color, rotation, props, segments)`.
+fn Batch::cylinder(self : Batch, e : Array[Double], t : Double, n : Double, s : Double, r : Int, a : Rot, o : Array[Double], l~ : Int = 10) -> Unit {
+  let c = t.max(n)
+  let h = js_round(t / c * 100.0) * 0.01
+  let u = js_round(n / c * 100.0) * 0.01
+  let key = "d" + num_key(h) + "," + num_key(u) + "," + l.to_string()
+  self.put(
+    self.prims.bd(key, fn() { threep::CylinderGeometry::new(radius_top=h, radius_bottom=u, height=1.0, radial_segments=l) }),
+    e,
+    [c, s, c],
+    r,
+    a,
+    a=o,
+  )
+}
+
+///| `stick(from, to, radius, color, props, end radius, segments)`.
+fn Batch::stick(self : Batch, e : Array[Double], t : Array[Double], n : Double, s : Int, r~ : Array[Double] = props_c, a? : Double, o~ : Int = 7) -> Unit {
+  let a = match a {
+    Some(x) => x
+    None => n
+  }
+  let l = ge(t[0] - e[0], t[1] - e[1], t[2] - e[2])
+  let c = l.length()
+  if c < 1.0e-5 {
+    return
+  }
+  let h = [e[0] + l.x * 0.5, e[1] + l.y * 0.5, e[2] + l.z * 0.5]
+  self.cylinder(h, a, n, c, s, Quat(threep::Quaternion::from_unit_vectors(ge(0.0, 1.0, 0.0), l.normalize())), r, l=o)
+}
+
+///| `add(geometry, color, props)`: merged into the batch mesh in the current frame.
+fn Batch::add(self : Batch, g : threep::BufferGeometry, t : Int, n~ : Array[Double] = props_c) -> Unit {
+  let pos = attr(g, "position")
+  let s = pos.count()
+  let r = self.p.length() / 3
+  match g.get_index() {
+    Some(ix) => {
+      for k in 0..<ix.count() {
+        self.i.push(ix.get_index(k) + r)
+      }
+    }
+    None => {
+      for u in 0..<s {
+        self.i.push(r + u)
+      }
+    }
+  }
+  let o = fc(t)
+  let nrm = attr(g, "normal")
+  let uv = g.get_attribute("uv")
+  for u in 0..<s {
+    let d = pos.get_vector3(u).apply_matrix4(self.frame)
+    self.p.push(d.x)
+    self.p.push(d.y)
+    self.p.push(d.z)
+    for x in o {
+      self.c.push(x)
+    }
+    let f = nrm.get_vector3(u).transform_direction(self.frame)
+    self.n.push(f.x)
+    self.n.push(f.y)
+    self.n.push(f.z)
+    match uv {
+      Some(a) => {
+        self.uv.push(a.get_x(u))
+        self.uv.push(a.get_y(u))
+      }
+      None => {
+        self.uv.push(0.0)
+        self.uv.push(0.0)
+      }
+    }
+    for x in n {
+      self.v.push(x)
+    }
+  }
+}
+
+///| `rope(points, radius, color, props, tubular, radial, closed)`.
+fn Batch::rope(self : Batch, e : Array[Array[Double]], t : Double, n : Int, s~ : Array[Double] = props_c, r~ : Int = 30, a~ : Int = 5, o~ : Bool = false) -> Unit {
+  let pts : Array[threep::Vector3] = []
+  for c in e {
+    pts.push(ge(c[0], c[1], c[2]))
+  }
+  let l = threep::CatmullRomCurve3::new(pts, closed=o)
+  self.add(threep::TubeGeometry::new(l, tubular_segments=r, radius=t, radial_segments=a, closed=o), n, n=s)
+}
+
+fn Batch::material(self : Batch, batch : Bool) -> threep::Material {
+  let defs : Array[String] = []
+  if self.tree {
+    defs.push("FIR")
+  }
+  if batch {
+    defs.push("BATCH")
+  }
+  shader(PREAMBLE_GLSL + BATCH_VS, PREAMBLE_GLSL + BATCH_FS_HEAD + self.frag, self.u, defines=defs, double_side=true)
+}
+
+///| `finish()`.
+fn Batch::finish(self : Batch) -> Unit {
+  let t = self.material(false)
+  for rep in self.reps {
+    let o = threep::BufferGeometry::new().copy(rep.geom)
+    o.set_attribute("hue", threep::InstancedBufferAttribute::new(rep.c, 3))
+    o.set_attribute("surface", threep::InstancedBufferAttribute::new(rep.p, 4))
+    let l = threep::InstancedMesh::new(o, t, rep.m.length() / 16)
+    match l.instances() {
+      Some(ins) => ins.instance_matrix = threep::BufferAttribute::float32(rep.m, 16)
+      None => ()
+    }
+    self.scene.add(l)
+  }
+  if self.p.length() > 0 {
+    let n = sn(self.p, Some(self.i), Some(self.uv), normals=false)
+    qt(n, "normal", self.n, 3)
+    qt(n, "hue", self.c, 3)
+    qt(n, "surface", self.v, 4)
+    gt(self.scene, n, self.material(true)) |> ignore
+  }
+}
+
+///| A number as JS prints it in the page's cache keys (only equality of keys matters).
+fn num_key(x : Double) -> String {
+  x.to_string()
+}
+
+///| `ir`: camera-facing lamp sprites, one instance each.
+struct Lamps {
+  scene : threep::Object3D
+  u : Map[String, threep::Uniform]
+  tree : Bool
+  r : Rng
+  p : Array[Double]
+  c : Array[Double]
+  data : Array[Double]
+}
+
+fn Lamps::new(scene : threep::Object3D, u : Map[String, threep::Uniform], tree~ : Bool = false) -> Lamps {
+  Lamps::{ scene, u, tree, r: ft(if tree { 7532 } else { 2323 }), p: [], c: [], data: [] }
+}
+
+///| `add(position, size, color, power, streak, id)`.
+fn Lamps::add(self : Lamps, e : Array[Double], t : Double, n~ : Int = 16755769, s~ : Double = 1.0, r~ : Double = 0.12, a? : Double) -> Unit {
+  let a = match a {
+    Some(x) => x
+    None => self.r.next()
+  }
+  for x in e {
+    self.p.push(x)
+  }
+  for x in fc(n) {
+    self.c.push(x)
+  }
+  for x in [t, s, r, a] {
+    self.data.push(x)
+  }
+}
+
+fn Lamps::finish(self : Lamps) -> Unit {
+  if self.p.length() == 0 {
+    return
+  }
+  let e = threep::InstancedBufferGeometry::new()
+  e.copy(threep::PlaneGeometry::new(width=2.0, height=2.0)) |> ignore
+  e.is_instanced = true
+  e.instance_count = Some(self.p.length() / 3)
+  e.set_attribute("place", threep::InstancedBufferAttribute::new(self.p, 3))
+  e.set_attribute("hue", threep::InstancedBufferAttribute::new(self.c, 3))
+  e.set_attribute("lamp", threep::InstancedBufferAttribute::new(self.data, 4))
+  let t = shader(
+    PREAMBLE_GLSL + LAMP_VS_BODY,
+    LAMP_FS,
+    self.u,
+    defines=if self.tree { ["FIR"] } else { [] },
+    transparent=true,
+    depth_write=false,
+    additive=true,
+  )
+  let n = threep::Mesh::new(e, t)
+  n.frustum_culled = false
+  n.render_order = 5
+  self.scene.add(n)
+}
+
+///| `pa(points, inner, outer bulge, inner bulge)`: a soft paper star outline.
+fn pa(i~ : Int = 5, e~ : Double = 0.496, t~ : Double = 0.325, n~ : Double = 0.228) -> Array[(Double, Double)] {
+  let s : Array[(Double, Double)] = []
+  let r : Array[(Double, Double)] = []
+  let a = (1.0 - t * 0.5 * e * (mt / i.to_double()).cos()) / (1.0 - t * 0.5)
+  for o in 0..<(2 * i) {
+    let l = je * o.to_double() / (2 * i).to_double()
+    let c = if o % 2 == 1 { e } else { a }
+    s.push((l.sin() * c, l.cos() * c))
+  }
+  let len = s.length()
+  for o in 0..<len {
+    let l = s[(o + len - 1) % len]
+    let c = s[o]
+    let h = s[(o + 1) % len]
+    let u = if o % 2 == 1 { n } else { t }
+    let d = if o % 2 == 1 { 4 } else { 8 }
+    for f in 0..=d {
+      let p = f.to_double() / d.to_double()
+      let b = u * (1.0 - p) * (1.0 - p)
+      let g = u * p * p
+      r.push((b * l.0 + (1.0 - b - g) * c.0 + g * h.0, b * l.1 + (1.0 - b - g) * c.1 + g * h.1))
+    }
+  }
+  r
+}
+
+///| `wc()`: the paper star as a triangle fan with a `reach` attribute (0 centre, 1 rim).
+fn wc() -> threep::BufferGeometry {
+  let i = pa()
+  let e : Array[Double] = [0.0, 0.0, 0.0]
+  let t : Array[Int] = []
+  let n : Array[Double] = [0.0]
+  for r in 0..<i.length() {
+    e.push(i[r].0)
+    e.push(i[r].1)
+    e.push(0.0)
+    n.push(1.0)
+    t.push(0)
+    t.push((r + 1) % i.length() + 1)
+    t.push(r + 1)
+  }
+  let s = sn(e, Some(t), None, normals=false)
+  qt(s, "reach", n, 1)
+  s
+}

@@ -17,7 +17,8 @@ import "base_codec"
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
 /// (`typed_job_log.pion`), a vault's items (`typed_vault_items.pion`), a vault item's uses (`typed_vault_uses.pion`), a
 /// drive folder, usage workload buckets, 远程's folders and bookmarks (`typed_ws_records.pion`), notices, a station's move, a chat's letters or things, or
-/// the archive by day.
+/// the archive by day, an agent's history, what a search finds (`typed_search.pion`), the changelog or a connect's
+/// candidates (`typed_changelog.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -32,9 +33,15 @@ pub enum TypedView {
   ChatThings(TypedChatThingsView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
+  History(TypedHistoryView)
+  Search(TypedSearchView)
+  ChatSearch(TypedChatSearchView)
+  Changelog(TypedChangelogView)
+  ConnectCandidates(TypedConnectCandidatesView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
+#derive(Eq)
 pub struct TypedRowAgent {
   pub key : String
   pub maker : String
@@ -43,6 +50,7 @@ pub struct TypedRowAgent {
 }
 
 /// Someone in a chat (sfbase `Person`).
+#derive(Eq)
 pub struct TypedPerson {
   pub id : String
   pub email : String
@@ -53,6 +61,7 @@ pub struct TypedPerson {
 }
 
 /// The chat a chat was opened from (sfbase `Opener`, its `chat`'s `station_name` "").
+#derive(Eq)
 pub struct TypedOpener {
   pub station : String
   pub session : String
@@ -64,6 +73,7 @@ pub struct TypedOpener {
 }
 
 /// How far a move is (sfbase `MoveProgress`).
+#derive(Eq)
 pub struct TypedMoveProgress {
   pub done : Double
   pub total : Double
@@ -72,6 +82,7 @@ pub struct TypedMoveProgress {
 }
 
 /// A chat going to another station (sfbase `ChatMoving`).
+#derive(Eq)
 pub struct TypedChatMoving {
   pub to : String
   pub text : String
@@ -81,6 +92,7 @@ pub struct TypedChatMoving {
 }
 
 /// A move that failed (sfbase `ChatItem.move_failed`: to, its name, the error, when).
+#derive(Eq)
 pub struct TypedMoveFailed {
   pub to : String
   pub to_name : String
@@ -89,6 +101,7 @@ pub struct TypedMoveFailed {
 }
 
 /// A row of the list as its JSON says it (sfbase `ChatItem`, before its station's state is put on it: `station_on`).
+#derive(Eq)
 pub struct TypedChatItem {
   pub id : String
   pub session : String
@@ -162,6 +175,7 @@ pub struct TypedChatItem {
 }
 
 /// Where a day starts within a group (sfbase `ChatDay.day_breaks`).
+#derive(Eq)
 pub struct TypedDayBreak {
   pub at : Int
   pub label : String
@@ -878,7 +892,7 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
     if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
     x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
     x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
-    x.group_icon != y.group_icon || x.day_breaks.length() != y.day_breaks.length() {
+    x.group_icon != y.group_icon || x.day_breaks != y.day_breaks {
       return false
     }
     for k in 0..<x.items.length() {
@@ -886,13 +900,44 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
         return false
       }
     }
-    for k in 0..<x.day_breaks.length() {
-      if x.day_breaks[k].at != y.day_breaks[k].at || x.day_breaks[k].label != y.day_breaks[k].label {
-        return false
-      }
-    }
   }
   bus_json_equal(a.head, b.head)
+}
+
+/// Whether `a` and `b` show the same: views of one kind by its own `typed_*_same`, never two of different kinds.
+pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
+  match (a, b) {
+    (TypedView::Chats(x), TypedView::Chats(y)) => typed_chats_same(x, y)
+    (TypedView::Chat(x), TypedView::Chat(y)) => typed_chat_same(x, y)
+    (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
+    (TypedView::VaultUses(x), TypedView::VaultUses(y)) => typed_vault_uses_same(x, y)
+    (TypedView::VaultItems(x), TypedView::VaultItems(y)) => typed_vault_items_same(x, y)
+    (TypedView::Drive(x), TypedView::Drive(y)) => typed_drive_same(x, y)
+    (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => typed_workload_same(x, y)
+    (TypedView::WsRecords(x), TypedView::WsRecords(y)) => typed_ws_records_same(x, y)
+    (TypedView::Notices(x), TypedView::Notices(y)) => typed_notices_same(x, y)
+    (TypedView::StationMove(x), TypedView::StationMove(y)) => typed_station_move_same(x, y)
+    (TypedView::ChatThings(x), TypedView::ChatThings(y)) => typed_chat_things_same(x, y)
+    (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
+    (TypedView::Archive(x), TypedView::Archive(y)) => typed_archive_same(x, y)
+    (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
+    (TypedView::Search(x), TypedView::Search(y)) => typed_search_same(x, y)
+    (TypedView::ChatSearch(x), TypedView::ChatSearch(y)) => typed_chat_search_same(x, y)
+    (TypedView::Changelog(x), TypedView::Changelog(y)) => typed_changelog_same(x, y)
+    (TypedView::ConnectCandidates(x), TypedView::ConnectCandidates(y)) => typed_connect_candidates_same(x, y)
+    _ => false
+  }
+}
+
+/// Whether rows `a` and `b` are the same, a row the router kept (`physical_equal`) taken at once.
+fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() { if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false } }
+  true
+}
+
+pub impl Eq for BusJson {
+  fn equal(a : BusJson, b : BusJson) -> Bool { bus_json_equal(a, b) }
 }
 
 /// Whether two values say the same JSON.

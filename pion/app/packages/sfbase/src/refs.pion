@@ -25,7 +25,9 @@ struct RefField {
   at : signals::Signal[Option[(Int, String, Bool)]]
   closed : signals::Signal[Int]
   active : signals::Signal[Int]
-  mut found : Option[codec::Json]
+  /// what its `@` menu found last, with its chats read as it came (refs_search): never looked up again by a value the
+  /// app may have let go of the typed view of
+  mut found : Option[(codec::Json, Array[FoundChat])]
   mut cached_text : String
   mut cached_spans : Array[ui::AtomicSpan]
   mut cached_styles : Array[(Int, Int, Int)]
@@ -1064,17 +1066,20 @@ pub fn refs_at(key : String) -> Option[(Int, String, Bool)] {
 }
 
 ///|
-/// What the `@words` of draft `key` find (the core's `chatSearch` with `params`), holding previous results while loading.
-pub fn refs_search(src : Source, key : String, params : collections::OrderedMap[String, codec::Json]) -> Topic {
+/// What the `@words` of draft `key` find (the core's `chatSearch` with `params`) and the chats it found, holding
+/// previous results while loading.
+pub fn refs_search(src : Source, key : String, params : collections::OrderedMap[String, codec::Json]) -> (Topic, Array[FoundChat]) {
   let f = ref_field(key)
   let topic = src.topic("chatSearch", params).get().snapshot()
   match (topic.value, f.found) {
-    (Some(_), _) => {
-      f.found = topic.value
-      topic
+    (Some(v), Some((was, items))) if physical_equal(v, was) => (topic, items)
+    (Some(v), _) => {
+      let items = chat_search_items_of(topic.value)
+      f.found = Some((v, items))
+      (topic, items)
     }
-    (None, Some(_)) if topic.error is Option::None => Topic::{ value: f.found, error: Option::None, version: topic.version }
-    _ => topic
+    (None, Some((was, items))) if topic.error is Option::None => (Topic::{ value: Some(was), error: Option::None, version: topic.version }, items)
+    _ => (topic, [])
   }
 }
 

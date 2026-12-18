@@ -838,12 +838,95 @@ pub fn fix_mine_only_said(on : String) -> Unit {
 }
 
 ///|
-/// A fixture's workspace `w` with what `fix_mine_only` says of its `ui_config`.
+/// Whether the fixture's first workspace (`ws1`) is an org's as an org's starts (STILLFAIL_FIX_ORG=1 of a film's
+/// scene): its managed features hidden, no guests, no stations of people's own, no sharing out, its people the org's
+/// and its stations the org's (fix_org_workspace); `2`, the same with its stations shown; off as every fixture was.
+// monoid-process-global: a fixture's switch, set once by a film's scene before anything is made.
+let fix_org : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+pub fn fix_org_said(on : String) -> Unit {
+  fix_org.v = if on == "1" { 1 } else if on == "2" { 2 } else { 0 }
+}
+
+///|
+fn fix_org_obj() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("org-acme")),
+    ("name", codec::Json::String("Acme")),
+    ("allow_guests", codec::Json::False),
+    ("allow_byod_station", codec::Json::False),
+    ("allow_external_xshare", codec::Json::False),
+  ]))
+}
+
+///|
+/// The features the fixture's first workspace (`ws1`) hides from the person in place of what `fix_org` hides (a test's
+/// own choice, its org or none), or None for `fix_org`'s.
+// monoid-process-global: a test's switch, set before anything is made and let go of as it ends.
+let fix_hidden : signals::Ref[Option[Array[String]]] = signals::ref_new(Option::None)
+
+///|
+pub fn fix_hidden_said(keys : Option[Array[String]]) -> Unit {
+  fix_hidden.v = keys
+}
+
+///|
+/// A fixture's workspace `w` with what `fix_mine_only`, `fix_org` and `fix_hidden` say of its `ui_config` and `org`.
 fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json]) -> collections::OrderedMap[String, codec::Json] {
+  let c : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   if fix_mine_only.v {
-    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("chats_mine_only", codec::Json::True)])))
+    c.set("chats_mine_only", codec::Json::True)
+  }
+  if fix_org.v > 0 {
+    w.set("org", fix_org_obj())
+    let hidden = ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"]
+    c.set("hidden", codec::Json::Array(collections::arr_filter_map(hidden, fn(k) { if fix_org.v == 2 && k == "stations" { None } else { Some(codec::Json::String(k)) } })))
+  }
+  match fix_hidden.v {
+    Some(keys) if keys.is_empty() => c.remove("hidden")
+    Some(keys) => c.set("hidden", codec::Json::Array(collections::arr_map(keys, fn(k) { codec::Json::String(k) })))
+    Option::None => ()
+  }
+  if !c.is_empty() {
+    w.set("ui_config", codec::Json::Object(c))
   }
   w
+}
+
+///|
+/// The fixture's view of workspace `ws1` (`value`) as an org's where `fix_org` says it is: its org, each member in it by
+/// the org's rules (`source: iam`), each station the org's (`managed: org`).
+pub fn fix_org_workspace(value : Option[codec::Json]) -> Option[codec::Json] {
+  guard fix_org.v > 0 else { return value }
+  match value {
+    Some(codec::Json::Object(o)) if o.get("id") is Some(codec::Json::String("ws1")) => {
+      let m = o.copy()
+      m.set("org", fix_org_obj())
+      let tag = fn(key : String, field : String, v : String) {
+        match m.get(key) {
+          Some(codec::Json::Array(xs)) =>
+          m.set(key, codec::Json::Array(collections::arr_map(xs, fn(x) {
+            match x {
+              codec::Json::Object(f) => {
+                let g = f.copy()
+                g.set(field, codec::Json::String(v))
+                codec::Json::Object(g)
+              }
+              other => other
+            }
+          })))
+          _ => ()
+        }
+      }
+      tag("members", "source", "iam")
+      tag("stations", "managed", "org")
+      m.set("invitations", codec::Json::Array([]))
+      m.set("added", codec::Json::Array([]))
+      Some(codec::Json::Object(m))
+    }
+    v => v
+  }
 }
 
 ///|
@@ -3494,4 +3577,12 @@ fn fix_chat_gpus(mode : String) -> codec::Json {
       ("infoEnd", codec::Json::String("")),
     ]))
   }
+}
+
+///|
+/// The fixture's `lock` of workspace `ws1` (`value`, asked with `params`) as an org's where `fix_org` says it is one:
+/// none and none to begin, as the cloud keeps none for an org's workspace.
+pub fn fix_org_lock(params : collections::OrderedMap[String, codec::Json], value : Option[codec::Json]) -> Option[codec::Json] {
+  guard fix_org.v > 0 && params.get("workspace") is Some(codec::Json::String("ws1")) else { return value }
+  Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("available", codec::Json::False)])))
 }

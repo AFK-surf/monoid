@@ -333,7 +333,8 @@ fn list_name(i : Int, l : ChatList) -> String {
   "chats." + i.to_string() + ":" + base_codec::json_stringify(jobj(fs))
 }
 
-/// The lists a page asks: all, unread, mine, a project, unclassified, a tag, unread of a tag, grouped by project.
+/// The lists a page asks: all, unread, mine, a project, unclassified, a tag, unread of a tag, grouped by project (the Arc
+/// sidebar's list where a workspace has no personal folders on).
 fn lists() -> Array[ChatList] {
   let all = chat_list()
   [

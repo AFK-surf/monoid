@@ -27,6 +27,7 @@ fn failure(f : HubFailure) -> String {
     HubFailure::Tell => "tell"
     HubFailure::Other => "other"
     HubFailure::IrohThenTell => "iroh+tell"
+    HubFailure::TimedOut => "timedout"
   }
 }
 
@@ -143,6 +144,11 @@ test "requests go by the hub, iroh or the mirror as hub-transport.ts sends them"
   check(failure(hub_failure_route("sleeping", "session.message", true)) == "tell", "tell to the mailbox")
   check(failure(hub_failure_route("sleeping", "session.read", true)) == "nolink", "ask to one asleep")
   check(failure(hub_failure_route("too_large", "session.read", false)) == "nolink", "too large, no fallback")
+  // (a timeout: the station may have taken it, so neither iroh nor the mailbox is asked again, fallback or not)
+  check(failure(hub_failure_route("timeout", "session.read", true)) == "timedout", "timeout, fallback")
+  check(failure(hub_failure_route("timeout", "session.read", false)) == "timedout", "timeout, no fallback")
+  check(failure(hub_failure_route("timeout", "session.message", true)) == "timedout", "a tell's timeout, fallback")
+  check(failure(hub_failure_route("timeout", "session.message", false)) == "timedout", "a tell's timeout, no fallback")
   check(
     hub_is_reply_too_large("a reply of 524308 bytes is past the hub's 262144"),
     "recognizes oversized reply message",

@@ -116,8 +116,10 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
     pick_picture: fn(done) {
       ui::pick(hostapi::PickKind::Photos, on_got=fn(files) { done(collections::opt_map(collections::arr_get(files, 0), fn(f) { f.bytes })) }) is Some(_)
     },
-    bars: fn() { bars_in(src, w.id) },
-    set_bars: fn(sets, cur) { set_bars(src, w.id, sets, cur) },
+    bars: fn() { bars_shown(src, w.id) },
+    set_bars: fn(sets, cur) { set_bars(src, w.id, bars_with_hidden(src, w.id, sets), cur) },
+    place_shown: fn(p) { workspace_place_allowed(w.id, p) },
+    stations_own: fn() { workspace_org_allow_byod_station(w.id) },
     reporting: fn() { reporting_state(src).0 },
     set_reporting: fn(on) {
       if src.read_only { return }

@@ -24,12 +24,15 @@
   an inode taken again could carry the same cookie.
 - Never reuse or populate a table cache inside a transaction. For `profile_status`, check both `Db::table_generation`
   and `Db::data_version` on every hit. External writers can change account eligibility immediately before a request.
-  Only `mesh_announcements`, outflow chat answers, live projects, the opened-chats view and the next schedule due in `jobs` may defer the file check for up to 15 seconds
+  Only `mesh_announcements`, outflow chat answers, live projects, the opened-chats view, the cards answered and the next schedule due in `jobs` may defer the file check for up to 15 seconds
   while their process-wide write generation stays unchanged. Audit triggers before excluding tables because a statement tracks
   only its named target.
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
-  grown, a call's timing) goes through `Db::run_usage_monotonic`; every other write to `usage` goes through `Db::run`.
+  grown, a call's timing) goes through `Db::run_usage_monotonic`, and a session made goes through
+  `Db::run_usage_session` (its key alone, `usage_15m_sessions_since`, moves `usage_15m_sess_gen` rather than
+  `usage_15m_hist_gen`: the reader checks whether any of those keys has a past-day row in `usage_15m` before reusing
+  scoped days); every other write to `usage` or `sessions` goes through `Db::run`.
 - What is kept of past quarters by `usage_range_touched` (host_sessions' pace read) is told every write to `usage`, the
   15-minute tables, the cache statistic's tables or a session's `key`/`ws`, with every quarter, but a call added, grown or
   timed through `Db::run_usage_monotonic_at` (its row's own `at`: never moved by these writes), a write of the
@@ -37,6 +40,9 @@
   `Db::run_usage_session` (its key alone, `usage_range_sessions`: the reader looks up what is kept of it). Never name
   fewer than the write and its triggers change. Another process's writes are told by none: the reader checks those in
   its snapshot.
+- What is kept of the cards answered (`answers_touched_since`) is told every write to the tables they read, every
+  thread at once, but a write of one thread's rows through `Db::run_thread_entry` (that thread alone). Name there only
+  the thread every row the statement and its triggers write is of; another process's writes are told by none.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

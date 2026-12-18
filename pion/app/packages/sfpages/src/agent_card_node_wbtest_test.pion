@@ -766,6 +766,56 @@ test "desktop agent card at work goes on afresh (canAfresh) from its tile and co
 }
 
 ///|
+/// The fixture's agent at rest keeping watch (its session's lead `watch`, 监控中: a schedule or wait watching for it),
+/// or at rest alone (`watching` false); its presses kept in `calls`.
+fn agent_watch_src(watching : Bool, calls : Array[(String, codec::Json)]) -> sfbase::Source {
+  let base = agent_src(fn(a) { agent_said_as(a, [("status", codec::Json::String("idle"))]) }, fn(s) {
+    if watching {
+      agent_said_as(s, [("statusLead", codec::Json::String("watch")), ("statusText", codec::Json::String("监控中")), ("tone", codec::Json::String("blue"))])
+    } else {
+      agent_said_as(s, [("statusLead", codec::Json::Null), ("statusText", codec::Json::String("空闲"))])
+    }
+  }, fn(v) { v })
+  sfbase::Source::{ ..base, call: fn(name, params, cb) {
+    calls.push((name, params))
+    cb(Ok(codec::Json::Object(collections::ordered_map_new())))
+  } }
+}
+
+///|
+test "desktop agent card keeping watch (监控中) has its stop, said 停止监控: pressed, session.stop for it alone; at rest with no watch, none" {
+  sf::presenters_reset()
+  // (at work: its stop as ever, the baseline of what the audit and the corners say of a card with one)
+  let at_work = agent_new(agent_src(fn(a) { agent_said_as(a, [("status", codec::Json::String("running"))]) }, fn(s) { s }, fn(v) { v }), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if at_work.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Option::None { panic("at work: its stop, said 停止当前任务") }
+  let work_corners = at_work.corner_faults()
+  let said = sf::t("web-pages.chat.stopWatching")
+  sf::presenters_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let t = agent_new(agent_watch_src(true, calls), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if t.find("监控中") is Option::None { panic("keeping watch: 监控中 said: " + t.semantics_dump()) }
+  let stop = match t.query(.Button, label=said) {
+    Some(b) => b
+    Option::None => panic("keeping watch: its stop, said 停止监控: " + t.semantics_dump())
+  }
+  if t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Some(_) { panic("keeping watch: not said 停止当前任务") }
+  let card = settings::field(Some(codec::Json::Null), "")
+  let (_, _, audit) = agent_line_starts_known(t.audit(), card)
+  let rest = collections::arr_filter(audit, fn(f) { f.contains("agent_card_node.pion") })
+  if rest != [] { panic("keeping watch: audit: " + rest.join("\n")) }
+  if t.corner_faults() != work_corners { panic("keeping watch: corners as at work: " + t.corner_faults().join("; ")) }
+  t.tap(stop.rect.0 + stop.rect.2 / 2.0, stop.rect.1 + stop.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let stopped = collections::arr_filter(calls, fn(c) { c.0 == "session.stop" })
+  if stopped.length() != 1 || settings::text(Some(stopped[0].1), "key") != agent_at || settings::text(Some(stopped[0].1), "station") != "ws1/st1" { panic("keeping watch: pressed, session.stop for it alone: \{calls.length()} calls") }
+  sf::presenters_reset()
+  let calls_rest : Array[(String, codec::Json)] = []
+  let rest_t = agent_new(agent_watch_src(false, calls_rest), fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) })
+  if rest_t.query(.Button, label=said) is Some(_) || rest_t.query(.Button, label=sf::t("web-pages.chat.stopTurn")) is Some(_) { panic("at rest with no watch: no stop") }
+  sf::presenters_reset()
+}
+
+///|
 test "desktop agent card says its jobs in a row at its foot over 执行历史: its name whole, what they are cut short on one line within the card; pressed, the card closed and the chat's jobs opened" {
   sf::presenters_reset()
   let same = fn(j : codec::Json) { j }

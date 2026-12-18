@@ -88,7 +88,8 @@ pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
 /// 实验性功能's `plugins` is off, and then nothing is read.
 pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  guard plugins_feature.get() else { return out }
+  // (none where the workspace's org hid its plugins from the person)
+  guard plugins_feature.get() && workspace_feature_allowed(ws, "plugins") else { return out }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)

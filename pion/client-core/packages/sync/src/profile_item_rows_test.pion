@@ -1,0 +1,178 @@
+// A slim station's accounts' rows kept a slot a row (`profile_item`, `profile_row.rows` ''), on real SQLite
+// (`sqlite_shell`): a profile written drops its own row alone and is the one prepared and written again, the station's
+// meta or count moving drops them all, a row lost or spoiled is made again, another language's let go of, and a read-only
+// handle writes none; every read byte for byte what the station's part prepared whole says, its digest
+// `views::profile_rows_digest`'s.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn pir_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("profile item rows: " + what) }
+}
+
+/// The rows' text the `profile_row` named `t` keeps: its `rows`, or where it is '' its slots' rows (`profile_item`) in
+/// order (what tests read of the rows kept).
+fn pir_rows_of(t : String) -> String {
+  "CASE WHEN " + t + ".rows='' THEN (SELECT '['||coalesce(group_concat(i.row,','),'')||']' FROM (SELECT row FROM profile_item WHERE address=" + t +
+  ".address AND key=" + t + ".key ORDER BY ord) i) ELSE " + t + ".rows END"
+}
+
+/// `ws/a`'s rows as kept (`pir_rows_of`) and their digest; none where none is kept.
+fn pir_kept(db : sql::Sql) -> Option[(String, String)] {
+  let q = "SELECT " + pir_rows_of("r") + ",r.profiled FROM profile_row r WHERE r.address=?"
+  match db.all(q, params=[base_codec::json_str(OR_ST)]) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => Some((sql::col_text(rs[0], 0), sql::col_text(rs[0], 1)))
+    sql::SqlResult::Ok(_) => None
+    sql::SqlResult::Err(e) => panic("profile item rows: " + e.message)
+  }
+}
+
+fn pir_count(db : sql::Sql, q : String) -> Int {
+  match db.all(q) {
+    sql::SqlResult::Ok(rs) => sql::col_int(rs[0], 0)
+    sql::SqlResult::Err(e) => panic("profile item rows: " + q + ": " + e.message)
+  }
+}
+
+fn pir_items(db : sql::Sql) -> Int {
+  pir_count(db, "SELECT count(*) FROM profile_item WHERE address='ws/a'")
+}
+
+/// `ws/a`'s accounts as read, as text: kept (`keep_rows`, by `memo`), else prepared of its part whole.
+fn pir_read(db : sql::Sql, memo : Option[views::ProfilePartsMemo], keep_rows : Bool, decorate : (base_codec::Json) -> base_codec::Json = sab_decorate) -> String {
+  let parts = pcb_ok(views::profile_station_parts(db, "ws", present::fm_served, lang="en", decorate=Some(decorate), keep_rows~, memo~))
+  for p in parts {
+    if p.0 == OR_ST { return base_codec::json_stringify(base_codec::json_arr(p.2)) }
+  }
+  panic("profile item rows: ws/a not read")
+}
+
+/// Read kept (by `memo`) as prepared whole says it, kept a slot a row as many as `n`, its digest the rows'.
+fn pir_same(db : sql::Sql, memo : Option[views::ProfilePartsMemo], n : Int, step : String) -> String {
+  let read = pir_read(db, memo, true)
+  let whole = pir_read(db, None, false)
+  pir_must(read == whole, step + ": read as prepared whole")
+  match pir_kept(db) {
+    Some((rows, d)) => {
+      pir_must(rows == whole, step + ": kept byte for byte")
+      pir_must(Some(d) == views::profile_rows_digest(rows), step + ": the digest is the rows'")
+    }
+    None => pir_must(db.is_read_only(), step + ": kept")
+  }
+  if !db.is_read_only() {
+    pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE address='ws/a' AND rows=''") == 1, step + ": the rows' text kept a slot a row")
+    pir_must(pir_items(db) == n, step + ": slots kept " + pir_items(db).to_string())
+  }
+  whole
+}
+
+fn pir_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, n : Int) -> (ClientCore, Array[base_codec::Json]) {
+  let core = or_core(rt, sh, name)
+  pir_must(core.db.verified_tables.contains("profile_item") && core.db.verified_tables.contains("station_profile"), "verified")
+  pir_must(!store::maint_log_indexes_left(core.db).contains("profile_item_key"), "its key index made, none left to make")
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n { ps.push(sab_profile(i, i, "ok")) }
+  owf_whole(core, sab_fields(ps))
+  (core, ps)
+}
+
+test "profile item rows: a profile of 50 written drops and writes its own row alone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = pir_station(rt, sh, "pir-one", 50)
+  let db = core.db
+  let memo = views::ProfilePartsMemo::new()
+  let _ = pir_same(db, Some(memo), 50, "first")
+  for r in 0..<3 {
+    let at = r * 17 + 5
+    ps[at] = sab_profile(at, 300 + r, "ok")
+    owf_event(core, "overview-patch", sab_profiles_patch(ps[at]))
+    pir_must(pir_items(db) == 49 && pir_kept(db).is_none(), "the slot's row alone dropped, and the rows'")
+    let start = sh.ran.length()
+    let bytes = db.wal_dirty_bytes()
+    let prepared = [0]
+    let read = pir_read(db, Some(memo), true, decorate=fn(p) { prepared[0] += 1; sab_decorate(p) })
+    let wrote = db.wal_dirty_bytes() - bytes
+    let end = sh.ran.length()
+    pir_must(prepared[0] == 1, "one profile prepared: " + prepared[0].to_string())
+    pir_must(pcs_asked(sh, start, end, "INSERT INTO profile_item") == 1, "one slot's row written")
+    pir_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO profile_row") == 1, "the rows' head written")
+    pir_must(wrote < 6144L, "bytes written " + wrote.to_string())
+    pir_must(read == pir_same(db, Some(memo), 50, "patch " + r.to_string()), "said as kept")
+    // (read again: nothing prepared or written)
+    let again = sh.ran.length()
+    let _ = pir_read(db, Some(memo), true)
+    pir_must(pcs_asked(sh, again, sh.ran.length(), "INSERT") == 0, "read again writes nothing")
+  }
+  // (a core that kept nothing reads the slots' rows: none prepared)
+  let prepared = [0]
+  let cold = pir_read(db, Some(views::ProfilePartsMemo::new()), true, decorate=fn(p) { prepared[0] += 1; sab_decorate(p) })
+  pir_must(prepared[0] == 0 && cold == pir_read(db, None, false), "a cold read prepares none: " + prepared[0].to_string())
+  let prepared2 = [0]
+  let cold2 = pir_read(db, None, true, decorate=fn(p) { prepared2[0] += 1; sab_decorate(p) })
+  pir_must(prepared2[0] == 0 && cold2 == cold, "nor one keeping no memo")
+  sh.dispose()
+}
+
+test "profile item rows: the station's meta or count moving drops every slot's row, made again" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = pir_station(rt, sh, "pir-all", 50)
+  let db = core.db
+  let memo = views::ProfilePartsMemo::new()
+  let _ = pir_same(db, Some(memo), 50, "first")
+  or_patch(core, [("sharing", base_codec::json_bool(false))])
+  pir_must(pir_items(db) == 0, "meta moved: every slot's row dropped")
+  let _ = pir_same(db, Some(memo), 50, "meta")
+  let fewer = ps.copy()
+  let _ = fewer.pop()
+  owf_whole(core, sab_fields(fewer))
+  pir_must(pir_items(db) == 0, "one fewer: every slot's row dropped")
+  let _ = pir_same(db, Some(memo), 49, "49")
+  let more = ps.copy()
+  more.push(sab_profile(50, 9, "ok"))
+  owf_whole(core, sab_fields(more))
+  pir_must(pir_items(db) == 0, "one more: every slot's row dropped")
+  let _ = pir_same(db, Some(memo), 51, "51")
+  sh.dispose()
+}
+
+test "profile item rows: a slot's row lost or spoiled is made again, another language's let go of, a read-only handle writes none" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = pir_station(rt, sh, "pir-mend", 50)
+  let db = core.db
+  let _ = pir_same(db, None, 50, "first")
+  mt_run(db, "DELETE FROM profile_item WHERE address='ws/a' AND ord=7")
+  let _ = pir_same(db, None, 50, "lost")
+  let _ = pir_same(db, Some(views::ProfilePartsMemo::new()), 50, "lost, by a memo")
+  mt_run(db, "DELETE FROM profile_item WHERE address='ws/a' AND ord=49")
+  let _ = pir_same(db, Some(views::ProfilePartsMemo::new()), 50, "the last lost")
+  mt_run(db, "UPDATE profile_item SET row='{}' WHERE address='ws/a' AND ord=3")
+  let _ = pir_same(db, None, 50, "spoiled")
+  mt_run(db, "UPDATE profile_item SET row='x' WHERE address='ws/a' AND ord=4")
+  let _ = pir_same(db, None, 50, "not JSON")
+  // (another language's let go of with its rows)
+  store::kept_for_language(db, "zh")
+  pir_must(pir_items(db) == 0 && pir_kept(db).is_none(), "another language's slots let go of")
+  let _ = pir_same(db, None, 50, "made again")
+  // (read-only: read as kept, none written)
+  ps[9] = sab_profile(9, 99, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[9]))
+  pir_must(pir_items(db) == 49, "the slot's row dropped")
+  db.set_read_only(true)
+  let start = sh.ran.length()
+  let _ = pir_same(db, Some(views::ProfilePartsMemo::new()), 49, "read-only")
+  let _ = pir_same(db, None, 49, "read-only, no memo")
+  pir_must(pcs_asked(sh, start, sh.ran.length(), "INSERT") == 0 && pcs_asked(sh, start, sh.ran.length(), "UPDATE") == 0, "read-only writes none")
+  db.set_read_only(false)
+  pir_must(pir_items(db) == 49 && pir_kept(db).is_none(), "nothing kept read-only")
+  let _ = pir_same(db, None, 50, "writable again")
+  sh.dispose()
+}

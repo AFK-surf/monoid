@@ -48,7 +48,7 @@ pub fn share_looks_origin(origin : String, test_channel : Bool) -> String {
   }
 }
 
-let g_share_looks_file : regex::Regex = ts_re("^[0-9]+/[a-z0-9.-]+\\.(gz|webp)$")
+let g_share_looks_file : regex::Regex = ts_re("^[0-9]+/[a-z0-9.-]+\\.(gz|webp|mp3)$")
 
 /// `shareLooksFile`: where still.fail's site keeps a file of the share card's looks; none for anything else.
 pub fn share_looks_file(file : String, looks_origin : String) -> Option[String] {
@@ -125,6 +125,9 @@ pub fn share_looks_want(file : String) -> Option[(Int64, String)] {
     // (the recap as the apps before its v2 ask it: kept beside the one they ask now)
     "2026/christmas-recap.html.gz" => Some((2036504L, "4ab21ed806ff3bfe5cba06ee2dd7ad3b271774a78c606cbc9f00097e1d1c18dc"))
     "2026/christmas-recap-v2.html.gz" => Some((2047278L, "50b5d5f42a95373b9bddc60db2f8175068226ee498bef93d15bdfaa21ddc88ee"))
+    // (the recap's two tracks, which the native scene plays: the page carries its own)
+    "2026/christmas-recap-film.mp3" => Some((1429388L, "9525bdd3a3ec4d829173eba11f73d1c121eb863cefb07f16f875aa9260463b77"))
+    "2026/christmas-recap-year.mp3" => Some((399404L, "2037d5d8582e810503d3d95900ee4b0206838ce47c1f22e1368bef84d3a16ffe"))
     _ => None
   }
 }
@@ -198,5 +201,7 @@ pub fn share_looks_files() -> Array[String] {
     "1/h3-group-classroom.webp",
     "2026/christmas-recap.html.gz",
     "2026/christmas-recap-v2.html.gz",
+    "2026/christmas-recap-film.mp3",
+    "2026/christmas-recap-year.mp3",
   ]
 }

@@ -1434,7 +1434,7 @@ fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -
     Some(i) => (utf16::exact_view(chat, end=i), utf16::exact_view(chat, start=i + 1))
     None => ("", chat)
   }
-  if signals::untracked(fn() { window_here_tab_viewing(ui::current_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
+  if signals::untracked(fn() { window_here_tab_viewing(ui::reactive_window_id(), TabFull::{ chat: ChatRef::{ station: station, session: session, title: "", station_name: "" }, tab: tab }) }) {
     return
   }
   let kept = match collections::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)) {

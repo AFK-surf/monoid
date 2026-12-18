@@ -154,7 +154,7 @@ fn remote_launcher_body(v : view::View, src : sfbase::Source, ws : String, close
       }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     }
     remote_panel_lists_node(col, src, m, tips.unwrap_or(sf::TipLayer::new(fn() { Option::None })), close)
-    col.show(fn() { m.stations.get().is_empty() }, fn(e) { remote_empty_node(e, .Whole) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    col.show(fn() { m.stations.get().is_empty() }, fn(e) { remote_empty_node(e, fn() { ws }, .Whole) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     col.show(fn() { !m.stations.get().is_empty() && m.listed().is_empty() && m.running().is_empty() }, fn(e) {
       sf::words_node(e, fn() { sf::t("web-pages.remote.hub.noMatch") }, fn() { ui::text_style(size=.Ui, color=.Muted) }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")

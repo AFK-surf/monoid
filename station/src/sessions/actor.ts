@@ -27,6 +27,7 @@ import { log } from "../ops/log.ts";
 import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
 import { type Coded, code, coded, failedCode, type NoticeCode, reasonOf, render, unitsCut } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
@@ -555,6 +556,8 @@ export type Opened = {
   resumeLost: boolean;
   readBackTold: boolean;
   stoppedNote: string | null;
+  /// normalized `(real, station)` MCP server mounts passed into `openOptions` at launch time
+  mcpMounts?: string[];
 };
 
 /// Opening a runtime session given up (`OpenHow.signal`).
@@ -709,7 +712,14 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
       if (row.runtimeSessionId || wasCleared) deps.live?.moved?.(key);
     }
     if (stopped.length > 0) told.stoppedNote = backgroundStopped(stopped, resumable);
-    return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
+    return {
+      ...told,
+      session: agent,
+      generation,
+      identity: { runtime, model: row.model ?? null, effort: row.effort ?? null },
+      profile: profile.id,
+      ...(base.mcpServers !== undefined ? { mcpMounts: normalizeMcpMounts(base.mcpServers) } : {}),
+    };
   } catch (error) {
     deps.releaseClaim?.(key);
     if ((error instanceof RenewRefused || error instanceof ShareNotLent || error instanceof ModelUnsupportedError) && error.profileId === null) error.profileId = profile.id;

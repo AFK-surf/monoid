@@ -47,7 +47,7 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   // (what this page records, while it is the one that does: another made of the same page its own)
   keys_recorders.v += 1
   let me = keys_recorders.v
-  let win_id = ui::current_window_id()
+  let win_id = ui::reactive_window_id()
   let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
   // (whether an action's keys are changed here: the desktop app's alone, the core's `changeable`; in a browser, or
   // with a keyboard on a tablet or a phone, they are said and how a message is sent is chosen)

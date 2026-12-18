@@ -42,7 +42,7 @@ function topicNameOf(raw) {
     if (!fits(value, kind)) return null;
   }
   if (raw.topic === "stationPart" && !STATION_PARTS.includes(raw.part)) return null;
-  if (raw.topic === "chats" && raw.groupBy != null && raw.groupBy !== "time" && raw.groupBy !== "project") return null;
+  if (raw.topic === "chats" && raw.groupBy != null && raw.groupBy !== "arc") return null;
   return raw.topic;
 }
 

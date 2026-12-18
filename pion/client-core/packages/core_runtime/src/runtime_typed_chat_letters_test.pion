@@ -65,7 +65,7 @@ test "runtime: a chat's letters go whole and typed, nothing where only what no p
     emit_topic_refresh(sess, "chatLetters")
     rtl_frames(v)
   }
-  let n = fn() { sess.router_typed.chat_letters.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
   if rtl_frames(now[0]) != "a/a/1m" || n() != 1 { panic("first value: " + emitted_text()) }

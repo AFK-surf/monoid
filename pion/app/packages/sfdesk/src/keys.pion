@@ -118,7 +118,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   }
   // ⌘⇧A 待处理: opened (its first beside it), or where it is open, back to the chat before it (when `inbox` is ON)
   act("attention.open", fn(_) {
-    guard sfbase::inbox_on(src) else { return false }
+    guard sfbase::inbox_on(src) && sfbase::attention_allowed(src) else { return false }
     let pages = sfbase::app.nav.pages()
     if pages.length() > 0 && pages[0] == .Place("attention") {
       ui::go_back() |> ignore
@@ -128,7 +128,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     true
   })
   // ⌘⇧M beside 待处理: the chat open read (its failure, its card let go), on to the next (when `inbox` is ON)
-  act("attention.read", fn(w) { sfbase::inbox_on(src) && attention_read_open(src, w) })
+  act("attention.read", fn(w) { sfbase::inbox_on(src) && sfbase::attention_allowed(src) && attention_read_open(src, w) })
   // ⌃1 … ⌃9 on a Mac (Alt elsewhere): the workspace at that place at the rail's foot, as the web's keys (keymap.ts
   // workspaceIndexOf), where the rail shows them
   for k in 0..<9 {
@@ -223,9 +223,9 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
   }
   let rows : Array[sfbase::ChatItem] = []
   let key = sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id))
-  let grouped = sfbase::query_grouped(sfbase::pane_list_query(src, w.id, sfbase::filter_of(src, w.id)))
+  // (the Arc list: a collapsed folder steps only through the chat open in it)
   for d in collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([]) {
-    if !grouped || !sfbase::group_collapsed(src, w.id, d.key) {
+    if !sfbase::group_collapsed(src, w.id, d.key) {
       rows.extend(d.items)
 
     } else {

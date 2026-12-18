@@ -72,7 +72,9 @@ fn open_jobs_group_key(ws : String, of : String, key : String) -> String {
 ///|
 /// The groups under `of` (`groups`, the viewer's own; `otherGroups`, the others') of workspace `w` as they show: those
 /// stopped here left out, a group's count (its head's ` · N`) said again of what is left; a group with none left out.
+/// None, and nothing read, where the workspace's org hid 后台任务 from the person.
 fn open_jobs_groups(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Array[codec::Json] {
+  guard sfbase::workspace_feature_allowed(w.id, "jobs") else { return [] }
   open_jobs_groups_in(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of)
 }
 

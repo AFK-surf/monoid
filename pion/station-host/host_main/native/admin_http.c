@@ -816,3 +816,33 @@ int host_kill_pgid(int pgid, int sig) {
   return failed ? -EPERM : 0;
 }
 #endif
+
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <time.h>
+#endif
+
+// A boot marker for diagnostics only. An unavailable marker cannot establish a reboot.
+int32_t host_boot_id(char *out, int32_t cap) {
+  if (cap < 2) return 0;
+  int n = 0;
+#if defined(__linux__)
+  FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+  if (!f) return 0;
+  if (fgets(out, cap, f)) n = (int)strcspn(out, " \t\r\n");
+  fclose(f);
+#elif defined(__APPLE__)
+  int mib[] = {CTL_KERN, KERN_BOOTTIME};
+  struct timeval boot;
+  size_t size = sizeof(boot);
+  if (sysctl(mib, 2, &boot, &size, NULL, 0) == 0)
+    n = snprintf(out, cap, "uptime:%lld", (long long)boot.tv_sec);
+#elif defined(_WIN32)
+  n = snprintf(out, cap, "uptime:%lld", (long long)time(NULL) - (long long)(GetTickCount64() / 1000));
+#endif
+  return n > 0 && n < cap ? n : 0;
+}

@@ -55,8 +55,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let more = match more { Some(v2) => v2, None => false }
 
   let t = fn() { sf::theme() }
-  // (a finger rests on nothing: a press reads ahead, a hold shows the time; a pointer's over it shows them)
-  let finger = !sf::pointer_rests()
+  // (a finger rests on nothing: a press reads ahead, a hold shows the time; a pointer's over it shows them. The hand as
+  // the row is made, its line taken for another's (View::scrolls_window's reused) too)
+  let finger = !signals::untracked(sf::pointer_rests)
   let first = signals::untracked(item)
   // (which chat it is: another's as the row is taken for another, a list's rows not made and let go as it is scrolled
   // (View::scrolls_window's reused))

@@ -166,16 +166,26 @@ fn ClientCore::end_models(self : ClientCore, station : String, id : String) -> U
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
 }
 
-/// A station's overview as kept, whatever is shown of it.
+/// A station's overview as kept, whatever is shown or held over it (its readings too): where its row's generation is
+/// vouched for, what the station's stream holds of the row or `kept` has at it (no statement, nothing parsed), else
+/// the row read and kept (`overview_parsed_kept`). What it answers is shared and never written.
 fn ClientCore::overview_held(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  match store::get_station_doc(self.db, station, kind="overview") {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { Some(j) } else { None }
-      _ => None
+  self.sync_overview_cache()
+  let row_gen = self.overview_row_gen(station)
+  match row_gen {
+    Some(gen) => {
+      match self.warm_overview_fields(station) {
+        Some((at, fs)) if at == gen => return Some(base_codec::json_obj(fs))
+        _ => ()
+      }
+      match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
+        Some(doc) => return doc
+        None => ()
+      }
     }
-    _ => None
+    None => ()
   }
+  self.overview_parsed_kept(station, store::get_station_doc(self.db, station, kind="overview"), row_gen~)
 }
 
 fn pm_login_at(overview : Option[base_codec::Json], id : String) -> Option[String] {

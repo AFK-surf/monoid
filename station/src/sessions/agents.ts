@@ -882,6 +882,7 @@ export const AgentsLive = (control: Control) =>
           },
           dynamicMounts: (session) => managedMcp.mountsFor(store.sessionWs(session) ?? cloud.home()),
           resolveDynamicTool: (session, name, server) => managedMcp.resolveToolFor(store.sessionWs(session) ?? cloud.home(), name, server),
+          missingServerMessage: (session, server, tool) => managedMcp.missingServerMessage(store.sessionWs(session) ?? cloud.home(), server, tool),
         },
       );
 

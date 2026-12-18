@@ -1,8 +1,7 @@
-// A chat list grouped by project as the chat open in it moves (`views::ListReads::open_holds`, `open_cand`): its reads
-// kept by everything but the chat open, so moving it reads no count, total or window again; where the body it made is
-// what the new chat open makes (its row one the window holds, put in no group beside what the group shows), it is told
-// again as it was, of the chat open's one row alone. Each value is checked byte for byte against the list made of
-// nothing held (a fresh `views::RowsMemo`), over real SQLite.
+// The Arc sidebar's list (personal folders, `groupBy: "arc"`) as the chat open in it moves: moving it reads no list
+// again, the chat open is kept shown in its folder (collapsed, or past the rows it shows) and let go of as it moves on,
+// and each value is checked byte for byte against the list made of nothing held (a fresh `views::RowsMemo`), over real
+// SQLite.
 
 import "base_codec"
 import "effect"
@@ -47,7 +46,7 @@ fn ok_snapshot(core : ClientCore, chats : Array[base_codec::Json]) -> Unit {
 fn ok_list(core : ClientCore, collapsed : String, rows : Int) -> Unit {
   let _ = gp_call(core, 1, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"" + collapsed + "\"}}")
   let _ = gp_window(core, 2, "", rows)
-  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}")
+  let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
 }
 
 /// What `client.focus` on chat `session` read: `(list reads, the chat open's row reads)`.
@@ -84,34 +83,45 @@ fn ok_same(core : ClientCore, id : Int, what : String) -> String {
   groups
 }
 
-test "the chat open moved among the rows the list shows reads its row alone and keeps one list's reads" {
+/// The ids `groups` (as `gp_groups` says them) shows under `key`, `","`-joined.
+fn ok_ids(groups : String, key : String) -> String {
+  for part in groups.split(" ") {
+    if part.starts_with(key + "=") { return part.slice(key.length() + 1, part.length()) }
+  }
+  panic("no group " + key + ": " + groups)
+}
+
+fn ok_has(groups : String, key : String, id : String) -> Bool {
+  ("," + ok_ids(groups, key) + ",").contains("," + id + ",")
+}
+
+test "the chat open moved among the rows the list shows reads no list again and leaves the list as it was" {
   let rt = effect::Runtime::new()
-  let (core, shell) = ok_core(rt, gp_default_chats())
+  let (core, shell) = personal_kept(rt, gp_default_chats())
   ok_list(core, "", 30)
   let _ = ok_open(core, shell, 10, "a2")
-  let held = core.rows_memo.lists_held()
+  let first = ok_same(core, 11, "a2")
   let mut id = 20
-  for s in ["a3", "a4", "b0", "u1", "a5", "b1", "u0", "a6", "a7", "u2", "a2"] {
+  for s in ["a3", "a4", "b0", "a5", "b1", "a6", "a7", "a2"] {
     let (list, open) = ok_open(core, shell, id, s)
-    ok_must(list == 0 && open == 1, s + ": no list read again, its row read once: " + list.to_string() + " " + open.to_string())
+    ok_must(list == 0 && open <= 1, s + ": no list read again, its row read once at most: " + list.to_string() + " " + open.to_string())
     let groups = ok_same(core, id + 1, s)
-    ok_must(groups == "project:alpha=a0,a1,a2,a3,a4,a5,a6,a7 project:beta=b0,b1 project:gamma= unclassified=u0,u1,u2", s + ": " + groups)
+    ok_must(groups == first, s + ": " + groups + " vs " + first)
     id += 10
   }
-  ok_must(core.rows_memo.lists_held() == held, "no list's reads made for each chat open: " + core.rows_memo.lists_held().to_string())
   // (opened again with nothing moved: no read at all)
   let from = shell.ran.length()
   let _ = gp_value(core, 300, "")
   ok_must(ok_reads(shell, from) == (0, 0), "told again as held")
 }
 
-test "the chat open kept alive in a collapsed group comes and goes as a list made anew shows it, its counts kept" {
+test "the chat open kept alive in a collapsed folder comes and goes as a list made anew shows it, its counts kept" {
   let rt = effect::Runtime::new()
-  let (core, shell) = ok_core(rt, gp_default_chats())
-  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}", 10)
+  let (core, shell) = personal_kept(rt, gp_default_chats())
+  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}", 10)
   let _ = ok_open(core, shell, 10, "b0")
   let mut id = 20
-  for step in [("a9", "project:alpha=a9 "), ("b1", "project:alpha= "), ("a0", "project:alpha=a0 "), ("a9", "project:alpha=a9 "), ("u0", "project:alpha= ")] {
+  for step in [("a9", "a9"), ("b1", ""), ("a12", "a12"), ("a9", "a9"), ("u0", "")] {
     let (s, want) = step
     let from = shell.ran.length()
     let _ = ok_open(core, shell, id, s)
@@ -121,21 +131,23 @@ test "the chat open kept alive in a collapsed group comes and goes as a list mad
     }
     ok_must(counted == 0, s + ": the counts and totals kept: " + counted.to_string())
     let groups = ok_same(core, id + 1, s)
-    ok_must(groups.contains(want) && groups.contains("project:beta=b0,b1"), s + ": " + groups)
+    ok_must(ok_ids(groups, "folder:alpha") == want && ok_has(groups, "folder:beta", "b0") && ok_has(groups, "folder:beta", "b1"), s + ": " + groups)
     id += 10
   }
 }
 
-test "the chat open kept alive past its group's rows comes and goes as a list made anew shows it" {
+test "the chat open kept alive past its folder's rows comes and goes as a list made anew shows it" {
   let rt = effect::Runtime::new()
-  let (core, shell) = ok_core(rt, gp_default_chats())
+  let (core, shell) = personal_kept(rt, gp_default_chats())
   ok_list(core, "", 30)
+  let cut = ok_same(core, 5, "untold")
+  ok_must(!ok_has(cut, "folder:gamma", "g2"), "g2 past the window: " + cut)
   let mut id = 10
-  for step in [("b5", "project:beta=b0,b1,b5 "), ("b0", "project:beta=b0,b1 "), ("a15", "project:alpha=a0,a1,a2,a3,a4,a5,a6,a7,a15 "), ("g3", "project:gamma=g3"), ("u1", "project:gamma=")] {
-    let (s, want) = step
+  for step in [("g2", true), ("b0", false), ("g2", true), ("a3", false)] {
+    let (s, shown) = step
     let _ = ok_open(core, shell, id, s)
     let groups = ok_same(core, id + 1, s)
-    ok_must((groups + " ").contains(want), s + ": " + groups)
+    ok_must(ok_has(groups, "folder:gamma", "g2") == shown, s + ": " + groups)
     id += 10
   }
 }
@@ -143,42 +155,42 @@ test "the chat open kept alive past its group's rows comes and goes as a list ma
 test "rows told between moves of the chat open keep the list as a list made anew shows it" {
   let rt = effect::Runtime::new()
   let now = 1790000000000L
-  let (core, shell) = ok_core(rt, gp_default_chats())
-  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"project:gamma\\\"]}", 30)
+  let (core, shell) = personal_kept(rt, gp_default_chats())
+  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"folder:gamma\\\"]}", 30)
   let _ = ok_open(core, shell, 10, "a2")
-  let chats = gp_default_chats()
+  let chats = personal_rows(gp_default_chats())
   let set = fn(id : String, row : base_codec::Json) -> Unit {
     for i in 0..<chats.length() {
-      if present::cj_string(chats[i], "id") == Some(id) { chats[i] = row }
+      if present::cj_string(chats[i], "id") == Some(id) { chats[i] = personal_row(row) }
     }
   }
-  // (a stopped row of a group shown, read; the chat open moved to one shown)
+  // (a stopped row of a folder shown, read; the chat open moved to one shown)
   set("b4", gp_chat("b4", 28, "beta", now - 104000L, unread=true))
   ok_snapshot(core, chats)
   let _ = ok_open(core, shell, 20, "a3")
   let _ = ok_same(core, 21, "a stopped row told, then a3")
-  // (the chat open put in its collapsed group, its row told: shown as it is now)
+  // (the chat open put in its collapsed folder, its row told: shown as it is now)
   let _ = ok_open(core, shell, 30, "g2")
   set("g2", gp_chat("g2", 34, "gamma", now - 202000L, unread=true, tags=["bug"]))
   ok_snapshot(core, chats)
   let g = ok_same(core, 31, "g2 told while open")
-  ok_must(g.contains("project:gamma=g2"), "g2 kept in collapsed gamma: " + g)
-  // (a running row stopped in a group shown while another chat is open, then that one opened)
+  ok_must(ok_ids(g, "folder:gamma") == "g2", "g2 kept in collapsed gamma: " + g)
+  // (a running row stopped in a folder shown while another chat is open, then that one opened)
   set("a5", gp_chat("a5", 9, "alpha", now - 15000L))
   ok_snapshot(core, chats)
   let _ = ok_open(core, shell, 40, "a4")
   let _ = ok_same(core, 41, "a5 stopped, then a4")
   let _ = ok_open(core, shell, 50, "a5")
-  let g = ok_same(core, 51, "a5 opened past alpha's rows")
-  ok_must(g.contains(",a5,") || g.contains(",a5 ") || g.contains("=a5"), "a5 kept alive: " + g)
+  let g = ok_same(core, 51, "a5 opened")
+  ok_must(ok_has(g, "folder:alpha", "a5"), "a5 shown: " + g)
 }
 
 test "a database whose rows are not trusted makes the list anew as the chat open moves, as it shows it" {
   let rt = effect::Runtime::new()
-  let (core, shell) = ok_core(rt, gp_default_chats())
+  let (core, shell) = personal_kept(rt, gp_default_chats())
   core.db.verified_tables.remove("station_fit")
   ok_must(!store::row_cache_trusted(core.db), "not trusted")
-  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"project:alpha\\\"]}", 30)
+  ok_list(core, "{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}", 30)
   let mut id = 10
   for s in ["b0", "a9", "b1", "a12", "u0"] {
     let _ = ok_open(core, shell, id, s)

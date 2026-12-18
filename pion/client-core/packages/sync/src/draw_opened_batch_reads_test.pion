@@ -128,7 +128,7 @@ test "draw opened batch reads: every statement new or changed searches its prima
   let snap = dob_plan_ok(db, store::sql_moved_station_snapshots(), [base_codec::json_str("[\"ws/a\",\"ws/b\"]")])
   dob_must(snap.contains("SEARCH m USING PRIMARY KEY (station=? AND session<?)") && snap.contains("SEARCH s USING PRIMARY KEY (station=?)"), "moved by station: " + snap)
   let linked = dob_plan_ok(db, store::sql_chat_linked_meta_bounded(), [base_codec::json_str("[\"ws/a\"]"), base_codec::json_str("[[\"ws/a\",\"x\"]]")])
-  dob_must(linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id<?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
+  dob_must(linked.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=?)") && linked.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "linked meta by station and key: " + linked)
   let one = dob_plan_ok(db, store::sql_chat_opened_named_station(), [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]"), base_codec::json_int(0)])
   let many = dob_plan_ok(db, store::sql_chat_opened_named_many(), [base_codec::json_str("[[\"ws/a\",\"sub-0\"]]"), base_codec::json_int(1)])
   dob_must(one.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)") && many.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "opened named by key: " + one + " | " + many)

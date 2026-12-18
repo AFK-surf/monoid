@@ -1039,3 +1039,72 @@ test "main's cut Mac Rust targets go 4 hours after last made or read, the native
   cache_prune_must(gone([Cache::{ ..c, created: 0.0 }]) == "Some([])", "no created")
   cache_prune_must(gone([Cache::{ ..c, accessed: 0.0 }]) == "Some([])", "no accessed")
 }
+
+test "over 9 GB main's replaced variants of a family only moved forward go once unread since, never its newest" {
+  let mb = 1000000L
+  let gb = 1000000000L
+  let h = 3600.0
+  let now = 100.0 * h
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  cache_prune_must(main_hard_cap_bytes == 9000000000L, "cap")
+  let lock = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let tc_old = "7ab9313e065a9ac1fad59b3c35eceb34d0910764019aa781177622b3bce284f2"
+  let tc_new = "6c6872bd3233d46492f98ada2ad8f4ab759fd6088ad450ed30a443bc50f01002"
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 250L * mb, created: now - 2.0 * h, accessed: now - 2.0 * h }
+  // the natives' v2 target a v3 run restored (read 20 minutes ago), and the v3 it saved after a warm build
+  let v2 = Cache::{ ..c, id: "v2", key: "native-mesh-cargo-v2-linux-x64-1.95.0-" + lock, accessed: now - 1200.0 }
+  let v3 = Cache::{ ..c, id: "v3", key: "native-mesh-cargo-v3-linux-x64-1.95.0-" + lock, created: now - 1100.0, accessed: now - 900.0 }
+  let reg2 = Cache::{ ..c, id: "reg2", key: "native-cargo-reg-v2-mesh-" + lock, size: 130L * mb, accessed: now - 1200.0 }
+  let reg3 = Cache::{ ..c, id: "reg3", key: "native-cargo-reg-v3-mesh-" + lock, size: 90L * mb, created: now - 1100.0, accessed: now - 600.0 }
+  // a Pion toolchain's CAS slot before and after a bump
+  let cas_old = Cache::{ ..c, id: "cas-old", key: "pion-cas-v2-main-unit-linux-x64-" + tc_old + "-" + lock, size: 50L * mb, accessed: now - 1500.0 }
+  let cas_new = Cache::{ ..c, id: "cas-new", key: "pion-cas-v2-main-unit-linux-x64-" + tc_new + "-" + lock, size: 30L * mb, created: now - 1300.0, accessed: now - 700.0 }
+  // the rest of main's caches (kept by their own name): what puts it over the cap or not
+  let fill = fn(size : Int64) -> Cache { Cache::{ ..c, id: "fill", key: "warp-1.0.21", size: size, accessed: now - 90.0 * h } }
+  let family = [v2, v3, reg2, reg3, cas_old, cas_new]
+  let mut ours = 0L
+  for x in family {
+    ours = ours + x.size
+  }
+  let ids = fn(kept : Array[Cache]) -> String { ids_of(pressed_family_caches(kept, main, now)) }
+  let with_fill = fn(size : Int64) -> Array[Cache] {
+    let all = family.copy()
+    all.push(fill(size))
+    all
+  }
+  // at or under 9 GB: none (`stale_family_caches` waits its hour, under which all of these were read)
+  cache_prune_must(ids(with_fill(9L * gb - ours)) == "[]", "at the cap")
+  let under = select_prune_targets(with_fill(9L * gb - ours), main, heads, now, never_missing)
+  cache_prune_must(ids_opt(under) == "Some([])", ids_opt(under))
+  // over it: each replaced variant unread since its family's newest was made (and read) goes, the newest of each stays
+  let over = with_fill(9L * gb - ours + 1L)
+  cache_prune_must(ids(over) == "[v2, reg2, cas-old]", ids(over))
+  let gone = select_prune_targets(over, main, heads, now, never_missing)
+  cache_prune_must(ids_opt(gone) == "Some([cas-old, reg2, v2])", ids_opt(gone))
+  // the newest not read since it was saved: it may be an older variant saved back, so nothing goes yet
+  cache_prune_must(ids([v2, Cache::{ ..v3, accessed: now - 1100.0 + 59.0 }, fill(10L * gb)]) == "[]", "newest unread")
+  // read since the newer was made (a branch on the old base restoring main's v2): stays, as the most recently read
+  // of its family, and the newer is never taken for it
+  cache_prune_must(ids([Cache::{ ..v2, accessed: now - 700.0 }, v3, fill(10L * gb)]) == "[]", "read since")
+  cache_prune_must(ids([Cache::{ ..v2, accessed: now - 850.0 }, v3, fill(10L * gb)]) == "[]", "newest read")
+  // read under 10 minutes ago, though before the newer was made: not yet
+  let fresh_old = Cache::{ ..v2, created: now - 2.0 * h, accessed: now - 500.0 }
+  let newer = Cache::{ ..v3, created: now - 450.0, accessed: now - 300.0 }
+  cache_prune_must(ids([fresh_old, newer, fill(10L * gb)]) == "[]", "under 10 minutes")
+  cache_prune_must(ids([Cache::{ ..fresh_old, accessed: now - 600.0 }, Cache::{ ..newer, created: now - 590.0 }, fill(10L * gb)]) == "[v2]", "at 10 minutes")
+  // an older variant saved again after the newer (a run that began before it): the most recently made kind stays,
+  // and as nothing read it since, the newer is not taken for it either
+  let back = Cache::{ ..cas_old, created: now - 1200.0, accessed: now - 1200.0 }
+  cache_prune_must(ids([back, Cache::{ ..cas_new, accessed: now - 1250.0 }, fill(10L * gb)]) == "[]", "saved back")
+  // other refs', under a megabyte, never read, and families that are not moved only forward: never
+  cache_prune_must(ids([Cache::{ ..v2, ref_: "refs/heads/feat" }, v3, fill(10L * gb)]) == "[]", "other ref")
+  cache_prune_must(ids([Cache::{ ..v2, size: mb - 1L }, v3, fill(10L * gb)]) == "[]", "small")
+  cache_prune_must(ids([Cache::{ ..v2, accessed: 0.0 }, v3, fill(10L * gb)]) == "[]", "never read")
+  let apt_old = Cache::{ ..c, id: "apt-old", key: "apt-mbui-host-linux-68b46ada6dcd-20ba3079a0cbad0f", accessed: now - 1500.0 }
+  let apt_new = Cache::{ ..c, id: "apt-new", key: "apt-mbui-host-linux-131ce6adc482-bf9c7f2fe9dcddc1", created: now - 1300.0, accessed: now - 700.0 }
+  cache_prune_must(ids([apt_old, apt_new, fill(10L * gb)]) == "[]", "apt")
+  let tc_a = Cache::{ ..c, id: "tc-a", key: "pion-ui-toolchain-linux-x64-v8-57380b7aa9941b9bb5cea5be3c528956d79dab79", accessed: now - 1500.0 }
+  let tc_b = Cache::{ ..c, id: "tc-b", key: "pion-ui-toolchain-linux-x64-v8-bec1de0f2d339506bc37bad778c25e523b38447b", created: now - 1300.0, accessed: now - 700.0 }
+  cache_prune_must(ids([tc_a, tc_b, fill(10L * gb)]) == "[]", "toolchains")
+}

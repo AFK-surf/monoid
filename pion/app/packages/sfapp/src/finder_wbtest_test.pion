@@ -1456,7 +1456,7 @@ test "finder search streaming chats before messages across layouts" {
 
 test "finder search streaming files without headings" {
   let (t, wave, _) = finder_stream()
-  t.tap_text("文件")
+  tap_word(t, "文件")
   t.run_for(ui::move_most_ms)
   wave.set(1)
   t.draw()
@@ -1543,7 +1543,7 @@ test "finder search streaming switching tabs resets before files arrive" {
   t.wheel(list.x + list.w / 2.0, list.y + list.h / 2.0, 135.0)
   t.run_for(ui::move_most_ms)
   if finder_stream_offset(t) <= 100.0 { panic("Expected a scrolled list") }
-  t.tap_text("文件")
+  tap_word(t, "文件")
   t.draw()
   if sfpages::finder_kind() != "file" || finder_stream_offset(t).abs() >= 0.5 { panic("Tab did not reset before files arrived") }
   wave.set(1)
@@ -1944,7 +1944,7 @@ test "finder roadmap badges track tab scope" {
   for label in ["对话 3", "消息 5", "操作 3"] {
     if t.find(label) is None { panic(label) }
   }
-  t.tap_text("文件")
+  tap_word(t, "文件")
   t.run_for(ui::move_most_ms)
   if t.find("文件 10") is None || t.find("对话 3") is None { panic("tab counts") }
   t.type_text("x")
@@ -2376,4 +2376,15 @@ test "finder search window reorder refresh takes precedence over web reload" {
   t.run_for(ui::move_most_ms)
   t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
   if log != ["web.reload"] { panic("Background reload control") }
+}
+
+///|
+/// A tap on the words `s` alone, the last of them drawn (over the rest): Tester::tap_text takes the first drawn that
+/// holds them, the Arc sidebar's 文件夹 under a dialog's 文件.
+fn tap_word(t : ui::Tester, s : String) -> Unit {
+  let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+  match collections::arr_iter(drawn).filter(fn(d) { d.words == s && d.alpha > 0.02 }).last() {
+    Some(d) => t.tap(d.x + d.w / 2.0, d.y + d.h / 2.0)
+    None => panic("no words \{s} drawn")
+  }
 }

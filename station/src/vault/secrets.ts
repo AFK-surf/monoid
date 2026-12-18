@@ -12,6 +12,7 @@
 // with its chat: archived or deleted, its session's grants are dropped.
 import { createHash, randomBytes } from "node:crypto";
 import { basename } from "node:path";
+import * as attribution from "./attribution.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Clock } from "effect";
 import { devicesFor, memberWithEmail, membersWithEmail, type LockState } from "../../../shared/lock.ts";
@@ -66,9 +67,8 @@ const DEADLINE_SEED = `INSERT OR IGNORE INTO vault_pending_deadline
 const DEADLINE_PAGE = 64;
 /// Why a waiting request was let go, as its agent is told.
 const DAY_OUT = "Nobody decided it within a day; ask again only if it is still needed.";
-const LOST_SAVE = "What it asked to keep was lost as the station restarted; ask again only if it is still needed.";
-
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS vault_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_requests (
   ws TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS vault_audit (
   kind TEXT NOT NULL,
   detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS vault_revocations (ws TEXT NOT NULL, request TEXT NOT NULL, PRIMARY KEY(ws,request)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS vault_revocation_add AFTER INSERT ON vault_audit WHEN NEW.kind IN ('revoke','revoked') AND NEW.detail NOT LIKE 'shared grant%' BEGIN INSERT OR IGNORE INTO vault_revocations(ws,request) VALUES(NEW.ws,NEW.request); END;
 CREATE TABLE IF NOT EXISTS vault_renewals (
   ws TEXT NOT NULL,
   item TEXT NOT NULL,
@@ -312,6 +314,22 @@ export class Secrets {
   /// The plain library's items ( 不加锁的库).
   readonly plain: PlainStore;
   readonly #d: SecretsDeps;
+  #startup: attribution.Startup = { boot: "", at: 0, cause: "station_cold" };
+
+  finishHandover(carried: boolean, boot?: string) {
+    this.#startup = attribution.startup(this.#d.db, Math.floor(this.#d.now() / 1000), carried, boot);
+  }
+
+  #missingGrant(session: string, id: string): string {
+    const ws = this.#d.hub.store.getSession(session)?.ws ?? this.#d.home();
+    if (!ws) return attribution.unknown;
+    const r = this.#kept(ws, id)?.request;
+    if (!r) return attribution.unknown;
+    if (r.status !== "granted" || r.vault === PLAIN || r.save || r.browse) return attribution.unknown;
+    if (r.session !== session) return attribution.another;
+    if (this.#d.db.prepare("SELECT 1 FROM vault_revocations WHERE ws=? AND request=? LIMIT 1").get(ws, id)) return attribution.revoked;
+    return attribution.missing(r, this.#startup, Math.floor(this.#d.now() / 1000));
+  }
   readonly #uses: UseIndex;
   readonly #listeners: ((r: Request) => void)[] = [];
   /// Who hears of an item of the plain library written here (a sign-in's new cookies).
@@ -398,6 +416,8 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      missing: (session, id) => this.#missingGrant(session, id),
+      lostBox: (at) => attribution.requestLoss(this.#startup, at, "box"),
       changed: (ws) => { for (const f of this.#grantsChanged) f(ws); },
       // The station's shared grant ends for good once its item no longer gives it so, however it is listed after.
       fits: (h) => this.#mineFits(h),
@@ -656,7 +676,7 @@ export class Secrets {
     if (k === null || k.request.status !== "pending") return false;
     if (this.#requestLive(k.request, Math.floor(this.#d.now() / 1000))) return true;
     const now = Math.floor(this.#d.now() / 1000);
-    if (this.#letGo(k.request, typeof k.request.at === "number" && k.request.at + PENDING_SECS > now ? LOST_SAVE : DAY_OUT)) return true;
+    if (this.#letGo(k.request, typeof k.request.at === "number" && k.request.at + PENDING_SECS > now ? attribution.requestLoss(this.#startup, k.request.at, "save") : DAY_OUT)) return true;
     const current = this.#kept(k.request.ws, id)?.request;
     return current?.status === "pending" && this.#requestLive(current, Math.floor(this.#d.now() / 1000));
   }
@@ -2761,7 +2781,7 @@ export class Secrets {
     if (expired !== null) return expired;
     const s = k.request.save;
     const fields = s.typed ? typedFields(s.kind, d.fields) : this.#unsaved.get(k.request.id);
-    if (fields === undefined) return s.typed ? "this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)" : "the secret is gone (the station restarted): the agent asks again";
+    if (fields === undefined) return s.typed ? "this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)" : attribution.requestLoss(this.#startup, k.request.at, "secret");
     const next: PlainItem = {
       ws, id: k.request.item, owner: k.request.owner!, version: 0, kind: s.kind, name: s.name, fields, notes: s.about ?? "",
       listing: { name: s.name, kind: s.kind, modes: s.modes, hosts: s.hosts, ...(s.env ? { env: s.env } : {}), ...(s.about ? { about: s.about } : {}) }, at: Math.floor(this.#d.now() / 1000),
@@ -2807,6 +2827,9 @@ export class Secrets {
         if (status === "granted" && k.request.browse !== undefined) outcome.browse = k.request.browse;
         const held = status === "granted" ? this.keeper.usable(r.session, r.id) : null;
         if (typeof held === "object" && held !== null && held.grant.timeout) outcome.timeout = held.grant.timeout;
+        if (typeof held === "object" && held !== null && r.vault !== PLAIN) {
+          Object.assign(k.request, attribution.timing(held.grant));
+        }
         this.#write(k);
       };
       const queue = k.thread !== null && k.cardTs !== null ? this.#d.cardOutcomes : undefined;
@@ -3485,7 +3508,15 @@ export class Secrets {
   #amend(h: Held, pool: boolean, d: { scope: Scope; exp: number; timeout?: Timeout; at: number }, by: string): GrantRefusal | null {
     const lasts = this.#maxLasts(h);
     if (lasts === undefined) return { status: 409, code: "vault_refused", error: "its item is no longer one agents may ask for: take the grant back instead" };
-    const why = this.keeper.amend(h, pool, d, lasts);
+    const why = this.keeper.amend(h, pool, d, lasts, () => {
+      if (h.request.vault === PLAIN) return true;
+      const timing = attribution.timing({ ...d, at: h.grant.at });
+      return this.#d.db.prepare(`UPDATE vault_requests SET body=json_set(body,
+        '$.grantedAt',?, '$.grantedScope',?, '$.grantedExp',?, '$.grantedTimeout',json(?))
+        WHERE ws=? AND id=? AND session=? AND status='granted'`)
+        .run(timing.grantedAt, timing.grantedScope, timing.grantedExp, JSON.stringify(timing.grantedTimeout ?? null),
+          h.request.ws, h.request.id, h.request.session).changes === 1;
+    });
     if (why !== null) return { status: 409, code: "vault_refused", error: why };
     if (!pool && h.grant.mode === "browser") this.#d.browsers?.extendSignIn?.(h.request.session, h.request.id, h.until ?? h.grant.exp);
     this.#audit(h.request, "amended", `${pool ? "shared grant, " : ""}${d.scope}${d.timeout ? ` ${d.timeout.kind} ${d.timeout.seconds}s` : ""} until ${h.until ?? h.grant.exp}, by ${by}`);

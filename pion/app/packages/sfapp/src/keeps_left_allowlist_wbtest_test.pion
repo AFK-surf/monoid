@@ -591,3 +591,35 @@ test "parking and evicting chat pages clears composer_sent_holds without leaking
   }
   ui::run_let_go()
 }
+
+///|
+test "root shelf on a phone: 待处理 parks on the shelf counting no panel open, comes back as it was, and Place(vault) never parks" {
+  let (t, _src, _ws, _chats) = b3c_open_wide(390.0, 844.0, 2)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("attention")) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("attention") { panic("待处理 not opened at the root") }
+  let att_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 shown counts \{sfdesk::attention_panels_shown()} panels open") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.nav.shelved(.Place("attention")) }) != Some(att_serial) { panic("待处理 not parked on the root shelf") }
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 on the shelf counts \{sfdesk::attention_panels_shown()} panels open") }
+  t.tree_frames_from_now()
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("attention")) })
+  t.run_for(ui::move_most_ms)
+  let made = collections::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
+  if signals::untracked(fn() { sfbase::app.nav.top_stay().0 }) != att_serial { panic("待处理 not taken back off the shelf") }
+  if made != 0 { panic("待处理 taken back made \{made}") }
+  if sfdesk::attention_panels_shown() != 1 { panic("待处理 taken back counts \{sfdesk::attention_panels_shown()} panels open") }
+  // (Place(vault) never parks; 待处理 parked again under it, then let go with the tree: no panel left counted)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("vault")) })
+  t.run_for(ui::move_most_ms)
+  let vault_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 parked under 保险库 counts \{sfdesk::attention_panels_shown()}") }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
+  t.run_for(ui::move_most_ms)
+  if !(signals::untracked(fn() { sfbase::app.nav.shelved(.Place("vault")) }) is Option::None) { panic("Place(vault) parked on the root shelf") }
+  if signals::untracked(fn() { sfbase::app.nav.is_kept_left(vault_serial) }) { panic("Place(vault) kept left") }
+  ui::run_let_go()
+  if sfdesk::attention_panels_shown() != 0 { panic("待处理 let go with the tree counts \{sfdesk::attention_panels_shown()}") }
+}

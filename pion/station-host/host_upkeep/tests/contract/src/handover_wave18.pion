@@ -17,6 +17,7 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   let b1 = root + "/w18-told-b"
   station_dir(w, a1, true)?
   station_dir(w, b1, false)?
+  let held1 = hold_stores([a1, b1])?
   let ins_b1 = w7b_mk_ins(w, b1, "B")
   let begin_off = base_codec::json_stringify(base_codec::json_obj([
     ("method", base_codec::json_str("handover.begin")),
@@ -85,6 +86,7 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(imported.length() == 1, "only moved chat home thread send imported, foreign filtered: " + imported.length().to_string())
   debug_assert(jstr(imported[0], "key") == "k-w18-1", "imported send key must be k-w18-1")
   debug_assert(imported_ws.length() == 1 && imported_ws[0] == "w1", "imported ws must be w1")
+  let_go(held1)
 
   // 2. Same-workspace handed-copy return (`handed:w1`) succeeds, cross-workspace (`handed:w2`) refused,
   //    `git: true` advertised, and undelivered delivery marked delivered on A (`given_there`).
@@ -92,6 +94,7 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   let b2 = root + "/w18-ret-b"
   station_dir(w, a2, true)?
   station_dir(w, b2, true)?
+  let held2 = hold_stores([a2, b2])?
   let db_a2 = match sql_db::Db::attach(a2 + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let tid_a2 = match db_a2.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(KEY)]) {
     Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => 0L }
@@ -147,6 +150,7 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   }
   db_a2_chk.close()
   debug_assert(undel_a2 == 0, "given_there must mark deliveries delivered on A, got " + undel_a2.to_string())
+  let_go(held2)
 
   // 3. Unflushed `coming` handover dropped on receiver reboot (`HandIns::settle`),
   //    `settle_outs` `#mend` clears `handed_over` when peer reports `held:false`, and `dropOwed` retries `handover.drop`.
@@ -154,6 +158,7 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   let b3 = root + "/w18-mend-b"
   station_dir(w, a3, true)?
   station_dir(w, b3, false)?
+  let held3 = hold_stores([a3, b3])?
   let db_a3 = match sql_db::Db::attach(a3 + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let _ = db_a3.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'B','w1',1,1,1000)", [base_codec::json_str(KEY)])
   db_a3.close()
@@ -199,5 +204,6 @@ fn w18_handover_case(w : World, root : String) -> Result[Unit, String] {
   db_a3_chk.close()
   debug_assert(still_handed == 0, "settle_outs #mend must clear handed_over when peer reports held:false")
 
+  let_go(held3)
   Ok(())
 }

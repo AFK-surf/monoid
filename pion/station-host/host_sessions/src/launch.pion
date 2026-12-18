@@ -113,6 +113,7 @@ pub struct DeferredRunnerLaunch {
   read_back : Bool
   pending_long : Bool
   bin : Option[String]
+  mcp_mounts : Array[String]
 }
 
 /// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.

@@ -929,6 +929,7 @@ pub struct Agent {
   pub badge : String
   pub status : String
   pub status_text : String
+  pub status_lead : String
   pub cap_queued : Bool
   pub since : Option[Double]
   pub wait : Option[(Double, Option[Double], String)]
@@ -955,6 +956,7 @@ pub fn agent_of(a : codec::Json) -> Agent {
     badge: settings::text(s, "badge"),
     status: status,
     status_text: settings::text(session, "statusText"),
+    status_lead: settings::text(session, "statusLead"),
     cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
     since: opt_number(s, "since"),
     wait: agent_wait_of(s),

@@ -1315,6 +1315,101 @@ fn ManagedMcp::resolve_remote_server_call_with_peers(self : ManagedMcp, ws : Str
   }
 }
 
+fn ManagedMcp::peer_has_configured_server(self : ManagedMcp, ws : String, server : String, has_roster : Bool, current_peers : Map[String, String]) -> Bool {
+  if ws == "" { return false }
+  let peers = filter_active_peers(self.peer_entries(ws), has_roster, current_peers, 0L, -1L)
+  let (_, real, station, named) = station_tools::parse_mount(server)
+  let has_in = fn(pid : String, srv_name : String) -> Bool {
+    for item in peers {
+      if item.0 != pid { continue }
+      for srv in item.3 { if srv.name == srv_name { return true } }
+    }
+    false
+  }
+  match station {
+    Some(pid) => {
+      if has_in(pid, real) { return true }
+      if named { return false }
+      let tag = peer_tag(pid) + "_"
+      if real.starts_with(tag) { return has_in(pid, real.slice(tag.length(), real.length())) }
+      false
+    }
+    None => {
+      if named { return false }
+      for item in peers {
+        let tag = peer_tag(item.0) + "_"
+        if server.starts_with(tag) && has_in(item.0, server.slice(tag.length(), server.length())) { return true }
+      }
+      for item in peers {
+        if has_in(item.0, server) { return true }
+      }
+      false
+    }
+  }
+}
+
+// When a mounted `/mcp/x/<server>` call missed, returns an actionable message if `<server>` itself is no longer
+// configured/cached in `ws` (removed or renamed) — naming any currently available replacement server(s) in `ws` that
+// provide `tool_name` — or `None` when `<server>` still exists in the configured set (so a truly invalid tool name or
+// a server whose tools have not loaded yet still says `unknown tool`).
+pub fn ManagedMcp::missing_server_message(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String) -> Option[String] {
+  if server == "" { return None }
+  let (has_roster, current_peers) = self.current_peers_for(w, ws)
+  self.missing_server_message_with_peers(ws, server, tool_name, has_roster, current_peers, clock_now_ms(w), PEER_OFFLINE_GRACE_MS)
+}
+
+fn ManagedMcp::missing_server_message_with_peers(
+  self : ManagedMcp,
+  ws : String,
+  server : String,
+  tool_name : String,
+  has_roster : Bool,
+  current_peers : Map[String, String],
+  now_ms : Int64,
+  grace_ms : Int64,
+) -> Option[String] {
+  if server == "" { return None }
+  let (display, real, station, named) = station_tools::parse_mount(server)
+  if station is None {
+    if self.server_names_for(ws).contains(real) { return None }
+    if !named && self.peer_has_configured_server(ws, server, has_roster, current_peers) { return None }
+  } else {
+    if self.peer_has_configured_server(ws, server, has_roster, current_peers) { return None }
+  }
+  let replacements : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for mount in self.exposed_server_names_with_peers(ws, has_roster, current_peers, now_ms, grace_ms) {
+    let (m_display, m_real, m_station, _) = station_tools::parse_mount(mount)
+    let mut has_tool = false
+    if m_station is None {
+      let (local, _) = self.local_mounted(ws, m_real, m_display)
+      for d in local {
+        if d.1.name == tool_name || d.0 == tool_name { has_tool = true; break }
+      }
+    } else if ws != "" {
+      match self.peer_server_for(ws, mount, has_roster, current_peers) {
+        Some((_, _, _, prefix, srv)) => {
+          if match_peer_server_tool(prefix, srv.tool_names(), tool_name).is_some() { has_tool = true }
+        }
+        None => ()
+      }
+    }
+    if has_tool {
+      let sf_name = "sf-" + m_display
+      if !seen.contains(sf_name) { seen.set(sf_name, true); replacements.push(sf_name) }
+    }
+  }
+  replacements.sort()
+  let shown = if display != "" { display } else { server }
+  let label = if real != "" && real != shown { "sf-" + shown + " (" + real + ")" } else { "sf-" + shown }
+  let suffix = if replacements.length() > 0 {
+    "; " + station_common::join_strings(replacements, ", ") + " provides \"" + tool_name + "\"."
+  } else {
+    "."
+  }
+  Some("MCP server " + label + " is no longer available on this station (removed or renamed). Start a new turn to automatically remount current MCP servers" + suffix)
+}
+
 fn ManagedMcp::server_names_for(self : ManagedMcp, ws : String) -> Array[String] {
   let ws_opt = if ws != "" { Some(ws) } else { None }
   let out : Array[String] = []

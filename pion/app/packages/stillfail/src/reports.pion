@@ -989,11 +989,11 @@ fn reports_start() -> Unit {
   }) }
   sfbase::on_theme_pref.v = Some(fn(mode) { host_tell("set_theme_pref", mode, "", 0, 0) |> ignore })
   // (Comma's look as the host kept it from the last run: told before any node is made, so the first page and the
-  // window's own keys are made in it, not made again as the prefs come (1 kept on, 0 off or none kept))
-  if host_tell("comma_look", "", "", 0, 0) == 1 {
-    sfbase::cached_comma_look.v = true
-    sf::set_comma_look(true)
-  }
+  // window's own keys are made in it, not made again as the prefs come. On by default (commaLook's `defaultOn`): 1
+  // kept on or none kept, 0 kept off; no host keeping it (a Linux desktop), on)
+  let comma_on = !has_host || host_tell("comma_look", "", "", 0, 0) != 0
+  sfbase::cached_comma_look.v = comma_on
+  sf::set_comma_look(comma_on)
   sfbase::on_comma_look_pref.v = Some(fn(on) { host_tell("set_comma_look", "", "", if on { 1 } else { 0 }, 0) |> ignore })
   let last_ws = ui::env("STILLFAIL_LAST_WORKSPACE")
   if last_ws != "" {
@@ -1054,6 +1054,7 @@ fn reports_start() -> Unit {
   // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
   // or opened within chat_open_cold_ms of these reports being set up as the app starts)
   let reports_from = core::monotonic_ms()
+  let chat_sub_times : collections::OrderedMap[Int, (Double, Double, Bool)] = collections::ordered_map_new()
   sfpages::chat_open_sub_id.v = Some(fn(r) {
     core::sub_id("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r)))
   })
@@ -1072,6 +1073,11 @@ fn reports_start() -> Unit {
       if o.open_id > 0 {
         attrs.set("open_id", codec::Json::Number(o.open_id.to_double(), Option::None))
       }
+      let (sent, recv, via) = collections::ordered_map_get_mapkey(chat_sub_times, o.open_id).unwrap_or((-1.0, -1.0, false))
+      chat_sub_times.remove(o.open_id)
+      let waited = if sent >= 0.0 && recv >= sent { recv - sent } else { -1.0 }
+      for p in [("mount_lag_ms", o.mount_lag_ms), ("recv_lag_ms", o.recv_lag_ms), ("sub_to_recv_ms", waited)] { if p.1 >= 0.0 { attrs.set(p.0, ms(p.1)) } }
+      if waited >= 0.0 { attrs.set("via_frame", flag(via)) }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
@@ -1136,7 +1142,21 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal()))
     }
   }))
-  if !has_host { return }
+  // (each chat subscription by id, at most 32: asked at, its first value at and whether that waited for the frame)
+  let chat_timed = fn(id : Int, topic : String, first : Bool) {
+    match collections::ordered_map_get_mapkey(chat_sub_times, id) {
+      Some((sent, _, _)) if topic == "chat" && first => chat_sub_times.set(id, (sent, core::monotonic_ms(), !core::receiving_said()))
+      _ if topic == "chat" && !first => {
+        if collections::ordered_map_size(chat_sub_times) >= 32 { chat_sub_times.clear() }
+        chat_sub_times.set(id, (core::monotonic_ms(), -1.0, false))
+      }
+      _ => ()
+    }
+  }
+  if !has_host {
+    core::time_topics(Some(fn(id, topic, _, first) { chat_timed(id, topic, first) }))
+    return
+  }
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
   if !use_mb_bar.v {
     // On Android, BarTiming.java owns the single completion lifecycle (placed -> built -> Choreographer frame ->
@@ -1170,6 +1190,7 @@ fn reports_start() -> Unit {
   // (an account's page opened by a press, timed as a switch is: its asks the topics followed)
   { let r = sfbase::open_timing; r.v = (Some(sfbase::OpenTiming::{ asked: fn(to) { on_placed("", to) }, opened: on_built })) }
   core::time_topics(Some(fn(id, topic, value, first) {
+    chat_timed(id, topic, first)
     if !first {
       // (the host or Pion tracker says whether a switch is being timed: a value's size is counted only then)
       let take = if use_mb_bar.v {

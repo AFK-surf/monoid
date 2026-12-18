@@ -31,6 +31,7 @@ pub struct TypedVaultItem {
   pub shut : ImmArray[TypedVaultField]
 }
 
+#derive(Eq)
 pub struct TypedVaultItemsView {
   pub items : ImmArray[TypedVaultItem]
   pub head : BusJson
@@ -64,10 +65,4 @@ pub fn typed_vault_items_from_base(j : base_codec::Json) -> TypedVaultItemsView 
   TypedVaultItemsView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
 }
 
-pub fn typed_vault_items_same(a : TypedVaultItemsView, b : TypedVaultItemsView) -> Bool {
-  if a.items.length() != b.items.length() { return false }
-  for i in 0..<a.items.length() {
-    if a.items[i] != b.items[i] { return false }
-  }
-  bus_json_equal(a.head, b.head)
-}
+pub fn typed_vault_items_same(a : TypedVaultItemsView, b : TypedVaultItemsView) -> Bool { a == b }

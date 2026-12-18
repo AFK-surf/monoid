@@ -64,6 +64,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         <dt>{t("web-pages.admin.ws.people")}</dt><dd>{w.people}</dd>
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
         {w.rigCount !== undefined && <><dt>Rig</dt><dd>{w.rigCount}</dd></>}
+        {w.operatorProvision && <><dt>{t("web-pages.admin.ws.operatorProvision")}</dt><dd>{t("web-pages.admin.ws.operatorProvisionOn")}</dd></>}
       </dl>
       {w.l4es && <dl className={css.kv}>
         <dt>{t("web-pages.settings.l4es.title")}</dt><dd>{w.l4es.org_name}</dd>
@@ -158,7 +159,10 @@ function LimitFields({ members, setMembers, stations, setStations, submit }: { m
   );
 }
 
-/** Makes a workspace for a company: its name, its owners by email, its limits; opens its page. */
+/**
+ * Makes a workspace for a company: its name, its owners by email, its limits, and (when asked, off by default) whether
+ * platform operators may make its provisioning keys without being its owners; opens its page.
+ */
 export function NewWorkspaceDialog({ account, search, onClose }: { account: Account; search: string; onClose(): void }) {
   const toast = useToast();
   const [, navigate] = useLocation();
@@ -166,13 +170,17 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
   const [owners, setOwners] = useState("");
   const [members, setMembers] = useState("20");
   const [stations, setStations] = useState(String(STATIONS_PER_WORKSPACE));
+  const [operatorProvision, setOperatorProvision] = useState(false);
   const emails = emailsIn(owners);
   const cap = limit(members, MAX.members);
   const stationCap = limit(stations, MAX.stations);
-  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap! }), (made) => {
-    toast(t("web-pages.admin.ws.created"));
-    navigate(`${PATH.workspaces}/${encodeURIComponent(made.id)}${search}`);
+  const open = (id: string) => {
+    navigate(`${PATH.workspaces}/${encodeURIComponent(id)}${search}`);
     onClose();
+  };
+  const create = useAction(() => admin.createWorkspace(account.sub, { name: name.trim(), owners: emails, members: cap!, stations: stationCap!, ...(operatorProvision ? { operator_provision: true } : {}) }), (made) => {
+    toast(t("web-pages.admin.ws.created"));
+    open(made.id);
   });
   const ready = name.trim() !== "" && emails.length > 0 && cap !== null && stationCap !== null && !create.busy;
   const submit = () => { if (ready) create.run(); };
@@ -191,6 +199,8 @@ export function NewWorkspaceDialog({ account, search, onClose }: { account: Acco
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) submit(); }} />
       </Field>
       <LimitFields members={members} setMembers={setMembers} stations={stations} setStations={setStations} submit={submit} />
+      <SwitchRow title={t("web-pages.admin.ws.operatorProvisionSwitch")} description={t("web-pages.admin.ws.operatorProvisionHint")} label={t("web-pages.admin.ws.operatorProvisionSwitch")}
+        checked={operatorProvision} disabled={create.busy} onChange={setOperatorProvision} />
       {create.error && <ErrorLine>{create.error.message}</ErrorLine>}
     </Dialog>
   );

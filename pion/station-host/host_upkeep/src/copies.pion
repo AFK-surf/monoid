@@ -640,7 +640,7 @@ fn Copies::hello_heard_accepts(self : Copies, peer : String, token : Int64, acce
 }
 
 // Another station is up (`replica.hello`): what it holds asked of it again, and brought level where it keeps this
-// station's copies (copies.ts `heard`), then any displaced copies handed over.
+// station's copies (copies.ts `heard`), then any displaced copies handed over, counted as a handover.
 fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None, manifest~ : Option[Bool] = None, probe~ : Bool = false) -> Unit {
   self.heard_on(
     peer,
@@ -660,6 +660,9 @@ fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : 
     manifest=manifest,
     probe=probe,
     on_trace=Some(copies_trace_to(self.handle.traces)),
+    hand_ask=Some(fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      self.ask_counted(w, "handover", w2, p2, r, b)
+    }),
   )
 }
 
@@ -680,6 +683,8 @@ fn Copies::heard_on(
   manifest~ : Option[Bool] = None,
   probe~ : Bool = false,
   on_trace~ : Option[(base_codec::Json) -> Unit] = None,
+  // (the handover's own ask, else `ask`)
+  hand_ask~ : Option[(String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]] = None,
 ) -> Unit {
   let _ = self.old.remove(peer)
   let was_online = self.online.contains(peer)
@@ -707,7 +712,7 @@ fn Copies::heard_on(
   if !was_online || accept_changed {
     self.reset_hand_backoff_for_peer(ws, peer, accept_changed)
   }
-  let _ = self.run_hand_over_on(ask, now_ms)
+  let _ = self.run_hand_over_on(hand_ask.unwrap_or(ask), now_ms)
 }
 
 // The stations `ws`'s copies of this one fall to (peers.ts `keepers`), whether reached or not.

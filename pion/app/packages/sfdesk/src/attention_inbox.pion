@@ -98,9 +98,12 @@ fn attention_snooze_item(src : sfbase::Source, ws : String, i : codec::Json, unt
   })
 }
 
-/// Snoozed items across visible spaces for the collapsible `已延后 · N` footer.
-fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, codec::Json)] {
-  let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+/// Snoozed items across visible spaces for the collapsible `已延后 · N` footer (`marks`: attention_groups's).
+fn attention_snoozed_items(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, codec::Json)] {
+  let marks = match marks {
+    Some(read) => read()
+    Option::None => src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  }
   let out : Array[(String, String, codec::Json)] = []
   let only = attention_effective_ws(src, w)
   match settings::field(marks, "workspaces") {
@@ -225,23 +228,23 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
 
 ///|
 /// Each workspace's chats in 待处理 as this window's space shows them (wide.attention_ws: "" every workspace heard of,
-/// else that one), every filter's.
-fn attention_spaced(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, Array[codec::Json])] {
+/// else that one), every filter's (`marks`: attention_groups's).
+fn attention_spaced(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
   let ws = attention_effective_ws(src, w)
   if ws == "" {
-    attention_groups(src, w, true)
+    attention_groups(src, w, true, marks?=marks)
   } else {
-    attention_groups(src, w, true, only=ws)
+    attention_groups(src, w, true, only=ws, marks?=marks)
   }
 }
 
 ///|
 /// 待处理 as this window filters it (its space, then its filter: wide.attention_tab): (workspace, its name, its chats),
-/// those with none left out.
-pub fn attention_view(src : sfbase::Source, w : sfbase::Workspace) -> Array[(String, String, Array[codec::Json])] {
+/// those with none left out (`marks`: attention_groups's).
+pub fn attention_view(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
   let tab = wide.attention_tab.get()
   let out : Array[(String, String, Array[codec::Json])] = []
-  for g in attention_spaced(src, w) {
+  for g in attention_spaced(src, w, marks?=marks) {
     let list = collections::arr_filter(g.2, fn(i) { attention_in_tab(tab, i) })
     if list.length() > 0 {
       out.push((g.0, g.1, list))
@@ -263,11 +266,12 @@ fn attention_urgency_rank(kind : String) -> Int {
 ///|
 /// Flat list of `(ws_id, ws_name, item)` for the active filter + whether multiple workspaces exist (`multi_ws`): one
 /// stream as Linear's inbox, newest `at` first, never grouped by kind; rows come at the same moment by urgency
-/// (`alert` > `wait` > `done`), then by `attention_key`, so a row read where it is never moves.
-fn attention_flat_items(src : sfbase::Source, w : sfbase::Workspace) -> (Array[(String, String, codec::Json)], Bool) {
+/// (`alert` > `wait` > `done`), then by `attention_key`, so a row read where it is never moves (`marks`:
+/// attention_groups's).
+fn attention_flat_items(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> (Array[(String, String, codec::Json)], Bool) {
   let out : Array[(String, String, codec::Json)] = []
   let seen_ws : Array[String] = []
-  for g in attention_view(src, w) {
+  for g in attention_view(src, w, marks?=marks) {
     let (ws_id, ws_name, items) = g
     if !seen_ws.contains(ws_id) {
       seen_ws.push(ws_id)

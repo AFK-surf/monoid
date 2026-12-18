@@ -79,7 +79,7 @@ pub fn key_label(prefs : Option[codec::Json], action : String) -> String {
 pub fn reachable_key_label(prefs : Option[codec::Json], action : String, target : view::View, window_id? : Int) -> String {
   let wid = match window_id {
     Some(id) => id
-    Option::None => ui::current_window_id()
+    Option::None => ui::reactive_window_id()
   }
   if keys_recording.get() != "" && keys_recording_window.get() == wid {
     return ""
@@ -285,7 +285,7 @@ pub fn keymap_of(prefs : Option[codec::Json], window_id? : Int) -> view::Keymap 
 pub fn keymap_of_json(keymap : Option[codec::Json], window_id? : Int) -> view::Keymap {
   let wid = match window_id {
     Some(id) => id
-    Option::None => ui::current_window_id()
+    Option::None => ui::reactive_window_id()
   }
   if keys_recording.get() != "" && keys_recording_window.get() == wid {
     return view::Keymap::new([])

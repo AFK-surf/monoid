@@ -1418,6 +1418,20 @@ pub fn Replay::has_account_pages(self : Replay) -> Bool {
 }
 
 ///|
+/// Whether the recording asked a `chats` list of the Arc sidebar (`groupBy: "arc"`): a run from before asked the list
+/// by time, or grouped by project, which the core has no more.
+pub fn Replay::has_arc_chats(self : Replay) -> Bool {
+  for e in self.evs {
+    guard e.out && e.msg is codec::Json::Object(m) else { continue }
+    guard m.get("subscribe") is Some(codec::Json::Object(sub)) else { continue }
+    if sub.get("topic") == Some(codec::Json::String("chats")) && sub.get("groupBy") == Some(codec::Json::String("arc")) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Whether the recording subscribed to `chatGpus`.
 pub fn Replay::has_chat_gpus(self : Replay) -> Bool {
   for e in self.evs {

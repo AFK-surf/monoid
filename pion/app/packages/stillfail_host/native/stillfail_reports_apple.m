@@ -1154,12 +1154,13 @@ static NSString *const SF_LAST_LIST_QUERY_KEY = @"mbui.last_list_query";
 static NSString *const SF_COMMA_LOOK_KEY = @"mbui.comma_look";
 
 static int32_t sf_set_comma_look(NSUserDefaults *d, int64_t on) {
-  if ([d boolForKey:SF_COMMA_LOOK_KEY] != (on != 0)) [d setBool:(on != 0) forKey:SF_COMMA_LOOK_KEY];
+  if ([d objectForKey:SF_COMMA_LOOK_KEY] == nil || [d boolForKey:SF_COMMA_LOOK_KEY] != (on != 0)) [d setBool:(on != 0) forKey:SF_COMMA_LOOK_KEY];
   return 1;
 }
 
-/// Comma's look kept: 1 on, 0 off or none kept.
+/// Comma's look kept: 1 on or none kept (it is on by default), 0 off.
 static int32_t sf_comma_look(NSUserDefaults *d) {
+  if ([d objectForKey:SF_COMMA_LOOK_KEY] == nil) return 1;
   return [d boolForKey:SF_COMMA_LOOK_KEY] ? 1 : 0;
 }
 

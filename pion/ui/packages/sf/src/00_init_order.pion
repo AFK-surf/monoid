@@ -22,12 +22,12 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 let comma_theme_set : signals::Signal[Option[comma_tokens::Theme]] = signals::signal(None, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
-/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
+/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-4xl: 24 pt: its 32 round keys concentric in its foot corners, 8 in).
 pub let comma_menu_row_corner : Double = comma_tokens::radius_sm
 pub let comma_control_corner : Double = comma_tokens::radius_md
 pub let comma_float_corner : Double = comma_tokens::radius_xl
 pub let comma_card_corner : Double = comma_tokens::radius_2xl
-pub let comma_composer_corner : Double = comma_tokens::radius_3xl
+pub let comma_composer_corner : Double = comma_tokens::radius_4xl
 
 /// The Comma look's corner of a key of an icon alone (Button's iconOnly, a bar's keys: radius-sm, 6 pt).
 pub let comma_icon_key_corner : Double = comma_tokens::radius_sm
@@ -6333,6 +6333,16 @@ pub let pg_said_row : ui::Style = ui::css("row w=Full gap=S3 radius=Inner align=
 // origin: tokens.mbt:815:5:29:29
 pub let button_h : Double = 32.0
 
+// A compact button under a pointer (compact_button_height): its height, its words' ends, and its corner in Comma's look.
+pub let compact_button_h : Double = 28.0
+
+let compact_button_padx : Double = ui::Space::S2_5.px()
+
+let comma_compact_corner : Double = comma_tokens::radius_sm
+
+// How far an Ink button's ground stays its ink under the hand, the rest the page's (button_node).
+let ink_hover : Double = 0.85
+
 // origin: tokens.mbt:820:5:29:29
 pub let list_pad : Double = lit_reach
 
@@ -8559,7 +8569,7 @@ let link_pane_out : Double = card_pad - ui::Space::S2_5.px() - corner_inset
 
 // origin: parts.mbt:732:1:39:39
 fn choice_hit_in_panel() -> ui::Style {
-  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S4) })
+  style_kept(437, fn() { ui::style(px=room(card_pad_now()), py=.S3_5) })
 }
 
 fn choice_extra_panel_words() -> ui::Style {
@@ -8567,7 +8577,7 @@ fn choice_extra_panel_words() -> ui::Style {
 }
 
 fn choice_extra_panel_words_in() -> ui::Style {
-  style_kept(439, fn() { ui::style(w=.Full, pt=.S2, pb=.S4) })
+  style_kept(439, fn() { ui::style(w=.Full, pb=.S4) })
 }
 
 // origin: tokens.mbt:783:5:37:37

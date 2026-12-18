@@ -438,25 +438,40 @@ fn remote_row_menu_items(src : sfbase::Source, ws : String, r : RemoteRow) -> Ar
 }
 
 ///|
-/// Nothing online to reach (list_empty's) in `v`: across the whole screen the stations' illustration and where to add
-/// one; in a side column the sidebar's words (their sentence whole) and 添加 station under them.
-fn remote_empty_node(v : view::View, at : sf::ListAt) -> Unit {
+/// Nothing online to reach (list_empty's) in `v`, of workspace `ws`: across the whole screen the stations' illustration
+/// and where to add one; in a side column the sidebar's words (their sentence whole) and 添加 station under them. Where
+/// its org binds its stations itself, that said in their place; where it hid the stations from the person, no way to
+/// a page that is not offered.
+fn remote_empty_node(v : view::View, ws : () -> String, at : sf::ListAt) -> Unit {
+  let link = fn(b : view::View) {
+    // 0: the stations' page to add one on; 1: none (the stations hidden); 2: the org binds them
+    b.switch_by(fn() {
+      if !sfbase::workspace_org_allow_byod_station(ws()) { 2 } else if sfbase::workspace_feature_allowed(ws(), "stations") { 0 } else { 1 }
+    }, fn(q, k) {
+      if k == 0 {
+        sf::note_link_node(q, fn() { sf::t("web-main.sidebar.noStation.before") + sf::t("web-main.sidebar.noStation.link") + sf::t("web-main.sidebar.noStation.after") }, fn() { sf::t("web-pages.settings.stations.add") }, fn() {
+          sfbase::open_page(.Place("stations"))
+        }, loc="src/sfpages/remote_node.pion@stillfail")
+      } else if k == 2 {
+        sf::words_node(q, fn() { sf::t("android-settings.station.orgBound") }, fn() { if at == .Whole { empty_note } else { said_words } }, loc="src/sfpages/remote_node.pion@stillfail").words_centered(.Is(at == .Whole), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+      } else if at != .Whole {
+        sf::words_node(q, fn() { sf::t("web-pages.remote.noStations") }, fn() { said_words }, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/remote_node.pion@stillfail")
+  }
   if at == .Whole {
     v.box(fn(b) {
       sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/remote_node.pion@stillfail")
-      sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+      // (the illustration of the look in use, made again as the look changes)
+      b.pick(fn() { sf::theme().dark }, fn(a, dark) { sf::drawable_node(a, if dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/remote_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_node.pion@stillfail")
       sf::words_node(b, fn() { sf::t("web-pages.remote.noStations") }, fn() { empty_title }, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
-      sf::note_link_node(b, fn() { sf::t("web-main.sidebar.noStation.before") + sf::t("web-main.sidebar.noStation.link") + sf::t("web-main.sidebar.noStation.after") }, fn() { sf::t("web-pages.settings.stations.add") }, fn() {
-        sfbase::open_page(.Place("stations"))
-      }, loc="src/sfpages/remote_node.pion@stillfail")
+      link(b)
     }, loc="src/sfpages/remote_node.pion@stillfail")
     |> ignore
   } else {
     v.box(fn(b) {
       sf::style_node(b, fn() { said_box() }, loc="src/sfpages/remote_node.pion@stillfail")
-      sf::note_link_node(b, fn() { sf::t("web-main.sidebar.noStation.before") + sf::t("web-main.sidebar.noStation.link") + sf::t("web-main.sidebar.noStation.after") }, fn() { sf::t("web-pages.settings.stations.add") }, fn() {
-        sfbase::open_page(.Place("stations"))
-      }, loc="src/sfpages/remote_node.pion@stillfail")
+      link(b)
     }, loc="src/sfpages/remote_node.pion@stillfail")
     |> ignore
   }

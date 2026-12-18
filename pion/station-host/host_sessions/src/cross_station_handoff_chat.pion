@@ -18,6 +18,19 @@ let HANDOFF_CHAT_STATUS : String = "session.handoff.chat.status"
 let HANDOFF_CHAT_PAGE_LIMIT : Int = 500
 let HANDOFF_CHAT_PAGE_MAX_BYTES : Int = 2 * 1024 * 1024
 let HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES : Int = 4 * 1024 * 1024
+/// What a target says (`connect.describe`) once it puts in `opened_chats`, `session_creators` and `shown_chats` rows of a
+/// native chat handed to it; a target from before refuses those tables, so they are not sent to it.
+let HANDOFF_CHAT_OPENED_FLAG : String = "sessionChatHandoffOpened"
+let HANDOFF_CHAT_OPENED_TABLES : Array[String] = ["opened_chats", "session_creators", "shown_chats"]
+/// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
+/// (`handoff_chat_insert_row_in_tx`). Its target makes `HANDOFF_CHAT_MADE_TABLES`' rows of it from the prepare and
+/// activate requests. Every other table of the store stays where it is, each for a reason
+/// station/test/handoff-chat-tables.test.ts gives, which fails on a table none of the three names.
+let HANDOFF_CHAT_ROW_TABLES : Array[String] = [
+  "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "reads", "hidden_chats", "shown_chats",
+  "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "deliveries", "opened_chats", "session_creators",
+]
+let HANDOFF_CHAT_MADE_TABLES : Array[String] = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over"]
 
 pub struct NativeChatHandoffJob {
   pub token : Int64
@@ -39,6 +52,8 @@ pub struct NativeChatHandoffJob {
   pub workspace_path : String
   pub origin_link : String
   pub origin_message_count : Int64
+  /// An agent opened it and still hears of it (`opened_chats` led): handed only to a target that keeps that.
+  pub agent_led : Bool
   pub candidates : ImmArray[(String, String)]
   pub now_ms : Int64
   pub stop : host_runtime::CancelToken
@@ -48,6 +63,7 @@ pub struct NativeChatHandoffJob {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  pub subscription_only : Bool
 }
 
 pub struct NativeChatHandoffOutcome {
@@ -70,6 +86,7 @@ pub struct NativeChatHandoffOutcome {
   pub error_msg : String
   pub fail_kind : TurnFailKind
   pub pending_reply : Option[host_http::Pending]
+  pub subscription_only : Bool
 }
 
 pub struct NativeChatActivateJob {
@@ -109,6 +126,7 @@ struct NativeChatEligible {
   ws : String
   home_thread_id : Int64
   origin_message_count : Int64
+  agent_led : Bool
 }
 
 fn handoff_is_native_surface(surf : String) -> Bool {
@@ -185,7 +203,15 @@ fn handoff_check_native_chat_eligibility(
     Ok(Some(cr)) => int_column(cr, "c")
     _ => 0L
   }
-  Ok(NativeChatEligible::{ row, thread_row, ws, home_thread_id: tid, origin_message_count: msg_count })
+  let agent_led = match db.first(
+    "SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND (led IS NULL OR led!=0) LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  Ok(NativeChatEligible::{ row, thread_row, ws, home_thread_id: tid, origin_message_count: msg_count, agent_led })
 }
 
 /// Checks whether session `key` has a native chat home thread (used to route between Phase 1 and Phase 2).
@@ -223,6 +249,7 @@ fn try_submit_native_chat_handoff(
   error_msg : String,
   fail_kind : TurnFailKind,
   pending_reply : Option[host_http::Pending],
+  subscription_only~ : Bool = false,
 ) -> Result[Int64, String] {
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws)?
   let policy_json = match sched_policy_standing(db, elig.ws) {
@@ -241,9 +268,9 @@ fn try_submit_native_chat_handoff(
     runtime: text_column(elig.row, "runtime"), model: text_column(elig.row, "model"),
     workspace_path: text_column(elig.row, "workspace"),
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
-    origin_message_count: elig.origin_message_count,
+    origin_message_count: elig.origin_message_count, agent_led: elig.agent_led,
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
-    turn, error_msg, fail_kind, pending_reply,
+    turn, error_msg, fail_kind, pending_reply, subscription_only,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
@@ -318,7 +345,7 @@ fn handoff_chat_export_pages_ro(
       }
     }
     // Paginate viewer-keyed core thread tables (fail closed on any SQL error).
-    for table in ["reads", "hidden_chats", "muted_chats", "thread_mentions", "kept_chats"] {
+    for table in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats"] {
       let mut after_v = ""
       while true {
         let rows = match db.all(
@@ -365,6 +392,34 @@ fn handoff_chat_export_pages_ro(
       if rows.length() == 0 { break }
       push_table_rows("pins", rows)?
       pin_v = text_column(rows[rows.length() - 1], "viewer")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    // Who began it (`session_creators`), and the agents' chats it is one of (`opened_chats`): its opener's row of it, and
+    // those of the chats it opened, by their keys (store/handover.ts `chatPage`), put in by the target as
+    // `handoff_chat_put_opened` says. Without them a chat an agent leads came to its target as a person's own.
+    match db.all("SELECT * FROM session_creators WHERE session_key=?1", [key_j]) {
+      Ok(rs) => push_table_rows("session_creators", rs)?
+      Err(e) => return Err(e.message)
+    }
+    match db.all("SELECT * FROM opened_chats WHERE child_station='' AND child=?1", [key_j]) {
+      Ok(rs) => push_table_rows("opened_chats", rs)?
+      Err(e) => return Err(e.message)
+    }
+    let mut o_st = ""
+    let mut o_ch = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM opened_chats WHERE parent_station='' AND parent=?1 AND (child_station>?2 OR (child_station=?2 AND child>?3)) ORDER BY child_station ASC, child ASC LIMIT ?4",
+        [key_j, base_codec::json_str(o_st), base_codec::json_str(o_ch), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows("opened_chats", rows)?
+      let last = rows[rows.length() - 1]
+      o_st = text_column(last, "child_station")
+      o_ch = text_column(last, "child")
       if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
     }
     // Paginate undelivered `deliveries` for this session.
@@ -450,6 +505,7 @@ fn execute_native_chat_handoff_with(
       ok: false, retain_in_flight: retain, to: "", to_name: "", thread_a: job.home_thread_id,
       thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, error: err,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
@@ -482,9 +538,16 @@ fn execute_native_chat_handoff_with(
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
         if !(prop(desc, "sessionChatHandoff") is Bool(true)) { continue }
+        // A chat an agent leads goes only where its opener keeps hearing of it: a target from before took it as a
+        // person's own and asked people what its leader was to decide.
+        if job.agent_led && !(prop(desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) { continue }
+        // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
+        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
+        if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
-          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model))
+          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only)
           if cap == "none" { continue }
           match parse_station_load_candidate(c.0, idx, desc, false) {
             Some(sc) => {
@@ -502,7 +565,8 @@ fn execute_native_chat_handoff_with(
     return fail("target station " + job.explicit_to + " is not an online eligible station in workspace", false)
   }
   if job.explicit_to != "" && probed.length() == 0 {
-    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff", false)
+    let needs = if job.agent_led { " for a chat an agent leads (" + HANDOFF_CHAT_OPENED_FLAG + ")" } else { "" }
+    return fail("target station " + job.explicit_to + " does not support sessionChatHandoff" + needs, false)
   }
   let ranked : Array[(String, String)] = []
   if policy_opt.is_none() {
@@ -617,6 +681,7 @@ fn execute_native_chat_handoff_with(
       ("thread", thread_j),
       ("reason", base_codec::json_str(job.reason)),
     ])
+    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {
       Ok(v) => v
       Err(e) => {
@@ -647,15 +712,21 @@ fn execute_native_chat_handoff_with(
     }
     write_out("staging", thread_b, target_link)
     let mut target_has_mentions = false
+    let mut target_has_opened = false
     for pair in probed {
       if pair.0 == to_id {
         target_has_mentions = prop(pair.1, "threadMentions") is Bool(true)
+        target_has_opened = prop(pair.1, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
         break
       }
     }
     let mut rows_err = ""
     for p_idx in 0..<pages.length() {
-      if !target_has_mentions && field(pages[p_idx], "table") == "thread_mentions" {
+      let page_table = field(pages[p_idx], "table")
+      if !target_has_mentions && page_table == "thread_mentions" {
+        continue
+      }
+      if !target_has_opened && HANDOFF_CHAT_OPENED_TABLES.contains(page_table) {
         continue
       }
       let page_req = base_codec::json_obj([
@@ -690,6 +761,7 @@ fn execute_native_chat_handoff_with(
       ok: true, retain_in_flight: false, to: to_id, to_name, thread_a: job.home_thread_id,
       thread_b, target_link, handoff_id, exported_max_n, error: "",
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   fail(last_err, false)

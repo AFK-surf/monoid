@@ -606,6 +606,11 @@ fn vibe_oauth_renew_locked(w : World, stop : host_runtime::CancelToken, data : S
   if ok { "" } else { "cannot write renewed Mistral Vibe tokens" }
 }
 
+// How much of a lent Claude login left counts as due for its host's renewal: as much as the share actor asks a renewal
+// ahead at (host_upkeep `CLAUDE_PRE_RENEW_MS`, a minute more than a lend renews first at), so one asked ahead is
+// renewed, never handed back as it is.
+let CLAUDE_LEND_RENEW_MARGIN_MS : Int64 = host_upkeep::CLAUDE_PRE_RENEW_MS
+
 fn spawn_claude_lend_renewal(
   w : World,
   s : Scope,
@@ -620,7 +625,7 @@ fn spawn_claude_lend_renewal(
   out : Option[Channel[(String, String)]],
 ) -> Unit {
   spawn(s, fn() -> Unit {
-    let why = match claude_oauth_token_detailed(w, stop, claude_url, cred_dir, is_machine, rejected, "", data=data, margin=3600000L) {
+    let why = match claude_oauth_token_detailed(w, stop, claude_url, cred_dir, is_machine, rejected, "", data=data, margin=CLAUDE_LEND_RENEW_MARGIN_MS) {
       Ok(_) => ""
       Err(RenewRefused(_, msg)) => "401: " + msg
       Err(RenewFailed(msg)) => msg

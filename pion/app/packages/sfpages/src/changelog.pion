@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -35,11 +36,9 @@ pub fn news_params() -> collections::OrderedMap[String, codec::Json] {
 
 ///|
 /// The news as the core has it, unless let go here.
-pub fn news_of(src : sfbase::Source) -> Option[codec::Json] {
-  match settings::field(src.topic("changelog", news_params()).get().value, "news") {
-    n if (match n { Some(codec::Json::Object(_)) => (news_gone.get() != n), _ => false }) => n
-    _ => Option::None
-  }
+pub fn news_of(src : sfbase::Source) -> Option[core_bus::TypedChangelogNews] {
+  let n = sfbase::changelog_news_of(src.topic("changelog", news_params()).get().value)
+  if n is Some(_) && news_gone.get() != n { n } else { Option::None }
 }
 
 ///|

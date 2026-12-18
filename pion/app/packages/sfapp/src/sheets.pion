@@ -159,7 +159,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let outlines = fn() { finds() && (src.asks_outline)() }
   let remote = fn() {
     match view() {
-      Some(cv) => sfbase::chat_has_remote(cv)
+      Some(cv) => sfbase::chat_has_remote(cv) && sfbase::remote_allowed_at(r.station)
       Option::None => false
     }
   }
@@ -167,7 +167,8 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let holds = signals::computed(fn(_) { sfpages::chat_holds_said(src, r, chat()) }, loc="src/sfapp/sheets.pion@stillfail")
   let pulls = fn() { holds.get().pulls }
   let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
-  let bg_count = fn() { sfbase::chat_jobs_background_count(jobs_summary()) }
+  // (none where the workspace's org hid 后台任务 from the person)
+  let bg_count = fn() { if sfbase::jobs_allowed_at(r.station) { sfbase::chat_jobs_background_count(jobs_summary()) } else { 0 } }
   let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
   let has_gpus = fn() { gpus_val.get().items.length() > 0 }
   // (a card come or gone, or a row of one, a later answer's (what is in it told after the sheet came up): the sheet
@@ -254,7 +255,8 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
         Option::None => false
       }
     }
-    let tags_on = fn() { view() is Some(cv) && cv.projects }
+    // (no tags' section, nor its rule, where the workspace's org hid tags from the person)
+    let tags_on = fn() { sfpages::chat_tags_shown(r.station) && view() is Some(cv) && cv.projects }
     // divider between header/facts and the first visible section
     info_rule_node(col, fn() { folders_on() || tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
     // The personal pin uses the same margins and chevron as the other sheet actions.
@@ -868,7 +870,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     }, loc="src/sfapp/sheets.pion@stillfail")
     let has_remote = fn() {
       match chat_cv() {
-        Some(cv) => sfbase::chat_has_remote(cv)
+        Some(cv) => sfbase::chat_has_remote(cv) && sfbase::remote_allowed_at(r.station)
         Option::None => false
       }
     }
@@ -879,7 +881,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }
     }
     let context_row = fn() { entry() is Some(_) && !(settings::field(card(), "context") is Some(codec::Json::Object(_))) }
-    let jobs_row = fn() { settings::items(a(), "jobs").length() > 0 || settings::flag(a(), "hasJobs") }
+    let jobs_row = fn() { sfbase::jobs_allowed_at(r.station) && (settings::items(a(), "jobs").length() > 0 || settings::flag(a(), "hasJobs")) }
     // (all its rows' labels in a column as wide as the widest of those it shows, in this language and at this size of
     // words, so the values beside them line up as well)
     let label_w = fn() {
@@ -1161,7 +1163,7 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
         sf::style_node(row, fn() { agent_title_row1() }, loc="src/sfapp/sheets.pion@stillfail")
         model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, agent_title_mark, fn() { state_of_badge(sfbase::agent_json_badge(a())) }, around=sheet_badge_ground, plain=true)
         row.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-        row.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && (settings::text(a(), "status") == "running" || settings::text(a(), "status") == "queued") }, fn(at) {
+        row.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && sfpages::agent_can_stop(a()) }, fn(at) {
           stop_button_node(at, src, r, key)
         }, loc="src/sfapp/sheets.pion@stillfail")
       }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1703,6 +1705,10 @@ fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> U
 /// The chat's services and jobs (jobs_node): the library's panel, as tall as what it holds up to 62% of the window,
 /// dragged between half and nearly all of it, what it holds nodes of the window's tree made once as it opens.
 fn open_chat_jobs(src : sfbase::Source, r : sfbase::ChatRef, scope_? : JobsScope) -> Unit {
+  // (never where the workspace's org hid 后台任务 from the person, whatever asked it)
+  if !sfbase::jobs_allowed_at(r.station) {
+    return
+  }
   let scope_ = match scope_ { Some(x) => x, None => JobsScope::All }
 
   let title = match scope_ {

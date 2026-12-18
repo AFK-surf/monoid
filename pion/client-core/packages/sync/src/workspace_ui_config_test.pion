@@ -135,7 +135,7 @@ test "chats_mine_only: every chats list of the workspace is the viewer's own cha
   uc_must(core.membership.chats_mine_only(OPS_WS), "held as the row says")
   uc_must(w7_asked(core, 3, "").0 == 2, "the whole list is the viewer's own")
   uc_must(w7_asked(core, 4, ",\"mine\":false").0 == 2, "asking for every chat shows no more")
-  match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}}") {
+  match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}") {
     Some((txt, _)) => {
       let _ = core.handle_wire("{\"id\":5,\"unsubscribe\":true}")
       let mut n = 0
@@ -386,4 +386,56 @@ test "chats_mine_only follows the viewer's role while it stays on, the archive r
     uc_must(core.commit_cloud_me(uc_me_as(manager, on), req_seq=6L) is Ok(_), manager + ": on under a manager")
     uc_must(core.take_ui_config_changed_ws().length() == 0, manager + ": nothing read again")
   }
+}
+
+test "ui_config.hidden: a string array or null in /v1/me and the view, carried both ways and gone with the side that drops it" {
+  for extra in [",\"ui_config\":{\"hidden\":[]}", ",\"ui_config\":{\"hidden\":null}", ",\"ui_config\":{\"hidden\":[\"usage\",\"vault\"]}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Ok(_), "taken: " + extra)
+  }
+  for extra in [",\"ui_config\":{\"hidden\":\"usage\"}", ",\"ui_config\":{\"hidden\":[1]}", ",\"ui_config\":{\"hidden\":{}}"] {
+    uc_must(parse_cloud_me_strict(uc_parse(uc_me_text(extra))) is Err(_), "refused: " + extra)
+    match parse_cloud_workspace_strict(uc_parse("{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"members\":[],\"stations\":[]" + extra + "}"), OPS_WS) {
+      Err(e) => uc_must(e.starts_with("malformed workspace.ui_config.hidden"), "said of the view: " + e)
+      Ok(_) => panic("view refused: " + extra)
+    }
+  }
+  let hid = uc_parse("{\"hidden\":[\"usage\"]}")
+  let summary = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"owner\",\"ui_config\":{\"hidden\":[\"usage\"]}}")
+  let summary_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"role\":\"owner\"}")
+  let detail = uc_parse(
+    "{\"id\":\"w\",\"name\":\"W\",\"stations\":[{\"id\":\"s\",\"managed\":\"org\"}],\"members\":[{\"id\":\"u\",\"source\":\"iam\"}],\"org\":{\"id\":\"o\",\"name\":\"O\",\"allow_guests\":false},\"ui_config\":{\"hidden\":[\"usage\"]}}",
+  )
+  let detail_off = uc_parse("{\"id\":\"w\",\"name\":\"W\",\"stations\":[],\"members\":[]}")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary_off, detail, None)) == base_codec::json_stringify(hid), "view turns it on")
+  uc_must(uc_cfg(merge_workspace_summary_with_detail(summary, detail_off, None)) == "-", "view turns it off")
+  let row = merge_me_summary_into_workspace_row(Some(detail), summary_off)
+  uc_must(uc_cfg(row) == "-", "entry turns it off")
+  let kept = base_codec::json_stringify(row)
+  uc_must(kept.contains("\"managed\":\"org\"") && kept.contains("\"source\":\"iam\""), "the view's stations and members kept: " + kept)
+  let with_org = base_codec::json_stringify(merge_workspace_summary_with_detail(summary_off, detail, None))
+  uc_must(with_org.contains("\"allow_guests\":false"), "the org's guardrails kept: " + with_org)
+}
+
+test "ui_config.hidden is said on the workspaces list to owners too, and goes as it is dropped" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 1)
+  let listed = fn(id : Int) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"workspaces\"}}") {
+      Some((txt, _)) => {
+        let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+        txt
+      }
+      None => panic("workspaces not answered")
+    }
+  }
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ",\"ui_config\":{\"chats_mine_only\":true,\"hidden\":[\"usage\",\"vault\"]}"), req_seq=1L) is Ok(_), "me on")
+  let on = listed(1)
+  uc_must(on.contains("\"ui_config\":{\"hidden\":[\"usage\",\"vault\"]}"), "hidden said to an owner, chats_mine_only not: " + on)
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ",\"ui_config\":{\"hidden\":[\"vault\"]}"), req_seq=2L) is Ok(_), "me moved")
+  let moved = listed(2)
+  uc_must(moved.contains("\"hidden\":[\"vault\"]"), "moved: " + moved)
+  uc_must(core.commit_cloud_me(uc_me_as("owner", ""), req_seq=3L) is Ok(_), "me off")
+  let off = listed(3)
+  uc_must(!off.contains("ui_config"), "gone: " + off)
 }

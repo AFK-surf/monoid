@@ -10,12 +10,9 @@ import "utf16"
 // asks first (history_details_open).
 
 ///|
-/// Whether agent `a` works now, or waits to (its status running or queued): its turn can be stopped.
+/// Whether agent `a` works now, waits to (its status running or queued) or keeps watch: it can be stopped.
 pub fn history_working(a : Option[codec::Json]) -> Bool {
-  match settings::text(a, "status") {
-    "running" | "queued" => true
-    _ => false
-  }
+  agent_can_stop(a)
 }
 
 ///|

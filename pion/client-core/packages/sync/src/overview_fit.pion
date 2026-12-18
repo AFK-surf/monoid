@@ -641,9 +641,21 @@ fn ClientCore::overview_from_read(
   read : sql::SqlResult[Option[store::StationDocRow]],
   row_gen : Option[Int64] = None,
 ) -> Option[base_codec::Json] {
+  // (`kept` holds only the row as parsed: what is shown over it is put on from here on)
+  self.overview_with_held(station, self.overview_parsed_kept(station, read, row_gen~))
+}
+
+/// The overview row `read` as parsed, nothing held over it: what it was kept as where it reads the same, else parsed
+/// now and kept.
+fn ClientCore::overview_parsed_kept(
+  self : ClientCore,
+  station : String,
+  read : sql::SqlResult[Option[store::StationDocRow]],
+  row_gen : Option[Int64] = None,
+) -> Option[base_codec::Json] {
   // (the row as parsed: what it was kept as where it reads the same, else parsed now and kept; either bound to the
   // row's generation it was read at, `overview_kept.pion`)
-  let raw = match read {
+  match read {
     sql::SqlResult::Ok(Some(row)) if self.overview_cache.kept_same(self.db.id, station, row.json) => self.overview_cache.kept_doc(station, row_gen~)
     sql::SqlResult::Ok(Some(row)) => {
       let parsed = match base_codec::json_parse(row.json) {
@@ -664,8 +676,6 @@ fn ClientCore::overview_from_read(
       None
     }
   }
-  // (`kept` holds only the row as parsed: what is shown over it is put on `raw` from here on)
-  self.overview_with_held(station, raw)
 }
 
 /// Raw persisted overview for `station` along with whether the SQLite read succeeded (false on `SqlResult::Err`),
@@ -682,16 +692,26 @@ fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) 
   // (its row not written since it was kept: no statement, nothing copied or compared, `overview_kept.pion`)
   let row_gen = self.overview_row_gen(station)
   match row_gen {
-    Some(gen) =>
-    match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
-      Some(doc) => {
-        let shown = self.overview_with_held(station, doc)
-        if self.overview_cache.scope_depth > 0 {
-          self.overview_cache.full.set(station, shown)
+    Some(gen) => {
+      // (else what the station's stream holds of its row, where it is the row at that generation: no statement, nothing
+      // parsed; the readings held over it are put on as over a row read)
+      let doc = match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
+        Some(doc) => Some(doc)
+        None => match self.warm_overview_fields(station) {
+          Some((at, fs)) if at == gen => Some(Some(base_codec::json_obj(fs)))
+          _ => None
         }
-        return (shown, true)
       }
-      None => ()
+      match doc {
+        Some(doc) => {
+          let shown = self.overview_with_held(station, doc)
+          if self.overview_cache.scope_depth > 0 {
+            self.overview_cache.full.set(station, shown)
+          }
+          return (shown, true)
+        }
+        None => ()
+      }
     }
     None => ()
   }
@@ -714,9 +734,11 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
   self.overview_raw_cached_checked(station).0
 }
 
-/// The last parsed station row, only while this connection can prove it is current.
+/// The last parsed station row, as written or read without the readings held over it, only while this connection
+/// (open and writable) can prove it is current. Readers that take it in place of the row read whole hold it to the
+/// generation they can vouch for (`overview_row_gen`, verified too).
 fn ClientCore::warm_overview_fields(self : ClientCore, station : String) -> Option[(Int64, Array[(String, base_codec::Json)])] {
-  if self.db.is_read_only() { return None }
+  if self.db.is_closed() || self.db.is_read_only() { return None }
   let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
   match events {
     Some(ev) => match ev.rd.kept {
@@ -883,13 +905,9 @@ fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Opt
   let raw = match cached {
     Some(c) => c
     None => {
-      let (computed, text) = match self.warm_overview_fields(station) {
-        // (what the stream holds is the row: its fields shared, nothing more held)
-        Some((_, fs)) => (Some(project_model_overview(base_codec::json_obj(fs))), 0)
-        None => match self.model_overview_read(station) {
-          Some(read) => read
-          None => return None
-        }
+      let (computed, text) = match self.model_overview_read(station) {
+        Some(read) => read
+        None => return None
       }
       if !(kept && self.overview_cache.model_keep(station, computed, text)) && scoped {
         self.overview_cache.model.set(station, computed)

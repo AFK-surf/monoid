@@ -307,7 +307,11 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(MarCodex(id,to))) => self.mar_codex(w,id,to)
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
-      Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
+      Ok(Some(Sessions(queue,homes,wake))) => {
+        self.sessions = Some((queue,homes,wake))
+        // (a Claude or Codex login kept ahead waited for the sessions actor to renew it)
+        if !self.lending.lent_active.is_empty() { self.pre_renew_keep(w,sh_now(w)) }
+      }
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
@@ -322,6 +326,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SlotAdopt(profile,session,ws))) => self.adopt_borrowed_slot(sh_now(w),profile,session,ws=ws)
       Ok(Some(QuotaReset(profile,key))) => self.record_quota_reset(w,profile,key)
       Ok(Some(LoginUpdated(profile))) => {
+        self.pre_renew_login_updated(w,profile)
         match profile_by_id_disk(self.data,profile) {
           Some(p) if jstr(p,"runtime") != "codex" && !borrowed_profile(p) => {
             let sid = jstr(jget(p,"share"),"id")

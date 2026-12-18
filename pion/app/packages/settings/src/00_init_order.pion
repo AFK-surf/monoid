@@ -137,7 +137,7 @@ let fx : SettingsFixture = SettingsFixture::{
   congestion: "cubic",
   afresh: false,
   afresh_above: 1.0,
-  afresh_after_compactions: 8,
+  afresh_after_compactions: 0,
   agy_hour: false,
   logs: true,
   accept_auto_chats: false,
@@ -1949,6 +1949,7 @@ let words_keys : String =
 "android-settings.station.name\u{1e}" +
 "android-settings.station.nameDefault\u{1e}" +
 "android-settings.station.namePlaceholder\u{1e}" +
+"android-settings.station.orgBound\u{1e}" +
 "android-settings.station.phoneDesktopTip\u{1e}" +
 "android-settings.station.pictures\u{1e}" +
 "android-settings.station.protectSkip\u{1e}" +
@@ -2110,6 +2111,7 @@ let words_keys : String =
 "android-settings.vault.timeout.custom\u{1e}" +
 "android-settings.vault.timeout.detail.fixed\u{1e}" +
 "android-settings.vault.timeout.detail.idle\u{1e}" +
+"android-settings.vault.timeout.detail.once\u{1e}" +
 "android-settings.vault.timeout.done\u{1e}" +
 "android-settings.vault.timeout.duration\u{1e}" +
 "android-settings.vault.timeout.fixed\u{1e}" +
@@ -2117,11 +2119,14 @@ let words_keys : String =
 "android-settings.vault.timeout.idle\u{1e}" +
 "android-settings.vault.timeout.limitHour\u{1e}" +
 "android-settings.vault.timeout.limitMonth\u{1e}" +
+"android-settings.vault.timeout.memoryNote\u{1e}" +
 "android-settings.vault.timeout.method\u{1e}" +
 "android-settings.vault.timeout.minutes\u{1e}" +
 "android-settings.vault.timeout.nDays\u{1e}" +
 "android-settings.vault.timeout.nHours\u{1e}" +
 "android-settings.vault.timeout.nMinutes\u{1e}" +
+"android-settings.vault.timeout.summary.fixed\u{1e}" +
+"android-settings.vault.timeout.summary.idle\u{1e}" +
 "android-settings.vault.timeout.title\u{1e}" +
 "android-settings.vault.title\u{1e}" +
 "android-settings.vault.turnOn\u{1e}" +
@@ -2667,8 +2672,6 @@ let words_keys : String =
 "web-pages.drive.viewAll\u{1e}" +
 "web-pages.experimental.agentClickModel.description\u{1e}" +
 "web-pages.experimental.agentClickModel.title\u{1e}" +
-"web-pages.experimental.arcSidebar.description\u{1e}" +
-"web-pages.experimental.arcSidebar.title\u{1e}" +
 "web-pages.experimental.board.description\u{1e}" +
 "web-pages.experimental.board.title\u{1e}" +
 "web-pages.experimental.christmasRecap.description\u{1e}" +
@@ -3980,6 +3983,7 @@ let en_packed : String =
 "Name\u{1e}" +
 "Leave empty to call it {name}\u{1e}" +
 "e.g. willow, cedar\u{1e}" +
+"Your organization binds this workspace's stations: ask its admins to add one in the organization's console\u{1e}" +
 "Or sign in on the Mac or Windows desktop app to add that computer in one click.\u{1e}" +
 "Picture\u{1e}" +
 "Skip\u{1e}" +
@@ -4141,6 +4145,7 @@ let en_packed : String =
 "Custom\u{1e}" +
 "The timer starts on approval and does not renew\u{1e}" +
 "The timer restarts whenever it is used\u{1e}" +
+"Valid for this request only, expires right after use\u{1e}" +
 "Done\u{1e}" +
 "Duration\u{1e}" +
 "Expire after a fixed time\u{1e}" +
@@ -4148,11 +4153,14 @@ let en_packed : String =
 "Expire after inactivity\u{1e}" +
 "Duration (up to 1 hour)\u{1e}" +
 "Duration (up to 30 days)\u{1e}" +
+"Not saved to disk — re-approval is needed after a machine reboot (station updates keep it)\u{1e}" +
 "Expiration\u{1e}" +
 "Minutes\u{1e}" +
 "{n} days\u{1e}" +
 "{n} hours\u{1e}" +
 "{n} minutes\u{1e}" +
+"Expires {time} after approval or on a machine reboot (not saved to disk; station updates keep it)\u{1e}" +
+"Expires after {time} idle or a machine reboot (not saved to disk; station updates keep it)\u{1e}" +
 "Access duration\u{1e}" +
 "Secrets\u{1e}" +
 "Turn on secrets\u{1e}" +
@@ -4698,8 +4706,6 @@ let en_packed : String =
 "View all files\u{1e}" +
 "Click an agent in the capsule above the composer, or a message's avatar or name, to open the model picker directly instead of its hover card; a running agent gets a stop button beside it. Turn off to restore the hover card immediately\u{1e}" +
 "Click an agent to switch models\u{1e}" +
-"Replace the default chat list with an Arc-style sidebar mixing pinned chats and personal folders, with drag-and-drop and one-click organize\u{1e}" +
-"Arc-style sidebar\u{1e}" +
 "View chats in columns by status, station, person, or project and manage pending tasks; turning it off returns to the chat list\u{1e}" +
 "Board view for chats\u{1e}" +
 "Watch the 2026 Christmas full-window opening animation and Year-in-Review card (Currently in Chinese), replayable anytime.\u{1e}" +
@@ -5999,6 +6005,7 @@ let ja_packed : String =
 "名前\u{1e}" +
 "空欄なら {name} という名前になります\u{1e}" +
 "例：willow、cedar\u{1e}" +
+"このワークスペースの station は組織が管理しています。組織の管理者に管理コンソールでの追加を依頼してください\u{1e}" +
 "Mac または Windows のデスクトップアプリにサインインして、ワンクリックで追加することもできます。\u{1e}" +
 "画像\u{1e}" +
 "スキップ\u{1e}" +
@@ -6160,6 +6167,7 @@ let ja_packed : String =
 "カスタム\u{1e}" +
 "承認時からカウントされ、使用しても延長されません\u{1e}" +
 "使用されるたびにタイマーがリセットされます\u{1e}" +
+"今回の操作のみ有効で、使用後すぐに失効します\u{1e}" +
 "完了\u{1e}" +
 "期間\u{1e}" +
 "一定時間で失効\u{1e}" +
@@ -6167,11 +6175,14 @@ let ja_packed : String =
 "未使用時間で失効\u{1e}" +
 "有効期間（最長 1 時間）\u{1e}" +
 "有効期間（最長 30 日）\u{1e}" +
+"ディスクに保存されないため、マシン再起動後は再承認が必要です（station 更新では維持）\u{1e}" +
 "失効方法\u{1e}" +
 "分\u{1e}" +
 "{n} 日\u{1e}" +
 "{n} 時間\u{1e}" +
 "{n} 分\u{1e}" +
+"承認から{time}またはマシン再起動後に失効（ディスク未保存・station 更新では維持）\u{1e}" +
+"{time}未使用またはマシン再起動後に失効（ディスク未保存・station 更新では維持）\u{1e}" +
 "承認の有効期間\u{1e}" +
 "シークレット\u{1e}" +
 "キー保管庫をオンにする\u{1e}" +
@@ -6717,8 +6728,6 @@ let ja_packed : String =
 "すべてのファイルを表示\u{1e}" +
 "入力欄上部のカプセル、メッセージのアバターや名前にあるエージェントをクリックすると、ホバーカードの代わりにモデル選択パネルを直接開きます。実行中のエージェントの横には停止ボタンを表示します。オフにするとすぐに元のホバーカードに戻ります\u{1e}" +
 "エージェントをクリックしてモデルを切り替え\u{1e}" +
-"通常のチャット一覧の代わりに、ピン留めしたチャットと個人フォルダを並べた Arc 風サイドバーを使います。ドラッグでの並べ替えとワンクリック整理に対応\u{1e}" +
-"Arc 風サイドバー\u{1e}" +
 "ホーム画面でステータス、station、メンバー、プロジェクトごとに列分けしてチャットを表示し、未割り当てのタスクを管理します。オフにすると通常のチャット一覧に戻ります\u{1e}" +
 "チャットのボード表示\u{1e}" +
 "アプリウィンドウ全画面のオープニングアニメーションと「この一年」カードで 2026 年を振り返ります（現在は中国語版のみ・いつでも再生可能）。\u{1e}" +
@@ -8018,6 +8027,7 @@ let ko_packed : String =
 "이름\u{1e}" +
 "비워 두면 {name}(으)로 이름이 지정됩니다\u{1e}" +
 "예: willow, cedar\u{1e}" +
+"이 워크스페이스의 station은 조직이 관리합니다. 조직 관리자에게 관리 콘솔에서 추가해 달라고 요청하세요\u{1e}" +
 "Mac 또는 Windows 데스크톱 앱에 로그인해 원클릭으로 추가할 수도 있습니다.\u{1e}" +
 "이미지\u{1e}" +
 "건너뛰기\u{1e}" +
@@ -8179,6 +8189,7 @@ let ko_packed : String =
 "직접 설정\u{1e}" +
 "승인 시점부터 계산되며 사용해도 연장되지 않습니다\u{1e}" +
 "사용할 때마다 타이머가 다시 시작됩니다\u{1e}" +
+"이번 요청에만 유효하며 사용 즉시 만료됩니다\u{1e}" +
 "완료\u{1e}" +
 "기간\u{1e}" +
 "지정 시간 후 만료\u{1e}" +
@@ -8186,11 +8197,14 @@ let ko_packed : String =
 "유휴 시간 후 만료\u{1e}" +
 "승인 기간(최대 1시간)\u{1e}" +
 "승인 기간(최대 30일)\u{1e}" +
+"디스크에 저장되지 않아 기기 재부팅 후 다시 승인해야 합니다 (station 업데이트 시 유지)\u{1e}" +
 "만료 방식\u{1e}" +
 "분\u{1e}" +
 "{n}일\u{1e}" +
 "{n}시간\u{1e}" +
 "{n}분\u{1e}" +
+"승인 후 {time} 또는 기기 재부팅 시 만료 (디스크 미저장, station 업데이트 시 유지)\u{1e}" +
+"{time} 미사용 또는 기기 재부팅 시 만료 (디스크 미저장, station 업데이트 시 유지)\u{1e}" +
 "승인 기한\u{1e}" +
 "시크릿\u{1e}" +
 "키 보관함 켜기\u{1e}" +
@@ -8736,8 +8750,6 @@ let ko_packed : String =
 "모든 파일 보기\u{1e}" +
 "입력창 위 캡슐이나 메시지의 아바타·이름에 있는 에이전트를 클릭하면 호버 카드 대신 모델 선택 패널을 바로 엽니다. 실행 중인 에이전트 옆에는 중지 버튼을 표시합니다. 끄면 원래 호버 카드로 바로 돌아갑니다\u{1e}" +
 "에이전트를 클릭해 모델 전환\u{1e}" +
-"기본 대화 목록 대신 고정한 대화와 개인 폴더를 함께 배치한 Arc 스타일 사이드바를 사용합니다. 드래그로 순서를 바꾸고 한 번에 정리할 수 있습니다\u{1e}" +
-"Arc 스타일 사이드바\u{1e}" +
 "홈에서 상태, station, 멤버 또는 프로젝트별 열로 대화를 보고 대기 중인 작업을 관리합니다. 끄면 일반 대화 목록으로 돌아갑니다\u{1e}" +
 "대화 보드 보기\u{1e}" +
 "앱 창 전체 화면 오프닝 애니메이션과 「올 한 해」 카드로 2026년을 돌아봅니다(현재 중국어 버전 제공, 언제든 다시 재생 가능).\u{1e}" +
@@ -10037,6 +10049,7 @@ let zh_packed : String =
 "名称\u{1e}" +
 "不填则命名为 {name}\u{1e}" +
 "例如机器名：willow、cedar\u{1e}" +
+"这个工作区的 station 由企业统一绑定，请联系企业管理员在企业后台添加\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登录当前账号，一键添加那台电脑\u{1e}" +
 "图片\u{1e}" +
 "跳过\u{1e}" +
@@ -10198,6 +10211,7 @@ let zh_packed : String =
 "自定义\u{1e}" +
 "从批准时开始计时，使用不续期\u{1e}" +
 "每次使用后重新计时\u{1e}" +
+"只用于本次操作，用完立即失效\u{1e}" +
 "完成\u{1e}" +
 "时长\u{1e}" +
 "固定时间后到期\u{1e}" +
@@ -10205,11 +10219,14 @@ let zh_packed : String =
 "闲置后到期\u{1e}" +
 "授权时长（最长 1 小时）\u{1e}" +
 "授权时长（最长 30 天）\u{1e}" +
+"密钥不写入磁盘，机器重启后需重新批准（station 更新不受影响）\u{1e}" +
 "失效方式\u{1e}" +
 "分钟\u{1e}" +
 "{n} 天\u{1e}" +
 "{n} 小时\u{1e}" +
 "{n} 分钟\u{1e}" +
+"批准满 {time}或机器重启后失效（密钥不写入磁盘，station 更新不受影响）\u{1e}" +
+"连续 {time}未使用或机器重启后失效（密钥不写入磁盘，station 更新不受影响）\u{1e}" +
 "授权时限\u{1e}" +
 "密钥\u{1e}" +
 "开启密钥库\u{1e}" +
@@ -10755,8 +10772,6 @@ let zh_packed : String =
 "查看所有文件\u{1e}" +
 "点击输入框上方胶囊、消息头像或名字里的 Agent，直接打开模型选择面板，不再悬停弹出状态卡片；运行中的 Agent 旁显示停止按钮。关闭后立即恢复原来的悬停卡片\u{1e}" +
 "点击 Agent 直接切换模型\u{1e}" +
-"用固定对话与个人文件夹混排的列表替代普通对话列表，支持拖拽排序与一键整理\u{1e}" +
-"Arc 风格侧栏\u{1e}" +
 "在主页按状态、机器、成员或项目分列查看对话并管理待派发事项；关闭后自动退回普通对话列表\u{1e}" +
 "对话列表看板视图\u{1e}" +
 "以应用窗口全屏开场动画和「这一年」卡片回顾 2026，可随时重播\u{1e}" +
@@ -12056,6 +12071,7 @@ let zh_tw_packed : String =
 "名稱\u{1e}" +
 "不填則命名為 {name}\u{1e}" +
 "例如機器名：willow、cedar\u{1e}" +
+"這個工作區的 station 由企業統一綁定，請聯絡企業管理員在企業後台新增\u{1e}" +
 "也可以在 Mac 或 Windows 桌面端登入目前帳號，一鍵加入那台電腦\u{1e}" +
 "圖片\u{1e}" +
 "跳過\u{1e}" +
@@ -12217,6 +12233,7 @@ let zh_tw_packed : String =
 "自訂\u{1e}" +
 "從核准時開始計時，使用不續期\u{1e}" +
 "每次使用後重新計時\u{1e}" +
+"只用於本次操作，用完立即失效\u{1e}" +
 "完成\u{1e}" +
 "時長\u{1e}" +
 "固定時間後到期\u{1e}" +
@@ -12224,11 +12241,14 @@ let zh_tw_packed : String =
 "閒置後到期\u{1e}" +
 "授權時長（最長 1 小時）\u{1e}" +
 "授權時長（最長 30 天）\u{1e}" +
+"金鑰不寫入磁碟，機器重新啟動後需重新核准（station 更新不受影響）\u{1e}" +
 "失效方式\u{1e}" +
 "分鐘\u{1e}" +
 "{n} 天\u{1e}" +
 "{n} 小時\u{1e}" +
 "{n} 分鐘\u{1e}" +
+"核准滿 {time}或機器重新啟動後失效（金鑰不寫入磁碟，station 更新不受影響）\u{1e}" +
+"連續 {time}未使用或機器重新啟動後失效（金鑰不寫入磁碟，station 更新不受影響）\u{1e}" +
 "授權時限\u{1e}" +
 "金鑰\u{1e}" +
 "開啟金鑰庫\u{1e}" +
@@ -12774,8 +12794,6 @@ let zh_tw_packed : String =
 "檢視所有檔案\u{1e}" +
 "點擊輸入框上方膠囊、訊息頭像或名稱裡的 Agent，直接開啟模型選擇面板，不再懸停彈出狀態卡片；執行中的 Agent 旁顯示停止按鈕。關閉後立即恢復原本的懸停卡片\u{1e}" +
 "點擊 Agent 直接切換模型\u{1e}" +
-"用釘選對話與個人資料夾混排的列表取代一般對話列表，支援拖曳排序與一鍵整理\u{1e}" +
-"Arc 風格側欄\u{1e}" +
 "在首頁依狀態、機器、成員或專案分欄檢視對話並管理待派發事項；關閉後自動退回一般對話列表\u{1e}" +
 "對話列表看板檢視\u{1e}" +
 "以應用程式視窗全螢幕開場動畫與「這一年」卡片回顧 2026，可隨時重播\u{1e}" +

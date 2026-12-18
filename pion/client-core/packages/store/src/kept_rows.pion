@@ -27,7 +27,10 @@ fn kept_declarations() -> Array[KeptDecl] {
     // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
     // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
     // slim saying none of its profiles)
-    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "11", items: "station_profile"},
+    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "12", items: "station_profile"},
+    // (each of a slim part's profiles as prepared, one a slot (`ord`): a slot written drops its own alone, the part's
+    // `profiled` moving (its meta, its count) all of them; `profile_row.rows` then '', the rows read of these)
+    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
     KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
@@ -38,7 +41,7 @@ fn kept_declarations() -> Array[KeptDecl] {
 /// table that sweep does not read by `key`.
 fn kept_key_index(table : String) -> Option[(String, String)] {
   match table {
-    "chat_row" | "profile_row" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
+    "chat_row" | "profile_row" | "profile_item" => Some((table + "_key", "CREATE INDEX " + table + "_key ON " + table + " (key)"))
     _ => None
   }
 }
@@ -92,9 +95,11 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   }
   events.push(("set", update))
   if self.items != "" {
-    events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + drop("new") + " END"))
-    events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + drop("old") + " " + drop("new") + " END"))
-    events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + drop("old") + " END"))
+    // (`profile_item`: the slot's own row alone)
+    let slot = fn(row : String) -> String { if self.table == "profile_item" { "DELETE FROM profile_item WHERE address = " + row + ".address AND ord = " + row + ".ord;" } else { drop(row) } }
+    events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + slot("new") + " END"))
+    events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + slot("old") + " " + slot("new") + " END"))
+    events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + slot("old") + " END"))
   }
   let result : Array[(String, String)] = []
   for pair in events {
@@ -153,7 +158,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       for s in statements {
         match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
+      b.run_typed(sql_meta_put(), [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
     })
     match result { sql::SqlResult::Ok(_) => db.verified_tables.set(d.table, true); _ => () }
   }
@@ -197,7 +202,7 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
   if db.is_read_only() { return }
   let checked = "kept language/" + lang
   if db.verified_tables.contains(checked) { return }
-  for table in ["chat_row", "profile_row", "station_fit"] {
+  for table in ["chat_row", "profile_row", "profile_item", "station_fit"] {
     if !db.verified_tables.contains(table) { continue }
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"

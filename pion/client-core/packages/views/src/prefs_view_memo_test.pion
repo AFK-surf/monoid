@@ -244,3 +244,22 @@ test "marks_prefs_of reads as project_prefs says the prefs, whether held over SQ
     if base_codec::json_stringify(pvm_part(whole, "experimental")) != base_codec::json_stringify(pvm_part(slim, "experimental")) { panic(spec + ": experimental") }
   }
 }
+
+test "prefs view: an older app's listGroups (the list grouped by project, retired for the Arc sidebar) is let go of" {
+  let db = pvm_db()
+  let stored = pvm_parse("{\"listGroups\":{\"w1\":\"project\"},\"groupCollapsed\":{\"w1\":\"{\\\"d\\\":true,\\\"x\\\":[]}\"},\"badge\":false}")
+  let whole = match project_prefs(db, stored_override=Some(stored)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(whole, "listGroups") is Some(_) { panic("listGroups said: " + base_codec::json_stringify(whole)) }
+  guard base_codec::json_get(whole, "groupCollapsed") is Some(base_codec::Json::Obj(g)) && g.length() == 1 else {
+    panic("groupCollapsed kept as it was: " + base_codec::json_stringify(whole))
+  }
+  guard base_codec::json_get(whole, "badge") is Some(base_codec::Json::Bool(false)) else { panic("the rest kept") }
+  let empty = match project_prefs(db, stored_override=Some(pvm_parse("{}"))) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  if base_codec::json_get(empty, "listGroups") is Some(_) { panic("no default listGroups") }
+}

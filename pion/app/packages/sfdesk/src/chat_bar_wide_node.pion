@@ -855,7 +855,7 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
   x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").margin(.Is((1.0, 0.0, 1.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
-  let label = fn() { sf::t("web-pages.chat.stopTurn") }
+  let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
   sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
     b
     .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -1192,7 +1192,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }
   let jobs_held = sfbase::topic_value_held(src, "chatJobs", sfbase::chat_jobs_summary_params(r))
   let jobs = fn() { jobs_held.get() }
-  let has_services = fn() { sfbase::chat_jobs_has_services(jobs()) }
+  let has_services = fn() { sfbase::jobs_allowed_at(r.station) && sfbase::chat_jobs_has_services(jobs()) }
   let alarm = fn() { if has_services() { sfbase::chat_jobs_service_alarm(jobs()) } else { "" } }
   let driven = fn() {
     match view() {

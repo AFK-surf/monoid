@@ -687,22 +687,23 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-cargo-reg-v3-mesh-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: |
-            native-cargo-reg-v2-mesh-
-            check-rust-ubuntu-24.04-mesh-
+            native-cargo-reg-v3-mesh-
 
       - name: Restore Cargo registry cache (other)
         if: matrix.slot == 'other'
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-          key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
-          restore-keys: native-cargo-reg-v2-other-
+          key: native-cargo-reg-v3-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
+          restore-keys: native-cargo-reg-v3-other-
 
       - name: Restore the pinned Pion toolchain (CLI, runner and launcher)
         if: contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
@@ -728,8 +729,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
-          key: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
-          restore-keys: native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-
+          key: native-mesh-cargo-v3-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          restore-keys: |
+            native-mesh-cargo-v3-linux-x64-${{ env.RUST_TOOLCHAIN }}-
+            native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-
 
       - name: Build missing Linux gate natives
         env:

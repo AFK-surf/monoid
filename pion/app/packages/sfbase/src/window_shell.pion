@@ -607,6 +607,8 @@ pub fn window_shells_reset() -> Unit {
   }
   shell_use(0)
   window_shells.clear()
+  chat_focus_pending_handoffs.clear()
+  chat_held_beside_places.clear()
   shells_open.clear()
   navigation.slots.clear()
   preview_state.slots.clear()

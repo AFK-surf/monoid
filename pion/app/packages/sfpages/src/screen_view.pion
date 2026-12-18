@@ -716,7 +716,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   screen_holder_next.v += 1
   let holder_id = screen_holder_next.v
   let tree_active = signals::ref_new(false)
-  let shown = fn() { ui::app_visible() && !u.covered.get() }
+  let shown = fn() { ui::this_window_visible() && !u.covered.get() }
   if !signals::untracked(visible_in_host) && screen_lease_visible_count(key) == 0 {
     u.covered.set(true)
   }
@@ -864,7 +864,7 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   // a child popup opened from this tab while driving: followed (returning here when its window closes), as this
   // page's tree takes its next moment, as the window it is in (a window of its own's: what the core said is taken as the
   // first's)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   root.reacts(fn() { (shown(), s.said.get()) }, fn(now) {
     guard now.0 && s.is_active_principal() && s.child_screen is Some(next) else { return }
     s.child_screen = Option::None

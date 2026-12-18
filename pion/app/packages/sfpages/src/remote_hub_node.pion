@@ -186,7 +186,7 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
     } else if key.starts_with("fo/") {
       remote_hub_folder_node(b, src, ws, tips, utf16::exact_view(key, start=3))
     } else if key == "empty" {
-      remote_hub_empty_node(b, fn() { m.stations.get().is_empty() })
+      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() })
     } else if key == "running" {
       // (cards with a look at each: three to a line in a wide window, else two; by the window's width, not the page's,
       // so a tab's sidebar coming beside the page never moves them between lines under what moves with them)
@@ -270,10 +270,10 @@ fn remote_hub_row_node(row : view::View, src : sfbase::Source, ws : () -> String
 
 ///|
 /// What 远程 says where it lists no machine: none online (the stations to add one from), else none its words find.
-fn remote_hub_empty_node(b : view::View, none_online : () -> Bool) -> Unit {
+fn remote_hub_empty_node(b : view::View, ws : () -> String, none_online : () -> Bool) -> Unit {
   b.pick(fn() { none_online() }, fn(e, none) {
     if none {
-      remote_empty_node(e, .Whole)
+      remote_empty_node(e, ws, .Whole)
     } else {
       sf::group_node(e, fn(g) {
         sf::link_row_node(g, fn() { sf::t("web-pages.remote.hub.noMatch") }, fn() { }, goes=false, chevron=false, lacks=true, loc="src/sfpages/remote_hub_node.pion@stillfail")

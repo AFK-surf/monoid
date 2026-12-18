@@ -750,6 +750,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Sys(id, _)) if id == MESH_WAKE => {
             remoting.drain(w, s, engine, owner, waits, connect_pool)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
+            // (what waits for a loan and was stopped meanwhile let go of first, as a local login's arrival does: a
+            // loan coming never asks it again)
+            drain_waiting_login_starts(w, owner, settle_ended)
             if drain_borrow_wake(w, s, engine, db, owner, profiles, publish) {
               resume_login_starts(w, s, engine, db, owner, None, settle_ended)
               settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
@@ -1427,6 +1430,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
               Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
+              Some(SiteSigninRechecked(value)) => site_signin_rechecked(w,db,owner,connect_pool,connects,value)
               Some(ReplaySiteSignins) => { signins.at = 0L; card_worker.wake(owner.wall_ms(w)) }
               Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)

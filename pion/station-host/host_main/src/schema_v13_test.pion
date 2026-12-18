@@ -7,6 +7,10 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+// What a non-fatal DDL waits on the write lock a test holds across `open_schema_db` (production waits 250 ms):
+// each still meets SQLITE_BUSY and gives way, without 250 ms a statement of nothing to wait for.
+let V13_LOCKED_BUSY_MS : Int = 1
+
 fn v13_seed_legacy_db(path : String) -> Unit {
   let db = match sql_db::Db::create(path, wait_ms=0) {
     Ok(d) => d
@@ -41,7 +45,7 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   v13_seed_legacy_db(path1)
   let lock1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock1.exec("BEGIN IMMEDIATE").is_ok(), "lock1 BEGIN IMMEDIATE")
-  debug_assert(open_schema_db(path1, 1000L).is_ok(), "open_schema_db succeeds despite locked ran_at migration")
+  debug_assert(open_schema_db(path1, 1000L, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db succeeds despite locked ran_at migration")
   let _ = lock1.exec("ROLLBACK")
   lock1.close()
   let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -58,7 +62,7 @@ test "parity(v13-ran-at): open_schema_db under write lock then update_job_state 
   v13_seed_legacy_db(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
-  debug_assert(open_schema_db(path2, 1000L).is_ok(), "open_schema_db succeeds despite locked ran_at migration (case 2)")
+  debug_assert(open_schema_db(path2, 1000L, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db succeeds despite locked ran_at migration (case 2)")
   let _ = lock2.exec("ROLLBACK")
   lock2.close()
   let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -219,7 +223,7 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
   v13_seed_legacy_turns_db(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
-  debug_assert(open_schema_db(path2, 1000L).is_ok(), "open_schema_db succeeds despite locked turn seq migration")
+  debug_assert(open_schema_db(path2, 1000L, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db succeeds despite locked turn seq migration")
   let _ = lock2.exec("ROLLBACK")
   lock2.close()
   let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }

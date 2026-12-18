@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "paint"
@@ -23,7 +24,7 @@ let perf_turned : signals::Signal[Option[Bool]] = signals::signal(Option::None, 
 let changelog_part : signals::Signal[String] = signals::signal("")
 
 // origin: about.mbt:429:1:36:48
-let changelog_seen : signals::Ref[String] = signals::ref_new("")
+let changelog_seen : signals::Ref[Option[core_bus::TypedChangelogNews]] = signals::ref_new(Option::None)
 
 // origin: about.mbt:441:1:50:50
 let changelog_sample_lines : Array[Array[Int]] = [[18, 26, 12], [22, 15]]
@@ -742,7 +743,7 @@ let lane_title_look : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold,
 let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
 
 // origin: changelog.mbt:8:1:42:64
-let news_gone : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+let news_gone : signals::Signal[Option[core_bus::TypedChangelogNews]] = signals::signal(Option::None)
 
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
@@ -3666,7 +3667,7 @@ let steps_own : StepsOwn = StepsOwn::{
 let steps_head : sfbase::Kept[StepsHead] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4777:1:65:80
-let steps_rows : sfbase::Kept[(Array[codec::Json], Array[StepsRow])] = sfbase::Kept::new()
+let steps_rows : sfbase::Kept[(Array[sfbase::HistoryItem], Array[StepsRow])] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4781:1:26:26
 let steps_est : Double = 48.0
@@ -6005,6 +6006,14 @@ fn confirm_foot() -> ui::Style {
 // origin: model_triple.mbt:3656:1:30:30
 let triple_list_h : Double = 360.0
 
+///|
+/// How a model none of whose runtimes is installed on the station is dimmed in a model control (as a choice not to be had).
+let triple_unrunnable_alpha : Double = 0.55
+
+///|
+/// The key of the runtimes' pick's last choice: not a runtime, the way to the station's settings to install one.
+let triple_install_runtimes : String = "\u{1}install"
+
 // origin: model_triple.mbt:3661:1:31:31
 let triple_up_need : Double = triple_list_h + 140.0
 
@@ -6376,17 +6385,17 @@ let restart_preview_limit : Int = 3
 
 // origin: news_node.mbt:484:1:37:37
 fn restart_card_room() -> ui::Style {
-  css_kept("w=Full pt=S1 pb=S2_5")
+  css_kept("w=Full pt=S1 pb=S2")
 }
 
 // origin: news_node.mbt:488:1:40:40
 fn restart_card_surface() -> ui::Style {
-  css_kept("w=Full gap=S2_5")
+  css_kept("w=Full gap=S2")
 }
 
 // origin: news_node.mbt:492:1:37:37
 fn restart_card_body() -> ui::Style {
-  css_kept("w=Full px=S4 pt=S3_5 gap=S1_5")
+  css_kept("w=Full px=S2_5 pt=S2_5 gap=S1")
 }
 
 // origin: news_node.mbt:496:1:37:37
@@ -6457,9 +6466,14 @@ fn restart_card_item_act() -> ui::Style {
   css_kept("py=S0_5")
 }
 
-// Under a chat cut off's card's acts: its chats, from the body's inset, below the acts.
+// Under a chat cut off's card's acts: its hairline, then its chats.
 fn restart_card_list_room() -> ui::Style {
-  css_kept("w=Full px=S4 pb=S3")
+  css_kept("w=Full")
+}
+
+// A chat cut off's card's chats: from the body's inset, a little under the hairline.
+fn restart_card_list_in() -> ui::Style {
+  css_kept("w=Full px=S2_5 pt=S2 pb=S2_5 gap=S0_5")
 }
 
 // How high a card's list of chats cut off goes before it scrolls: some six of them.
@@ -6490,12 +6504,25 @@ fn restart_card_item_text() -> ui::Style {
 // What a chat cut off was doing and when, under its name.
 let restart_card_item_meta : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, wrap=false, max_lines=1, w=.Cut)
 
+// How long ago a chat cut off was cut off, at its second line's end: kept whole.
+let restart_card_item_ago : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtle, leading=.L4_75, wrap=false)
+
+// A chat cut off's second line: what it was doing, and when at its end.
+fn restart_card_item_meta_row() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AStart justify=JBetween")
+}
+
 // origin: news_node.mbt:552:1:41:41
 let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, w=ui::Len::Full)
 
 // origin: news_node.mbt:556:1:37:37
 fn restart_card_foot() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=ACenter")
+  css_kept("row w=Full gap=S1_5 align=ACenter")
+}
+
+// A chat cut off's card's acts in Comma's look: in from the card's corner as far as makes their corners its own less that.
+fn restart_card_foot_in() -> ui::Style {
+  css_kept("px=S2_5 pb=S2_5")
 }
 
 // origin: notifications.mbt:16:1:36:36
@@ -8957,8 +8984,9 @@ let keys_tray_h : Double = 100.0
 let keys_tray_icon : Double = 16.0
 
 // origin: screen_keys_tray_node.pion
+// (in Comma's look the composer's corner (radius-4xl), on its corner ladder, as the tray stands where the composer stood)
 fn keys_tray_box() -> ui::Style {
-  style_kept("keys_tray_box", fn() { ui::style(w=ui::Len::Full, max_w=.Fixed(720.0), h=.Fixed(keys_tray_h), pt=.S1, pb=.S2, radius=.Xl3) })
+  style_kept("keys_tray_box", fn() { ui::style(w=ui::Len::Full, max_w=.Fixed(720.0), h=.Fixed(keys_tray_h), pt=.S1, pb=.S2, radius=if sf::comma_look_now() { .Xl4 } else { .Xl3 }) })
 }
 
 // origin: screen_keys_tray_node.pion
@@ -9999,7 +10027,7 @@ let ex_qr_mark_side : Double = 14.0
 let ex_shot_prefix : String = "share-excerpt/shot"
 
 // origin: share_excerpt_card.mbt:54:1:87:120
-let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])]] = collections::ordered_map_new()
+let excerpt_resolvers : collections::OrderedMap[Int, () -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]] = collections::ordered_map_new()
 
 // origin: share_excerpt_card.mbt:58:1:39:51
 let excerpt_resolver_seq : signals::Ref[Int] = signals::ref_new(0)
@@ -19465,6 +19493,8 @@ let folder_head_touch_least : Double = 44.0
 // (the hairline over the unclassified, apart from the folders over it and from its heading)
 let folder_rule_side : ui::Style = ui::css("w=Full pt=S1_5 pb=S1")
 let folder_rule_whole : ui::Style = ui::css("w=Full pt=S2 pb=S1")
+let folder_rule_side_even : ui::Style = ui::css("w=Full pt=S1_5 pb=S1_5")
+let folder_rule_whole_even : ui::Style = ui::css("w=Full pt=S2 pb=S2")
 
 // origin: folder_heading_node.pion
 let folder_count_w : Double = 20.0

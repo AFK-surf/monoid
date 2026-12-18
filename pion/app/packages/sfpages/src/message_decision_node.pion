@@ -1327,7 +1327,7 @@ fn ends_on_way(v : view::View, ended : () -> Bool) -> Unit {
   v.reacts(ended, at_start=false, fn(now) {
     let before = was.v
     was.v = now
-    if now && !before && signals::untracked(ui::app_visible) {
+    if now && !before && signals::untracked(ui::this_window_visible) {
       view::transition(within=v.transitions_root(), fn() { })
     }
   })

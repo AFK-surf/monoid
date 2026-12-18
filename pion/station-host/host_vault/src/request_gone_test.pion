@@ -111,7 +111,7 @@ test "a locked decision on a request no row has is a request gone; on a decided 
       ("save", verdict(actor.settle_locked_save("w", "w", "sub_a", "alice@x.com", lock, save_body, 1001L)), "request is no longer pending"),
       ("describe", verdict(actor.settle_locked_describe("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
       ("remove", verdict(actor.settle_locked_remove("w", "w", "sub_a", lock, body, 1001L)), "request is no longer pending"),
-      ("grant", verdict(actor.approve_locked("w", "w", "sub_a", lock, grant, 1001L)), "ask for a new request"),
+      ("grant", verdict(actor.approve_locked("w", "w", "sub_a", lock, grant, 1001L)), if gone { "ask for a new request" } else { "the request is granted" }),
       ("deny", verdict(actor.deny_locked("w", "sub_a", lock, denial, viewer_email="alice@x.com", now=1001L)), "request ended"),
     ]
     for r in rs {

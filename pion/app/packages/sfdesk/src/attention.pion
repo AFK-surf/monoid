@@ -95,28 +95,136 @@ fn attention_hide_failed(key : String) -> Unit {
 }
 
 ///|
+/// How many of 待处理's panels and pages are open now (its page at rest on a shelf or under a chat is none).
+pub fn attention_panels_shown() -> Int {
+  signals::untracked(fn() { attention.panels_open.get() })
+}
+
+///|
+/// 待处理's page `v` (a phone's bottom bar's place, Home's 等我处理) open as it shows (View::when_active): what it shows
+/// of the stations' trouble (and, `long_jobs`, what is left up long) looked at, and counted among the panels open, as it
+/// is made and each time it is taken back; let go of as it rests (on the bottom bar's shelf, under a chat) or goes. A
+/// page at rest is no panel open: the bell reads the marks' counts alone again, never their items, as with every panel
+/// shut (what the page shows meanwhile is attention_marks_items_reader's).
+fn attention_page_shown(v : view::View, src : sfbase::Source, w : sfbase::Workspace, long_jobs : Bool) -> Unit {
+  v.when_active(fn() {
+    attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
+    let now = station_trouble_words(src, w)
+    if now != "" {
+      trouble_keep(src, w, "seen", codec::Json::String(now))
+    }
+    if long_jobs && sfbase::long_jobs_lit(src, w) {
+      sfbase::long_jobs_seen(src, w)
+    }
+    trouble_forget(src, w)
+    attention_panel_opened()
+    fn() {
+      attention.trouble_seen = Option::None
+      attention_panel_closed()
+    }
+  }) |> ignore
+}
+
+///|
+/// What 待处理's page `v` lists of the marks' items (`workspaceMarks` with its items), read in what reads it: the core's
+/// answer, or, while it is asked again (the page taken back from rest, its topic let go as it rested), what was last
+/// read, held only across no auth boundary of any workspace in it (sfbase's workspace_auth_epoch, as a chat's page holds
+/// what it read), so another account's marks are never on show; nothing once an answer fails or a boundary passed. A
+/// boundary passing while the core still says what it said before it (the marks' items name no workspace, so a
+/// boundary of one of theirs leaves the topic as it was) leaves that value unshown, held or not, till another comes.
+fn attention_marks_items_reader(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[codec::Json] {
+  // (what was read last, its version and the auth epochs of the workspaces in it as it was read)
+  let held : signals::Ref[Option[(Int, Array[(String, Int)], codec::Json)]] = signals::ref_new(Option::None)
+  // (what was held as a boundary passed: the same said again is still from before it)
+  let stale : signals::Ref[Option[(Int, codec::Json)]] = signals::ref_new(Option::None)
+  v.owns(fn() {
+    held.v = Option::None
+    stale.v = Option::None
+  }) |> ignore
+  fn() {
+    match held.v {
+      Some((hver, eps, hval)) => {
+        // (each epoch read, none skipped: a boundary of any of them comes back here)
+        let mut same = true
+        for e in eps {
+          if sfbase::workspace_auth_epoch(e.0) != e.1 {
+            same = false
+          }
+        }
+        if !same {
+          stale.v = Some((hver, hval))
+          held.v = Option::None
+        }
+      }
+      Option::None => ()
+    }
+    let rd = src.topic("workspaceMarks", sfbase::marks_items_asked()).get()
+    match rd.value {
+      Some(said) => {
+        let eps : Array[(String, Int)] = [(w.id, sfbase::workspace_auth_epoch(w.id))]
+        match settings::field(Some(said), "workspaces") {
+          Some(codec::Json::Object(by)) => {
+            for ws in collections::ordered_map_keys_iter(by).to_array() {
+              if ws != w.id {
+                eps.push((ws, sfbase::workspace_auth_epoch(ws)))
+              }
+            }
+          }
+          _ => ()
+        }
+        // (what was said before the boundary, said still: the value itself, at its version where the core counts them.
+        // Never its words alone: an answer after it may say the same anew, a later version of one subscription kept as
+        // the value before it, a subscription made anew counting its versions from 1 again)
+        let before = match stale.v {
+          Some((sver, sval)) =>
+          if sver > 0 && rd.version > 0 {
+            rd.version == sver && physical_equal(said, sval)
+          } else {
+            physical_equal(said, sval)
+          }
+          Option::None => false
+        }
+        if before {
+          return Option::None
+        }
+        stale.v = Option::None
+        held.v = Some((rd.version, eps, said))
+        Some(said)
+      }
+      Option::None => {
+        // (none said yet, nothing gone wrong: asked again, whether or not the client says it waits yet)
+        if rd.error is Option::None {
+          match held.v {
+            Some((_, _, prev)) => return Some(prev)
+            Option::None => ()
+          }
+        }
+        held.v = Option::None
+        Option::None
+      }
+    }
+  }
+}
+
+///|
 /// While a panel shows 待处理: what was let go here and answered is let go of as the core's marks stop listing it, so
 /// what the core lists again later (a reply taken back before it went) is shown again. Never while the marks are not
-/// read yet.
+/// read yet. The node's (View::reacts): at rest, it reads none of the marks' items.
 fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
-  let stop = signals::effect(fn() {
-    let _ = attention_settled.get()
-    let topic = src.topic("workspaceMarks", sfbase::marks_items_asked()).get()
+  v.reacts(fn() { (attention_settled.get(), src.topic("workspaceMarks", sfbase::marks_items_asked()).get()) }, fn(now) {
+    let topic = now.1
     if topic.waiting { return }
     guard topic.error is Option::None && settings::field(topic.value, "workspaces") is Some(codec::Json::Object(by)) else { return }
     if by.length() == 0 { return }
-    signals::untracked(fn() {
-      if attention.gone.length() == attention_in_flight.length() { return }
-      let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-      for ws in collections::ordered_map_keys_iter(by).to_array() {
-        for i in settings::items(collections::ordered_map_get_mapkey(by, ws), "items") {
-          listed.set(attention_key(i), true)
-        }
+    if attention.gone.length() == attention_in_flight.length() { return }
+    let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for ws in collections::ordered_map_keys_iter(by).to_array() {
+      for i in settings::items(collections::ordered_map_get_mapkey(by, ws), "items") {
+        listed.set(attention_key(i), true)
       }
-      attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) || listed.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
-    })
-  }, loc="src/sfdesk/attention.pion@stillfail")
-  v.owns(stop) |> ignore
+    }
+    attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) || listed.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
+  })
 }
 
 ///|
@@ -466,9 +574,13 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
 ///|
 /// Each workspace's chats in 待处理 (the core's marks' items), the one in view's first, those let go here left out
 /// when `shown`: (workspace, its name, its chats). Of every workspace heard of, or of `only` alone (heard of or not:
-/// its space's pill asked for it).
-fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, only? : String) -> Array[(String, String, Array[codec::Json])] {
-  let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+/// its space's pill asked for it). `marks`: what is read of the marks' items (a page's attention_marks_items_reader),
+/// else the core's as it says them now.
+fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, only? : String, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+  let marks = match marks {
+    Some(read) => read()
+    Option::None => src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+  }
   let groups : Array[(String, String, Array[codec::Json])] = []
   match settings::field(marks, "workspaces") {
     Some(codec::Json::Object(by)) => {
@@ -492,9 +604,9 @@ fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, o
 }
 
 ///|
-/// Workspace `ws`'s chats in 待处理 as it lists them now (those let go here left out).
-fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String) -> Array[codec::Json] {
-  for g in attention_groups(src, w, true, only=ws) {
+/// Workspace `ws`'s chats in 待处理 as it lists them now (those let go here left out; `marks`: attention_groups's).
+fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String, marks? : () -> Option[codec::Json]) -> Array[codec::Json] {
+  for g in attention_groups(src, w, true, only=ws, marks?=marks) {
     if g.0 == ws {
       return g.2
     }
@@ -774,9 +886,9 @@ fn attention_stops(items : Array[codec::Json]) -> Array[sfbase::ReviewStop] {
 ///|
 /// The unread 待处理 lists (what 全部标为已读 reads), as this window's filter shows them now: never another
 /// workspace's or tab's it does not show.
-fn attention_unread(src : sfbase::Source, w : sfbase::Workspace) -> Array[codec::Json] {
+fn attention_unread(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
-  for g in attention_view(src, w) {
+  for g in attention_view(src, w, marks?=marks) {
     for i in g.2 {
       if settings::text(Some(i), "kind") == "done" && !attention_read_kept(i) && settings::number(Some(i), "thread") > 0.0 && settings::field(Some(i), "seq") is Some(codec::Json::Number(_, _)) {
         out.push(i)
@@ -1253,14 +1365,14 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
 ///|
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 /// under the hand; following what it lists as that changes.
-fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style) -> Unit {
+fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style, marks? : () -> Option[codec::Json]) -> Unit {
   let style = match style { Some(x) => x, None => att_foot() }
 
   v.box(fn(f) {
     sf::style_node(f, fn() { style }, loc="src/sfdesk/attention.pion@stillfail")
-    f.show(at_once=true, fn() { attention_unread(src, w).length() > 0 }, fn(r) {
+    f.show(at_once=true, fn() { attention_unread(src, w, marks?=marks).length() > 0 }, fn(r) {
       attention_link_node(r, fn() { sf::t("web-main.attention.readAll") }, fn() {
-        attention_read_all(src, signals::untracked(fn() { attention_unread(src, w) }))
+        attention_read_all(src, signals::untracked(fn() { attention_unread(src, w, marks?=marks) }))
       })
     }, loc="src/sfdesk/attention.pion@stillfail")
     attention_link_node(f, fn() { sf::t("web-main.attention.settings") }, fn() {
@@ -1432,11 +1544,7 @@ pub fn attention_page_node(v : view::View, src : sfbase::Source, w : sfbase::Wor
 
 ///|
 fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Workspace, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
-  let now = station_trouble_words(src, w)
-  if now != "" {
-    trouble_keep(src, w, "seen", codec::Json::String(now))
-  }
+  attention_page_shown(v, src, w, false)
   // (长时间运行 shows only under 全部 of this workspace or every one: seen, no more lighting the bell, only as it shows)
   attention_let_go_stale_ws(v, src, w)
   let jobs_shown = fn() {
@@ -1448,15 +1556,10 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       signals::untracked(fn() { sfbase::long_jobs_seen(src, w) })
     }
   })
-  trouble_forget(src, w)
-  attention_panel_opened()
-  v.owns(fn() {
-    attention.trouble_seen = Option::None
-    attention_panel_closed()
-  }) |> ignore
   attention_let_go_settled(v, src)
   let minute = sf::countdown_now_node(v, src.now, fn() { 1.0e18 })
-  let flat_c = signals::computed(fn(_) { attention_flat_items(src, w) }, loc="src/sfdesk/attention.pion@stillfail")
+  let read_marks = attention_marks_items_reader(v, src, w)
+  let flat_c = signals::computed(fn(_) { attention_flat_items(src, w, marks=read_marks) }, loc="src/sfdesk/attention.pion@stillfail")
   let unread = fn() { attention_unread_in(flat_c.get().0) }
   let read = fn() { attention_read_in(flat_c.get().0) }
   match bar_actions {
@@ -1497,7 +1600,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
       attention_page_plan(tab, [], attention_history_items(src, w), [], false, false, has_filter)
     } else if tab == "all" {
       // (长时间运行 is this workspace's: not over another space picked)
-      attention_page_plan(tab, flat, [], attention_snoozed_items(src, w), wide.attention_snoozed_open.get(), jobs_shown() && open_jobs_any(src, w), has_filter)
+      attention_page_plan(tab, flat, [], attention_snoozed_items(src, w, marks=read_marks), wide.attention_snoozed_open.get(), jobs_shown() && open_jobs_any(src, w), has_filter)
     } else {
       attention_page_plan(tab, flat, [], [], false, false, has_filter)
     }
@@ -1506,7 +1609,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   let snoozed_c = signals::computed(fn(_) { plan.get().snoozed }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
   let rows_by = v.keyed_by(fn() { plan.get().rows }, fn(r) { r.key }, same=attention_page_row_same)
   let row_block = fn(b : view::View, kind : Int, key : () -> String) {
-    attention_page_row_node(b, src, w, rows_by, kind, key, minute)
+    attention_page_row_node(b, src, w, rows_by, kind, key, minute, read_marks)
   }
   sf::page_node(v, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { keys_c.get() }, reused=attention_page_row_kind, make_reused=row_block, actions?=match bar_actions {
     Some(_) => Option::None
@@ -1672,7 +1775,7 @@ fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)]
 /// was made for): woken only as its own row comes out otherwise (`rows_by`), its line under it only where a row comes
 /// next in its section. A row of the inbox pressed opens its chat over the page (an unread kept there read first), the
 /// workspace's others gone through after it; a snoozed row woken; a notice of 记录 opens its chat at its post.
-fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionPageRow], kind : Int, key : () -> String, minute : () -> Double) -> Unit {
+fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionPageRow], kind : Int, key : () -> String, minute : () -> Double, marks : () -> Option[codec::Json]) -> Unit {
   let last : signals::Ref[AttentionPageRow] = signals::ref_new(AttentionPageRow::{ key: "", ws_id: "", ws_name: "", item: codec::Json::Null, notice: Option::None, has_next: false })
   let row_c = signals::computed(fn(_) {
     match rows_by.get(key()) {
@@ -1715,7 +1818,7 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
           return
         }
         // (gone through as the page lists them: its filter's, newest first, every visible workspace's chats)
-        let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w).0 }), fn(x) {
+        let tab_items = collections::arr_map(collections::arr_filter(signals::untracked(fn() { attention_flat_items(src, w, marks=marks).0 }), fn(x) {
           !attention_is_system(x.2)
         }), fn(x) { x.2 })
         // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)

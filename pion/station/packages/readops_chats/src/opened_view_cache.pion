@@ -1,14 +1,15 @@
 // The opened chats view of some sessions (`openers_of_ordered`, `openers_opened_ordered`: what `GET /chats`, its
-// marks and thread views read at every ask), kept for the process by the store's file and filled as asked: what a key
-// was asked of is kept with what it gave, none or `[]` too, so a later ask of the same keys reads nothing and one of
-// more reads only those not asked yet. What is kept stands while `sql_db::opened_view_write_gen` stays (this process's
-// commits to `opened_chats` or to the columns of `sessions` the view reads move it, before and after they land) and,
-// past `OPENED_VIEW_RECHECK_MS`, while the connection it was read on says the same `PRAGMA data_version` (another
-// process's commit). Nothing is kept or read from here where `sql_db::Db::opened_view_cache_gen` says none: within a
-// transaction but a read snapshot with nothing written, of a store with no file of its own, or while a commit that
-// may change the view is under way. An ask of every session (`None`) is never kept: links are never deleted, so all
-// of them only grow.
+// marks and thread views read at every ask) and the parents leading a chat that waits (`waiting_led_all_cached`),
+// kept for the process by the store's file and filled as asked: what a key was asked of is kept with what it gave,
+// none or `[]` too, so a later ask of the same keys reads nothing and one of more reads only those not asked yet. What
+// is kept stands while `sql_db::opened_view_write_gen` stays (this process's commits to `opened_chats` or to the
+// columns of `sessions` the view reads move it, before and after they land) and, past `OPENED_VIEW_RECHECK_MS`, while
+// the connection it was read on says the same `PRAGMA data_version` (another process's commit). Nothing is kept or
+// read from here where `sql_db::Db::opened_view_cache_gen` says none: within a transaction but a read snapshot with
+// nothing written, of a store with no file of its own, or while a commit that may change the view is under way. An
+// ask of every session's links (`None`) is never kept: links are never deleted, so all of them only grow.
 import "base_codec"
+import "host_shim"
 import "readops_core"
 import "sql_db"
 
@@ -19,6 +20,8 @@ let OPENED_VIEW_MAX_PARENTS : Int = 2048
 let OPENED_VIEW_MAX_ROWS : Int = 16384
 
 let OPENED_VIEW_MAX_CHILDREN : Int = 4096
+
+let OPENED_VIEW_MAX_WAITING_LED : Int = 4096
 
 // Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
 let OPENED_VIEW_RECHECK_MS : Int64 = 15000L
@@ -92,6 +95,9 @@ struct OpenedViewFile {
   /// By child asked, its opener (none: none).
   by_child : Map[String, Option[CachedOpenerRow]]
   total_opened_rows : Int
+  /// What WAITING_LED_ALL_SQL gave (each parent as read, in its order), once asked: it reads only `opened_chats` and
+  /// the columns of `sessions` the view's generation watches.
+  waiting_led_all : Option[Array[String]]
 }
 
 let OPENED_VIEW_KEPT : Mutex[Map[String, OpenedViewFile]] = Mutex::new(Map::new())
@@ -326,6 +332,7 @@ fn empty_view(gen : Int, conn : Int64, dv : Int64, now_ms : Int64) -> OpenedView
     by_parent: Map::new(),
     by_child: Map::new(),
     total_opened_rows: 0,
+    waiting_led_all: None,
   }
 }
 
@@ -486,4 +493,52 @@ pub fn openers_opened_ordered_at(
     opened.push((p.2, items))
   }
   Ok((openers, opened))
+}
+
+/// The parents leading a chat that still waits, of every session (WAITING_LED_ALL_SQL, each as read): kept with the
+/// view where it stands, read again only once a write to `opened_chats` or to the watched columns of `sessions` moves it.
+pub fn waiting_led_all_cached(db : sql_db::Db) -> Result[Array[String], readops_core::ReadError] {
+  waiting_led_all_at(db, host_shim::now_ms())
+}
+
+fn waiting_led_all_read(db : sql_db::Db) -> Result[Array[String], readops_core::ReadError] {
+  let rows = match db.all(readops_core::WAITING_LED_ALL_SQL, []) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let out : Array[String] = []
+  for r in rows {
+    out.push(own_str(readops_core::js_text(readops_core::field(r, "parent"))))
+  }
+  Ok(out)
+}
+
+/// `waiting_led_all_cached` at `now_ms`.
+pub fn waiting_led_all_at(db : sql_db::Db, now_ms : Int64) -> Result[Array[String], readops_core::ReadError] {
+  let (base, from) = match opened_view_for(db, now_ms) {
+    Ok(f) => (f, Some(f.seq))
+    Err(Some((gen0, dv))) => (empty_view(gen0, db.handle_id(), dv, now_ms), None)
+    Err(None) => return waiting_led_all_read(db)
+  }
+  match base.waiting_led_all {
+    Some(kept) => {
+      let _ = OPENED_VIEW_HITS.fetch_add(1)
+      return Ok(kept)
+    }
+    None => ()
+  }
+  let _ = OPENED_VIEW_FILLS.fetch_add(1)
+  let got = match waiting_led_all_read(db) {
+    Ok(a) => a
+    Err(e) => return Err(e)
+  }
+  let next = match from {
+    Some(_) => view_copy(base)
+    None => base
+  }
+  let kept = OpenedViewFile::{ ..next, waiting_led_all: Some(got) }
+  if got.length() <= OPENED_VIEW_MAX_WAITING_LED && db.opened_view_cache_gen() == Some(kept.gen) {
+    opened_view_keep(db.path(), kept, from)
+  }
+  Ok(got)
 }

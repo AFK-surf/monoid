@@ -1,0 +1,77 @@
+// An agent's history (`history`) as it crosses typed (`CoreFrameKind::Typed`): what sfpages' steps read of every item,
+// shown or not, read once on the core's thread (a key said twice by its last value, of any type), the item kept as said
+// (`raw`, read into the app's JSON only as its row shows), beside the value without `items` (`head`). An item the same
+// JSON as the first of its key that went last is that one (`physical_equal`), so a page sees only what changed.
+
+import "base_codec"
+
+/// What the steps read of an item: `body_kind` its `body.kind`, `body_messages` whether its `body.content.messages` holds any.
+#derive(Eq)
+pub struct TypedHistoryItem {
+  pub key : String, pub work : Bool, pub has_turn : Bool, pub turn_time : String
+  pub has_entries : Bool, pub entries_from : Int, pub entries_to : Int, pub body_kind : String, pub body_messages : Bool
+  pub raw : BusJson
+}
+
+pub struct TypedHistoryView { pub items : ImmArray[TypedHistoryItem], pub head : BusJson }
+
+fn history_item(j : base_codec::Json, raw : BusJson) -> TypedHistoryItem {
+  let mut key = ""; let mut work = false; let mut turn : Option[base_codec::Json] = None
+  let mut body : Option[base_codec::Json] = None; let mut entries : Option[base_codec::Json] = None
+  for f in bfields(j) {
+    let (k, v) = (f.0, Some(f.1))
+    match k.length() {
+      3 => if k == "key" { key = jtext(v) }
+      4 => if k == "work" { work = jflag(v) } else if k == "turn" { turn = v } else if k == "body" { body = v }
+      7 => if k == "entries" { entries = v }
+      _ => ()
+    }
+  }
+  let xs = jitems(entries)
+  // (a number that is no number, NaN or infinite, as none: as the app reads `null` written for it)
+  let (has_entries, from, to) = match (if xs.length() == 2 { (bnum_of(Some(xs[0])), bnum_of(Some(xs[1]))) } else { (None, None) }) {
+    (Some(a), Some(b)) => (true, a.to_int(), b.to_int())
+    _ => (false, 0, 0)
+  }
+  TypedHistoryItem::{ key, work, has_turn: bis_obj(turn), turn_time: if bis_obj(turn) { btext(turn, "time") } else { "" }, has_entries,
+    entries_from: from, entries_to: to, body_kind: btext(body, "kind"), body_messages: bitems(bfield(body, "content"), "messages").length() > 0, raw }
+}
+
+/// Whether `a` says the JSON `b` is, read of neither (`a` no `RawJson`).
+fn bus_base_equal(a : BusJson, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (BusJson::Null, base_codec::Json::Null) => true
+    (BusJson::Bool(x), base_codec::Json::Bool(y)) => x == y
+    (BusJson::Num(x, rx), base_codec::Json::Num(y, ry)) => rx == ry && bdouble_eq(x, y)
+    (BusJson::Str(x), base_codec::Json::Str(y)) => x == y
+    (BusJson::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() { if !bus_base_equal(xs[i], ys[i]) { return false } }
+      true
+    }
+    (BusJson::Obj(xs), base_codec::Json::Obj(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() { if xs[i].0 != ys[i].0 || !bus_base_equal(xs[i].1, ys[i].1) { return false } }
+      true
+    }
+    _ => false
+  }
+}
+
+/// The `history` value `j` read typed, each item the same JSON as the first of its key in `prev` taken as that one: at
+/// once where it is the item of `was` (the value `prev` was read of, as the router shares what did not change) there.
+pub fn typed_history_from_base(j : base_codec::Json, prev : Option[TypedHistoryView], was? : base_codec::Json) -> TypedHistoryView {
+  let olds = match prev { Some(p) => p.items; None => [] }; let at : Map[String, Int] = Map::new()
+  for k in 0..<olds.length() { if !at.contains(olds[k].key) { at.set(olds[k].key, k) } }
+  let said = bitems(was, "items"); let rows = bitems(Some(j), "items")
+  let items : Array[TypedHistoryItem] = Array::with_capacity(rows.length())
+  for it in rows {
+    match at.get(btext(Some(it), "key")) {
+      Some(k) if (k < said.length() && physical_equal(said[k], it)) || bus_base_equal(olds[k].raw, it) => items.push(olds[k])
+      _ => items.push(history_item(it, from_base(it)))
+    }
+  }
+  TypedHistoryView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
+}
+
+pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool { rows_same(a.items, b.items) && a.head == b.head }

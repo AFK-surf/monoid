@@ -825,10 +825,16 @@ fn copies_live_all(w : World, root : String) -> Result[Unit, String] {
   test_export_bounded_live(w, root)
   test_low_disk_live_failover(w, root)
   test_stations_live_handover(w, root)
-  close_handover(w, root, false)
-  close_handover(w, root, true)
   test_transcript_stop_clean(w, root)
   copies_cancel_deletes(w, root)
+  host_native::release_shell()
+  Ok(())
+}
+
+fn copies_live_close_handover(w : World, root : String, reuse : Bool) -> Result[Unit, String] {
+  let _ = station_sys::mkdir_p(root + "/shell")
+  let _ = host_native::acquire_shell(root + "/shell")
+  close_handover(w, root, reuse)
   host_native::release_shell()
   Ok(())
 }

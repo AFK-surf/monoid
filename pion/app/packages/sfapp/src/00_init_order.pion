@@ -1430,6 +1430,9 @@ let init_app : Unit = {
   }
   // an agent's card's jobs (sfpages): the chat's services and jobs as the screen shows them
   sfbase::chat_jobs_open.v = fn(src, r, w) {
+    if !sfbase::jobs_allowed_at(r.station) {
+      return
+    }
     if sf::layout(w) is sf::Layout::Small {
       open_chat_jobs(src, r)
     } else {

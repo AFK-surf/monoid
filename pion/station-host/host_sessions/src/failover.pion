@@ -9,8 +9,8 @@ import "station_sessions"
 import "station_store"
 
 fn candidate_health_at(db : sql_db::Db, id : String, owner : Option[TurnOwner], now_ms : Int64, host_unreachable : Bool = false, account_key~ : String = "", group~ : String = "", agy~ : Bool = false, model~ : Option[String] = None) -> station_drivers::ProfileHealth {
-  let saved = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => Map::new() }
-  parse_profile_status(text_column(saved, "check_json"), text_column(saved, "quota_json")).health_at(id, owner, now_ms, host_unreachable=host_unreachable, account_key~, group~, agy~, model~)
+  let (check, quota) = match profile_status_load_one(db, id) { Ok(Some(r)) => r; _ => ("", "") }
+  parse_profile_status(check, quota).health_at(id, owner, now_ms, host_unreachable=host_unreachable, account_key~, group~, agy~, model~)
 }
 
 fn profile_health_from_kept(check_j : base_codec::Json, quota_j : base_codec::Json, host_unreachable : Bool = false) -> station_drivers::ProfileHealth {
@@ -33,8 +33,8 @@ fn candidate_health(db : sql_db::Db, id : String, host_unreachable : Bool = fals
 }
 
 fn stored_account_key(db : sql_db::Db, id : String) -> Option[String] {
-  let saved = match db.first("SELECT check_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => return None }
-  match base_codec::json_parse(text_column(saved, "check_json")) {
+  let (check, _) = match profile_status_load_one(db, id) { Ok(Some(r)) => r; _ => return None }
+  match base_codec::json_parse(check) {
     Ok(j) => {
       let acc = field(j, "account").trim()
       if acc != "" { Some(acc) } else { None }
@@ -143,8 +143,8 @@ fn failover_borrowed_serves(w : Option[World], cfg : base_codec::Json, data : St
 
 // What a profile's last check (`profile_status.check_json`) says, as stored; null where none is.
 fn stored_check_json(db : sql_db::Db, id : String) -> base_codec::Json {
-  match db.first("SELECT check_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "check_json")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  match profile_status_load_one(db, id) {
+    Ok(Some((check, _))) => match base_codec::json_parse(check) { Ok(j) => j; Err(_) => base_codec::json_null() }
     _ => base_codec::json_null()
   }
 }
@@ -492,10 +492,10 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, first, known, runtime, model, strict, judged, down, signals.now_ms, soft~, circuits~)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, moving~ : Bool = false) -> Result[station_drivers::Profile, String] {
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, moving~ : Bool = false, only_paid~ : Bool = false) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, moving~)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, moving~, only_paid~)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
@@ -606,6 +606,8 @@ fn maybe_failover_before_turn_with_config(
   rt : String,
   prof_id : String,
   pinned : Bool,
+  // (subscriptions alone: tried first where another station may still have one free, `preturn_prepare_turn`)
+  only_paid~ : Bool = false,
 ) -> (String, String) {
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
@@ -631,11 +633,9 @@ fn maybe_failover_before_turn_with_config(
     return (rt, prof_id)
   }
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
-  let only_paid = owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt)
-  let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true, snap~)
-    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true, snap~)
-  }
+  let only_paid = only_paid || (owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt))
+  // (at the caller's clock and config: the pick it judged by, never a second read of them)
+  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, moving=true, snap~)
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       let allow_pinned = pinned && !in_among
@@ -671,6 +671,7 @@ fn select_cross_runtime_profile(
   forbid_billed_api : Bool,
   now_ms : Int64,
   moving~ : Bool = false,
+  only_paid~ : Bool = false,
 ) -> Option[(String, station_drivers::Profile)] {
   if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
@@ -680,7 +681,7 @@ fn select_cross_runtime_profile(
     let mut rts = string_items(prop(entry, "runtimes"))
     if rts.length() == 0 {
       let rt = field(entry, "runtime")
-      if rt != "" { rts = [rt] }
+      if rt != "" { rts = [rt] } else { rts = resolved_profile_runtimes(entry) }
     }
     for rt in rts {
       if rt != "" && rt != "acp" && rt != own_runtime && !has_name(seen_rts, rt) {
@@ -689,9 +690,9 @@ fn select_cross_runtime_profile(
     }
   }
   for rt in seen_rts {
-    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, moving~) {
+    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, moving~, only_paid~) {
       Ok(p) => {
-        if forbid_billed_api && profile_is_api_key(p) { continue }
+        if forbid_billed_api && station_drivers::billed_per_use(p) { continue }
         return Some((rt, p))
       }
       Err(_) => ()
@@ -793,6 +794,12 @@ enum SpendOutcome {
   CreditGraceRetry(Int)
   Switched(String, String, String, String)
   Exhausted
+  // (asked `subscription_first`: no subscription is left here, so another station is asked for one before any
+  // billed-per-use key here, handoff_subscription.pion)
+  SubscriptionsSpent
+  // (asked `subscription_first`: a subscription's session with no account left here that may not be handed off now
+  // (not eligible, or its last handoff failed a moment ago): it is never handed off to any account, keys included)
+  SpentHere
 }
 
 fn spend_profile_commit(
@@ -803,6 +810,14 @@ fn spend_profile_commit(
   failed_profile : String,
   error_msg : String,
   now_ms : Int64,
+  // (subscriptions alone where the session may go to another station's (`handoff_auto_eligible`): none left here is
+  // `SubscriptionsSpent`, a billed-per-use key left for after that station was asked)
+  subscription_first~ : Bool = false,
+  // (false: the limit was marked already, by the pick that asked another station first)
+  mark_spent~ : Bool = true,
+  // (the last resort once no station took it: a billed-per-use key is taken on another runtime too, and told as
+  // `maybe_failover_before_turn_with_config` tells it)
+  paid_fallback~ : Bool = false,
 ) -> (SpendOutcome, Option[(Map[String, base_codec::Json], Option[String])]) {
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return (Exhausted, None) }
@@ -815,14 +830,16 @@ fn spend_profile_commit(
     Err(_) => false
   }
   let failed_acc = resolve_account_key_by_id(w, db, cfg, owner.data, failed_profile, runtime)
-  if is_api && station_drivers::is_credit_failure(error_msg) {
+  if !mark_spent {
+    ()
+  } else if is_api && station_drivers::is_credit_failure(error_msg) {
     match owner.failover.record_credit_strike(failed_profile, now_ms, account_key=failed_acc, db=Some(db)) {
       Some(secs) => return (CreditGraceRetry(secs), None)
       None => ()
     }
   } else {
-    let failed_quota = match db.first("SELECT quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(failed_profile)]) {
-      Ok(Some(qrow)) => station_drivers::parse_stored_profile_quota(text_column(qrow, "quota_json"))
+    let failed_quota = match profile_status_load_one(db, failed_profile) {
+      Ok(Some((_, quota))) => station_drivers::parse_stored_profile_quota(quota)
       _ => None
     }
     let has_ok_quota = match failed_quota {
@@ -840,14 +857,19 @@ fn spend_profile_commit(
     owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota, error_msg, now_ms, group~)
   }
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
+  // (a subscription's session goes to another station's subscription first; a session already on a billed-per-use
+  // key picks as before)
+  let on_subscription = subscription_first && !handoff_profile_is_billed_api(w, cfg, owner.data, failed_profile, runtime)
+  let only_paid = on_subscription && handoff_auto_eligible(owner, row, key, false, now_ms)
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, moving=true) {
+  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, moving=true, only_paid~) {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {
           let to_label = profile_label_in_cfg(cfg, next.id)
+          if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, runtime, next, now_ms) }
           post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
           let next_status = ProfileStatusSnapshot::load_one(db, next.id)
           let next_acc = next_status.resolve_account_key(next)
@@ -863,11 +885,12 @@ fn spend_profile_commit(
   if listed.length() == 0 {
     match model {
       Some(m) if m != "" => {
-        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], !is_api, now_ms, moving=true) {
+        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], only_paid || (!is_api && !paid_fallback), now_ms, moving=true, only_paid~) {
           Some((next_rt, next)) => {
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
                 let to_label = profile_label_in_cfg(cfg, next.id)
+                if paid_fallback && station_drivers::billed_per_use(next) { cloud_notify_billed_fallback_for(w, db, cfg, owner, key, ws, runtime, failed_profile, next_rt, next, now_ms) }
                 post_run_switch_notice(w, db, owner.data, key, runtime, failed_profile, from_label, next_rt, next.id, to_label, now_ms)
                 return (Switched(from_label, to_label, next_rt, next.id), Some((updated, afresh_note)))
               }
@@ -880,7 +903,7 @@ fn spend_profile_commit(
       _ => ()
     }
   }
-  (Exhausted, None)
+  (if only_paid { SubscriptionsSpent } else if on_subscription { SpentHere } else { Exhausted }, None)
 }
 
 fn spend_profile_plan(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, error_msg : String, now_ms : Int64) -> SpendOutcome {
@@ -1013,22 +1036,39 @@ fn handle_turn_ended_failover_with(
     }
     station_drivers::FailureReason::RateLimit => {
       let leaving_id = session_runtime_id_now(db, key)
-      let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms)
+      // (a subscription's session whose subscriptions here are all spent asks another station for one before any
+      // billed-per-use key here: that key is the last resort, `rate_limit_paid_fallback`)
+      let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms, subscription_first=true)
       match outcome {
         CreditGraceRetry(secs) => {
           owner.borrow.release_slot(key)
           schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
         }
         Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
+        // (a subscription's session that may not be handed off now ends as rate-limited: never to another station's key)
+        SpentHere => false
         Exhausted => {
           // Turn-end rate_limit exhaustion trigger: submit non-blocking cross-station handoff on `connect_pool`.
           // If submitted, suppress premature `rateLimit` notice until `CrossStationHandoffDone` settles.
+          // (a session on a billed-per-use key whose handoff failed a moment ago is not asked again yet)
+          if handoff_in_cooldown(owner, key, now_ms) { return false }
           match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None) {
             Ok(_) => {
               owner.borrow.release_slot(key)
               true
             }
             Err(_) => false
+          }
+        }
+        SubscriptionsSpent => {
+          // (held here until the handoff ends: no station took it, it goes on on a billed-per-use key here)
+          match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None, subscription_only=true) {
+            Ok(token) => {
+              owner.failover.handoff_rate_limit_runs.set(key, HandoffParkedRun::{ token, run, leaving_id, on_start })
+              owner.borrow.release_slot(key)
+              true
+            }
+            Err(_) => rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start)
           }
         }
       }

@@ -56,3 +56,15 @@ test "the categories there were and another source's words leave as before" {
   let (_, other) = client_error_said("android.decode", "effect in watch /Users/lin/secret")
   uft_must(other == "effect in watch /Users/lin/secret", "another source's words are not sorted")
 }
+
+///|
+test "a chat open's stage timings pass among a metric's attributes and an unknown key still does not" {
+  let said = client_metric_attrs(base_codec::json_obj([
+    ("mount_lag_ms", base_codec::json_int(12)), ("recv_lag_ms", base_codec::json_int(3)), ("sub_to_recv_ms", base_codec::json_int(41)),
+    ("via_frame", base_codec::json_bool(true)), ("mount_lag_secret", base_codec::json_int(9)),
+  ]))
+  uft_must(
+    base_codec::json_stringify(said) == "{\"mount_lag_ms\":12,\"recv_lag_ms\":3,\"sub_to_recv_ms\":41,\"via_frame\":true}",
+    "the stage timings leave and nothing else: " + base_codec::json_stringify(said),
+  )
+}
