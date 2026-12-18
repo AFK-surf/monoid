@@ -115,6 +115,10 @@ test "search pages: exact page edges at 0..513 messages read the unfiltered byte
   // Boundary seeks of a dense thread, unbounded and bounded: a tail of fewer than 256 keys seeks none.
   let dense_asc = [0, 0, 1, 1, 1, 2, 2, 2]
   let dense_desc = [0, 0, 1, 1, 1, 1, 2, 2]
+  let empty_db = spx_seed(0, 1, false)
+  let (_, empty_yields_asc) = spx_run(empty_db, dir, true, false)
+  let (_, empty_yields_desc) = spx_run(empty_db, dir, true, true)
+  empty_db.close()
   for ci in 0..<counts.length() {
     let count = counts[ci]
     for holes in [false, true] {
@@ -128,7 +132,7 @@ test "search pages: exact page edges at 0..513 messages read the unfiltered byte
           debug_assert(fast == slow, tag + ": bytes differ\n" + fast + "\n" + slow)
           if count > 0 && every == 1 { debug_assert(fast.contains("needle " + count.to_string() + "\""), tag + ": last hit") }
           // P1 yields once a full page of 256, as the pages counted by `MAX(n), COUNT(*)` did.
-          let (_, empty_yields) = spx_run(spx_seed(0, every, holes), dir, true, bounded)
+          let empty_yields = if bounded { empty_yields_desc } else { empty_yields_asc }
           debug_assert(yields - empty_yields == count / 256, tag + ": P1 yields " + (yields - empty_yields).to_string())
           debug_assert(slow_yields >= 0, tag)
           for b in seen.boundaries {

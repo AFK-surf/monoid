@@ -111,12 +111,16 @@ runs:
         HOST_GIT_LOCKS: ${{ steps.scope.outputs.scope == 'host' && hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') || '' }}
         CORE_GIT_LOCKS: ${{ steps.scope.outputs.scope == 'core' && hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') || '' }}
       run: |
-        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         scope="${SCOPE:-}"
         case "$scope" in
           host|station|core) ;;
           *) echo "::error::Check the pion-cas scope output. Expected host, station or core."; exit 1 ;;
         esac
+        default_max_mb=256
+        if [ "$scope" = host ]; then
+          default_max_mb=640
+        fi
+        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-$default_max_mb}" >> "$GITHUB_ENV"
         tc="$TOOLCHAIN"
         sources="$SOURCES"
         if [ "$scope" = core ]; then
@@ -141,6 +145,10 @@ runs:
             station_rev=$(tr -d ' \t\r\n' < pion/station/TOOLCHAIN)
             if [ -n "$host_rev" ] && [ "$host_rev" != "$station_rev" ]; then
               tc="$host_rev"
+            fi
+            tc_rev="${host_rev:-$station_rev}"
+            if [ -n "$tc_rev" ]; then
+              echo "PION_CAS_TOOLCHAIN_REV=$tc_rev" >> "$GITHUB_ENV"
             fi
           fi
           echo "git_prefix=pion-station-git-host-v2-" >> "$GITHUB_OUTPUT"
@@ -341,7 +349,25 @@ runs:
           echo "ok=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        # Drop ephemeral pins and staging dirs; keep obj/sig/ccver/testbin (~20-27 MB zstd) so warm tests stay ~1 s.
+        # For host scope (438+ MB working set with PION_CACHE_MAX_MB=640), pack CAS before saving to drop
+        # linked test executables and SSA while keeping obj/bin/sig/testmeta so Actions cache stays compact.
+        if [ "${PION_CAS_GIT_SCOPE:-}" = host ]; then
+          pack_pionc=""
+          if [ -n "${PION_CAS_TOOLCHAIN_REV:-}" ] && [ -x "$HOME/.cache/pion-station-toolchain/${PION_CAS_TOOLCHAIN_REV}/bin/pionc" ]; then
+            pack_pionc="$HOME/.cache/pion-station-toolchain/${PION_CAS_TOOLCHAIN_REV}/bin/pionc"
+          elif command -v pionc >/dev/null 2>&1; then
+            pack_pionc="$(command -v pionc)"
+          elif [ -x "$HOME/.pion/bin/pionc" ]; then
+            pack_pionc="$HOME/.pion/bin/pionc"
+          fi
+          if [ -n "$pack_pionc" ]; then
+            pack_no_git="${RUNNER_TEMP:-/tmp}/pion-pack-ci-no-git"
+            mkdir -p "$pack_no_git"
+            "$pack_pionc" cache pack-ci --cache-dir "$d/cas" --drop-testbin --drop-ssa --max-mb "${PION_CACHE_MAX_MB:-640}" --git-dir "$pack_no_git" || true
+            rm -rf "$pack_no_git" 2>/dev/null || true
+          fi
+        fi
+        # Drop ephemeral pins and staging dirs; keep obj/sig/ccver(/testbin for non-host) so warm builds stay fast.
         rm -rf "$d/cas/pins" "$d/cas/ssa_tmp" "$d/cas/ws_stage" 2>/dev/null || true
         echo "pion-cas: saving cas $(du -sh "$d/cas" 2>/dev/null | cut -f1) with ${left}s before JOB_END"
         echo "ok=true" >> "$GITHUB_OUTPUT"
