@@ -15,8 +15,8 @@
 import "base_codec"
 
 /// A view the core hands the app typed: the `chats` list, a `chat` (`typed_chat.pion`), a job's output
-/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, usage workload buckets, or
-/// 远程's folders and bookmarks (`typed_ws_records.pion`).
+/// (`typed_job_log.pion`), a vault item's uses (`typed_vault_uses.pion`), a drive folder, usage workload buckets,
+/// 远程's folders and bookmarks (`typed_ws_records.pion`), or a chat's letters (`typed_chat_letters.pion`).
 pub enum TypedView {
   Chats(TypedChatsView)
   Chat(TypedChatView)
@@ -25,6 +25,7 @@ pub enum TypedView {
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   WsRecords(TypedWsRecordsView)
+  ChatLetters(TypedChatLettersView)
 }
 
 /// An agent of a row (sfbase `RowAgent`).
