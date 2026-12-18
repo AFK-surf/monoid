@@ -232,7 +232,8 @@ test("Real git config --get-urlmatch resolves Garden header with and without mem
 
     const runGit = (args: string[], env: Record<string, string | undefined>) =>
       spawnSync("git", args, {
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: data, GIT_CONFIG_NOSYSTEM: "1", ...env },
+        cwd: data,
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: data, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", ...env },
         encoding: "utf8",
       });
 
