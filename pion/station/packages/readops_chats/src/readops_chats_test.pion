@@ -283,3 +283,82 @@ test "recent_conversations_of reads the live sessions in their keys' byte order"
   let r = recent_conversations_of(wide, None, 1)
   assert(r.contains("grp2") && !r.contains("y"))
 }
+
+test "member_mentions_in parses [@Name](mailto:email), skips code/escapes/plain-mailto, lowercases, dedups, and caps" {
+  // Shared vectors kept verbatim in sync with `pion/client-core/packages/words/src/mentions_test.pion`.
+  let vectors : Array[(String, Array[String])] = [
+    ("[@Lin](mailto:lin@example.com)", ["lin@example.com"]),
+    ("```\n[@Fence](mailto:fence@example.com)\n```", []),
+    ("~~~\n[@Tilde](mailto:tilde@example.com)\n~~~", []),
+    ("```\n[@Unclosed](mailto:unclosed@example.com)", []),
+    ("~~~\n[@UnclosedTilde](mailto:ut@example.com)", []),
+    ("~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~\n[@Bo](mailto:bo@example.com)", ["bo@example.com"]),
+    ("`[@Inline](mailto:inline@example.com)`", []),
+    ("\\[@Esc](mailto:esc@example.com)", []),
+    ("\\\\[@Even](mailto:even@example.com)", ["even@example.com"]),
+    ("![@Img](mailto:img@example.com)", []),
+    ("[@A[B](mailto:ab@example.com)", []),
+    ("[@Title](mailto:title@example.com \"tip\")", []),
+    ("[@Query](mailto:q@example.com?subject=hi)", []),
+    ("[@Hash](mailto:ana#ops@example.com)", []),
+    ("[@Short](mailto:a@b)", []),
+    ("[@Upper](MAILTO:Upper@Example.COM)", ["upper@example.com"]),
+    ("[@A](mailto:a@example.com) and [@B](mailto:b@example.com)", ["a@example.com", "b@example.com"]),
+    ("[@](mailto:empty@example.com) [](mailto:empty2@example.com)", []),
+    ("[Email](mailto:plain@example.com)", []),
+  ]
+  for v in vectors {
+    let got = member_mentions_in(v.0)
+    assert(got.length() == v.1.length())
+    for i in 0..<got.length() {
+      assert(got[i] == v.1[i])
+    }
+  }
+  let dup = member_mentions_in("hi [@Lin](mailto:LIN@example.com) and [@Lin](mailto:lin@example.com)")
+  assert(dup.length() == 1 && dup[0] == "lin@example.com")
+  let sb = StringBuilder::new()
+  for i in 0..<25 {
+    sb.write_string("[@U" + i.to_string() + "](mailto:u" + i.to_string() + "@example.com) ")
+  }
+  let capped = member_mentions_in(sb.to_string())
+  assert(capped.length() == MAX_MENTION_NOTICES)
+  // Author self-mention must be excluded BEFORE counting MAX_MENTION_NOTICES (20).
+  let self_and_20 = StringBuilder::new()
+  self_and_20.write_string("[@Self](mailto:self@example.com) ")
+  for i in 0..<20 {
+    self_and_20.write_string("[@C" + i.to_string() + "](mailto:c" + i.to_string() + "@example.com) ")
+  }
+  let without_self = member_mentions_in(self_and_20.to_string(), exclude=Some("SELF@example.com"))
+  assert(without_self.length() == 20)
+  assert(without_self[0] == "c0@example.com" && without_self[19] == "c19@example.com")
+  // Regression #2: inline code span > 2048 chars wrapping a mention still suppresses it.
+  let long_code_sb = StringBuilder::new()
+  long_code_sb.write_string("`")
+  for _ in 0..<2049 { long_code_sb.write_string("x") }
+  long_code_sb.write_string(" [@Ana](mailto:ana@example.com)`")
+  assert(member_mentions_in(long_code_sb.to_string()).length() == 0)
+}
+
+test "member_mentions_in production scanner stays linear (1x/2x/4x) on unclosed mentions and near-max emails" {
+  let check_linear = fn(make_input : (Int) -> String) {
+    let c1 = member_mentions_scan_count(make_input(400))
+    let c2 = member_mentions_scan_count(make_input(800))
+    let c4 = member_mentions_scan_count(make_input(1600))
+    assert(c1 > 0)
+    assert(c2 <= c1 * 2 + 64)
+    assert(c4 <= c2 * 2 + 64)
+  }
+  check_linear(fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<n { sb.write_string("[@a](mailto:") }
+    sb.to_string()
+  })
+  let long_local = StringBuilder::new()
+  for _ in 0..<180 { long_local.write_string("a") }
+  let near_max = "[@x](mailto:" + long_local.to_string() + "@example.com "
+  check_linear(fn(n) {
+    let sb = StringBuilder::new()
+    for _ in 0..<(n / 10) { sb.write_string(near_max) }
+    sb.to_string()
+  })
+}

@@ -76,22 +76,30 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let s = if on_primary { 14.0 / 15.0 } else { 1.0 }
   let station_addr = words::station_of_ref(link, origin=cloud_origin())
   let station = station_addr.is_some()
+  let member = !station && words::is_member_link(link)
   let led = match station_addr {
     Some(address) => {
       let (emoji, icon, is_this) = station_mark.unwrap_or(("", "", address != "" && address == this_machine()))
       sf::station_lead_runs(out, link, accent, emoji, icon, is_this, bold=bold && !on_primary, italic=italic, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
     }
     Option::None =>
+    !member &&
     (link != "" || !on_primary) &&
     sf::mention_lead_runs(out, link, accent, agents.unwrap_or([]), bold=bold && !on_primary, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
   }
   if !led {
     let prefix = if station { "#" } else { "@" }
-    if on_primary {
-      out.push(text::span(prefix + title, link=link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
+    let shown_title = if member && utf16::len(title) > 1 && utf16::code_unit_at(title, 0).to_int() == 64 {
+      utf16::exact_view(title, start=1)
     } else {
-      out.push(text::span(prefix, link=link, color=ref_mention_at_color(accent), bold=bold, italic=italic, strike=strike))
-      out.push(text::span(title, link=link, color=accent, bold=bold, italic=italic, strike=strike))
+      title
+    }
+    let span_link = if member { "" } else { link }
+    if on_primary {
+      out.push(text::span(prefix + shown_title, link=span_link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
+    } else {
+      out.push(text::span(prefix, link=span_link, color=ref_mention_at_color(accent), bold=bold, italic=italic, strike=strike))
+      out.push(text::span(shown_title, link=span_link, color=accent, bold=bold, italic=italic, strike=strike))
     }
     return
   }

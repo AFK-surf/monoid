@@ -1,0 +1,56 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+
+/// Handles `SharesChanged(raw)` on the sessions actor: forwards thread changes to connected clients
+/// and admin listeners, then dispatches agent `@`-mention cloud pushes.
+fn actor_handle_shares_changed(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  remoting : Remoting,
+  admin : host_runtime::Mailbox[host_http::Publication],
+  raw : String,
+) -> Unit {
+  let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
+  if rows.length() > 0 {
+    remoting.events.changed(rows)
+    let _ = admin.send(host_http::Publication::{ name: "changes", data: raw })
+    cloud_notify_agent_posted(Some(w), db, data, owner, rows, clock_now_ms(w))
+  }
+}
+
+/// Dispatches `cloud_notify_said_entries` for agent `chat_post` entries containing `[@` mentions
+/// from `post.pion` (on-actor) or `SharesChanged` (off-actor `StateWriteRetryJob`).
+/// Ignores non-agent entries so person messages (`delivery.pion`) are never notified twice.
+fn cloud_notify_agent_posted(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  data : String,
+  owner : TurnOwner,
+  changes : Array[base_codec::Json],
+  now_ms : Int64,
+) -> Unit {
+  if data == "" || changes.length() == 0 { return }
+  for c in changes {
+    if field(c, "type") != "thread" { continue }
+    let tid = match prop(c, "id") { Num(v, _) => v.to_int64(); _ => 0L }
+    if tid <= 0L { continue }
+    match prop(c, "entries") {
+      Arr(xs) => {
+        let agent_mentions : Array[base_codec::Json] = []
+        for e in xs {
+          if field(e, "kind") == "message" && field(e, "authorKind") == "agent" && field(e, "text").contains("[@") {
+            agent_mentions.push(e)
+          }
+        }
+        if agent_mentions.length() > 0 {
+          cloud_notify_said_entries(w_opt, db, data, owner, tid, agent_mentions, now_ms)
+        }
+      }
+      _ => ()
+    }
+  }
+}

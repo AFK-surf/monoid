@@ -304,7 +304,7 @@ fn cloud_notify_entries_worth(entries : Array[base_codec::Json], since_ms : Int6
     let at = match prop(e, "at") { Num(n, _) => n.to_int64(); _ => 0L }
     let ak = field(e, "authorKind")
     let txt = field(e, "text")
-    if kind == "message" && at >= since_ms && (ak == "person" || (ak == "station" && txt.starts_with("⚠️"))) {
+    if kind == "message" && at >= since_ms && (ak == "person" || (ak == "station" && txt.starts_with("⚠️")) || (ak == "agent" && txt.contains("[@"))) {
       return true
     }
   }

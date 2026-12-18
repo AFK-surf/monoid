@@ -190,7 +190,7 @@ fn refs_serialize_with_map(f : RefField, text : String, spans : Array[ui::Atomic
           ser_cursor += seg_len
         }
         let raw_seg = utf16::exact_view(text, start=sp.start, end=sp.end)
-        let title = if ref_prefix_at(raw_seg, 0) {
+        let title = if ref_prefix_at(raw_seg, 0) && !words::is_member_link(link) {
           utf16::exact_view(raw_seg, start=1)
         } else {
           raw_seg
@@ -569,7 +569,7 @@ fn refs_editor_to_ser_caret(f : RefField, text : String, spans : Array[ui::Atomi
         }
         ser_caret += sp.start - cursor
         let raw_seg = utf16::exact_view(text, start=sp.start, end=sp.end)
-        let title = if ref_prefix_at(raw_seg, 0) {
+        let title = if ref_prefix_at(raw_seg, 0) && !words::is_member_link(link) {
           utf16::exact_view(raw_seg, start=1)
         } else {
           raw_seg
@@ -662,7 +662,7 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, _here : String
   let (start, took, put) = e.span()
   refs_reopen_from(f, start)
   let spans = input.spans()
-  let ranges = if now.contains("`") && (!spans.is_empty() || put - start > 1) {
+  let ranges = if (now.contains("`") || now.contains("~")) && (!spans.is_empty() || put - start > 1) {
     words::code_ranges_in(now)
   } else {
     []
@@ -995,6 +995,8 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
               }
               Option::None => false
             }
+          } else if words::is_member_link(link) {
+            false
           } else {
             sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link))
           }
@@ -1103,6 +1105,12 @@ pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int
 /// Inserts the station as a link. Only a separate move action can transfer a chat.
 pub fn refs_pick_station(key : String, input : ui::Field, start : Int, station : Station) -> Unit {
   refs_insert(key, input, start, "#", station.name, words::station_ref_link(link_origin(), station.address))
+}
+
+///|
+/// Inserts a workspace member mention (`[@Name](mailto:email)`) as an atomic span.
+pub fn refs_pick_member(key : String, input : ui::Field, start : Int, name : String, email : String) -> Unit {
+  refs_insert(key, input, start, "@", name, words::member_ref_link(email))
 }
 
 fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, title : String, link : String, agents? : Array[(String, String)]) -> Unit {

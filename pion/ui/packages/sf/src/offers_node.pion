@@ -191,7 +191,7 @@ pub fn offers_bindings() -> Array[view::Binding] {
 /// say on more lines than one (a narrow window's two), so each lines up from its top by the middle of its first line (a
 /// picture beside two lines on the first of them, View::lines_up_first_line), never across the row's middle.
 
-pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, keys : () -> Array[String], current : signals::Signal[Int], row : (view::View, String, () -> Bool) -> Unit, name : (String) -> String, take : (Int) -> Unit, close : () -> Unit, label : String, label_by? : () -> String, head? : () -> (String, String), side? : view::Side, offset? : Double, none? : (view::View) -> Unit, first_line? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, keys : () -> Array[String], current : signals::Signal[Int], row : (view::View, String, () -> Bool) -> Unit, name : (String) -> String, take : (Int) -> Unit, close : () -> Unit, label : String, label_by? : () -> String, head? : () -> (String, String), group? : (String) -> String, side? : view::Side, offset? : Double, none? : (view::View) -> Unit, first_line? : () -> Bool, loc~ : String = "") -> Unit {
   let say = match label_by { Some(f) => f, None => fn() { label } }
   let head = match head { Some(v2) => v2, None => fn() { ("", "") } }
   let first_line = match first_line { Some(v2) => v2, None => fn() { false } }
@@ -376,9 +376,44 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
                 cb.listbox(cv, fn(l) {
                   // (the one chosen, by member: a change tells the two rows it concerns)
                   let on_is = l.selected(now)
+                  let shown_key_idx_c = signals::computed_by(fn(_) {
+                    let m : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+                    for i, k in shown_keys.get() {
+                      if !collections::ordered_map_contains_mapkey(m, k) {
+                        m.set(k, i)
+                      }
+                    }
+                    m
+                  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/controls/offers_node.pion@ui")
                   l.each(fn() { shown_keys.get() }, fn(k) { k }, fn(cell, k) {
                     let key = k.untracked()
                     let on = fn() { on_is(key) }
+                    match group {
+                      Some(group_of) => {
+                        let ghead = fn() {
+                          let label = group_of(key)
+                          if label == "" {
+                            return ""
+                          }
+                          let ks = shown_keys.get()
+                          let idx = collections::ordered_map_get_mapkey(shown_key_idx_c.get(), key).unwrap_or(-1)
+                          if idx <= 0 {
+                            ""
+                          } else {
+                            match collections::arr_get(ks, idx - 1) {
+                              Some(prev) if group_of(prev) == label => ""
+                              Some(_) => label
+                              Option::None => ""
+                            }
+                          }
+                        }
+                        cell.show(fn() { ghead() != "" }, at_once=true, fn(gh) {
+                          style_node(gh, fn() { offers_head() }, loc="src/controls/offers_node.pion@ui")
+                          words_node(gh, ghead, fn() { offers_head_words }, loc="src/controls/offers_node.pion@ui") |> ignore
+                        }, loc="src/controls/offers_node.pion@ui")
+                      }
+                      Option::None => ()
+                    }
                     cb.option(cell, fn() { key }, fn() { name(key) }, fn(r, _) {
                       style_node(r, fn() {
                         let look = (if on() { offers_row_on() } else { offers_row() }).then(pick_high())

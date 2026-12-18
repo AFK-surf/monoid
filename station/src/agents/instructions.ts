@@ -305,7 +305,7 @@ End every turn with one state, given as kind on your last chat_post or with chat
 Formatting: GitHub Markdown everywhere. Differences:
 | | still.fail chat (thread CHAT/… or EMBER/…) | Slack | Feishu | group |
 |---|---|---|---|---|
-| mention | write the name | <@USER_ID> | <at id=OPEN_ID></at> | @name |
+| mention | [@name](mailto:email) (notifies) | <@USER_ID> | <at id=OPEN_ID></at> | @name |
 | files (chat_post files=[paths]) | ![](shot.png) places an image, [name](file) a file | uploaded below the text | ![](shot.png) places an image; images merged, files below | sent with the text |
 | math | \\(…\\) and \\[…\\] | Unicode plain text | Unicode plain text | Unicode plain text |
 Write file names as \`code\`.

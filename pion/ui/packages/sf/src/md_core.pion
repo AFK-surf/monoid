@@ -476,6 +476,7 @@ fn md_node_depth(node : codec::Json) -> Option[Int] {
 #derive(Eq)
 pub struct LinkTo {
   pub chat : Bool
+  pub member : Bool
   pub card : String
   pub station : String
   pub screen : String
@@ -514,6 +515,7 @@ fn link_to_in(j : codec::Json, text : String, text_len : Int, tail : Option[(Str
   let words = fn(key : String) { md_run_words(math_field(j, key), text, text_len, tail, clipped).unwrap_or("") }
   LinkTo::{
     chat: math_field(j, "chat") == codec::Json::True,
+    member: math_field(j, "member") == codec::Json::True,
     card: words("card"),
     station: words("station"),
     // (a terminal's card says its id as `terminal`, put here: LinkTo::terminal_id)

@@ -1343,3 +1343,19 @@ test "Markdown station mention leads with its device icon and link without an ex
     if run.link != href { panic("unexpected station link") }
   }
 }
+
+///|
+test "Markdown member mention renders in accent ink without clickable mailto link; plain mailto stays a link" {
+  let accent = 0x2563EBFFL
+  let member_to = LinkTo::{ ..no_link_to, member: true }
+  let runs : Array[text::Run] = []
+  runs_of([MdInline::Link("mailto:lin@example.com", [MdInline::Text("@Lin")], member_to)], runs, false, false, false, "", accent, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if runs.length() != 1 || runs[0].text != "@Lin" || runs[0].link != "" || runs[0].color != accent {
+    panic("expected single non-clickable accent run for member mention")
+  }
+  let plain_runs : Array[text::Run] = []
+  runs_of([MdInline::Link("mailto:lin@example.com", [MdInline::Text("邮件")], member_to)], plain_runs, false, false, false, "", accent, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
+  if plain_runs.length() != 1 || plain_runs[0].text != "邮件" || plain_runs[0].link != "mailto:lin@example.com" {
+    panic("expected plain mailto link to remain clickable")
+  }
+}

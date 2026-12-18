@@ -877,6 +877,10 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
         }
         out.push(text::span(md_plain(c), bold=bold, emph=emph, strike=strike, link=href, color=accent))
       }
+      MdInline::Link(_, c, to) if link == "" && !to.bare && to.member && md_plain(c).starts_with("@") && utf16::len(md_plain(c)) > 1 => {
+        // Member mention (`[@Name](mailto:email)`): accent ink, non-clickable (never opens a mail client).
+        out.push(text::span(md_plain(c), bold=bold, emph=emph, strike=strike, color=accent))
+      }
       MdInline::Link(href, c, to) if link == "" && to.chat => {
         // a reference to another chat: the marks of who made its agents' models (`agents`, as the message says them;
         // the still.fail mark where none is known: mention_lead_runs) and its title (a bare link's as the message says
