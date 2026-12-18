@@ -1,7 +1,8 @@
 // What the org console's writes lean on being whole (src/directory/orgs.ts, src/org-audit.ts): a workspace's agent
 // station swapped in one transaction or not at all, a department's deletion saying in the log what it took with it, the
-// log exported batch by batch from where the last stopped, and a reason or description past 500 code points refused,
-// never cut.
+// log exported batch by batch from where the last stopped, a reason or description past 500 code points refused,
+// never cut, what offboarding or deleting a department takes counted alike for whoever confirms it, and when a
+// time-limited admin's access ends said to it, so it is offered only what it may give.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
@@ -182,6 +183,70 @@ test("a reason or a role's description past 500 code points is refused, never cu
     assert.equal(role.description, atMost);
     assert.deepEqual(await refused(olga("PATCH", `/v1/orgs/${org}/roles/${role.id}`, { description: past })), [400, "description_too_long"]);
     assert.equal((await json(olga("PATCH", `/v1/orgs/${org}/roles/${role.id}`, { description: "😀".repeat(500) }))).description, "😀".repeat(500));
+  } finally {
+    await h.close();
+  }
+});
+
+test("what offboarding or deleting a department takes is counted alike for HR, who sees no workspace's bindings", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, mia, sub } = await orgSetUp(h);
+    await json(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "people_admin", scope_type: "org" }));
+    const leaf = await team(olga, org, "Ops");
+    const other = await orgWorkspace(olga, org, "Elsewhere");
+    for (const [type, id] of [["user", sub.max], ["team", leaf]] as const) {
+      await json(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: type, principal_id: id, role_id: "ws_member", scope_type: "workspace", scope_id: other }));
+    }
+    // HR reads no workspace's binding, but the counts are the owner's.
+    assert.ok(!(await json(mia("GET", `/v1/orgs/${org}/bindings`))).bindings.some((b: any) => b.scope_type === "workspace"));
+    for (const call of [olga, mia]) {
+      const max = (await json(call("GET", `/v1/orgs/${org}/members`))).members.find((m: any) => m.sub === sub.max);
+      assert.equal(max.direct_bindings, 1);
+      assert.equal((await json(call("GET", `/v1/orgs/${org}/teams`))).teams.find((t: any) => t.id === leaf).bindings, 1);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("a department admin for 23 hours is told when its access ends, and gives up to then and no later", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, mia, sub } = await orgSetUp(h);
+    const eng = await team(olga, org, "Engineering");
+    const cap = h.now() + 23 * 3600;
+    await json(olga("POST", `/v1/orgs/${org}/bindings`, { principal_type: "user", principal_id: sub.mia, role_id: "team_admin", scope_type: "team", scope_id: eng, expires_at: cap }));
+    const mine = (await json(mia("GET", `/v1/orgs/${org}`))).my_permissions;
+    assert.deepEqual(mine.expiries, { org: {}, teams: { [eng]: { "bindings.manage": cap, "people.manage": cap, "workspaces.manage": cap, "infra.manage": cap } } });
+    // (one holding everything for good is told of no end)
+    assert.equal((await json(olga("GET", `/v1/orgs/${org}`))).my_permissions.expiries, undefined);
+    const give = (expires_at: number | null) => mia("POST", `/v1/orgs/${org}/bindings`, { principal_type: "user", principal_id: sub.max, role_id: "people_admin", scope_type: "team", scope_id: eng, expires_at });
+    assert.deepEqual(await refused(give(cap + 1)), [400, "invalid_expires"]);
+    assert.deepEqual(await refused(give(null)), [400, "invalid_expires"]);
+    const given = await give(cap);
+    assert.equal(given.status, 200, await given.clone().text());
+    assert.equal(((await given.json()) as { expires_at: number }).expires_at, cap);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a person put into or taken out of a department by a tab that sends an empty body as JSON is not refused", async () => {
+  const h = await harness();
+  try {
+    const { org, olga, sub } = await orgSetUp(h);
+    const ops = await team(olga, org, "Ops");
+    const { access_token } = await h.login("olga");
+    const empty = (method: string) => h.fetch(`/v1/orgs/${org}/teams/${ops}/members/${sub.olga}`, { method, headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" } });
+    const put = await empty("PUT");
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.deepEqual(await rows(h, "SELECT sub FROM org_team_members WHERE org = ? AND team_id = ?", org, ops), [{ sub: sub.olga }]);
+    const out = await empty("DELETE");
+    assert.equal(out.status, 200, await out.clone().text());
+    assert.deepEqual(await rows(h, "SELECT sub FROM org_team_members WHERE org = ? AND team_id = ?", org, ops), []);
+    // (elsewhere an empty body sent as JSON is still a broken one)
+    assert.deepEqual(await refused(h.fetch(`/v1/orgs/${org}/teams`, { method: "POST", headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" } })), [400, "invalid_request"]);
   } finally {
     await h.close();
   }

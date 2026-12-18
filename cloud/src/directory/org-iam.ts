@@ -191,7 +191,24 @@ export function permissionsOf(c: Control): OrgPermissions {
     for (const p of g.perms) into.add(p);
   }
   const ordered = (s: Set<OrgPerm>) => ORG_PERMS.filter((p) => s.has(p));
-  return { owner: c.owner, org: ordered(org), teams: Object.fromEntries(Object.entries(teams).map(([t, s]) => [t, ordered(s)])) };
+  // (when each ends where it ends at all, as `maxExpiry` reads it there: what a console offers to give stays within it)
+  const ends = (s: Set<OrgPerm>, path: string | null): Partial<Record<OrgPerm, number>> => {
+    const out: Partial<Record<OrgPerm, number>> = {};
+    for (const p of ordered(s)) {
+      const until = maxExpiry(c, p, path);
+      if (typeof until === "number") out[p] = until;
+    }
+    return out;
+  };
+  const paths = new Map(c.grants.filter((g) => g.scope === "team").map((g) => [g.scopeId, g.path]));
+  const expiries = {
+    org: ends(org, null),
+    teams: Object.fromEntries(Object.entries(teams).map(([t, s]) => [t, ends(s, paths.get(t) ?? null)]).filter(([, e]) => Object.keys(e as object).length > 0)),
+  };
+  return {
+    owner: c.owner, org: ordered(org), teams: Object.fromEntries(Object.entries(teams).map(([t, s]) => [t, ordered(s)])),
+    ...(Object.keys(expiries.org).length > 0 || Object.keys(expiries.teams).length > 0 ? { expiries } : {}),
+  };
 }
 
 /** The org's active members any control-plane binding in force holds for (or one of `role`, owners say). */

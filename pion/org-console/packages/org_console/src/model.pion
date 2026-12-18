@@ -376,6 +376,84 @@ fn bindable_roles(a : App, principal : String) -> Array[codec::Json] {
   out
 }
 
+// A JSON number as whole seconds (none where it is no number).
+fn secs(v : codec::Json) -> Option[Int64] {
+  match v {
+    codec::Json::Number(n, _) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+// The latest the caller holds `perm` over a scope until (directory/org-iam.ts `maxExpiry`, over `my_permissions`'
+// `expiries`): none where it holds it for good (an owner, any binding over the scope that never ends, a cloud from before
+// that names no ends) or holds it nowhere there.
+fn perm_cap(a : App, perm : String, scope_type : String, scope_id : String) -> Option[Int64] {
+  if is_owner(a) { return None }
+  let ends = get(my_perms(a), "expiries")
+  let mut out : Option[Int64] = None
+  if has(words_of(my_perms(a), "org"), perm) {
+    match secs(get(get(ends, "org"), perm)) {
+      Some(t) => { out = Some(t) }
+      None => { return None }
+    }
+  }
+  let path = if scope_type == "team" { team_path(a, scope_id) } else { "" }
+  if path == "" { return out }
+  for pair in team_perms(a) {
+    if !has(pair.1, perm) { continue }
+    let from = team_path(a, pair.0)
+    if from == "" || !path.starts_with(from) { continue }
+    match secs(get(get(get(ends, "teams"), pair.0), perm)) {
+      Some(t) => { out = match out { Some(x) => Some(if t > x { t } else { x }), None => Some(t) } }
+      None => { return None }
+    }
+  }
+  out
+}
+
+// The latest a binding of `role` the caller gives over a scope may end (directory/orgs.ts `#mayBind`): the least end
+// of the permissions giving it asks (a workspace's: `workspaces.manage` over the team owning it, or the organization);
+// none where the caller holds each of them for good.
+fn binding_cap(a : App, role : String, scope_type : String, scope_id : String) -> Option[Int64] {
+  let need : Array[(String, String, String)] = []
+  if scope_type == "workspace" || role == "ws_admin" || role == "ws_member" {
+    let team_id = str(space(a, scope_id), "team_id")
+    need.push(("workspaces.manage", if team_id == "" { "org" } else { "team" }, team_id))
+  } else {
+    need.push(("bindings.manage", scope_type, scope_id))
+    for p in words_of(role_of(a, role), "permissions") { need.push((p, scope_type, scope_id)) }
+  }
+  let mut out : Option[Int64] = None
+  for x in need {
+    match perm_cap(a, x.0, x.1, x.2) {
+      Some(t) => { out = match out { Some(o) => Some(if t < o { t } else { o }), None => Some(t) } }
+      None => ()
+    }
+  }
+  out
+}
+
+// Whether the caller may suspend, let back (`giving`) or offboard member `m` (directory/orgs.ts `#mayHandle`): who holds
+// `people.manage` over the organization and could take back (letting back: give, ending no later than it holds them)
+// each control-plane binding holding for them, their own or their teams'; an owner's by an owner alone.
+fn may_handle_member(a : App, m : codec::Json, giving : Bool) -> Bool {
+  if !has_org_perm(a, "people.manage") { return false }
+  for b in control_bindings(a) {
+    if !binds(a, b, m) { continue }
+    if str(b, "role_id") == "owner" && !is_owner(a) { return false }
+    if !may_unbind(a, b) { return false }
+    if !giving { continue }
+    match binding_cap(a, str(b, "role_id"), str(b, "scope_type"), str(b, "scope_id")) {
+      Some(cap) => match secs(get(b, "expires_at")) {
+        Some(t) => { if t > cap { return false } }
+        None => { return false }
+      }
+      None => ()
+    }
+  }
+  true
+}
+
 // Whether a binding holds for a member: theirs, or a team's they are of or under.
 fn binds(a : App, b : codec::Json, m : codec::Json) -> Bool {
   if str(b, "principal_type") == "user" { return str(b, "principal_id") == str(m, "sub") && str(m, "sub") != "" }
@@ -521,7 +599,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
     "once" => a.option = "install"
     "offboard" => a.mode = "remove"
     // (a member added by name alone: departments are checked in the org tree beside it)
-    "accessAdd" => { a.mode = "user"; a.span = "" }
+    "accessAdd" => { a.mode = "user"; a.span = ""; fit_span(a) }
     "intervene" => { a.role = "admin"; a.span = "3600" }
     // (an admin of teams delegates within the teams it manages, none chosen for it)
     // (a role given to a person or a team: the person chosen beforehand where the drawer of one asks)
@@ -534,6 +612,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
       a.role = str(item, "role")
       let scopes = if a.role == "" { [] } else { bind_scopes(a, role_of(a, a.role)) }
       a.reach = if a.mode == "team" && has(scopes, a.option) { a.option } else if has(scopes, "org") { "org" } else if scopes.length() == 1 { scopes[0] } else { "" }
+      fit_span(a)
     }
     "roleNew" => {
       a.reach = "both"

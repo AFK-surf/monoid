@@ -363,7 +363,14 @@ export type OrgControlRole = "owner" | "admin" | "auditor";
 /** A permission of an org's control plane (RFD v4.1 §1.1, directory/org-iam.ts `PERM_SCOPES`). */
 export type OrgPerm = "org.settings.write" | "audit.read" | "roles.manage" | "bindings.manage" | "people.manage" | "workspaces.manage" | "infra.manage";
 /** What the caller may do in an org: over the whole org, and over each team's subtree a binding names (by team id). */
-export interface OrgPermissions { owner: boolean; org: OrgPerm[]; teams: Record<string, OrgPerm[]> }
+export interface OrgPermissions {
+  owner: boolean;
+  org: OrgPerm[];
+  teams: Record<string, OrgPerm[]>;
+  /** When what it holds for a while ends (seconds), the latest binding over each scope: what it gives ends no later
+   * (directory/org-iam.ts `maxExpiry`). A permission held for good is not named. */
+  expiries?: { org: Partial<Record<OrgPerm, number>>; teams: Record<string, Partial<Record<OrgPerm, number>>> };
+}
 export type OrgStatus = "active" | "suspended";
 /** An org's say on guests or external sharing: none, each workspace's own (its override), or all. */
 export type OrgPolicyMode = "deny" | "by_workspace" | "allow";
@@ -398,7 +405,18 @@ export interface OrgView extends OrgPolicy {
 /** An org as one of its members lists it: their control roles in it (none for a member alone). */
 export interface OrgSummary { id: string; name: string; status: OrgStatus; roles: OrgControlRole[] }
 
-export interface OrgTeamView { id: string; parent_id: string | null; path: string; depth: number; name: string; manager_sub: string | null; created_at: number; members: number }
+export interface OrgTeamView {
+  id: string;
+  parent_id: string | null;
+  path: string;
+  depth: number;
+  name: string;
+  manager_sub: string | null;
+  created_at: number;
+  members: number;
+  /** The bindings in force deleting it takes with it (on it, or over its subtree), whoever reads: a count alone. */
+  bindings?: number;
+}
 
 export interface OrgGrantView {
   id: string;
@@ -487,6 +505,8 @@ export interface OrgMemberView {
   initial_role_id?: "owner";
   /** The org's workspaces they are in, and how. */
   workspaces: { id: string; role: Role }[];
+  /** The bindings in force naming them, whoever reads (offboarding takes them): a count alone, none for an email. */
+  direct_bindings?: number;
 }
 
 export interface OrgPoolView {
