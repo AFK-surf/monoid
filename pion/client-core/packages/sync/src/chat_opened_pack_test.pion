@@ -264,3 +264,114 @@ test "queued opened packs survive reads and unrelated writes but stop at changed
   }
   s.dispose()
 }
+
+let PACK_INSERT : String = "INSERT OR REPLACE INTO chat_opened_pack"
+
+fn pack_update(c : ClientCore, start : Int, count : Int, round : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in start..<(start + count) {
+    let id = "sub-" + i.to_string()
+    rows.push(oc_row(id, id, 100 + i, "Update " + round.to_string()))
+  }
+  let _ = dns_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+}
+
+test "opened pack repairs three active children after thirty rounds without a rewrite" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-active"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let raw = pack_children(64)
+  pack_update(c, 20, 44, 0)
+  let before = s.ran.length()
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, before, PACK_INSERT) == 1, "initial pack")
+  let hot = s.ran.length()
+  for i in 0..<30 {
+    pack_update(c, 0, 3, i)
+    let shown = pack_show(c, raw)
+    c.flush_all_md_stores()
+    let _ = dns_ok(c.db.flush_soon())
+    om_must(shown == pack_full(rt, s, name, raw), "hot " + i.to_string())
+  }
+  om_must(co_ran(s, hot, PACK_INSERT) == 0, "same three targets")
+  let calls : Array[String] = []
+  let cold = pack_traced(rt, s, name, calls)
+  let start = s.ran.length()
+  let repaired = pack_show(cold, raw)
+  om_must(co_ran(s, start, "FROM chat_opened_pack") == 1 && co_ran(s, start, "FROM moved") == 0, "pack hit")
+  om_must(repaired == pack_full(rt, s, name, raw), "cold bytes")
+  let ids = pack_array([base_codec::json_str("sub-0"), base_codec::json_str("sub-1"), base_codec::json_str("sub-2")])
+  om_must(calls == [pack_array([base_codec::json_str(CO_ST), base_codec::json_str(ids), base_codec::json_int(0)])], "only three children: " + calls.join(","))
+  cold.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1, "save cold repair")
+  s.dispose()
+}
+
+test "opened pack writes once at sixteen distinct targets and clears the edges" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-distinct", 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let start = s.ran.length()
+  for i in 0..<16 {
+    pack_update(c, i, 1, i)
+    let _ = pack_show(c, raw)
+    c.flush_all_md_stores()
+    om_must(co_ran(s, start, PACK_INSERT) == (if i == 15 { 1 } else { 0 }), "distinct " + i.to_string())
+  }
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=1") == 0, "all edges clean")
+  s.dispose()
+}
+
+test "opened pack counts appended children and metadata edits together and saves a new station immediately" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "pack-tail"
+  let c = co_open(rt, s, name, 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  let start = s.ran.length()
+  for i in 32..<46 {
+    raw.push(pack_child(i))
+    let _ = pack_show(c, raw)
+    c.flush_all_md_stores()
+  }
+  raw[1] = pack_child(1, title="Changed", led=true)
+  let hot = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 0, "fourteen additions and one edit")
+  let cold = om_core_again(rt, s, name)
+  let full = pack_full(rt, s, name, raw)
+  om_must(hot == full && pack_show(cold, raw) == full, "unsaved tail and metadata")
+  raw[1] = pack_child(1, title="Again")
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 1, "sixteenth edit")
+  raw.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("remote"))]))
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(co_ran(s, start, PACK_INSERT) == 2 && om_int(c.db, "SELECT count(*) FROM chat_opened_pack WHERE instr(ws_sig,'ws/b')>0") == 1, "new station signature")
+  s.dispose()
+}
+
+test "opened pack retries the first fill after a child write invalidates it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "pack-retry", 0, fresh_schema=true)
+  let raw = pack_children(32)
+  let start = s.ran.length()
+  let _ = pack_show(c, raw)
+  let entry = oi_entry(c)
+  pack_update(c, 1, 1, 1)
+  c.flush_all_md_stores()
+  om_must(!entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 0, "skip stale fill")
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  om_must(entry.pack_persisted && co_ran(s, start, PACK_INSERT) == 1, "retry on patch")
+  s.dispose()
+}
