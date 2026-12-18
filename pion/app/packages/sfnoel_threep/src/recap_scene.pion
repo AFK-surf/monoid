@@ -148,6 +148,8 @@ pub struct RecapScene {
   mut width : Int
   mut height : Int
   mut ratio : Double
+  ///| The samples of the post's `r` the pipelines were made for (`compile`), -1 before the first frame.
+  mut compiled_for : Int
 }
 
 ///| `tu()`: the shared uniforms and the 512 x 512 noise texture.
@@ -301,9 +303,30 @@ fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr :
     width,
     height,
     ratio: 1.0,
+    compiled_for: -1,
   }
   scene.resize(width, height, dpr~)?
   Ok(scene)
+}
+
+///| Makes every pipeline a frame of the film can draw, each on the target it is drawn on, in one batch: the scene into
+///| the post's `r` (the sleigh, fireworks and ribbon hidden at first too, so none compiles in the middle of the film),
+///| each post pass on its own target, the snow on the screen. The screen is the target after. Done by the first frame
+///| and again only where a resize changed `r`'s samples (the scene is made at a placeholder size first).
+fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
+  let post = self.post
+  self.renderer.set_render_target(target=post.r)
+  self.renderer.compile(self.scene, self.camera)?
+  for pass in [(post.bright, Some(post.a)), (post.blur_soft, Some(post.o)), (post.blur_haze, Some(post.l)), (post.final_, None)] {
+    drawable_of(post.quad).material = pass.0
+    match pass.1 {
+      Some(t) => self.renderer.set_render_target(target=t)
+      None => self.renderer.set_render_target()
+    }
+    self.renderer.compile(post.scene, post.cam)?
+  }
+  self.renderer.set_render_target()
+  self.renderer.compile(self.snow_scene, self.snow_cam)
 }
 
 ///| `D(w, h, maxRatio)`.
@@ -440,6 +463,10 @@ pub fn RecapScene::draw(self : RecapScene, ee : Double, opts : RecapDrawOptions)
   let ie = cam.project(ge(0.0, -0.34, 2.41))
   let zf_ = ge(0.0, 0.0, 2.41).apply_matrix4(cam.matrix_world_inverse).z
   set_v3(g("uFoot"), ge(0.5 + 0.5 * ie.x, 0.5 + 0.5 * ie.y, cam.projection_matrix.e5 / (-2.0 * zf_)))
+  if self.compiled_for != self.post.r.samples {
+    self.compile()?
+    self.compiled_for = self.post.r.samples
+  }
   self.post.render(self.renderer, self.scene, r)?
   self.snow.update(a)
   self.renderer.auto_clear = false

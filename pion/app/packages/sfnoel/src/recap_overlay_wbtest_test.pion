@@ -572,3 +572,56 @@ test "recap: a film whose sound stops being counted plays on to its end on the c
   recap_unregister_3d_player()
   recap_reset()
 }
+
+test "recap: frames far apart then close keep the picture's time going forward and the sound's queue kept" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = recap_native_tester(src, 583)
+  t.set_stream_audio(true)
+  t.draw()
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) { px.length() == w * h * 4 })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  let nat = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => nat
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  nat.audio.tracks.set("film", ra_track_of(60.0))
+  nat.play(0.0)
+  t.set_stream_audio_clock(nat.audio.stream.id(), 0.0, 0.0)
+  // (a host that wants half a second queued: the queue never runs dry behind the picture here)
+  t.set_stream_audio_wanted(nat.audio.stream.id(), 500.0)
+  t.frame(ms=16.0)
+  let base = nat.audio.base_played
+  let mut last = nat.shown_t.untracked()
+  // (frames 16, 216, 456 and 460 ms into the film, each gap under what the sound takes for a jump; the host has
+  // counted 0, 0, then 0.1 s played, then no more: the picture is 0.34 s ahead of the sound at 456)
+  for step in [(200.0, 0.0), (240.0, 4800.0), (4.0, 4800.0)] {
+    let (ms, played) = step
+    t.set_stream_audio_clock(nat.audio.stream.id(), played, 0.0)
+    t.frame(ms~)
+    let now = nat.shown_t.untracked()
+    if now < last {
+      panic("the picture went back from \{last} to \{now}")
+    }
+    last = now
+  }
+  if nat.audio.base_played != base {
+    panic("the sound's queue was dropped as if the picture jumped back")
+  }
+  if nat.mode.untracked() != "playing" {
+    panic("expected the film playing, mode \{nat.mode.untracked()}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}

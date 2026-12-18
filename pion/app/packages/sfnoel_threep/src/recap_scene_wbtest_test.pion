@@ -38,6 +38,7 @@ test "a scene answers frames of its drawing buffer" {
         Err(e) => panic("draw: " + e)
         Ok(_) => ()
       }
+      recap_check(s.compiled_for == s.post.r.samples, "the first frame made the pipelines for the post's samples")
       let px = match s.read_rgba() {
         Ok(px) => px
         Err(e) => panic("read_rgba: " + e)

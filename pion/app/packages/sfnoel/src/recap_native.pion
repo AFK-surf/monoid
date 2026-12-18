@@ -288,29 +288,35 @@ fn RecapNative::draw(self : RecapNative, p : Recap3dPlayer, w : Double, h : Doub
   }
 }
 
-///| The track heard now and where in it (the page's `An.start` / `pause` / `stop` follow the mode).
-fn RecapNative::pump_audio(self : RecapNative, dt : Double) -> Unit {
-  let m = self.mode.untracked()
-  let (track, at) = match m {
+///| Before a frame's time is taken: the film's picture follows the sound the host says it played (where it counts
+///| none, or nothing more is heard, the picture keeps the clock). Taken back before `step`, by at most `nr_sync_step`
+///| of this frame's own time `dt`, so the time this frame shows is never behind the last one shown, whatever the
+///| frames' intervals.
+fn RecapNative::sync_audio(self : RecapNative, dt : Double) -> Unit {
+  if self.mode.untracked() != "playing" || self.muted.untracked() {
+    return
+  }
+  match self.audio.heard() {
+    Some(h) => {
+      let drift = self.current() - h
+      if drift.abs() > nr_sync_min && drift.abs() < nr_sync_max {
+        let cap = dt.max(0.0) * nr_sync_step
+        self.play_from = self.play_from - (drift * nr_sync_gain).min(cap).max(-cap)
+      }
+    }
+    None => ()
+  }
+}
+
+///| After a frame's time is taken: the track heard now and where in it (the page's `An.start` / `pause` / `stop`
+///| follow the mode).
+fn RecapNative::pump_audio(self : RecapNative) -> Unit {
+  let (track, at) = match self.mode.untracked() {
     "opening" | "playing" => ("film", self.current())
     "year" => ("year", self.now() - self.year_at)
     _ => ("", 0.0)
   }
   self.audio.pump(track, at, self.muted.untracked())
-  // (the film's picture follows the sound the host says it played; where it counts none, or nothing is heard, the
-  // picture keeps the clock)
-  if m == "playing" && !self.muted.untracked() {
-    match self.audio.heard() {
-      Some(h) => {
-        let drift = at - h
-        if drift.abs() > nr_sync_min && drift.abs() < nr_sync_max {
-          let cap = dt.max(0.0) * nr_sync_step
-          self.play_from = self.play_from - (drift * nr_sync_gain).min(cap).max(-cap)
-        }
-      }
-      None => ()
-    }
-  }
 }
 
 ///| Makes the player's scene on the first frame of its mount: false where the player cannot start.
@@ -467,8 +473,9 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
       sess.fallback_reason.set("native")
       return
     }
+    nat.sync_audio(dt)
     let f = nat.step(dt)
-    nat.pump_audio(dt)
+    nat.pump_audio()
     if nat.draw(p, w, h, slot.pixel_scale().max(1.0), f) {
       nat.fails = 0
       if !nat.ready.untracked() {
