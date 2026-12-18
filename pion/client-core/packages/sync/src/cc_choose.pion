@@ -1350,15 +1350,29 @@ fn ClientCore::choose_borrow_overview_for(
 /// says how it was joined (`servingIn`), else of the overview as it is: made once while the overview, the minute and
 /// the language stay, for each station, workspace and `joined` (`servingIn`'s one object, `stationModels`' cache).
 fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Array[base_codec::Json] {
+  let effective_joined = match joined {
+    Some(j) => {
+      let profiles = present::cj_arr(raw, "profiles")
+      let mut unserved = false
+      for i in 0..<profiles.length() {
+        if !present::cj_false(profiles[i], "enabled") && !present::profile_serves(profiles[i], ws, j) {
+          unserved = true
+          break
+        }
+      }
+      if unserved { Some(j) } else { None }
+    }
+    None => None
+  }
   let now = self.choose_now()
   let minute = now / 60000L
-  let key = addr + "\u{1}" + ws + "\u{1}" + (match joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
+  let key = addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
   match self.choose.models_made.get(key) {
     Some(m) if m.minute == minute && m.lang == self.lang && json_text_same(m.raw, raw) => return m.list
     _ => ()
   }
   self.choose.models_runs += 1
-  let served = match joined {
+  let served = match effective_joined {
     Some(j) => present::serving_in(raw, ws, j)
     None => raw
   }

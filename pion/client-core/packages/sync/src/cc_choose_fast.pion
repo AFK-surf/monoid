@@ -93,22 +93,26 @@ fn ChooseOvIndex::profile(self : ChooseOvIndex, id : String) -> base_codec::Json
   }
 }
 
-/// Whether a subscription of id `pid` reports Ultrafast for `model` (`ultrafastModel` of its list).
-fn ChooseOvIndex::uf_of(self : ChooseOvIndex, pid : String, model : Option[String]) -> Bool {
-  let m = match model {
-    Some(x) => x
-    None => return false
-  }
+/// Whether a subscription of id `pid` reports Ultrafast for `model` with precomputed `model_key`.
+fn ChooseOvIndex::uf_of_key(self : ChooseOvIndex, pid : String, m : String, m_key : String) -> Bool {
   let listed = self.uf_listed.get(pid)
   let default = self.uf_default.contains(pid)
   if listed.is_none() && !default {
     return false
   }
   match listed {
-    Some(keys) => if keys.contains(present::model_key(m)) { return true }
+    Some(keys) => if keys.contains(m_key) { return true }
     None => ()
   }
   default && self.uf_default_for(m)
+}
+
+/// Whether a subscription of id `pid` reports Ultrafast for `model` (`ultrafastModel` of its list).
+fn ChooseOvIndex::uf_of(self : ChooseOvIndex, pid : String, model : Option[String]) -> Bool {
+  match model {
+    Some(x) => self.uf_of_key(pid, x, present::model_key(x))
+    None => false
+  }
 }
 
 /// The default list's answer for model `m`: `present::offers_ultrafast` of one subscription reporting none.
@@ -128,14 +132,19 @@ fn ChooseOvIndex::uf_default_for(self : ChooseOvIndex, m : String) -> Bool {
 
 /// `present::offers_ultrafast(overview, model, accounts, allowed)` of the overview indexed.
 fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
-  if accounts.length() == 0 || model.is_none() {
+  let m = match model {
+    Some(x) => x
+    None => return false
+  }
+  if accounts.length() == 0 {
     return false
   }
+  let m_key = present::model_key(m)
   let allowed_set : Option[Map[String, Bool]] = match allowed {
     Some(a) => {
-      let m : Map[String, Bool] = Map::new()
-      for k in 0..<a.length() { m.set(a[k], true) }
-      Some(m)
+      let set : Map[String, Bool] = Map::new()
+      for k in 0..<a.length() { set.set(a[k], true) }
+      Some(set)
     }
     None => None
   }
@@ -144,8 +153,8 @@ fn ChooseOvIndex::uf_offers(self : ChooseOvIndex, model : Option[String], accoun
       Some(x) => x
       None => continue
     }
-    match allowed_set { Some(m) => if !m.contains(id) { continue }; None => () }
-    if self.uf_of(id, model) {
+    match allowed_set { Some(set) => if !set.contains(id) { continue }; None => () }
+    if self.uf_of_key(id, m, m_key) {
       return true
     }
   }
@@ -172,6 +181,7 @@ fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json]
   if codex.length() == 0 {
     return (false, false, true)
   }
+  let m_key = present::model_key(id)
   let picked = self.uf_offered_for(codex, id, asked, multi)
   let can = picked || self.uf_offers(Some(id), codex)
   if !picked {
@@ -180,7 +190,7 @@ fn ChooseOvIndex::uf_codex(self : ChooseOvIndex, codex : Array[base_codec::Json]
   // (each account alone: one that offers none for it falls back; one without an id is asked as `""`)
   for a in 0..<codex.length() {
     let off = match cj_string(codex[a], "id") {
-      Some(aid) => self.uf_of(aid, Some(id))
+      Some(aid) => self.uf_of_key(aid, id, m_key)
       None => self.uf_offers(Some(id), codex, allowed=Some([""]))
     }
     if !off {
