@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "readops_core"
 import "sql_db"
 import "station_drivers"
 import "station_common"
@@ -208,23 +209,79 @@ fn peer_opened_answer(db : sql_db::Db, cloud : base_codec::Json, ws : String, ke
   ]))
 }
 
+/// The row a parent here kept of the chat `ask` tells of (`session.notice` from station `peer`), as it is after this:
+/// one naming `peer` (or, opened here and handed away, '' with `peer` where it went: `handed_over`), else one naming a
+/// station the chat says it came from (`cameFrom`: handed on since, from station to station, none of them telling this
+/// one), which is made to name `peer` (session.notice of store.ts `settled`, FB-109). Its `link` becomes the chat's on
+/// `peer` (`opened_link_of`). None: the parent opened no such chat that went there.
+fn opened_notice_record(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[Option[Map[String,base_codec::Json]],sql_db::SqlError] {
+  let parent = field(ask,"to")
+  let child = field(ask,"session")
+  let rows = db.all("SELECT o.child_station,o.title,o.link,o.led,(SELECT h.station FROM handed_over h WHERE h.session=o.child) handed FROM opened_chats o JOIN sessions s ON s.key=o.parent WHERE o.parent=?1 AND o.child=?2 AND o.parent_station='' AND COALESCE(s.ws,?4)=?3 ORDER BY o.created_at,o.rowid",[
+    base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(ws),base_codec::json_str(field(cloud,"workspace")),
+  ])?
+  if peer == "" { return Ok(None) }
+  let at = fn(r : Map[String,base_codec::Json]) -> String {
+    let st = text_column(r,"child_station")
+    if st != "" { st } else { text_column(r,"handed") }
+  }
+  let came : Array[String] = []
+  for v in values(prop(ask,"cameFrom")) { match v { Str(st) => came.push(st); _ => () } }
+  // (as store.ts `openedFor`: the row naming `peer` first, else the first naming a station it came from)
+  let mut found : Option[Map[String,base_codec::Json]] = None
+  for r in rows { if at(r) == peer { found = Some(r); break } }
+  if found.is_none() {
+    for r in rows { let st = at(r); if st != "" && came.contains(st) { found = Some(r); break } }
+  }
+  let row = match found { Some(r) => r; None => return Ok(None) }
+  let was = text_column(row,"child_station")
+  let located = at(row)
+  // (one opened here and handed to `peer` keeps naming it '': this station's `handed_over` says where it went)
+  let now_station = if located == peer { was } else { peer }
+  let link = opened_link_of(cloud,ws,peer,child,field(ask,"link"))
+  let now_link = if link != "" { link } else { text_column(row,"link") }
+  if now_station != was || now_link != text_column(row,"link") {
+    let now_j = base_codec::json_str(now_station)
+    let child_j = base_codec::json_str(child)
+    db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      if now_station != was { let _ = t.run("DELETE FROM opened_chats WHERE child_station=?1 AND child=?2",[now_j,child_j])? }
+      let _ = t.run("UPDATE opened_chats SET child_station=?1,link=?2 WHERE child_station=?3 AND child=?4",[now_j,nullable_text(now_link),base_codec::json_str(was),child_j])?
+      Ok(())
+    })?
+  }
+  let out = Map::new()
+  out.set("child_station",base_codec::json_str(now_station))
+  out.set("title",sql_db::row_val(row,"title"))
+  out.set("link",nullable_text(now_link))
+  out.set("led",sql_db::row_val(row,"led"))
+  Ok(Some(out))
+}
+
+/// Chat `child`'s link on station `peer` in workspace `ws`: `given` where it names it so (`…/o/<ws>/<peer>/<child>`),
+/// else what this station's origin makes of it ('' with none).
+fn opened_link_of(cloud : base_codec::Json, ws : String, peer : String, child : String, given : String) -> String {
+  let tail = "/o/" + readops_core::encode_uri_component(ws) + "/" + readops_core::encode_uri_component(peer) + "/" + readops_core::encode_uri_component(child)
+  if (given.starts_with("https://") || given.starts_with("http://")) && given.ends_with(tail) && !given.slice(0, given.length() - tail.length()).contains("/o/") { return given }
+  if field(cloud,"origin") == "" || ws == "" { return "" }
+  handoff_session_link(cloud,ws,peer,child)
+}
+
 fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"to")
   let child = field(ask,"session")
-  let args = [base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(peer),base_codec::json_str(ws),base_codec::json_str(field(cloud,"workspace"))]
   match local_opener_move(r.db,parent,field(cloud,"workspace"),ws)? {
     Some(station) => return Ok(base_codec::json_obj([("told",base_codec::json_bool(false)),("movedTo",base_codec::json_str(station))]))
     None => ()
   }
   let state = field(ask,"state")
   if !["all_done","need_human","failed","stopped"].contains(state) { return Err(reject("state must be all_done, need_human, failed or stopped")) }
-  let record = match r.db.first("SELECT o.child_station,o.title,o.link,o.led FROM opened_chats o JOIN sessions s ON s.key=o.parent WHERE o.parent=?1 AND o.child=?2 AND o.parent_station='' AND COALESCE(s.ws,?5)=?4 AND (o.child_station=?3 OR (o.child_station='' AND EXISTS (SELECT 1 FROM handed_over h WHERE h.session=o.child AND h.station=?3))) LIMIT 1",args)? {
+  let record = match opened_notice_record(r.db,cloud,ws,peer,ask)? {
     Some(row) => row
     None => return Err(reject(parent+" opened no chat "+child+" on that station"))
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let set = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  let set = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)])?
   // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
   if set > 0 { r.events.changed([comma_session_row(parent)]) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))

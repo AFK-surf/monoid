@@ -131,6 +131,27 @@ fn step_follow_opener(
   else { on_remote(note,moved,hops) }
 }
 
+/// The stations chat `child` was on before this one (`here`): those its handoffs' chains name, the one it began on and the
+/// one it came from (a chain's file may be gone, a move keeps none). Its opener's station, whose row of it may name any
+/// of them (it was told of none of its handoffs), takes the chat as on this station by them (`peer_notice`'s
+/// `cameFrom`; store.ts `cameFrom`).
+fn opener_came_from(db : sql_db::Db, data : String, here : String, child : String) -> Array[String] {
+  let out : Array[String] = []
+  let add = fn(st : String) -> Unit { if st != "" && st != here && !out.contains(st) { out.push(st) } }
+  match handoff_read_json(handoff_in_path(data, child)) {
+    Some(m) if field(m, "session") == child => { for hop in values(prop(m, "chain")) { add(field(hop, "station")) } }
+    _ => ()
+  }
+  match db.first("SELECT began_on, came_from FROM sessions WHERE key=?1", [base_codec::json_str(child)]) {
+    Ok(Some(r)) => {
+      add(text_column(r, "began_on"))
+      add(text_column(r, "came_from"))
+    }
+    _ => ()
+  }
+  out
+}
+
 fn opener_remote_check(note : OpenerNotice, hops : Int) -> Option[String] {
   if hops >= OPENER_MOVED_HOPS { return Some("the opener moved through more than four stations") }
   if note.workspace == "" || note.workspace == "*" { return Some("workspace membership required") }
@@ -176,9 +197,13 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
     None => ()
   }
   let plane = match self.plane { Some(p) => p; None => { self.opener_not_told(turn,note.child,"this station is not on the mesh"); return } }
+  let came_from : Array[base_codec::Json] = []
+  for st in opener_came_from(self.db,self.data,note.own,note.child) { came_from.push(base_codec::json_str(st)) }
   let request = base_codec::json_obj([
     ("method",base_codec::json_str("session.notice")),("session",base_codec::json_str(note.child)),("to",base_codec::json_str(note.parent)),
     ("state",base_codec::json_str(note.state)),("words",nullable_text(note.words)),("title",base_codec::json_str(note.title)),
+    ("link",nullable_text(note.link)),
+    ("cameFrom",base_codec::json_arr(came_from)),
   ])
   let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match result {

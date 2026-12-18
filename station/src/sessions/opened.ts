@@ -28,7 +28,7 @@ import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts"
 import { sameModel } from "./config.ts";
 import { contextAsked } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
-import { STATION_AUTHOR } from "../store/rows.ts";
+import { type Opened, STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
 
 type Json = any;
@@ -587,11 +587,14 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
     station = handed.station;
     hub.store.setOpenerStation(key, station);
   }
+  const cameFrom = hub.store.cameFrom(key, hub.station());
   const call = peersOf(hub, key);
   const tell = async () => {
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     for (let hop = 0; hop < MOVED_HOPS; hop++) {
-      const answer = await call(station, { method: NOTICE, session: key, to: opener.parent, state, words, title });
+      // (with its link here and the station it came from, for an opener's station that heard of no hand-over of it
+      // since it opened it: `noticeForPeer`, the Pion station's `opener_came_from`)
+      const answer = await call(station, { method: NOTICE, session: key, to: opener.parent, state, words, title, link, cameFrom });
       const moved = typeof answer?.movedTo === "string" && answer.movedTo !== "" ? (answer.movedTo as string) : null;
       if (moved === null) return;
       const self = moved === hub.station();
@@ -616,6 +619,32 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
   });
 }
 
+/// The row session `parent` here kept of chat `child`, as it is after a notice of it from station `peer`: one naming
+/// `peer` (or one opened here and handed to `peer` since, still this station's own, ''), else one naming a station the
+/// notice says the chat came from (`cameFrom`: handed on since, from station to station, none of them telling this one,
+/// FB-109), made to name `peer`. Its link becomes the chat's on `peer` where the notice gives it (`linkOn`).
+/// Pion: peer_chat_writes.pion `opened_notice_record`.
+function openedFor(hub: Hub, peer: string, parent: string, child: string, request: Json, ws: string | null): Opened | null {
+  const rows = hub.store.openedBy(parent).filter((o) => o.child === child);
+  const at = (o: Opened) => (o.childStation !== "" ? o.childStation : (hub.store.handedTo(child)?.station ?? ""));
+  const cameFrom: string[] = Array.isArray(request?.cameFrom) ? request.cameFrom.filter((s: unknown) => typeof s === "string" && s !== "") : [];
+  const record = rows.find((o) => at(o) === peer) ?? rows.find((o) => at(o) !== "" && cameFrom.includes(at(o)));
+  if (!record || peer === "") return null;
+  // (one opened here and handed to `peer` keeps naming it '': this station's `handed_over` says where it went)
+  const station = at(record) === peer ? record.childStation : peer;
+  const link = linkOn(request?.link, ws ?? hub.workspaces()[0] ?? "", peer, child) ?? record.link;
+  if (station === record.childStation && link === record.link) return record;
+  hub.store.rehomeOpened(record.childStation, child, station, link);
+  return { ...record, childStation: station, link };
+}
+
+/// `given` where it is chat `child`'s link on station `peer` in workspace `ws` (`…/o/<ws>/<peer>/<child>`), else null.
+function linkOn(given: unknown, ws: string, peer: string, child: string): string | null {
+  if (typeof given !== "string" || !/^https?:\/\//.test(given)) return null;
+  const tail = `/o/${encodeURIComponent(ws)}/${encodeURIComponent(peer)}/${encodeURIComponent(child)}`;
+  return given.endsWith(tail) && !given.slice(0, -tail.length).includes("/o/") ? given : null;
+}
+
 /// How a turn of a chat this station's session opened on station `peer` ended (`settled` there), told in workspace `ws`
 /// (the opener's; null: any).
 export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string | null = null): Json {
@@ -629,8 +658,7 @@ export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string 
   if (ws !== null && !hub.inWorkspace(parent, ws)) throw new Error(`${parent} opened no chat ${child} on that station`);
   const state = request?.state;
   if (!["all_done", "need_human", "failed", "stopped"].includes(state)) throw new Error("state must be all_done, need_human, failed or stopped");
-  // (or one opened here and handed to that station since: its row here still names it this station's own, '')
-  const record = hub.store.openedBy(parent).find((o) => o.child === child && (o.childStation === peer || (o.childStation === "" && hub.store.handedTo(child)?.station === peer)));
+  const record = openedFor(hub, peer, parent, child, request, ws);
   if (!record) throw new Error(`${parent} opened no chat ${child} on that station`);
   // (handed to a person since: its opener hears no more of it, as the Pion station does (peer_chat_writes.pion))
   if (record.led === false) return { told: false };

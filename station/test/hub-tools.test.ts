@@ -1867,6 +1867,42 @@ test("a chat opened here and moved to another station since: that station tells 
   await near.close();
 });
 
+test("a chat opened on another station and handed on from there since: its opener here takes the station it is on now by cameFrom", async () => {
+  // (L -> A -> B, L -> A -> B -> C: the opener's station heard of none of its hand-overs, its row still naming A)
+  const near = new Rig({ link: true });
+  const a = say("<@UBOT> lead a drill");
+  await near.accept(a);
+  await settle();
+  const keyA = sessionKey("cl", "C1", a.threadTs);
+  const child = "chat:c-tri";
+  const ws = near.hub.workspaces()[0] ?? "";
+  const on = (station: string) => `https://still.fail/o/${encodeURIComponent(ws)}/${encodeURIComponent(station)}/${encodeURIComponent(child)}`;
+  near.store.insertOpened({ childStation: "mid", child, parentStation: "", parent: keyA, key: "tri", title: "三角", link: on("mid"), led: true });
+  // Not from a station it does not say it came from.
+  assert.throws(() => noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done" }), /opened no chat/);
+  assert.throws(() => noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done", cameFrom: ["other"] }), /opened no chat/);
+  // A link naming another station is not taken.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "need_human", words: "选哪个", cameFrom: ["mid"], link: on("evil") }), { told: true });
+  assert.equal(near.store.openedRecord("mid", child), null);
+  assert.equal(near.store.openedRecord("far", child)?.link, on("mid"));
+  assert.equal(near.store.openedRecord("far", child)?.state, "need_human");
+  // Its link on that station is.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done", link: on("far") }), { told: true });
+  assert.equal(near.store.openedRecord("far", child)?.link, on("far"));
+  // Handed on again (far -> last) before telling: the chain it says takes it there.
+  assert.throws(() => noticeForPeer(near.hub, "last", { session: child, to: keyA, state: "all_done", cameFrom: ["mid"] }), /opened no chat/);
+  assert.deepEqual(noticeForPeer(near.hub, "last", { session: child, to: keyA, state: "all_done", cameFrom: ["mid", "far"], link: on("last") }), { told: true });
+  assert.deepEqual(near.store.openedBy(keyA).map((o) => [o.childStation, o.link, o.led]), [["last", on("last"), true]]);
+  await settle();
+  const told = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
+  assert.ok(matches(told, ["三角", "asks you", "选哪个", on("last")]), told);
+  // What a chat here says it came from: the station it began on and the one it came from, each once, never this one.
+  near.store.db.prepare("UPDATE sessions SET began_on = 'mid', came_from = 'far' WHERE key = ?").run(keyA);
+  assert.deepEqual(near.store.cameFrom(keyA, "here"), ["mid", "far"]);
+  assert.deepEqual(near.store.cameFrom(keyA, "far"), ["mid"]);
+  await near.close();
+});
+
 test("an agent opens a chat with a preset as a person would in the app: taken as it is, nothing given beside what it names", async () => {
   const near = new Rig({ link: true });
   near.edit((raw) => {

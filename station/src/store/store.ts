@@ -2722,6 +2722,26 @@ export class Store {
     this.#run("UPDATE opened_chats SET parent_station = ? WHERE child_station = '' AND child = ?", parentStation, child);
   }
 
+  /// The stations session `key` was on before this one, as far as its row says: the one it began on (`began_on`) and
+  /// the one it came from (`came_from`), each once, none this one (`here`). What a notice to its opener says it came
+  /// from (sessions/opened.ts `settled`; Pion opener_notice.pion `opener_came_from`).
+  cameFrom(key: string, here: string | null): string[] {
+    const r = this.#one("SELECT began_on, came_from FROM sessions WHERE key = ?", key);
+    const out: string[] = [];
+    for (const st of [r?.began_on, r?.came_from]) if (typeof st === "string" && st !== "" && st !== here && !out.includes(st)) out.push(st);
+    return out;
+  }
+
+  /// Says chat `child`, which this station's row named on `was` ('' this one's own), is on `station` now at `link` (a
+  /// notice from there said it came from `was`: sessions/opened.ts `noticeForPeer`). Pion: peer_chat_writes.pion
+  /// `opened_notice_record`.
+  rehomeOpened(was: string, child: string, station: string, link: string | null): void {
+    this.#tx(() => {
+      if (was !== station) this.#run("DELETE FROM opened_chats WHERE child_station = ? AND child = ?", station, child);
+      this.#run("UPDATE opened_chats SET child_station = ?, link = ? WHERE child_station = ? AND child = ?", station, link, was, child);
+    });
+  }
+
   /// An `opened_chats` row by `(childStation, child)`, if present.
   openedRecord(childStation: string, child: string): Opened | null {
     const r = this.#one("SELECT * FROM opened_chats WHERE child_station = ? AND child = ?", childStation, child);
