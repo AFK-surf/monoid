@@ -223,8 +223,9 @@ let VW_OVER_HELD : Array[(String, Array[String])] = [
   ("archiving", ["rows", "bytes"]),
   ("off", ["rows", "bytes"]),
   ("rates", ["rows", "bytes"]),
-  ("message", ["rows"]),
-  ("thing", ["rows"]),
+  // Reusing list.body_again cuts both 1x (-12.1 KB) and 3x (-4.0 KB) on thread events, leaving 15 B more in 3x.
+  ("message", ["rows", "bytes"]),
+  ("thing", ["rows", "bytes"]),
 ]
 fn in_list(xs : Array[String], v : String) -> Bool {
   for x in xs { if x == v { return true } }

@@ -31,7 +31,7 @@ test "call refresh: a yielded page and a different account never cover the call"
   }
 }
 
-fn refresh_scene(online : Bool) -> RuntimeSession {
+fn refresh_scene_with_ran(online : Bool) -> (RuntimeSession, Array[String]) {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
@@ -62,7 +62,11 @@ fn refresh_scene(online : Bool) -> RuntimeSession {
   let _ = drain_and_emit(sess)
   pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
   fsl_wakes(sess)
-  sess
+  (sess, sqlite.ran)
+}
+
+fn refresh_scene(online : Bool) -> RuntimeSession {
+  refresh_scene_with_ran(online).0
 }
 
 fn refresh_open(id : Int, name : String, station : String, params : String) -> Unit {
@@ -139,5 +143,71 @@ test "call refresh: bad parameters leave pages alone, offline reads park and ove
     emit_topic_refresh(sess, "chat")
     must_hold(emitted_text() == "", "stale page " + emitted_text())
   }
+  set_current_session(None)
+}
+
+test "call refresh: ordinary chat.send reuses chats list body with 0 SQL while decision.answer rebuilds card badge" {
+  let (sess, ran) = refresh_scene_with_ran(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let row_plain = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-42\"}]}")
+  let row_card = rh_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"unread\":1,\"agents\":[{\"key\":\"chat:c-43\"}],\"card\":{\"seq\":1,\"card\":{\"type\":\"options\",\"question\":\"Go?\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Go?\",\"authorName\":\"agent\",\"ts\":\"10\"}}}")
+  must_hold(ev.apply_snapshot(base_codec::json_arr([row_plain, row_card])) is sql::SqlResult::Ok(_), "snapshot with plain and card")
+  must_hold(ev.put_thread_one(rh_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-43\"}]}")), "thread 43")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
+  fsl_wakes(sess)
+  let init_chats = emitted_text()
+  must_hold(init_chats.contains("\"c-42\"") && init_chats.contains("\"c-43\""), "initial chats subscribed: " + init_chats)
+
+  // Ordinary chat.send on thread 42 (no card): refresh:chats reuses cached body via body_again with 0 chat-list SQL reads
+  ran.clear()
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":31,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"thread\":42,\"text\":\"plain note\",\"clientKey\":\"ck-plain-1\"}}")
+  fsl_wakes(sess)
+  must_hold(emitted_text().contains("\"ok\""), "chat.send ok")
+  let mut list_sql = 0
+  let seen_list : Array[String] = []
+  for q in ran {
+    if q.contains("FROM chat_row") || q.contains("FROM chat INDEXED BY chat_recent") || q.contains("FROM chat_counts") || q.contains("FROM pending") || q.contains("FROM changing") {
+      list_sql += 1
+      seen_list.push(q)
+    }
+  }
+  must_hold(list_sql == 0, "ordinary chat.send must reuse chats body with 0 list SQL, got " + list_sql.to_string() + ": " + seen_list.join(" | "))
+
+  // Compare with forced full rebuild: byte-identical chats payload (no emission)
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  must_hold(emitted_text() == "", "cached chats matches full rebuild byte-for-byte: " + emitted_text())
+
+  // decision.answer on thread 43: asks_hold becomes false, so chats rebuilds and clears the card badge
+  pion_rt_test_emitted_clear()
+  pf_send("{\"id\":32,\"call\":\"decision.answer\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"seq\":1,\"option\":\"OK\",\"idem\":\"ck-ans-43\"}}")
+  fsl_wakes(sess)
+  let ans_out = emitted_text()
+  must_hold(ans_out.contains("\"ok\""), "decision.answer ok: " + ans_out)
+  must_hold(ans_out.contains("\"id\":30"), "decision.answer updates chats subscriber to clear card badge: " + ans_out)
+  set_current_session(None)
+}
+
+test "call refresh: synchronous workspaceMarks follower drops queued unfiltered duplicate" {
+  let sess = refresh_scene(true)
+  sess.refreshes.let_go()
+  sess.refreshes.epoch = sess.core.account_epoch
+  refresh_later(sess, "workspaceMarks")
+  refresh_later(sess, "chat", only=Some(fn(_t) { true }))
+  must_hold(sess.refreshes.left() == 2, "two queued refreshes")
+  drop_queued_whole_refresh(sess, "workspaceMarks")
+  must_hold(sess.refreshes.left() == 1, "unfiltered workspaceMarks dropped, filtered chat kept")
+  must_hold(sess.refreshes.waiting[sess.refreshes.head].name == "chat", "remaining item is chat")
+  // Filtered workspaceMarks must NOT be dropped
+  refresh_later(sess, "workspaceMarks", only=Some(fn(_t) { true }))
+  drop_queued_whole_refresh(sess, "workspaceMarks")
+  must_hold(sess.refreshes.left() == 2, "filtered workspaceMarks preserved")
+  sess.refreshes.let_go()
   set_current_session(None)
 }

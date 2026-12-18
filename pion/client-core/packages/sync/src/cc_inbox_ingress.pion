@@ -172,6 +172,7 @@ fn ClientCore::inbox_auto_keep_chat(
   seq~ : Option[Int64] = None,
   only_if_marked~ : Bool = false,
   from_attend~ : Bool = false,
+  cache~ : Option[SendTargetCache] = None,
 ) -> Unit {
   if !self.inbox_feature_enabled() {
     return
@@ -187,13 +188,22 @@ fn ClientCore::inbox_auto_keep_chat(
     Some(s) => s
     None => return
   }
-  let rec = match store::get_chat_by_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return
-  }
-  let raw = match base_codec::json_parse(rec.json) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return
+  let (rec, raw) = match cache {
+    Some(c) if c.station == station && c.thread == thread => match c.chat_active_json(self.db) {
+      sql::SqlResult::Ok(Some(pair)) => pair
+      _ => return
+    }
+    _ => {
+      let rec = match store::get_chat_by_thread(self.db, station, thread) {
+        sql::SqlResult::Ok(Some(r)) => r
+        _ => return
+      }
+      let raw = match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => return
+      }
+      (rec, raw)
+    }
   }
   if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
     return

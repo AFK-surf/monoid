@@ -103,6 +103,50 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
   self.own_ran = 0
 }
 
+/// Whether a queued `FrameRefresh` is an unfiltered whole-topic refresh of `name`.
+fn is_unfiltered_whole_refresh(r : FrameRefresh, name : String) -> Bool {
+  r.name == name && r.lists.is_none() && r.only.is_none() && r.changed_keys.is_none() && !r.header_only &&
+  r.touched_threads.is_none() && r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() &&
+  !r.deferred_only && !r.dirty_pages && r.only_sub_ids.is_none() && !r.skip_core_deltas && !r.place_only
+}
+
+/// Drop queued unfiltered whole-topic refreshes for `name` after a synchronous full `emit_topic_refresh(sess, name)`
+/// has already run on the same account epoch (avoids a duplicate refresh on the next wake).
+fn drop_queued_whole_refresh(sess : RuntimeSession, name : String) -> Unit {
+  let q = sess.refreshes
+  if q.epoch != sess.core.account_epoch || q.head >= q.waiting.length() {
+    return
+  }
+  let mut any = false
+  for i in q.head..<q.waiting.length() {
+    if is_unfiltered_whole_refresh(q.waiting[i], name) {
+      any = true
+      break
+    }
+  }
+  if !any { return }
+  let kept : Array[FrameRefresh] = []
+  let mut new_own_from = q.own_from
+  for i in q.head..<q.waiting.length() {
+    if is_unfiltered_whole_refresh(q.waiting[i], name) {
+      if new_own_from >= 0 && i < new_own_from {
+        new_own_from -= 1
+      }
+    } else {
+      kept.push(q.waiting[i])
+    }
+  }
+  if new_own_from >= 0 {
+    new_own_from -= q.head
+    if new_own_from < 0 { new_own_from = 0 }
+    if new_own_from > kept.length() { new_own_from = kept.length() }
+  }
+  q.waiting.clear()
+  for r in kept { q.waiting.push(r) }
+  q.head = 0
+  q.own_from = new_own_from
+}
+
 /// How many wait.
 fn FrameRefreshes::left(self : FrameRefreshes) -> Int {
   self.waiting.length() - self.head
