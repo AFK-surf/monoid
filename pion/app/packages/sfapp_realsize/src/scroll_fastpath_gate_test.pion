@@ -432,8 +432,9 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
 }
 
 ///|
-// (measured 2026-12-18: rest 529 drawn, 155 off the window, 6.01 MP other, 0.20 glass; dragged and flung at most 538
-// off it; 60 frames: 51 shifted, 7 whole, whole for diff 3, list 5, rebind 0, capture 0; flattened for its cycle mark alone)
+// (measured 2026-12-18 at invar 8be56038: rest 518 drawn, 144 off the window, 6.01 MP other, 0.20 glass; dragged and
+// flung 528 avg insts/frame, at most 212 off it; 60 frames: 51 shifted, 7 whole, whole for diff 2, list 5, rebind 0,
+// capture 0; flattened for its cycle mark alone)
 test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -442,10 +443,11 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   }
   // (the chat over Home: none of its list's titles but the chat's own)
   fp_at_most(over, "Home's titles shown", g.titles_shown, 2)
-  fp_at_most(over, "rest drawn", g.rest_tot, 550)
+  fp_at_most(over, "rest drawn", g.rest_tot, 535)
   // (the view's cull keeps rows above the window drawn)
-  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 160)
-  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 555)
+  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 150)
+  fp_at_most(over, "drawn a frame dragged", g.avg_insts, 550)
+  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 230)
   fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.2)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.25)
   fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 48)
@@ -459,8 +461,9 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
 }
 
 ///|
-// (measured 2026-12-18: rest 510 drawn, 154 off the window, 4.43 MP other, 0.93 glass; dragged and flung at most 312
-// off it; 60 frames: 39 shifted, 21 whole, whole for diff 12, list 6, rebind 0, capture 3; flattened under its lens alone)
+// (measured 2026-12-18 at invar 8be56038: rest 356 drawn, 0 off the window, 4.43 MP other, 0.93 glass; dragged and
+// flung 480 avg insts/frame, at most 242 off it; 60 frames: 44 shifted, 16 whole, whole for diff 9, list 4, rebind 0,
+// capture 3; flattened under its lens alone)
 test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
   let g = fp_run(false, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -468,26 +471,26 @@ test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
     over.push("drawn in Comma's look")
   }
   fp_at_most(over, "Home's titles shown", g.titles_shown, 2)
-  fp_at_most(over, "rest drawn", g.rest_tot, 530)
-  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 160)
-  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 325)
+  fp_at_most(over, "rest drawn", g.rest_tot, 380)
+  fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 8)
+  fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 265)
   fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.6)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 1.0)
-  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 37)
-  fp_at_most(over, "frames painted whole", g.whole_dirty, 23)
-  fp_at_most(over, "whole for diff", g.dmg_diff, 13)
-  fp_at_most(over, "whole for the list", g.dmg_list, 7)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 42)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 18)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 10)
+  fp_at_most(over, "whole for the list", g.dmg_list, 5)
   fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
   // (the glass captured again as the ride ends)
-  fp_at_most(over, "whole for capture", g.dmg_capture, 4)
+  fp_at_most(over, "whole for capture", g.dmg_capture, 3)
   fp_blocks_known(over, g, [fp_lens])
   fp_held("351×805 Liquid Glass chat", g, over)
 }
 
 ///|
-// (measured 2026-12-18, once off-window columns were culled and glass captures cut: the chat's page dragged 60 frames
-// 1820 drawn a frame, 28 whole, capture 1, painted anew a column off the window and flattened its lens's; the side by
-// side at rest 682 drawn, 10 right of the window, 4 glass, dragged 772 drawn a frame, falling back for those two and a
+// (measured 2026-12-18 at invar 8be56038: the chat's page at rest 755 drawn, 55 right of the window, dragged 60 frames
+// 935 drawn a frame, 29 whole, capture 2, painted anew a column off the window and flattened its lens's; the side by
+// side at rest 638 drawn, 10 right of the window, 4 glass, dragged 732 drawn a frame, falling back for those two and a
 // cycle mark)
 test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glass" {
   let page = fp_run(false, 692.0, 763.0, "page")
@@ -497,8 +500,10 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
   }
   // (the chat's page opened whole, the list beside it gone off the window: not the side by side it was tapped open from)
   fp_at_most(page_over, "Home's titles shown", page.titles_shown, 2)
+  fp_at_most(page_over, "rest drawn", page.rest_tot, 790)
+  fp_at_most(page_over, "rest right of the window", page.off_r, 65)
   fp_at_most(page_over, "whole for capture", page.dmg_capture, 2)
-  fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 1850)
+  fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
   fp_at_most(page_over, "frames painted whole", page.whole_dirty, 32)
   fp_blocks_known(page_over, page, [fp_clip_off, fp_lens])
   fp_held("692×763 chat's page", page, page_over)
