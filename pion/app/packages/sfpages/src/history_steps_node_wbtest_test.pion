@@ -328,7 +328,7 @@ test "history turn divider shows deduplicated time only, breaks rail on silent t
   let limit_line = "You've hit your Fable limit · resets Nov 20, 08:00"
   let items : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("11/14 17:10"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：group: accounts on the page")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1-txt")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)])), ("work", codec::Json::True), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("line", codec::Json::String(limit_line)), ("text", codec::Json::String(limit_line)), ("subagent", codec::Json::False)])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t2")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_new())), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：Review base-bind change")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t3")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("17:23"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("Your turn ended without a state.")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([]))])))])))]))]
   let hist : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("已到会话开头")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
-  let (_, rows) = steps_rows_of(Some(hist), items, false)
+  let (_, rows) = steps_rows_of(Some(hist), collections::arr_map(items, fn(j) { sfbase::HistoryItem::Json(j) }), false)
   if !(rows.length() == 5) { panic("assert_eq failed at history_steps_node_wbtest.mbt:515") }
   match rows[2] {
     .Item(_, cont1) => {
@@ -1167,7 +1167,7 @@ test "history waits keep their time and original text across recycled rows" {
   let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
-  assert_ok(steps_row_shape(Some(.Item(items[0], true)), "ws/st1", "waits") == Some(63), "short wait uses shape 21")
+  assert_ok(steps_row_shape(Some(.Item(sfbase::HistoryItem::Json(items[0]), true)), "ws/st1", "waits") == Some(63), "short wait uses shape 21")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
@@ -1353,7 +1353,7 @@ test "history recycled task icons follow failure and recovery" {
       let row = fn(k : String) {
         let failed = k == "failed"
         let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"received\",\"content\":{\"tasks\":[{\"text\":\"\{k}\",\"agent\":\{agent},\"failed\":\{failed}}]}}}")
-        Some(StepsRow::Item(item, true))
+        Some(StepsRow::Item(sfbase::HistoryItem::Json(item), true))
       }
       assert_ok(steps_row_shape(row("failed"), "ws/st1", "test") == Some(if agent { 15 } else { 18 }), "pooled task")
       root.box(fn(slot) {
@@ -1384,7 +1384,7 @@ test "history waits restart the clock on reassignment and finish on the same key
     let limit = if first { 90 } else { 30 }
     let until = if done.get() { "72000" } else { "null" }
     let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"\{k}, limit \{limit}s\",\"wait\":{\"what\":\"\{k}\",\"since\":\{since},\"seconds\":\{limit},\"until\":\{until}}}}}")
-    Some(StepsRow::Item(item, false))
+    Some(StepsRow::Item(sfbase::HistoryItem::Json(item), false))
   }
   assert_ok(steps_row_shape(row("first"), "ws/st1", "test") == Some(93), "live wait pool")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=300.0, platform=2, tree=fn(root) {
@@ -1393,7 +1393,7 @@ test "history waits restart the clock on reassignment and finish on the same key
     root.box(fn(slot) {
       steps_reused_row_node(slot, src, "ws/st1", "test", row, fn() { key.get() }, signals::signal(""), tips, fn(v, picked) {
         guard picked is .Item(item, rail) else { panic("expected a wait") }
-        history_row_node(v, src, "ws/st1", "test", Some(item), rail, tips)
+        history_row_node(v, src, "ws/st1", "test", Some(item.json()), rail, tips)
       })
     }) |> ignore
   }, loc="src/sfpages/history_steps_node_wbtest_test.pion:clock")

@@ -5,21 +5,21 @@ import "codec"
 // item's `entries` its first and last), so no two hold one entry.
 
 ///|
-fn holding_items(ranges : Array[(Int, Int)]) -> Array[codec::Json] {
+fn holding_items(ranges : Array[(Int, Int)]) -> Array[sfbase::HistoryItem] {
   collections::arr_map(ranges, fn(r) {
     if r.0 < 0 {
       // an item without entries (a phase, a folded row's head)
-      sfpages_parse_json("{\"key\":\"x\"}")
+      sfbase::HistoryItem::Json(sfpages_parse_json("{\"key\":\"x\"}"))
     } else {
-      sfpages_parse_json("{\"key\":\"k\",\"entries\":[\{r.0},\{r.1}]}")
+      sfbase::HistoryItem::Json(sfpages_parse_json("{\"key\":\"k\",\"entries\":[\{r.0},\{r.1}]}"))
     }
   })
 }
 
 ///|
-fn holding_walk(loaded : Array[codec::Json], e : Int) -> Option[Int] {
+fn holding_walk(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
   for j in 0..<loaded.length() {
-    if collections::opt_map(entries_of(Some(loaded[j])), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) { return Some(j) }
+    if collections::opt_map(loaded[j].entries(), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) { return Some(j) }
   }
   None
 }

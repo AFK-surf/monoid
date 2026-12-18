@@ -642,7 +642,7 @@ fn new_runtime_session(
     station_online: Map::new(),
     runtime_subs: protocol::Subscriptions::new(),
     chat_emit_cache: core_bus::ChatEmitCache::new(),
-    router_typed: RouterTyped::{ job_logs: Map::new(), vault_uses: Map::new(), vault_items: Map::new(), drives: Map::new(), workloads: Map::new(), ws_records: Map::new(), notices: Map::new(), station_move: Map::new(), chat_things: Map::new(), chat_letters: Map::new(), archives: Map::new() },
+    router_typed: RouterTyped::{ job_logs: Map::new(), vault_uses: Map::new(), vault_items: Map::new(), drives: Map::new(), workloads: Map::new(), ws_records: Map::new(), notices: Map::new(), station_move: Map::new(), chat_things: Map::new(), chat_letters: Map::new(), archives: Map::new(), history: Map::new() },
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     asleep_calls: Map::new(),
