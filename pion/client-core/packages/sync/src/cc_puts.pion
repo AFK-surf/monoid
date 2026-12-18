@@ -485,8 +485,10 @@ fn ClientCore::profile_put_shown(self : ClientCore, station : String, p : base_c
 }
 
 /// Station `station`'s overview, or a part of it (an object of some of its fields), with what is put of it shown: each
-/// thing it has, but its profiles (each shown as it is read: `profile_shown`).
+/// thing it has, but its profiles (each shown as it is read: `profile_shown`); and its counts held over what is kept
+/// (`overview_readings.pion`), where it says them (`counts`, or a list part's `running`: `whole` false).
 fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base_codec::Json, whole : Bool = true) -> base_codec::Json {
+  let o = self.counts_held_shown(station, o, whole)
   if self.puts.shown.length() == 0 || !present::cj_is_obj(o) {
     return o
   }
@@ -541,6 +543,26 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
     }
   }
   out
+}
+
+/// `o` (the overview whole or a part of it, `whole` as `puts_overview_shown` says) with the counts held of `station`
+/// over it: its `counts` where it says them, a list part's `running` (`whole` false) where it says that. Nothing where
+/// none are held.
+fn ClientCore::counts_held_shown(self : ClientCore, station : String, o : base_codec::Json, whole : Bool) -> base_codec::Json {
+  let counts = match self.overview_readings.counts_of(self.db.id, station) {
+    Some(c) => c
+    None => return o
+  }
+  if !present::cj_is_obj(o) {
+    return o
+  }
+  if whole {
+    if present::cj_get(o, "counts").is_some() { present::cj_with(o, "counts", counts) } else { o }
+  } else if present::cj_get(o, "running").is_some() {
+    present::cj_with(o, "running", base_codec::json_get(counts, "running").unwrap_or(base_codec::Json::Null))
+  } else {
+    o
+  }
 }
 
 /// Station `station`'s agents' memory as last read (`GET /memory`), with what is put of its skills shown.

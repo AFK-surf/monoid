@@ -777,7 +777,7 @@ fn StationEvents::write_overview(
 ) -> sql::SqlResult[Int] {
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
-  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw) } else { (None, None, false, value) }
+  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw, events) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
   // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
   let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
@@ -1089,23 +1089,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     }
     None => ()
   }
-  if self.last_model_overview.is_none() {
-    let prev_obj = base_codec::json_obj(fields)
-    self.last_page_fields = Some(page_fields(prev_obj))
-    self.last_model_overview = Some(project_model_overview(prev_obj))
-    self.last_agent_overview = Some(project_agent_overview(prev_obj))
-    let (prev_borrow, memo) = project_borrow_overview_memo(prev_obj, None)
-    self.rd.borrow_memo = memo
-    self.last_borrow_overview = Some(prev_borrow)
-    // (where its parts are kept, what moved is told by their revisions: `write_overview`)
-    if !self.db.verified_tables.contains("station_part") {
-      self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
-      self.last_settings_overview = Some(project_settings_overview(prev_obj))
-      self.last_row_overview = Some(project_row_overview(prev_obj))
-      self.last_connects_overview = Some(project_connects_overview(prev_obj))
-    }
-    self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
-  }
+  self.page_baselines_of(kept, readings)
   self.woke.overview_dirty_gen += 1
   match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
   // (written whole with the readings it says now: none held over it after)
@@ -1120,6 +1104,29 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     sql::SqlResult::Err(_) => self.rd.let_go_kept()
   }
   wrote
+}
+
+/// The pages' baselines (`last_page_fields`, `last_model_overview` and the rest) made of the overview `kept` with its
+/// `readings` held over it, where none are held: what an overview written over it tells as moved is read against them.
+fn StationEvents::page_baselines_of(self : StationEvents, kept : Array[(String, base_codec::Json)], readings : Array[(String, base_codec::Json)]) -> Unit {
+  if self.last_model_overview.is_some() {
+    return
+  }
+  let prev_obj = base_codec::json_obj(overview_with_readings(kept, readings))
+  self.last_page_fields = Some(page_fields(prev_obj))
+  self.last_model_overview = Some(project_model_overview(prev_obj))
+  self.last_agent_overview = Some(project_agent_overview(prev_obj))
+  let (prev_borrow, memo) = project_borrow_overview_memo(prev_obj, None)
+  self.rd.borrow_memo = memo
+  self.last_borrow_overview = Some(prev_borrow)
+  // (where its parts are kept, what moved is told by their revisions: `write_overview`)
+  if !self.db.verified_tables.contains("station_part") {
+    self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+    self.last_settings_overview = Some(project_settings_overview(prev_obj))
+    self.last_row_overview = Some(project_row_overview(prev_obj))
+    self.last_connects_overview = Some(project_connects_overview(prev_obj))
+  }
+  self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
 }
 
 /// The overview kept, as last written or read here while this station's `overview` row is as it was then (nothing

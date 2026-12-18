@@ -359,12 +359,16 @@ fn StationEvents::overview_json_kept(self : StationEvents, db : sql::Sql) -> Opt
 ///   where no tag is kept: `overview_tag_let_go`).
 /// - Told (`overview`, no tag) unlike it in its readings alone (`overview_readings_of`): those held over it in their
 ///   place, as an `overview-patch` of them is, said by `overview_readings_changed`, its tag let go of.
+/// - Told (`overview`, no tag) unlike it in its profiles in their places (as many as kept) and else its readings alone,
+///   its station row proved as written here: written as such a patch is (`profiles_patch_held`), the profiles' slots
+///   alone, the readings held.
 fn StationEvents::overview_whole_shortcut(
   self : StationEvents,
   b : sql::Burst,
   value : base_codec::Json,
   overview_tag : Option[(String, String)],
   raw : Option[String],
+  events : Array[CoreEvent],
 ) -> (Option[sql::SqlResult[Int]], Option[Map[String, Option[base_codec::Json]]], Bool, base_codec::Json) {
   let next_fs = match value {
     base_codec::Json::Obj(fs) => fs
@@ -419,6 +423,10 @@ fn StationEvents::overview_whole_shortcut(
   if overview_tag.is_some() {
     return (None, Some(diff), true, taken)
   }
+  // (the pages' baselines let go of, `reset_state`: counts moved are written whole, the pages told as it fails open)
+  if self.last_page_fields.is_none() && diff.contains("counts") {
+    return (None, Some(diff), true, taken)
+  }
   match overview_readings_of(prev_fs, diff) {
     Some(moved) => {
       match self.overview_tag_let_go(b) {
@@ -431,7 +439,17 @@ fn StationEvents::overview_whole_shortcut(
       }
       (Some(sql::SqlResult::Ok(0)), None, true, value)
     }
-    None => (None, Some(diff), true, taken)
+    None => {
+      // (its profiles moved in their places beside its readings alone: written as a patch of them is)
+      if diff.contains("profiles") {
+        self.page_baselines_of(prev_fs, held)
+        match self.profiles_patch_held(b, prev_fs, held, diff, events, whole=true) {
+          Some(r) => return (Some(r), None, true, value)
+          None => ()
+        }
+      }
+      (None, Some(diff), true, taken)
+    }
   }
 }
 
@@ -713,7 +731,8 @@ fn StationEvents::station_row_holds(self : StationEvents, db : sql::Sql, split :
 /// An `overview-patch` moving its profiles in their places (as many as kept) and else its readings alone
 /// (`overview_readings_of`) over the overview `kept`, its station row proved as it is (`station_row_holds`): the
 /// profiles' slots written, the `station` row not, the readings held over `kept` (those `edits` leave of `readings`,
-/// those it moves) and never written into it. None where it is not such a patch: written whole, the readings with it.
+/// those it moves; told `whole`, those it moves alone) and never written into it. None where it is not such a patch:
+/// written whole, the readings with it.
 fn StationEvents::profiles_patch_held(
   self : StationEvents,
   b : sql::Burst,
@@ -721,6 +740,7 @@ fn StationEvents::profiles_patch_held(
   readings : Array[(String, base_codec::Json)],
   edits : Map[String, Option[base_codec::Json]],
   events : Array[CoreEvent],
+  whole : Bool = false,
 ) -> Option[sql::SqlResult[Int]] {
   let ps = match edits.get("profiles") {
     Some(Some(base_codec::Json::Arr(ps))) => ps
@@ -745,9 +765,12 @@ fn StationEvents::profiles_patch_held(
   let disk = overview_with_edits(kept, only)
   let value = base_codec::Json::Obj(disk)
   if !self.station_row_holds(b.db, overview_split_count(b.db, value)) { return None }
+  // (an overview told whole says every reading: one it no longer moves over the row kept is as kept, never as held)
   let next : Array[(String, base_codec::Json)] = []
-  for r in readings {
-    if !edits.contains(r.0) { next.push(r) }
+  if !whole {
+    for r in readings {
+      if !edits.contains(r.0) { next.push(r) }
+    }
   }
   for m in moved { next.push(m) }
   let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), hold_readings=true)

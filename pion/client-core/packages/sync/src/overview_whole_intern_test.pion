@@ -171,11 +171,14 @@ test "real SQLite: an overview told whole moving none of what the pages read kee
   let agent = core.events.last_agent_overview
   let page = owi_page(core)
   owi_must(model is Some(_) && agent is Some(_) && page is Some(_), "the pages' baselines made")
+  let written = owi_fields(ps, 1)
   for r in 0..<3 {
     let fields = owi_fields(ps, 5 + r)
     owi_tell(core, fields)
     let step = "counts " + r.to_string()
-    owi_same(core, fields, step)
+    // (counts as `SH_Counts` reads them held over the row kept, nothing written: `overview_counts_held_test.pion`)
+    owi_same(core, written, step)
+    owi_must(base_codec::json_stringify(or_shown(core, "counts")) == base_codec::json_stringify(base_codec::json_obj_get(fields, "counts").unwrap_or(base_codec::Json::Null)), step + ": the counts told shown")
     owi_must(owi_held(core.events.last_model_overview, model), step + ": the models' baseline kept")
     owi_must(owi_held(core.events.last_agent_overview, agent), step + ": the agents' baseline kept")
     owi_must(owi_held(owi_page(core), page), step + ": the pages' fields kept")
