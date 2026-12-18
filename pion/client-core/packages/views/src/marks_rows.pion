@@ -1472,14 +1472,6 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
   sql::SqlResult::Ok(st)
 }
 
-fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() {
-    if !physical_equal(a[i], b[i]) { return false }
-  }
-  true
-}
-
 /// Look ahead at most five places so a batch of removed or moved rows does not break reuse of the tail.
 /// Only the same input object can give us its previous output. A miss leaves the cursor in place.
 pub fn marks_reuse_at(
