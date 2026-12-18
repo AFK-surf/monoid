@@ -97,3 +97,84 @@ test "uninstalled_runtimes matches option_unrunnable and mark_unrunnable across 
   rb_must(base_codec::json_stringify(base_codec::json_arr(marked_in)) == base_codec::json_stringify(base_codec::json_arr(marked_ref)), "partial mark parity")
   rb_must(!cj_true(marked_in[0], "unrunnable") && cj_true(marked_in[1], "unrunnable") && cj_true(marked_in[2], "unrunnable") && !cj_true(marked_in[3], "unrunnable") && !cj_true(marked_in[4], "unrunnable"), "expected unrunnable flags")
 }
+
+test "station accounts: missing optional fields, multi-runtime default_efforts=None and acp exact match" {
+  let bare_p = rbj("{\"id\":\"bare1\",\"name\":\"Bare Key\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\"],\"access\":{\"kind\":\"api_key\"},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let multi_p = rbj("{\"id\":\"multi1\",\"name\":\"Multi RT\",\"runtime\":\"claude\",\"runtimes\":[\"claude\",\"codex\"],\"models\":[\"shared-model\",\"override-model\"],\"access\":{\"kind\":\"subscription\"},\"providerMark\":\"anthropic\",\"check\":{\"plan\":\"pro\",\"modelEfforts\":{\"claude\":{\"override-model\":[\"low\",\"max\"]},\"codex\":{\"override-model\":[\"medium\",\"high\"]}}},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let acp_p = rbj("{\"id\":\"acp1\",\"name\":\"ACP Exact\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"models\":[\"My-Model.v1\",\"my_model_v1\"],\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[]}}")
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([bare_p, multi_p, acp_p]))])
+  for lang in ["en", "zh"] {
+    let now = 120000L
+    let options = station_models(ov, now, lang)
+    rb_must(options.length() == 5, "bare + multi (2) + acp exact (2) = 5 models")
+    let mut saw_bare = false
+    let mut saw_multi_shared = false
+    let mut saw_multi_override = false
+    let mut saw_acp_upper = false
+    let mut saw_acp_lower = false
+    for option in options {
+      let m = cj_string(option, "model")
+      let rts = ch_strings(cj_arr(option, "runtimes"))
+      for rt in rts {
+        let got = cj_arr(cj_at(option, "accounts"), rt)
+        let want = profiles_running(ov, rt, m, None, now, lang)
+        rb_must(base_codec::json_stringify(base_codec::json_arr(got)) == base_codec::json_stringify(base_codec::json_arr(want)), "byte-for-byte match for " + rt + " " + m.unwrap_or(""))
+      }
+      let m_str = m.unwrap_or("")
+      if m_str == "gpt-6-sol" {
+        let lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(lines.length() == 1 && !cj_in(lines[0], "mark") && !cj_in(lines[0], "planText"), "bare profile omits mark and planText")
+        saw_bare = true
+      } else if m_str == "shared-model" {
+        let claude_lines = cj_arr(cj_at(option, "accounts"), "claude")
+        let codex_lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(claude_lines.length() == 1 && codex_lines.length() == 1, "multi-runtime shared model on both runtimes")
+        rb_must(cj_eq(cj_at(claude_lines[0], "efforts"), ch_str_arr(reasoning_fallback("claude"))), "claude fallback efforts")
+        rb_must(cj_eq(cj_at(codex_lines[0], "efforts"), ch_str_arr(reasoning_fallback("codex"))), "codex fallback efforts")
+        saw_multi_shared = true
+      } else if m_str == "override-model" {
+        let claude_lines = cj_arr(cj_at(option, "accounts"), "claude")
+        let codex_lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(claude_lines.length() == 1 && codex_lines.length() == 1, "multi-runtime override model on both runtimes")
+        rb_must(cj_eq(cj_at(claude_lines[0], "efforts"), ch_str_arr(["low", "max"])), "claude override efforts")
+        rb_must(cj_eq(cj_at(codex_lines[0], "efforts"), ch_str_arr(["medium", "high"])), "codex override efforts")
+        saw_multi_override = true
+      } else if m_str == "My-Model.v1" {
+        rb_must(cj_arr(cj_at(option, "accounts"), "acp").length() == 1, "acp exact upper/dot model")
+        saw_acp_upper = true
+      } else if m_str == "my_model_v1" {
+        rb_must(cj_arr(cj_at(option, "accounts"), "acp").length() == 1, "acp exact lower/underscore model")
+        saw_acp_lower = true
+      }
+    }
+    rb_must(saw_bare && saw_multi_shared && saw_multi_override && saw_acp_upper && saw_acp_lower, "all boundary options observed")
+    let (acp_hit, acp_count) = runnable_summary(ov, rbj("{\"runtime\":\"acp\",\"model\":\"My-Model.v1\",\"profile\":\"acp1\"}"), now, lang)
+    rb_must(acp_count == 1 && cj_string(acp_hit, "id") == Some("acp1") && cj_true(acp_hit, "current") && !cj_in(acp_hit, "mark") && !cj_in(acp_hit, "planText"), "acp exact runnable_summary hit")
+    let (acp_miss, acp_miss_count) = runnable_summary(ov, rbj("{\"runtime\":\"acp\",\"model\":\"my-model.v1\",\"profile\":\"acp1\"}"), now, lang)
+    rb_must(acp_miss_count == 0 && cj_none(acp_miss), "acp exact runnable_summary rejects case mismatch")
+  }
+}
+
+test "NewChatView, ModelOption and NewChatPickModel omit accounts while keeping model/valueOption" {
+  let struct_fields = fn(name : String) -> Array[SchField] {
+    match shape_of(name) {
+      Some(Shape::Struct(fs, _)) => fs
+      _ => panic("missing struct shape: " + name)
+    }
+  }
+  let has_field = fn(fs : Array[SchField], target : String) -> Bool {
+    for f in fs {
+      if f.name == target { return true }
+    }
+    false
+  }
+  let ncv = struct_fields("NewChatView")
+  let mo = struct_fields("ModelOption")
+  let ncp = struct_fields("NewChatPick")
+  let ncpm = struct_fields("NewChatPickModel")
+  rb_must(!has_field(ncv, "accounts"), "NewChatView must not have accounts")
+  rb_must(!has_field(mo, "accounts"), "ModelOption must not have accounts")
+  rb_must(!has_field(ncpm, "accounts"), "NewChatPickModel must not have accounts")
+  rb_must(has_field(ncv, "model") && has_field(ncv, "pick"), "NewChatView keeps model and pick")
+  rb_must(has_field(ncp, "valueOption"), "NewChatPick keeps valueOption")
+}

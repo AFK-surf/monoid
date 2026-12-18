@@ -12,36 +12,71 @@ fn catalog_key(keys : Map[String, String], name : String) -> String {
   }
 }
 
+fn build_profile_line(
+  id_json : base_codec::Json,
+  name_json : base_codec::Json,
+  is_current : Bool,
+  spent_at : Option[Double],
+  efforts : base_codec::Json,
+  kind_json : base_codec::Json,
+  runtime_json : base_codec::Json,
+  quota : base_codec::Json,
+  mark_json : Option[base_codec::Json],
+  plan_text_json : Option[base_codec::Json],
+  now : Int64,
+  lang : String,
+) -> base_codec::Json {
+  let spent = match spent_at {
+    Some(at) => spent_view(at, now, lang)
+    None => base_codec::Json::Null
+  }
+  let line : Array[(String, base_codec::Json)] = [
+    ("id", id_json),
+    ("name", name_json),
+    ("current", base_codec::json_bool(is_current)),
+    ("spent", spent),
+    ("efforts", efforts),
+    ("kind", kind_json),
+    ("runtime", runtime_json),
+    ("quota", quota),
+    ("quotaLine", quota_line(quota, lang)),
+  ]
+  match mark_json {
+    Some(m) => line.push(("mark", m))
+    None => ()
+  }
+  match plan_text_json {
+    Some(pt) => line.push(("planText", pt))
+    None => ()
+  }
+  base_codec::json_obj(line)
+}
+
 fn profile_line(p : base_codec::Json, quota : base_codec::Json, efforts : base_codec::Json, current : Option[String], now : Int64, lang : String) -> base_codec::Json {
   let id = match cj_string(p, "id") {
     Some(s) => s
     None => ""
   }
-  let profile_runtime = cj_text(p, "runtime")
-  let spent = match spent_until(quota) {
-    Some(at) => spent_view(at, now, lang)
-    None => base_codec::Json::Null
-  }
-  let line : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("name", base_codec::json_str(profile_name_of(p))),
-    ("current", base_codec::json_bool(Some(id) == current)),
-    ("spent", spent),
-    ("efforts", efforts),
-    ("kind", cj_opt_str(cj_string(cj_at(p, "access"), "kind"))),
-    ("runtime", cj_opt_str(profile_runtime)),
-    ("quota", quota),
-    ("quotaLine", quota_line(quota, lang)),
-  ]
-  match cj_string(p, "providerMark") {
-    Some(mark) => line.push(("mark", base_codec::json_str(mark)))
-    None => ()
+  let mark_json = match cj_string(p, "providerMark") {
+    Some(mark) => Some(base_codec::json_str(mark))
+    None => None
   }
   let plan = profile_plan_text(p, lang)
-  if plan.length() > 0 {
-    line.push(("planText", base_codec::json_str(plan)))
-  }
-  base_codec::json_obj(line)
+  let plan_text_json = if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None }
+  build_profile_line(
+    base_codec::json_str(id),
+    base_codec::json_str(profile_name_of(p)),
+    Some(id) == current,
+    spent_until(quota),
+    efforts,
+    cj_opt_str(cj_string(cj_at(p, "access"), "kind")),
+    cj_opt_str(cj_text(p, "runtime")),
+    quota,
+    mark_json,
+    plan_text_json,
+    now,
+    lang,
+  )
 }
 
 /// The enabled profiles that run model `m` on `runtime` (`profilesRunning` before its lines are made).
@@ -186,30 +221,20 @@ fn model_account_order(a : ModelAccount, b : ModelAccount) -> Int {
 }
 
 fn ModelAccount::make_line(self : ModelAccount, quota : base_codec::Json, spent_at : Option[Double], now : Int64, lang : String) -> base_codec::Json {
-  let spent = match spent_at {
-    Some(at) => spent_view(at, now, lang)
-    None => base_codec::Json::Null
-  }
-  let line : Array[(String, base_codec::Json)] = [
-    ("id", self.id_json),
-    ("name", self.name_json),
-    ("current", base_codec::json_bool(false)),
-    ("spent", spent),
-    ("efforts", match self.default_efforts { Some(e) => e; None => base_codec::Json::Null }),
-    ("kind", self.kind_json),
-    ("runtime", self.runtime_json),
-    ("quota", quota),
-    ("quotaLine", quota_line(quota, lang)),
-  ]
-  match self.mark_json {
-    Some(m) => line.push(("mark", m))
-    None => ()
-  }
-  match self.plan_text_json {
-    Some(pt) => line.push(("planText", pt))
-    None => ()
-  }
-  base_codec::json_obj(line)
+  build_profile_line(
+    self.id_json,
+    self.name_json,
+    false,
+    spent_at,
+    match self.default_efforts { Some(e) => e; None => base_codec::Json::Null },
+    self.kind_json,
+    self.runtime_json,
+    quota,
+    self.mark_json,
+    self.plan_text_json,
+    now,
+    lang,
+  )
 }
 
 fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String, lines : Bool) -> (Option[Double], base_codec::Json) {
@@ -236,7 +261,7 @@ fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String,
   }
 }
 
-fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], _now : Int64, lang : String, _lines : Bool, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
+fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
   let sub = models_subscription(p)
   let q = cj_at(p, "quota")
   let mut grouped = false

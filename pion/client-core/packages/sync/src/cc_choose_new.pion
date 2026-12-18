@@ -851,6 +851,8 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
 
 /// Drop large `accounts` subtrees that `NewChatView` strips anyway before running `present_times`,
 /// so `present_times` does not format timestamps on hundreds of discarded profile entries.
+/// Relies on `NewChatView`, `ModelOption`, and `NewChatPickModel` omitting `accounts`
+/// (guarded by `choose_accounts_test.pion`).
 fn new_chat_strip_for_times(v : base_codec::Json) -> base_codec::Json {
   let fields = match v {
     base_codec::Json::Obj(fs) => fs
