@@ -895,6 +895,9 @@ fn ReadingStepper::step_session_jobs_batch(
   st : SessionJobsState,
 ) -> Result[Bool, String] {
   let first = json_is_null(st.after)
+  if !first && self.prefilter && search_filter(self.words, true, 0).sql != "" {
+    return self.step_session_jobs_where(db, st)
+  }
   let scan = if first { self.first_jobs } else { self.next_jobs }
   let params = [st.key]
   if !first { params.push(st.after) }
@@ -919,6 +922,81 @@ fn ReadingStepper::step_session_jobs_batch(
   if st.last_rows_len == 0 { return Ok(false) }
   st.after = sql_db::int64_to_json(last)
   Ok(true) // Yield at P4!
+}
+
+/// A long session's page past its first, filtered in SQLite, in one snapshot: the page's last rowid sought first
+/// (`OFFSET`, along `jobs_by_session`) where more than a page may be left, then only its matching jobs read. A page of
+/// misses still pauses at P4 as one read whole would (`last_rows_len` a full page, short where it was the last), and
+/// a session with no job left ends without one.
+fn ReadingStepper::step_session_jobs_where(
+  self : ReadingStepper,
+  db : sql_db::Db,
+  st : SessionJobsState,
+) -> Result[Bool, String] {
+  match (exact_key(st.after), exact_key(st.end)) {
+    (Some(a), Some(e)) if a >= e => {
+      st.last_rows_len = 0
+      return Ok(false)
+    }
+    _ => ()
+  }
+  let short = match (exact_key(st.after), exact_key(st.end)) {
+    (Some(a), Some(e)) => keys_within(a, e, (SEARCH_BATCH - 1).to_int64())
+    _ => false
+  }
+  let words = self.words
+  db.savepoint_swallow_err(
+    "search_session_jobs",
+    fn(tx : sql_db::Db) -> Result[Bool, String] {
+      let mut boundary : Option[Int64] = None
+      if !short {
+        match tx.each_row(search_session_job_boundary_sql(), [st.key, st.after, st.end, base_codec::json_int(SEARCH_BATCH - 1)], fn(c : sql_db::RowCursor) -> Unit {
+          boundary = Some(c.raw_i64(0))
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      let scan = job_scan_next_where(words)
+      let top = match boundary { Some(hi) => sql_db::int64_to_json(hi); None => st.end }
+      let params = [st.key, st.after, top, base_codec::json_int(SEARCH_BATCH)]
+      for arg in scan.args { params.push(arg) }
+      let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
+      let mut hits = 0
+      match tx.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
+        hits = hits + 1
+        let row : Map[String, base_codec::Json] = Map::new()
+        for i in 0..<cols.length() { row.set(cols[i], c.json(i + 1)) }
+        self.pages.add(job_doc(row, st.key, st.current, st.thread))
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match boundary {
+        Some(hi) => {
+          st.last_rows_len = SEARCH_BATCH
+          st.after = sql_db::int64_to_json(hi)
+          return Ok(true) // Yield at P4!
+        }
+        None => ()
+      }
+      if hits == 0 {
+        let mut any = false
+        match tx.each_row(search_session_job_any_sql(), [st.key, st.after, st.end], fn(_c : sql_db::RowCursor) -> Unit { any = true }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        if !any {
+          st.last_rows_len = 0
+          return Ok(false)
+        }
+      }
+      st.last_rows_len = if hits == 0 { 1 } else { hits }
+      st.after = st.end
+      Ok(true) // Yield at P4!
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
 }
 
 /// Advance `ReadingStepper` by ONE step until the next pause point (P1–P7, P9), completion, or error.

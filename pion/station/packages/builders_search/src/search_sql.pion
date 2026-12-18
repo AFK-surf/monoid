@@ -496,8 +496,20 @@ struct SearchFilter {
   args : Array[base_codec::Json]
 }
 
+/// Whether `w` can be found in a job's port as `job_doc` writes a safe integer one (`:` and its digits, a sign): only
+/// `:`, `-` and digits. Any other word misses every such port, so the filter never builds `(':' || port)` for it (a
+/// port of any other type or size is let through whole by the scans' guard).
+fn is_port_word(w : String) -> Bool {
+  let b = w.to_bytes()
+  if b.length() == 0 { return false }
+  for i in 0..<b.length() {
+    let c = b[i]
+    if !(c == b':' || c == b'-' || (c >= b'0' && c <= b'9')) { return false }
+  }
+  true
+}
+
 fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilter {
-  let cols = if jobs { ["name", "command", "cwd", "(':' || port)"] } else { ["text", "attachments"] }
   let clauses : Array[String] = []
   let args : Array[base_codec::Json] = []
   for w in words {
@@ -510,6 +522,7 @@ fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilt
     args.push(base_codec::json_str(pat))
     let mark = "?" + (offset + args.length()).to_string()
     let any : Array[String] = []
+    let cols = if !jobs { ["text", "attachments"] } else if is_port_word(w) { ["name", "command", "cwd", "(':' || port)"] } else { ["name", "command", "cwd"] }
     for col in cols {
       if exact {
         any.push("instr(" + col + "," + mark + ") > 0")
@@ -597,22 +610,71 @@ fn thread_message_scan(
   SearchFilter::{ sql: head + messages + " ORDER BY n" + (if desc { " DESC" } else { "" }) + " LIMIT ?" + limit.to_string(), args: filter.args }
 }
 
+/// A bounded search's page boundary: the rowid `SEARCH_BATCH` rows down from its top (`rowid <= ?1` on the first
+/// page, `rowid < ?1` after), `OFFSET ?2` along the primary key; none where fewer are left, the page then the last.
+pub fn search_bounded_job_boundary_sql(first : Bool) -> String {
+  "SELECT rowid FROM jobs WHERE " + (if first { "rowid <= ?1" } else { "rowid < ?1" }) + " ORDER BY rowid DESC LIMIT 1 OFFSET ?2"
+}
+
 /// A bounded search's job scan: the newest jobs of the store first (`rowid <= ?1`, then `rowid < ?1` below the last
-/// read), whatever their session, with the same candidate column as `job_scan` (9), the key's bytes (10) and storage (11).
-fn bounded_job_scan(words : Array[String], first : Bool) -> SearchFilter {
-  let filter = search_filter(words, true, 2)
-  // SQLite can format a non-integer port differently from job_doc.
-  let candidate = if filter.sql == "" { "1" } else {
-    "CASE WHEN typeof(port) NOT IN ('null','integer') OR abs(CAST(port AS REAL)) > 9007199254740991 OR (" + filter.sql + ") THEN 1 ELSE 0 END"
+/// read), whatever their session, filtered in SQLite where words narrow them, with the key's bytes (9) and storage
+/// (10). `low`: a page known to end at a boundary (`search_bounded_job_boundary_sql`) reads `?1 <= rowid` up to its top
+/// (`?2`), so a page of misses costs no row read out of SQLite.
+fn bounded_job_scan(words : Array[String], first : Bool, low~ : Bool = false) -> SearchFilter {
+  let filter = search_filter(words, true, if low { 3 } else { 2 })
+  let (bound, limit) = if low {
+    (if first { "rowid >= ?1 AND rowid <= ?2" } else { "rowid >= ?1 AND rowid < ?2" }, "?3")
+  } else {
+    (if first { "rowid <= ?1" } else { "rowid < ?1" }, "?2")
   }
-  let bound = if first { "rowid <= ?1" } else { "rowid < ?1" }
+  // SQLite can format a non-integer port differently from job_doc.
+  let candidate = if filter.sql == "" { "" } else {
+    " AND (typeof(port) NOT IN ('null','integer') OR abs(CAST(port AS REAL)) > 9007199254740991 OR (" + filter.sql + "))"
+  }
   SearchFilter::{
-    sql: "SELECT rowid AS seq, session_key, id, name, command, cwd, port, state, started_at, (" + candidate +
-    "), CAST(session_key AS BLOB), typeof(session_key) FROM jobs WHERE " + bound + " ORDER BY rowid DESC LIMIT ?2",
+    sql: "SELECT rowid AS seq, session_key, id, name, command, cwd, port, state, started_at, CAST(session_key AS BLOB), typeof(session_key) FROM jobs WHERE " +
+    bound +
+    candidate +
+    " ORDER BY rowid DESC LIMIT " +
+    limit,
     args: filter.args,
   }
 }
 
-pub fn search_bounded_job_scan_sql(words : Array[String], first : Bool) -> String {
-  bounded_job_scan(words, first).sql
+pub fn search_bounded_job_scan_sql(words : Array[String], first : Bool, low~ : Bool = false) -> String {
+  bounded_job_scan(words, first, low~).sql
+}
+
+/// A long session's page boundary past its first page: the rowid `SEARCH_BATCH` jobs up from `after` (`?2`) within
+/// `end` (`?3`), `OFFSET ?4` along `jobs_by_session`; none where fewer are left.
+pub fn search_session_job_boundary_sql() -> String {
+  "SELECT rowid FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND rowid > ?2 AND rowid <= ?3 ORDER BY rowid LIMIT 1 OFFSET ?4"
+}
+
+/// Whether a session holds any job in `(after, end]`: a page of misses past its last boundary still pauses at P4.
+pub fn search_session_job_any_sql() -> String {
+  "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND rowid > ?2 AND rowid <= ?3 LIMIT 1"
+}
+
+/// A long session's page past its first, filtered in SQLite (`(after, ?3]`, `?3` the page's boundary or `end`).
+fn job_scan_next_where(words : Array[String]) -> SearchFilter {
+  let filter = search_filter(words, true, 4)
+  let candidate = if filter.sql == "" { "" } else {
+    " AND (typeof(port) NOT IN ('null','integer') OR abs(CAST(port AS REAL)) > 9007199254740991 OR (" + filter.sql + "))"
+  }
+  SearchFilter::{
+    sql: "SELECT rowid AS seq, id, name, command, cwd, port, state, started_at FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND rowid > ?2 AND rowid <= ?3" +
+    candidate +
+    " ORDER BY rowid LIMIT ?4",
+    args: filter.args,
+  }
+}
+
+pub fn search_job_scan_next_where_sql(words : Array[String]) -> String {
+  job_scan_next_where(words).sql
+}
+
+/// The SQL filter the job scans add for `words` ("" where none narrows them): tests read which columns it names.
+pub fn search_job_filter_sql(words : Array[String]) -> String {
+  search_filter(words, true, 0).sql
 }
