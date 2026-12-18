@@ -470,7 +470,7 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
   let mut entry_edit_sql : Option[String] = None
   let mut entry_person_sql : Option[String] = None
   let kept_sql : Map[String, String] = Map::new()
-  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'pc_profile_share', 'pc_profile_host') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
+  match db.all("SELECT type, name, CASE WHEN type = 'index' AND name IN ('entry_edit', 'entry_person', 'chat_row_key', 'profile_row_key', 'profile_item_key', 'pc_profile_share', 'pc_profile_host') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index')") {
     sql::SqlResult::Err(_) => return out
     sql::SqlResult::Ok(rows) => {
       for r in rows {

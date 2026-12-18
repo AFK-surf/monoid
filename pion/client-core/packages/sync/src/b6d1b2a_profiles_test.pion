@@ -14,8 +14,8 @@ let B6P_EMAIL : String = "lin@example.com"
 /// What `profile_row` keeps, by `where` (one line a row).
 fn b6p_kept(d : B6aDb, address : Option[String] = None) -> String {
   match address {
-    Some(a) => d.raw.lines("SELECT key, rows FROM profile_row WHERE address=?", params=[b6a_s(a)])
-    None => d.raw.lines("SELECT address, key, rows FROM profile_row ORDER BY address, key")
+    Some(a) => d.raw.lines("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(a)])
+    None => d.raw.lines("SELECT address, key, " + pir_rows_of("profile_row") + " FROM profile_row ORDER BY address, key")
   }
 }
 
@@ -272,9 +272,8 @@ test "a workspace switch reuses account rows and the account, usage and fleet pa
     }
   }
   b6a_must(here, "the station among its members")
-  // (`usage` reuses the warm rows `profiles` read above, no SQLite read; `fleet` reads `profile_row` once without
-  // rewriting rows)
-  for one in [(5, "usage", 0), (6, "fleet", 1)] {
+  // (`usage` and `fleet` reuse the warm rows `profiles` read above, no SQLite read, rewriting no rows)
+  for one in [(5, "usage", 0), (6, "fleet", 0)] {
     let (id, topic, expected) = one
     d.ran.clear()
     let value = ask(id, topic, if topic == "usage" { [("days", b6a_i(7))] } else { [] })
@@ -362,7 +361,7 @@ test "kept accounts refresh their refill words without rebuilding station profil
     b6a_must(!present::cj_in(w, "minutes"), lang + ": no minutes")
     b6a_must(b6a_num(b6a_at(w, "resetsAt")) == 300000.0, lang + ": resetsAt")
     let stored = b6p_kept(d, address=Some(station))
-    let keys = d.raw.all("SELECT key, rows FROM profile_row WHERE address=?", params=[b6a_s(station)])
+    let keys = d.raw.all("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(station)])
     b6a_must(keys.length() == 1 && b6a_text(b6a_ix(keys[0], 0)) == "pion/1/" + lang + "/accounts-v6", lang + ": the row's key: " + stored)
     let raw = b6a_ix(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_parse(b6a_text(b6a_ix(keys[0], 1))), 0), "row"), "quota"), "windows"), 0)
     b6a_must(b6a_json(base_codec::json_arr([b6a_at(raw, "kind"), b6a_at(raw, "minutes"), b6a_at(raw, "resetsAt")])) == "[\"rolling\",300,300000]", lang + ": kept whole: " + b6a_json(raw))
@@ -428,7 +427,7 @@ test "kept quota window kinds and lengths give the same pools in each language" 
         b6a_must(present::cj_in(w, "kind") == (mode == "kind"), language + "/" + mode + ": kind sent as kept")
         b6a_must(!present::cj_in(w, "minutes"), language + "/" + mode + ": no minutes")
       }
-      let rows = d.raw.all("SELECT key, rows FROM profile_row WHERE address=?", params=[b6a_s(station)])
+      let rows = d.raw.all("SELECT key, " + pir_rows_of("profile_row") + " FROM profile_row WHERE address=?", params=[b6a_s(station)])
       b6a_must(rows.length() == 1, language + "/" + mode + ": one row")
       let key = b6a_text(b6a_ix(rows[0], 0))
       let text = b6a_text(b6a_ix(rows[0], 1))

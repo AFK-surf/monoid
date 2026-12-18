@@ -100,7 +100,7 @@ fn ots_kept(core : ClientCore) -> String {
     "SELECT part, part_rev, row, row_rev, chat, chat_rev, formerly, formerly_rev, software, software_rev, connects, connects_rev, settings, settings_rev, origin, origin_rev, alerts, alerts_rev FROM station_part WHERE address = 'ws/a'",
     "SELECT profiles, profiles_rev, profiled, profiled_rev FROM station_part_profiles WHERE address = 'ws/a'",
     "SELECT shapes, readable FROM station_fit WHERE address = 'ws/a'",
-    "SELECT key, rows, profiled FROM profile_row WHERE address = 'ws/a' ORDER BY key",
+    "SELECT key, " + pir_rows_of("profile_row") + ", profiled FROM profile_row WHERE address = 'ws/a' ORDER BY key",
     "SELECT count(*) FROM pc_dirty WHERE address = 'ws/a'",
   ] {
     match core.db.all(q) {

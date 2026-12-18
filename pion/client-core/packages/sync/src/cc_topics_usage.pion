@@ -392,13 +392,12 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   if present::cj_true(usage, "detailsPreparing") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let profiles = if scope_ok {
-    match self.profile_items(ws_scope, scope_ok) {
-      sql::SqlResult::Ok(items) => items
-      sql::SqlResult::Err(_) => []
-    }
-  } else {
-    []
+  // (the accounts as `profilesOverview` makes them, of the stations' parts the lists already read: none read again)
+  let infos = if scope_ok && ws_scope.length() > 0 { self.page_stations(id, ws_scope) } else { Err(protocol::CoreEvent::Waiting(id)) }
+  let profiles = match infos {
+    Ok(xs) => match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, xs, true) { Ok(kept) => present::cj_arr(kept.listed, "items"); Err(_) => [] }
+    Err(_) if scope_ok => match self.profile_items(ws_scope, scope_ok) { sql::SqlResult::Ok(items) => items; sql::SqlResult::Err(_) => [] }
+    Err(_) => []
   }
   let (_, today_from) = usage_day_of(now_ms, offset)
   let today_to = today_from + 86400000L

@@ -31,7 +31,7 @@ fn sap_reference(core : ClientCore, refdb : sql::Sql) -> Unit {
 }
 
 fn sap_rows(db : sql::Sql, address : String) -> Option[(String, String)] {
-  match db.all("SELECT rows, profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
+  match db.all("SELECT " + pir_rows_of("profile_row") + ", profiled FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => Some((sql::col_text(rs[0], 0), sql::col_text(rs[0], 1)))
     _ => None
   }

@@ -111,7 +111,7 @@ fn sab_same_as_reference(core : ClientCore, step : String) -> Unit {
     return
   }
   let _ = kept_profile_rows_made(core.db, "ws/ref", sab_key(), "en", present::fm_served, sab_decorate)
-  let q = "SELECT rows, profiled, meta FROM profile_row WHERE address = ? AND key = ?"
+  let q = "SELECT " + pir_rows_of("profile_row") + ", profiled, meta FROM profile_row WHERE address = ? AND key = ?"
   let mine = match core.db.all(q, params=[base_codec::json_str(OR_ST), base_codec::json_str(sab_key())]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => rs[0]
     _ => panic("sse apply profiles bench: " + step + ": no profile row")
