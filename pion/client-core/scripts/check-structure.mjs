@@ -85,11 +85,22 @@
 //    outside the test driver `packages/core_gate` calls `native_person_crypto`, `views_person_crypto` or an uncached
 //    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
-//    signature is checked once a core, not again each time a chain is folded.
+//    signature is checked once a core, not again each time a chain is folded. The workspace's crypto made without that
+//    cache (`native_lock_crypto()`, `views_lock_crypto()`, `lock_crypto()` / `lock_crypto(cache=None)`) may hash
+//    (`entry_hash`, `body_hash`, `bind_digest`, `lock_entry_hash`, `lock_all_present`, …) and never verify: no such
+//    source hands it, in an argument or as a local `let` of it in scope, to what checks a lock's signatures
+//    (`LOCK_VERIFY_CALL`: `lock::genesis`, `lock::apply`, `lock::fold`, `lock::fold_person`, `lock::lock_chain`,
+//    `lock::person_chain`, `lock::state4*`, `lock::roster*`, `lock::resolve_linear_persons`, `verify_workspace_lock`,
+//    `verified_workspace_chain`, `own_standings_of`, `statement_listed`, `statement_plan`, `personal_aside_holds`,
+//    `adopt_valid_entries`, `hand_over_may`); `lock::fold_person` and `lock::person_chain` are handed no workspace
+//    crypto at all, the cached one neither; and each call of a function whose crypto defaults to the uncached one
+//    (`LOCK_CRYPTO_DEFAULTED`) passes it, by name (`c=` / `lc=` / `vc=`) or by position, so a call that leaves it out
+//    never checks every signature again.
 //
 // 13. Every place in `packages/store/src`, `packages/sync/src` and `packages/core_runtime/src` that writes a station's
 //    overview, what is kept beside it (`station_part`, `station_part_profiles`) or whether it fits (`station_fit`), or
-//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()` or `(upsert|delete)_station_doc` /
+//    calls `sql_station_doc_put()` / `sql_station_doc_delete*()`, `sql_guarded_upsert(_parts)` of one of those tables
+//    or `(upsert|delete)_station_doc` /
 //    `delete_workspace_station_docs` with a kind that is not explicitly non-overview, is listed in
 //    `STATION_ROW_WRITERS`, by its file and how many such writes it holds, each with what lets its station's overview go
 //    as it is written (`invalidate_overview_cache`, by the `overview` it tells) or why it preserves `station_ov_gen`.
@@ -219,6 +230,7 @@ const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "ev
 const STATION_ROW_WRITE = [
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -226,7 +238,7 @@ const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-
 /// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
 const STATION_ROW_WRITERS = {
   // (store SQL definitions + helper calls for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
-  "packages/store/src/chat_list.pion": 10,
+  "packages/store/src/chat_list.pion": 11,
   // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
@@ -1516,6 +1528,132 @@ function checkPersonCrypto(files, read) {
     const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
     for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
       errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
+    }
+  }
+  return errors;
+}
+
+// Rule 12: what checks a lock's signatures (a fold, a chain, a state, a roster, and the core's functions over them),
+// each verifying whatever crypto it is handed; the workspace crypto made without the core's cache, which may hash
+// (`entry_hash`, `body_hash`, `bind_digest`, …) and never verify; and the functions whose crypto parameter defaults
+// to that crypto, each with the name of that parameter and how many arguments reach it by position.
+const LOCK_VERIFY_CALL = /(?<![A-Za-z0-9_])(lock::(?:genesis|apply|fold|fold_person|lock_chain|person_chain|state4|state4_moved|state4_carried|roster|roster_moved|roster_without|roster_carried|resolve_linear_persons)|verify_workspace_lock|verified_workspace_chain|own_standings_of|statement_listed|statement_plan|personal_aside_holds|adopt_valid_entries|hand_over_may)\s*\(/g;
+const WORKSPACE_CRYPTO_CALL = /(?<![A-Za-z0-9_])(native_lock_crypto|views_lock_crypto|lock_crypto)\s*\(/g;
+const LOCK_CRYPTO_DEFAULTED = new Map([
+  ["verify_workspace_lock", ["c", 5]],
+  ["verified_workspace_chain", ["c", 4]],
+  ["own_standings_of", ["c", 4]],
+  ["statement_listed", ["lc", 7]],
+  ["statement_plan", ["lc", 11]],
+  ["adopt_valid_entries", ["vc", 6]],
+  ["hand_over_may", ["c", 5]],
+]);
+
+// The top-level arguments of the call whose `(` is at `open` in `code`, each as `[start, end]`, its spaces left out.
+function callArgSpans(code, open) {
+  const close = closeOf(code, open);
+  return listParts(code, open + 1, close);
+}
+
+// Whether `expr` (code alone) makes the workspace crypto without the core's cache anywhere in it (`any`: the
+// workspace crypto at all, the core's cached one too, which a person's lock is never folded with).
+function makesUncachedWorkspaceCrypto(expr, any = false) {
+  if (any && /(?<![A-Za-z0-9_])verified_lock_crypto\s*\(/.test(expr)) return true;
+  for (const m of expr.matchAll(WORKSPACE_CRYPTO_CALL)) {
+    if (/\bfn\s+$/.test(expr.slice(Math.max(0, m.index - 8), m.index))) continue;
+    if (m[1] === "lock_crypto" && !any) {
+      const args = callArgs(expr, expr, m.index + m[0].length - 1);
+      const cached = args.some((a) => {
+        const cm = /^cache\s*=\s*(.+)$/s.exec(a);
+        return cm !== null && !NONE_CACHE_VALUE.test(cm[1].trim());
+      });
+      if (cached) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+// The index of the `{` that opens the block `at` stands in (`-1` at a file's top level).
+function blockOpenOf(code, at) {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const ch = code[i];
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) return i;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+// Whether the local `name` read at `at` in `code` is a `let` of the workspace crypto made without the core's cache:
+// the last `let` of it before `at` whose block holds `at`, and no function or closure between them taking a parameter
+// of that name (which `at` would read instead).
+function localUncachedWorkspaceCrypto(code, name, at, any = false) {
+  const letRe = new RegExp(`(?<![A-Za-z0-9_])let\\s+(?:mut\\s+)?${name}(?![A-Za-z0-9_])\\s*(?::[^=\\n]*)?=(?!=)`, "g");
+  let bound = null;
+  for (const m of code.matchAll(letRe)) {
+    if (m.index >= at) break;
+    const open = blockOpenOf(code, m.index);
+    const end = open < 0 ? code.length : closeOf(code, open);
+    if (at < end) bound = m;
+  }
+  if (bound === null) return false;
+  const from = bound.index + bound[0].length;
+  const fnRe = /(?<![A-Za-z0-9_])fn(?:\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?[A-Za-z_][A-Za-z0-9_]*)?\s*(?:\[[^\]]*\])?\s*\(/g;
+  fnRe.lastIndex = from;
+  for (let m = fnRe.exec(code); m !== null && m.index < at; m = fnRe.exec(code)) {
+    const pOpen = m.index + m[0].length - 1;
+    const pClose = closeOf(code, pOpen);
+    const bOpen = code.indexOf("{", pClose);
+    if (bOpen < 0 || bOpen > at || closeOf(code, bOpen) < at) continue;
+    const params = listParts(code, pOpen + 1, pClose).map(([s, e]) => code.slice(s, e));
+    if (params.some((p) => new RegExp(`^(?:mut\\s+)?${name}(?![A-Za-z0-9_])`).test(p))) return false;
+  }
+  let rhs = from;
+  while (rhs < code.length && /\s/.test(code[rhs])) rhs++;
+  return makesUncachedWorkspaceCrypto(code.slice(rhs, exprEnd(code, rhs)), any);
+}
+
+/// Rule 12: each call in `text` that checks a lock's signatures with the workspace crypto made without the core's
+/// cache (in an argument, or a local `let` of it handed on), and each call of a function whose crypto defaults to it
+/// that leaves that crypto out: `[line, name, why]`.
+function uncachedLockVerify(text) {
+  const found = [];
+  const code = codeOnly(text);
+  for (const m of code.matchAll(LOCK_VERIFY_CALL)) {
+    if (/\bfn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?$/.test(code.slice(Math.max(0, m.index - 48), m.index))) continue;
+    const open = m.index + m[0].length - 1;
+    const line = text.slice(0, m.index).split("\n").length;
+    const spans = callArgSpans(code, open);
+    const named = new Set();
+    let positional = 0;
+    let uncached = false;
+    // (a person's lock is folded with a person's crypto alone: the workspace's, cached or not, is refused there)
+    const any = m[1] === "lock::fold_person" || m[1] === "lock::person_chain";
+    for (const [s, e] of spans) {
+      const arg = code.slice(s, e);
+      const nm = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*/.exec(arg);
+      if (nm) named.add(nm[1]);
+      else positional++;
+      const value = nm ? arg.slice(nm[0].length) : arg;
+      if (makesUncachedWorkspaceCrypto(value, any)) uncached = true;
+      else if (/^[a-z_][A-Za-z0-9_]*$/.test(value.trim()) && localUncachedWorkspaceCrypto(code, value.trim(), s, any)) uncached = true;
+    }
+    if (uncached) found.push([line, m[1], any ? "is handed the workspace crypto, where a person's lock is folded with a person's crypto alone" : "is handed the workspace crypto made without the core's cache"]);
+    const defaulted = LOCK_CRYPTO_DEFAULTED.get(m[1]);
+    if (defaulted && !named.has(defaulted[0]) && positional < defaulted[1]) found.push([line, m[1], `leaves out \`${defaulted[0]}=\`, which defaults to the workspace crypto made without the core's cache`]);
+  }
+  return found;
+}
+function checkWorkspaceLockCrypto(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (GATE_DRIVERS.some((d) => rel.startsWith(d))) continue;
+    for (const [line, name, why] of uncachedLockVerify(read(rel))) {
+      errors.push(`rule 12: ${rel}:${line}: \`${name}\` ${why}, so each signature is checked again; hand it \`self.verified_lock_crypto()\` (a person's lock \`self.verified_person_crypto()\`) or a crypto its caller passes in`);
     }
   }
   return errors;
@@ -3281,6 +3419,63 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
   assert(checkPersonCrypto(["packages/vault/src/other.pion"], () => "pub fn bad() -> lock::Crypto {\n  person_lock_crypto()\n}").length === 1, "rule 12: vault package is not exempt from calling person_lock_crypto()");
   assert(checkPersonCrypto(["packages/views/src/lock_view.pion"], () => "keep(x, views_person_crypto())").length === 1, "rule 12: a view calling it fails");
+  // Rule 12: what checks a lock's signatures is never handed the workspace crypto made without the core's cache.
+  {
+    const v = (body) => uncachedLockVerify(`fn ClientCore::f(self : ClientCore, es : Array[form::Json], now : Double) -> Unit {\n${body}\n}\n`).length;
+    assert(v("  let _ = lock::fold(es, None, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, views_lock_crypto())") === 1, "rule 12: views_lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto())") === 1, "rule 12: an uncached vault_core::lock_crypto() handed to lock::fold found");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto(cache=None))") === 1, "rule 12: lock_crypto(cache=None) handed to lock::fold found");
+    assert(v("  let _ = verify_workspace_lock(es, root, votes=lock::Votes::Roles, now=None, c=native_lock_crypto())") === 1, "rule 12: c=native_lock_crypto() handed to verify_workspace_lock found");
+    assert(v("  let _ = verify_workspace_lock(es, root, lock::Votes::Roles, None, vault_core::lock_crypto(cache=Option::None))") === 1, "rule 12: an uncached crypto by position to verify_workspace_lock found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 1, "rule 12: a local let of the uncached crypto handed to lock::fold found");
+    assert(v("  let mut c : lock::Crypto = views_lock_crypto()\n  let _ = lock::state4_moved(ws, m, chains, bodies, now, c)") === 1, "rule 12: a typed local let handed to lock::state4_moved found");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n  let _ = lock_entry_hash(e, c)\n  let _ = lock::body_hash(b, native_lock_crypto())") === 0, "rule 12: the uncached crypto may hash");
+    assert(v("  let _ = lock::fold(es, None, vault_core::lock_crypto(cache=Some(v)))\n  let _ = lock::fold(es, None, self.verified_lock_crypto())") === 0, "rule 12: a cached crypto and the core's verified one pass");
+    assert(v("  let c = self.verified_lock_crypto()\n  let _ = lock::fold(es, None, c)\n  let _ = verify_workspace_lock(es, root, c=c)") === 0, "rule 12: a local of the core's verified crypto passes");
+    assert(v("  if x {\n    let c = native_lock_crypto()\n    let _ = lock::entry_hash(e, c)\n  }\n  let _ = lock::fold(es, None, c)") === 0, "rule 12: a let in a block that ended is not the name read after it");
+    assert(v("  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n  let c = self.verified_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 0, "rule 12: a let shadowed by a cached one passes");
+    assert(v("  let c = native_lock_crypto()\n  let g = fn(c : lock::Crypto) { lock::fold(es, None, c) }") === 0, "rule 12: a closure's own parameter of that name passes");
+    assert(uncachedLockVerify("fn a() -> Unit {\n  let c = native_lock_crypto()\n  let _ = lock::entry_hash(e, c)\n}\nfn b(c : lock::Crypto) -> Unit {\n  let _ = lock::fold(es, None, c)\n}\n").length === 0, "rule 12: another function's let is not its parameter");
+    assert(v("  // lock::fold(es, None, native_lock_crypto())\n  let s = \"lock::fold(es, None, native_lock_crypto())\"") === 0, "rule 12: comments and strings pass");
+    assert(v("  let _ = lock::fold_person(es, sub, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::fold_person found");
+    assert(v("  let _ = lock::fold_person(es, sub, self.verified_lock_crypto())") === 1, "rule 12: the workspace's cached crypto handed to lock::fold_person found");
+    assert(v("  let pc = vault_core::lock_crypto(cache=Some(v))\n  let _ = lock::fold_person(es, sub, pc)") === 1, "rule 12: a cached workspace crypto let and handed to lock::fold_person found");
+    assert(v("  let _ = lock::fold_person(es, sub, self.verified_person_crypto())") === 0, "rule 12: a person's verified crypto handed to lock::fold_person passes");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now)") === 1, "rule 12: verified_workspace_chain leaving out c= found");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now, c=self.verified_lock_crypto())") === 0, "rule 12: verified_workspace_chain with c= passes");
+    assert(v("  let _ = verified_workspace_chain(ws, es, now, self.verified_lock_crypto())") === 0, "rule 12: verified_workspace_chain with its crypto by position passes");
+    assert(v("  let _ = verify_workspace_lock(es, root, votes=lock::Votes::Roles, now=None)") === 1, "rule 12: verify_workspace_lock leaving out c= found");
+    assert(v("  let _ = own_standings_of(es, sub, at)") === 1, "rule 12: own_standings_of leaving out c= found");
+    assert(v("  let _ = statement_listed(ws, root, all, bodies, c, moved)") === 1, "rule 12: statement_listed leaving out lc= found");
+    assert(v("  let _ = statement_listed(ws, root, all, bodies, c, moved, lc=self.verified_lock_crypto())") === 0, "rule 12: statement_listed with lc= passes");
+    assert(v("  let _ = statement_plan(ws, root, chains, bodies, own, meant, now, moved, root_out, self.verified_person_crypto())") === 1, "rule 12: statement_plan leaving out lc= found");
+    assert(v("  let _ = statement_plan(ws, root, chains, bodies, own, meant, now, moved, root_out, self.verified_person_crypto(), lc=self.verified_lock_crypto())") === 0, "rule 12: statement_plan with lc= passes");
+    assert(v("  let _ = adopt_valid_entries(ws, kept, incoming, root, now)") === 1, "rule 12: adopt_valid_entries leaving out vc= found");
+    assert(v("  let _ = adopt_valid_entries(ws, kept, incoming, root, now, vc=self.verified_lock_crypto())") === 0, "rule 12: adopt_valid_entries with vc= passes");
+    assert(v("  let _ = hand_over_may(es, root, sub, now)") === 1, "rule 12: hand_over_may leaving out c= found");
+    assert(v("  let _ = hand_over_may(es, root, sub, now, c=self.verified_lock_crypto())") === 0, "rule 12: hand_over_may with c= passes");
+    assert(uncachedLockVerify("let c = native_lock_crypto()\nfn ClientCore::foo(self : ClientCore, c : lock::Crypto) -> Unit {\n  let _ = lock::fold(es, None, c)\n}\n").length === 0, "rule 12: a method's own parameter shadows a top-level uncached let");
+    assert(v("  let c =\n    native_lock_crypto()\n  let _ = lock::fold(es, None, c)") === 1, "rule 12: a multiline local let of the uncached crypto handed to lock::fold found");
+    assert(v("  let _ = lock::person_chain(es, sub, self.verified_lock_crypto())") === 1, "rule 12: workspace crypto handed to lock::person_chain found");
+    assert(v("  let _ = lock::person_chain(es, sub, self.verified_person_crypto())") === 0, "rule 12: person crypto handed to lock::person_chain passes");
+    assert(v("  let _ = lock::apply(st, e, native_lock_crypto())") === 1, "rule 12: native_lock_crypto() handed to lock::apply found");
+    assert(uncachedLockVerify("fn ClientCore::verified_workspace_chain(\n  self : ClientCore,\n  ws : String,\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a method's definition passes");
+    assert(uncachedLockVerify("fn verified_workspace_chain(\n  ws : String,\n  entries : Array[form::Json],\n  now : Double,\n  c : lock::Crypto = native_lock_crypto(),\n) -> Option[String] {\n  None\n}\n").length === 0, "rule 12: a defaulted function's definition passes");
+    assert(checkWorkspaceLockCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "fn t() -> Unit {\n  let _ = lock::fold(es, None, native_lock_crypto())\n}\n" : "fn t() -> Unit {\n  let _ = lock::fold(es, None, self.verified_lock_crypto())\n}\n").length === 0, "rule 12: the test driver and the cache pass");
+    assert(checkWorkspaceLockCrypto(["packages/sync/src/b.pion"], () => "fn t() -> Unit {\n  let _ = verified_workspace_chain(ws, es, now)\n}\n").length === 1, "rule 12: a production call leaving its crypto out fails");
+  }
+  // Rule 13: a guarded upsert of a station's table counts as its write; one of another table never does.
+  {
+    const src = {
+      "packages/store/src/g.pion": 'let A : String = sql_guarded_upsert("station", ["address", "kind"], ["json"])\nlet B : (String, String) = sql_guarded_upsert_parts("station_part", ["address"], ["json"])\n',
+      "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
+    };
+    const r = (rel) => src[rel];
+    assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
+    assert(checkStationRowWriters(["packages/store/src/g.pion"], r, {}).length === 1, "rule 13: a guarded upsert of station not listed fails");
+    assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
+  }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
     const src = {
@@ -3632,6 +3827,7 @@ if (process.argv.includes("--self-test")) {
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, appRead), ...checkListTopic(read(LIST_TOPIC.file)),
     ...checkPersonCrypto(files, read),
+    ...checkWorkspaceLockCrypto(files, read),
     ...checkRuntimes(need("shared/shapes/common.ts", 8), read("packages/present/src/present_profile.pion")),
     ...checkDoingRows(files, read), ...checkCallDoing(classes, read(CALL_DOING)),
     ...checkCountedWrites(files, read, countedTablesOf(read("packages/store/src/transcript_room.pion")), triggeredTablesOf(files.filter((f) => f.startsWith("packages/store/src/")).map(read))),
@@ -3654,5 +3850,5 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls)`);
 }
