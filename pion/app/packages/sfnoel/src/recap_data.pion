@@ -545,9 +545,9 @@ pub fn recap_inject_html(base_html : String, summary : RecapSummary) -> String {
   }
   let idx = base_html.index_of("<script>")
   if idx >= 0 {
-    let head = utf16::clamped_view(base_html, start=0, end=idx)
-    let tail = utf16::clamped_view(base_html, start=idx, end=utf16::len(base_html))
-    head + prelude + tail
+    // `index_of` counts UTF-8 bytes: split by the same count (a UTF-16 view of it lands past the
+    // tag once CJK text comes before, cutting the bundle's script in two).
+    base_html.slice(0, idx) + prelude + base_html.slice(idx, base_html.length())
   } else {
     prelude + base_html
   }

@@ -48,6 +48,18 @@ test "recap: real data aggregation and HTML prelude injection" {
   }
 }
 
+test "recap: injected prelude lands before the first script tag after CJK text" {
+  let calls : Array[(String, codec::Json)] = []
+  let summary = recap_data_of(recap_test_source(calls))
+  let doc = recap_inject_html("<html><head><title>圣诞回顾</title><style>.a{content:\"跳过\"}</style></head><body><script>var a=1;boot()</script></body></html>", summary)
+  if !doc.contains("</style></head><body><script>window.__MONOID_RECAP_HOST__=true;window.__MONOID_RECAP_IS_EXAMPLE__=") {
+    panic("prelude not before the page's script: " + doc)
+  }
+  if !doc.contains(";</script><script>var a=1;boot()</script></body></html>") {
+    panic("page's script cut by the prelude: " + doc)
+  }
+}
+
 test "recap: overlay opens, renders fallback card in headless Tester, closes on Escape and persists christmasRecapSeen" {
   recap_reset()
   sfbase::christmas_recap_feature.set(true)
