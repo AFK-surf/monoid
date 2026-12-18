@@ -75,7 +75,7 @@ fn Updates::station_note_refusal(self : Updates, words : host_upkeep::Words) -> 
 fn Updates::keep_channel(self : Updates, w : World, channel : String) -> Result[Unit, String] {
   if self.channel(w) == channel { return Ok(()) }
   self.save(w, fn(fs : Array[(String, base_codec::Json)]) -> Unit { base_codec::json_obj_set(fs, "updateChannel", base_codec::json_str(channel)) })?
-  io_eprintln(w, "updates: the station's update channel set: " + channel)
+  host_upkeep::station_log_info(w, "updates", "the station's update channel set", [("channel", base_codec::json_str(channel))])
   Ok(())
 }
 
@@ -98,7 +98,7 @@ fn Updates::set_auto(self : Updates, w : World, on : Bool) -> Result[Unit, Strin
         }
       }
     })?
-    io_eprintln(w, "updates: the station's updating by itself set: " + on.to_string())
+    host_upkeep::station_log_info(w, "updates", "the station's updating by itself set", [("on", base_codec::json_bool(on))])
   }
   Ok(())
 }

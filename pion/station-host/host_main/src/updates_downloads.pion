@@ -249,7 +249,7 @@ fn fetch_npm_builds(w : World, s : Scope, stop : host_runtime::CancelToken, door
   }
   let left = fn(why : String) -> Option[String] {
     cleanup()
-    io_eprintln(w, "updates: a runtime's build not fetched; npm downloads it (" + kind + ": " + why + ")")
+    host_upkeep::station_log_warn(w, "updates", "a runtime's build not fetched; npm downloads it", [("runtime", base_codec::json_str(kind)), ("error", base_codec::json_str(why))])
     works.put(door, Work::Progress(kind, said("station.updates.downloading", []), None))
     None
   }
