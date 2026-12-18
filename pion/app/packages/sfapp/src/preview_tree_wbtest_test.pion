@@ -1038,15 +1038,17 @@ fn keyed(code : Int, how : Int) -> (Bool, Double, Double) {
 
 ///|
 test "viewer on the tree: Esc closes it and + zooms it at the key's own moment, told then, late or after a frame: the same; a menu over it, Esc closes the menu, it stays, the next Esc closes it" {
-  for code in [ui::key_escape, ui::key_of_char('+')] {
-    let on_time = keyed(code, 0)
-    if !(keyed(code, 1) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{code} late") }
-    if !(keyed(code, 2) == on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{code} after a frame") }
-  }
-  if !(keyed(ui::key_escape, 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
+  let esc_on_time = keyed(ui::key_escape, 0)
+  if !(keyed(ui::key_escape, 1) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_escape} late") }
+  if !(keyed(ui::key_escape, 2) == esc_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_escape} after a frame") }
+  let plus_on_time = keyed(ui::key_of_char('+'), 0)
+  if !(keyed(ui::key_of_char('+'), 1) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1059: \{ui::key_of_char('+')} late") }
+  if !(keyed(ui::key_of_char('+'), 2) == plus_on_time) { panic("assert_eq failed at preview_tree_wbtest.mbt:1060: \{ui::key_of_char('+')} after a frame") }
+  if !(esc_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1062: expected true") }
   // (+ zoomed in from how it showed then; a key it takes not, nothing)
-  if !(keyed(ui::key_of_char('+'), 0).2 > keyed(ui::key_of_char('q'), 0).2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
-  if !(!keyed(ui::key_of_char('q'), 0).0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
+  let q_on_time = keyed(ui::key_of_char('q'), 0)
+  if !(plus_on_time.2 > q_on_time.2) { panic("assertion failed at preview_tree_wbtest.mbt:1064: expected true") }
+  if !(!q_on_time.0) { panic("assertion failed at preview_tree_wbtest.mbt:1065: expected true") }
   // its picture's menu open over it: Esc the menu's, then the next its
   let t = preview_tester("image", platform=0)
   let v = collections::opt_unwrap(sfbase::viewer.get())

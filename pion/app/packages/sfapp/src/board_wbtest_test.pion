@@ -1683,8 +1683,9 @@ fn board_wide_foot_holds(w : Double, h : Double) -> Unit {
     if !(y1 > h - 16.0) { panic("assertion failed at board_wbtest.mbt:1579: a column cut at \{dmath::format_double_shortest(y1)}, the page's margin or more over the foot \{dmath::format_double_shortest(h)}") }
     for _ in 0..<12 {
       t.wheel((x0 + x1) / 2.0, y1 - 100.0, 900.0)
-      t.run_for(ui::move_most_ms)
+      t.frame()
     }
+    t.run_for(ui::move_most_ms)
     let mut last = 0.0
     for n in t.semantics() {
       if n.role == .Button && n.rect.0 >= x0 - 1.0 && n.rect.0 + n.rect.2 <= x1 + 1.0 && n.rect.2 > 150.0 {
@@ -1869,6 +1870,16 @@ test "小屏 and 大屏: a chat's card held long, or right clicked, offers the c
 }
 
 ///|
+fn board_wait_menu_settled(t : ui::Tester) -> Unit {
+  let rem = sf::presented_rest() - t.time()
+  if rem > 0.0 {
+    t.run_for(rem)
+  } else {
+    t.frame()
+  }
+}
+
+///|
 test "大屏: a right click across a waiting chat's card opens its menu when its whole row comes back" {
   new_run()
   let base = sffixture::fixture("board")
@@ -1882,10 +1893,12 @@ test "大屏: a right click across a waiting chat's card opens its menu when its
 
         for at in [(0.15, 0.2), (0.5, 0.2), (0.85, 0.2), (0.15, 0.5), (0.5, 0.5), (0.85, 0.5), (0.15, 0.8), (0.5, 0.8), (0.85, 0.8)] {
           t.right_click(x + w * at.0, y + h * at.1)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1736: \{title} at \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1)])}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           t.key(ui::key_escape)
-          t.run_for(ui::move_most_ms)
+          board_wait_menu_settled(t)
         }
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1732: no card: \{title}") } }
@@ -1907,10 +1920,12 @@ test "大屏: right clicking a busy board's waiting cards, including after scrol
       Some((x, y, w, h)) => {
 
         t.right_click(x + w / 2.0, y + h / 2.0)
-        t.run_for(150.0 + ui::move_most_ms)
+        t.run_for(150.0)
+        t.frame()
+        board_wait_menu_settled(t)
         if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1756: \{title}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
         t.key(ui::key_escape)
-        t.run_for(ui::move_most_ms)
+        board_wait_menu_settled(t)
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1753: no card: \{title}") } }
     }
@@ -1924,7 +1939,9 @@ test "大屏: right clicking a busy board's waiting cards, including after scrol
         Some((x, y, w, h)) => {
 
           t.right_click(x + w / 2.0, y + h / 2.0)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1766: scrolled: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:1767") }
         }
@@ -1956,10 +1973,12 @@ test "大屏: waiting cards still offer their menu while a chat is open beside t
           t.move_to(px, py)
           t.run_for(sf::tip_delay_ms + ui::move_most_ms)
           t.right_click(px, py)
-          t.run_for(150.0 + ui::move_most_ms)
+          t.run_for(150.0)
+          t.frame()
+          board_wait_menu_settled(t)
           if !(board_menu_said(t).contains("标题")) { panic("assertion failed at board_wbtest.mbt:1790: \{title} at \{repr_tuple([dmath::format_double_shortest(at.0), dmath::format_double_shortest(at.1)])}: \{repr_array(collections::arr_map(board_menu_said(t), fn(e) { utf16::debug_quote(e) }))}") }
           t.key(ui::key_escape)
-          t.run_for(ui::move_most_ms)
+          board_wait_menu_settled(t)
         }
       }
       _ => { { panic("abort: fail at board_wbtest.mbt:1782: no card: \{title}") } }
