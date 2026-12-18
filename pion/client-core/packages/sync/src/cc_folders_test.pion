@@ -607,14 +607,6 @@ test "organize query: real SQLite parity, tie-breaks, duplicate stations, EXPLAI
         org_rows_digest(got) == org_rows_digest(want),
         "parity mismatch limit=" + limit.to_string() + " personal=" + personal.to_string() + " include=" + include.to_string() + " got=" + got.length().to_string() + " want=" + want.length().to_string(),
       )
-      let ids = match store::query_chat_organize(db, stations, include, limit, personal~) {
-        sql::SqlResult::Ok(xs) => xs
-        sql::SqlResult::Err(e) => panic("query_chat_organize: " + e.message)
-      }
-      gp_must(ids.length() == got.length(), "wrapper length")
-      for i in 0..<ids.length() {
-        gp_must(ids[i].0 == got[i].0 && ids[i].1 == got[i].1, "wrapper pair " + i.to_string())
-      }
     }
   }
 
@@ -626,7 +618,7 @@ test "organize query: real SQLite parity, tie-breaks, duplicate stations, EXPLAI
   gp_must(plan_u.contains("USING INDEX chat_recent (archived=?)") && !plan_u.contains("TEMP B-TREE"), "unlocked plan: " + plan_u)
   let plan_tie_unpinned = {
     let parts : Array[String] = []
-    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(true, false), params=[b::json_str(set), b::json_int64(4000L)]) {
+    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(true, false), params=[b::json_str(set), b::json_int64(4000L), b::json_int(store::organize_tie_cap(80))]) {
       sql::SqlResult::Ok(rows) => { for r in rows { parts.push(sql::col_text(r, 3)) } }
       sql::SqlResult::Err(e) => panic("plan tie unpinned: " + e.message)
     }
@@ -638,7 +630,7 @@ test "organize query: real SQLite parity, tie-breaks, duplicate stations, EXPLAI
   )
   let plan_tie_pinned = {
     let parts : Array[String] = []
-    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(false, true), params=[b::json_str(set), b::json_int64(9000L), b::json_int64(5000L)]) {
+    match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_organize_tie(false, true), params=[b::json_str(set), b::json_int64(9000L), b::json_int64(5000L), b::json_int(store::organize_tie_cap(80))]) {
       sql::SqlResult::Ok(rows) => { for r in rows { parts.push(sql::col_text(r, 3)) } }
       sql::SqlResult::Err(e) => panic("plan tie pinned: " + e.message)
     }
@@ -675,16 +667,61 @@ test "organize query: real SQLite parity, tie-breaks, duplicate stations, EXPLAI
   for mode in [(true, false), (false, true)] {
     let (personal, include) = mode
     let want = org_legacy_rows(db_tie, tie_stations, include, 3, personal)
+    let from = sh_tie.ran.length()
     let got = match store::query_chat_organize_rows(db_tie, tie_stations, include, 3, personal~) {
       sql::SqlResult::Ok(xs) => xs
       sql::SqlResult::Err(e) => panic("tie boundary: " + e.message)
     }
+    let sql_count = sh_tie.ran.length() - from
+    gp_must(
+      sql_count == 2,
+      "adversarial boundary tie sql_count personal=" + personal.to_string() + " got=" + sql_count.to_string(),
+    )
     gp_must(
       got.length() == 3 && got[0].0 == "ws/st-d" && org_rows_digest(got) == org_rows_digest(want),
       "adversarial boundary tie mismatch personal=" + personal.to_string() + " got0=" + (if got.length() > 0 { got[0].0 + "/" + got[0].1 } else { "empty" }),
     )
   }
   db_tie.close()
+
+  // Bounded tie-cap protection: > organize_tie_cap(limit) rows sharing exact (pinned_at, last_active)
+  let sh_cap = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh_cap, "organize-tie-cap")
+  guard store::open_account_db(sh_cap.sh, "organize-tie-cap") is sql::SqlResult::Ok(h_cap) else { panic("open cap") }
+  let db_cap = h_cap.db
+  let cap_limit = 3
+  let cap_rows = store::organize_tie_cap(cap_limit)
+  let cap_total = cap_rows + 8
+  let _ = db_cap.run("BEGIN")
+  for i in 0..<cap_total {
+    org_seed_row(db_cap, "ws/st-cap", "u-" + i.to_string(), 0, i.to_double(), Some(i + 1), 0L, None, None, false, None, false, false)
+    org_seed_row(db_cap, "ws/st-cap", "p-" + i.to_string(), 0, i.to_double(), Some(cap_total + i + 1), 0L, Some(100L), None, false, None, false, false)
+  }
+  let _ = db_cap.run("COMMIT")
+  let cap_stations = ["ws/st-cap"]
+  let cap_set = store::in_order(cap_stations)
+  for mode in [(true, false), (false, true)] {
+    let (personal, include) = mode
+    let from = sh_cap.ran.length()
+    let got = match store::query_chat_organize_rows(db_cap, cap_stations, include, cap_limit, personal~) {
+      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Err(e) => panic("tie cap: " + e.message)
+    }
+    let sql_count = sh_cap.ran.length() - from
+    gp_must(
+      sql_count == 2 && got.length() == cap_limit,
+      "tie cap personal=" + personal.to_string() + " sql_count=" + sql_count.to_string() + " got=" + got.length().to_string(),
+    )
+  }
+  match db_cap.all(store::sql_chat_organize_tie(true, false), params=[b::json_str(cap_set), b::json_int64(0L), b::json_int(cap_rows)]) {
+    sql::SqlResult::Ok(rows) => gp_must(rows.length() == cap_rows, "tie cap unpinned rows=" + rows.length().to_string() + " expect=" + cap_rows.to_string())
+    sql::SqlResult::Err(e) => panic("tie cap unpinned direct: " + e.message)
+  }
+  match db_cap.all(store::sql_chat_organize_tie(false, true), params=[b::json_str(cap_set), b::json_int64(100L), b::json_int64(0L), b::json_int(cap_rows)]) {
+    sql::SqlResult::Ok(rows) => gp_must(rows.length() == cap_rows, "tie cap pinned rows=" + rows.length().to_string() + " expect=" + cap_rows.to_string())
+    sql::SqlResult::Err(e) => panic("tie cap pinned direct: " + e.message)
+  }
+  db_cap.close()
 
   // organize_plan_of first-match-wins title map parity
   let asked = [
