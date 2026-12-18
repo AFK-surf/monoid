@@ -359,6 +359,8 @@ parser_gates() {
   fi
 }
 
+# What makes check-linux (the ts part) read what is deployed for each file: said once, as check-base reads it too.
+ts_plan_covers_paths='^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
@@ -469,7 +471,7 @@ if part ts; then
   step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
+  if touches "$ts_plan_covers_paths"; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
@@ -1131,12 +1133,14 @@ if [ $full = 1 ]; then
     # The station's time is its Clock's (写法): the machine's only through ops/fibers.ts' wall.
     step "station: time through its clock" sh -c '! git grep -nE "Date\.now\(|new Date\(\)|setTimeout\(|setInterval\(" -- station/src ":!station/src/ops/fibers.ts"'
   fi
-  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/'; then
+  # (not where check-linux, in the same run, reads it for the change's other paths: STILLFAIL_CHECK_LINUX_RUNS)
+  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/' && ! { [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" = 1 ] && touches "$ts_plan_covers_paths"; }; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
     plan_covers_ran=1
   fi
-  if part station && ! part ts; then parser_gates; fi
+  # (check-linux, run beside it whenever plan sets STILLFAIL_CHECK_LINUX_RUNS, reads them in its own ts part)
+  if part station && ! part ts && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; then parser_gates; fi
   # A station test wanting the reader skips through station/test/prereq.ts, failing in CI (station/AGENTS.md, Tests).
   if part station && touches '^station/test/|^scripts/reader-skips\.ts$|^test/reader-skips\.test\.ts$'; then
     parsed "station tests: the reader's skips through prereq.ts" node scripts/reader-skips.ts
