@@ -29,6 +29,8 @@ fn teams_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       roster(col,a,layer)
       return
     }
+    // (the tree folded away: its width the roster's, the team still chosen in the roster's bar)
+    if a.tree_collapsed {col.gap(12.0);roster(col,a,layer);return}
     col.box(fn(split){
       split.rigid().row(true).lines_up(view::Along::Start).gap(24.0)
       split.box(fn(tree){tree.width(256.0).rigid();team_tree(tree,a,layer)})
@@ -53,6 +55,15 @@ fn roster(col : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     // (a row on a wide screen alone: on a narrow one the states stretch across it)
     t.rigid()
     if !a.narrow {t.row(true).lines_up(view::Along::Middle).gap(12.0)}
+    // (the folded tree's way back, and the team it chose, before the states)
+    if !a.narrow && !a.tight && a.tree_collapsed {
+      compact(t,fn(r){
+        r.gap(8.0)
+        let unfold=comma_ui::icon_button_node(r,comma_icons::outlined_chevron_right_small,fn(){tr(a,"expand")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=false;draw(a)} },hierarchy=comma_ui::Hierarchy::SecondaryGray,size=comma_ui::Size::Xs,disabled=fn(){a.writing})
+        unfold.width(32.0).height(32.0)
+        team_picker(r,a,layer)
+      })
+    }
     segments(t,a,tr(a,"status"),keys,labels,fn(){a.status_filter},fn(k){a.status_filter=k;a.detail="";a.scroll.put(0.0);draw(a)},stretch=a.narrow)
     if bar_add && !a.narrow {gap(t);command(t,a,tr(a,"addMembers"),add_here,leading=comma_icons::outlined_plus_small)}
   })
@@ -111,11 +122,17 @@ fn team_tree(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   n.box(fn(h){
     h.rigid().row(true).lines_up(view::Along::Middle).height(32.0).gap(8.0).padding((8.0,0.0,4.0,0.0))
     h.box(fn(l){l.fill();text(l,tr(a,"teamTree"),c.text_tertiary,role=small_type,weight=500)})
-    // (a top-level team is who manages the organization's people's: one of a team's makes its under that team)
-    if has_org_perm(a,"people.manage") {
-      let add=comma_ui::icon_button_node(h,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },size=comma_ui::Size::Xs,disabled=fn(){let _=a.redraw.get();a.busy})
-      add.width(24.0).height(24.0).radius(4.0)
-    }
+    compact(h,fn(k){
+      k.gap(4.0)
+      // (the tree's fold, beside the add, which keeps the column the rows' counts and menus end in)
+      let fold=comma_ui::icon_button_node(k,comma_icons::outlined_chevron_left_small,fn(){tr(a,"collapse")+" "+tr(a,"teamTree")},fn(){ if !a.writing {a.tree_collapsed=true;draw(a)} },size=comma_ui::Size::Xs,disabled=fn(){a.writing})
+      fold.width(24.0).height(24.0).radius(4.0)
+      // (a top-level team is who manages the organization's people's: one of a team's makes its under that team)
+      if has_org_perm(a,"people.manage") {
+        let add=comma_ui::icon_button_node(k,comma_icons::outlined_plus_small,fn(){tr(a,"teamNew")},fn(){ if !a.busy {open_dialog(a,"teamNew",json("{}"))} },size=comma_ui::Size::Xs,disabled=fn(){let _=a.redraw.get();a.busy})
+        add.width(24.0).height(24.0).radius(4.0)
+      }
+    })
   })
   n.box(fn(list){
     list.rigid().margin((0.0,4.0,0.0,0.0))

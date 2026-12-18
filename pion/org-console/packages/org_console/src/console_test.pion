@@ -195,7 +195,7 @@ fn last(sent : Array[String]) -> codec::Json { json(sent[sent.length() - 1]) }
 
 fn ok(a : App, data : String) -> Unit { receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", data)])) }
 
-let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback"]
+let all_pages : Array[String] = ["overview", "overview_empty", "teams", "members_drawer", "teams_both_collapsed", "teams_drawer_collapsed", "teamAdmin", "workspaces", "workspace_detail", "workspace_infra", "workspace_settings", "pools_stations", "agents", "pool_detail", "pool_shared", "policies", "readOnly", "audit", "audit_drawer", "settings", "offboard", "teamMove", "team_empty", "teamAddMembers", "invite_team", "accessAdd", "intervene", "enroll", "hrView", "infraView", "rbac_roles", "rbac_bindings", "rbac_guardrails", "rbac_role_drawer", "rbac_custom_drawer", "rbac_role_new", "rbac_role_new_scoped", "rbac_role_edit", "rbac_binding_add", "newKey", "login", "loginFallback"]
 
 test "every page, drawer and dialog fits both screens, both themes and every language" {
   for narrow in [false, true] {
@@ -1325,6 +1325,68 @@ test "org tree collapses and expands a subtree without changing the selected dep
   t.frame(ms=100.0)
   if a.team_filter != "t_staff" { panic("expand changed selection: " + a.team_filter) }
   if !t.query(view::Role::Button, label="客户端").is_some() || !t.query(view::Role::Button, label="基础设施").is_some() { panic("children did not reappear after expand") }
+  t.dispose()
+}
+
+test "the navigation folds away from the top bar, giving its width to the page, and stays folded across pages" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let before = match t.drawn_of(tr(a, "allMembers")) { Some(p) => p.0, None => panic("no roster column") }
+  if !t.query(view::Role::Button, label=tr(a, "workspaces")).is_some() { panic("no sidebar before folding") }
+  let (fx, _, _, _) = t.get(view::Role::Button, label=tr(a, "collapseSidebar")).rect
+  t.click(view::Role::Button, label=tr(a, "collapseSidebar"))
+  t.frame(ms=100.0)
+  if !a.nav_collapsed { panic("not folded") }
+  if t.query(view::Role::Button, label=tr(a, "workspaces")).is_some() { panic("sidebar still shown") }
+  let after = match t.drawn_of(tr(a, "allMembers")) { Some(p) => p.0, None => panic("no roster column folded") }
+  // (228pt of sidebar given back, less the 8pt the surface now keeps from the window's left edge)
+  if (before - after - 220.0).abs() > 0.5 { panic("column moved " + before.to_string() + " -> " + after.to_string()) }
+  // (the fold stays where it was, unfolding it a second click in place)
+  let (gx, _, _, _) = t.get(view::Role::Button, label=tr(a, "expandSidebar")).rect
+  if (gx - (fx - 220.0)).abs() > 0.5 { panic("fold moved " + fx.to_string() + " -> " + gx.to_string()) }
+  t.assert_ui_craft(label="nav folded")
+  go(a, "workspaces")
+  t.frame(ms=100.0)
+  if !a.nav_collapsed || !t.query(view::Role::Button, label=tr(a, "expandSidebar")).is_some() { panic("fold lost across pages") }
+  t.click(view::Role::Button, label=tr(a, "expandSidebar"))
+  t.frame(ms=100.0)
+  if a.nav_collapsed || !t.query(view::Role::Button, label=tr(a, "teams")).is_some() { panic("sidebar not back") }
+  t.dispose()
+}
+
+test "the org tree folds away into the roster's bar, which keeps the chosen department" {
+  let a = sample("teams", false)
+  a.lang = "zh"
+  stage(a, "teams")
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.frame(ms=250.0)
+  let who = title_of(a, "members", shown(a)[0])
+  let x0 = match t.drawn_of(who) { Some(p) => p.0, None => panic("no table") }
+  t.click(view::Role::Button, label=tr(a, "collapse") + " " + tr(a, "teamTree"))
+  t.frame(ms=100.0)
+  if !a.tree_collapsed || a.team_filter != "t_rd" { panic("not folded, or the department lost") }
+  if t.query(view::Role::Button, label="正式员工").is_some() { panic("tree still shown") }
+  if !t.query(view::Role::Button, label="研发部").is_some() { panic("no department picker in the bar") }
+  // (the table starts where the tree did, its 256pt and the 24pt beside it its own now)
+  let x1 = match t.drawn_of(who) { Some(p) => p.0, None => panic("no table folded") }
+  if (x0 - x1 - 280.0).abs() > 0.5 { panic("table moved " + x0.to_string() + " -> " + x1.to_string()) }
+  t.assert_ui_craft(label="tree folded")
+  t.click(view::Role::Button, label=tr(a, "collapseSidebar"))
+  t.frame(ms=100.0)
+  t.assert_ui_craft(label="both folded")
+  inspect(a, a.members[1])
+  draw(a)
+  t.frame(ms=250.0)
+  t.assert_ui_craft(label="both folded with drawer")
+  a.detail = ""
+  draw(a)
+  t.frame(ms=100.0)
+  t.click(view::Role::Button, label=tr(a, "expand") + " " + tr(a, "teamTree"))
+  t.frame(ms=100.0)
+  if a.tree_collapsed || !t.query(view::Role::Button, label="正式员工").is_some() { panic("tree not back") }
   t.dispose()
 }
 

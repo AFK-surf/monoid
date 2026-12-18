@@ -228,6 +228,14 @@ fn stage(a : App, page : String) -> Unit {
       if page != "teamAdmin" && page != "hrView" { a.team_filter = "t_rd" }
       if page == "members_drawer" { inspect(a, a.members[1]) }
     }
+    // (the wide screen's sidebars folded away: the navigation, the org tree, both, both under a member's drawer)
+    "teams_nav_collapsed" | "teams_tree_collapsed" | "teams_both_collapsed" | "teams_drawer_collapsed" => {
+      a.page = "teams"
+      a.team_filter = "t_rd"
+      a.nav_collapsed = page != "teams_tree_collapsed"
+      a.tree_collapsed = page != "teams_nav_collapsed"
+      if page == "teams_drawer_collapsed" { inspect(a, a.members[1]) }
+    }
     // (a department just made, no one in it yet; one taking in people already here; an invitation from a department)
     "team_empty" => {
       a.page = "teams"

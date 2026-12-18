@@ -279,8 +279,10 @@ fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   if !a.narrow {
     n.pick(fn(){
       let _=a.redraw.get()
-      (a.writing,a.page,(get(a.info,"used").stringify(),a.bindings.length(),a.members.length()),(a.me.stringify(),a.orgs.length()))
+      (a.writing,a.page,(get(a.info,"used").stringify(),a.bindings.length(),a.members.length()),(a.me.stringify(),a.orgs.length()),a.nav_collapsed)
     },fn(side,_){
+      // (folded away: the page's surface takes its width, the surface itself kept with its scroll and search)
+      if a.nav_collapsed {side.width(0.0).rigid();return}
       side.width(228.0).rigid().pad_xy(12.0,12.0)
       nav(side,a,layer)
     },at_once=true)
@@ -288,7 +290,8 @@ fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   n.box(fn(surface){
     surface.fill().min_width(0.0)
     if !a.narrow {
-      surface.margin((0.0,8.0,8.0,8.0))
+      // (as far from the window's left edge as from its others once the sidebar is folded away)
+      surface.margin(view::Live::By(fn(){let _=a.redraw.get();(if a.nav_collapsed {8.0} else {0.0},8.0,8.0,8.0)}))
       comma_ui::card_tile_decorate(surface,ground=fn(){surface_ground(a)},edge_color=fn(){c.border_primary},edge_w=comma_tokens::border_width_0_5,radius=comma_tokens::radius_xl)
     } else {surface.ground(surface_ground(a))}
     surface.clip()
@@ -349,10 +352,11 @@ let page_inset : Double = 28.0
 fn page_width(a : App) -> (Double, Double, Double) {
   // (the side padding is the top bar's own 28pt, so the page's left edge is its title's)
   // (a workspace's members and access as wide as the directory: the org tree beside who is let in)
-  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1280.0, page_inset, 24.0) }
+  // (1600pt: room for what a folded sidebar gives back on a wide window)
+  if a.subview == "ws" && (a.sub_tab == "" || a.sub_tab == "access") { (1600.0, page_inset, 24.0) }
   else if a.subview != "" || a.page == "overview" || a.page == "policies" { (1000.0, page_inset, 24.0) }
   else if a.page == "settings" { (880.0, page_inset, 28.0) }
-  else { (1280.0, page_inset, 16.0) }
+  else { (1600.0, page_inset, 16.0) }
 }
 
 // From a workspace's or station's page back to its list (the breadcrumb, Back and Escape alike).
@@ -381,6 +385,11 @@ fn topbar(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     compact(col,fn(r){
       r.height(if a.narrow {56.0} else {52.0}).gap(8.0)
       if a.narrow {comma_ui::icon_button_node(r,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){let _=a.redraw.get();a.writing}) |> ignore}
+      else {
+        // (the sidebar's fold, in the same place folded or not: its glyph's left edge on the title's)
+        let fold=comma_ui::icon_button_node(r,comma_icons::outlined_layout_align_left,fn(){tr(a,if a.nav_collapsed {"expandSidebar"} else {"collapseSidebar"})},fn(){ if !a.writing {a.nav_collapsed=!a.nav_collapsed;draw(a)} },size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
+        fold.width(28.0).height(28.0).margin((-8.0,0.0,0.0,0.0))
+      }
       if a.subview == "ws" { crumb(r,a,str(current_space(a),"name")) }
       else if a.subview == "pool" { crumb(r,a,str(current_pool(a),"name")) }
       else {
