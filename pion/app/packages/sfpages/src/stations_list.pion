@@ -299,7 +299,10 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// wait for one who may; while the workspace is read, a line saying so. A wide frame's Station place shows it too.
 pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
   let ws = fn() { settings::workspace_view(core, here()) }
-  sf::first_one_node(b, fn() { sf::t("android-settings.station.first") }, lead=fn() { sf::t("android-settings.station.firstNote") }, balance_lead=true, art=fn(a) {
+  // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
+  // there is none, no lead)
+  let byod = fn() { settings::station_byod_here(core, here()) }
+  sf::first_one_node(b, fn() { if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") } }, lead=fn() { if byod() { sf::t("android-settings.station.firstNote") } else { "" } }, balance_lead=true, art=fn(a) {
     a.pick(fn() { sf::theme().dark }, fn(x, dark) {
       sf::drawable_node(x, if dark { "illus_no_station_dark" } else { "illus_no_station" }, sl_first_art_w, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")

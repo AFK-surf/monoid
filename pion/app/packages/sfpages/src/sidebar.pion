@@ -765,7 +765,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               let has_more = fn() { keys_c.get().contains("m") }
               let open_more = fn() {
                 close()
-                archive_filter_more_panel(from, af.value, af.tag, af.include_subchats, af.on_change, af.call_filters, along=along, from_menu=true)
+                archive_filter_more_panel(from, af.value, af.tag, af.include_subchats, af.on_change, af.call_filters, along=along, from_menu=true, tags_on=fn() { tags_ok })
               }
               // Filter header + one-click Clear (omitted in Comma look: the whole panel is filtering)
               if !comma {

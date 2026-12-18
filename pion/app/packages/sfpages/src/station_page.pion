@@ -105,6 +105,12 @@ fn station_rename_ask(core : settings::Core, here : settings::Here, id : String,
 }
 
 ///|
+/// Whether station `s`'s ⋯ holds anything at all (station_menu_items'): its button shown only then.
+fn station_menu_offers(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Bool {
+  collections::arr_iter(station_menu_items(core, here, s)).any(fn(x) { x is Some(_) })
+}
+
+///|
 /// What its ⋯ holds (station_menu's): renaming it, restarting it while it is online, its things moved to another station
 /// (station_move_item's), its chats moved away and it taken out (station_retire_item's), removing it (asked first); of
 /// one its workspace's org owns, restarting it alone.

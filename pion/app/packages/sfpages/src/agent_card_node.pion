@@ -204,7 +204,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       foot.box(fn(rows) {
         rows.margin(.Is((-agent_card_head_out, 0.0, -agent_card_head_out, -agent_card_head_out)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
         // (its jobs at work, to the chat's jobs: what they are cut short at the row's end, its name kept whole)
-        rows.show(fn() { settings::text(card(), "jobs") != "" }, fn(j) {
+        rows.show(fn() { sfbase::jobs_allowed_at(r.station) && settings::text(card(), "jobs") != "" }, fn(j) {
           sf::panel_row_node(j, fn() { sf::t("web-pages.jobs.title") }, fn() {
             close()
             (sfbase::chat_jobs_open.v)(src, r, j.window_w())
