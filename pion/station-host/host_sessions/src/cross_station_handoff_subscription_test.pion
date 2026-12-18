@@ -538,7 +538,7 @@ test "handoff subscription: a stopped turn whose handoff went through is not tak
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
       token: tok_c, key: "s-cok", ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
       to: "station-b", to_name: "B", target_session: "sb", target_link: "l", handoff_id: "ho-cok", error: "",
-      threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", connect: "feishu-1", captured_max_n: 1L }]),
+      threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", auto_title: "", connect: "feishu-1", captured_max_n: 1L }]),
       triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_cok", ts: "m-1", author: "lin@example.com", text: "hi", attachments: "" }]),
       turn: "t-cok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })

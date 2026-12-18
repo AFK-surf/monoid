@@ -189,8 +189,8 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   let job_rb = CrossStationHandoffJob::{
     ..csh_make_job(dir, "s-rb-fail", "rate_limit", [("station-b", "B")], now),
     threads: ImmArray::from_array([
-      HandoffThreadSpec::{ thread_id: 1L, surface: "feishu", channel: "oc_1", thread_ts: "om_1", title: "T1", connect: "feishu-1", captured_max_n: 0L },
-      HandoffThreadSpec::{ thread_id: 2L, surface: "feishu", channel: "oc_1", thread_ts: "om_2", title: "T2", connect: "feishu-1", captured_max_n: 0L },
+      HandoffThreadSpec::{ thread_id: 1L, surface: "feishu", channel: "oc_1", thread_ts: "om_1", title: "T1", auto_title: "", connect: "feishu-1", captured_max_n: 0L },
+      HandoffThreadSpec::{ thread_id: 2L, surface: "feishu", channel: "oc_1", thread_ts: "om_2", title: "T2", auto_title: "", connect: "feishu-1", captured_max_n: 0L },
     ]),
   }
   let out_rb = execute_cross_station_handoff_with(
