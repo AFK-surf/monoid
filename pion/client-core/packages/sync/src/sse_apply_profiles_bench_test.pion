@@ -181,11 +181,14 @@ fn sab_profile_row_write(s : String) -> Bool {
   s.starts_with("INSERT OR REPLACE INTO profile_row")
 }
 
-fn sab_slot_writes(sh : sqlite_shell::SqliteShell, start : Int, updates : Int, deletes : Int, inserts : Int) -> Unit {
+fn sab_slot_writes(sh : sqlite_shell::SqliteShell, start : Int, updates : Int, deletes : Int, whole : Int) -> Unit {
   let end = sh.ran.length()
   sab_must(pcs_asked(sh, start, end, "UPDATE station_profile ") == updates, "slot updates")
   sab_must(pcs_asked(sh, start, end, "DELETE FROM station_profile ") == deletes, "slot deletes")
-  sab_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO station_profile ") + pcs_asked(sh, start, end, "INSERT INTO station_profile ") == inserts, "slot inserts")
+  sab_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO station_profile ") == 0, "no slot replacement")
+  // A whole replay checks all 80 profiles of sab_station, even where SQLite writes none.
+  sab_must(pcs_asked(sh, start, end, "INSERT INTO station_profile ") == whole * 80, "slot inserts")
+  sab_must(pcs_asked(sh, start, end, store::sql_station_profile_put()) == whole * 80, "guarded slots")
 }
 
 /// `rounds` patches of one profile's quota each, timed one by one: each round's microseconds and what was asked of

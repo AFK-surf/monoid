@@ -153,7 +153,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       for s in statements {
         match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
+      b.run_typed(sql_meta_put(), [sql::SqlParam::Text(key), sql::SqlParam::Text(d.version)])
     })
     match result { sql::SqlResult::Ok(_) => db.verified_tables.set(d.table, true); _ => () }
   }

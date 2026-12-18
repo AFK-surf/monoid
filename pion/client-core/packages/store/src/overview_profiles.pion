@@ -119,6 +119,12 @@ fn overview_profile_install(db : sql::Sql, names : Map[String, Bool], defs : Map
   changes.join(" ")
 }
 
+let STATION_PROFILE_PUT : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["pid", "json"])
+
+pub fn sql_station_profile_put() -> String {
+  STATION_PROFILE_PUT
+}
+
 // Previous slots are supplied only for this handle and the same committed generation.
 fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Json, texts : Option[OverviewTexts], previous : Option[Array[OverviewProfileText]]) -> sql::SqlResult[Int] {
   let old = previous.unwrap_or([])
@@ -132,22 +138,7 @@ fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Jso
       sql::SqlResult::Ok(n) => changed += n
     }
   }
-  if previous.is_none() && ps.length() > 0 {
-    // A reconnect loses the in-memory baseline. Compare the original JSON texts
-    // in SQLite so an unchanged overview invalidates neither fits nor accounts.
-    let raw : Array[base_codec::Json] = Array::with_capacity(ps.length())
-    for i in 0..<ps.length() {
-      raw.push(base_codec::json_str(match items { Some(xs) => xs[i].text; None => base_codec::json_stringify(ps[i]) }))
-    }
-    let stmt = "INSERT INTO station_profile (address, ord, pid, json) SELECT ?1, CAST(j.key AS INTEGER), " +
-    "CASE WHEN json_valid(j.value) THEN CASE WHEN json_type(j.value)='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END END, j.value " +
-    "FROM json_each(?2) AS j WHERE true ON CONFLICT (address,ord) DO UPDATE SET pid=excluded.pid, json=excluded.json " +
-    "WHERE station_profile.json IS NOT excluded.json OR station_profile.pid IS NOT excluded.pid"
-    return match b.run_typed(stmt, params=[address, sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(raw)))]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(changed + n)
-    }
-  }
+  // On reconnect, bind each profile to the same guarded statement. An equal slot keeps its derived rows.
   for i in 0..<ps.length() {
     if i < old.length() && physical_equal(old[i].value, ps[i]) { continue }
     let (id, text) = match items {
@@ -164,7 +155,7 @@ fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Jso
     let wrote = if i < old.length() {
       b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
     } else {
-      b.run_typed("INSERT OR REPLACE INTO station_profile (address, ord, pid, json) VALUES (?, ?, ?, ?)", params=[address, ord, pid, json])
+      b.run_typed(STATION_PROFILE_PUT, params=[address, ord, pid, json])
     }
     match wrote {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
