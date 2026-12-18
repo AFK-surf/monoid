@@ -19,12 +19,12 @@ import "station_sys"
 /// `readStation`: what runs, and the feed of `channel` as it came (verified by the actor); the included manifest of
 /// its latest where wait conditions need it.
 fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, wants_included : Bool) -> Work {
-  let mut feed_text : Option[String] = None
+  let mut result = StationFeed::Unjoined
   let mut included : Option[Included] = None
   match host_upkeep::release_source(w, data, app, channel) {
     Some(src) => match src.feed(w, stop) {
       Ok(feed) => {
-        feed_text = Some(base_codec::json_stringify(feed))
+        result = StationFeed::Text(base_codec::json_stringify(feed))
         if wants_included {
           match station_cli::verify_feed(feed, src.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
             Ok(r) => match r.included { Some(inc) => included = read_included(w, stop, src, inc); None => () }
@@ -32,11 +32,14 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
           }
         }
       }
-      Err(why) => io_eprintln(w, "updates: the station's latest release not read (" + why + ")")
+      Err(why) => {
+        io_eprintln(w, "updates: the station's latest release not read (" + why + ")")
+        result = StationFeed::Failed
+      }
     }
     None => ()
   }
-  Work::StationRead(StationSeen::{ version: station_version_in(w, app), note: station_note(w, data, app), channel: channel, feed: feed_text, included: included })
+  Work::StationRead(StationSeen::{ version: station_version_in(w, app), note: station_note(w, data, app), channel: channel, feed: result, included: included })
 }
 
 let INCLUDED_CACHE : Mutex[Map[String, Included]] = Mutex::new(Map::new())

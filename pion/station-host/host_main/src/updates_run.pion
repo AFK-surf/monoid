@@ -232,6 +232,48 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   })
 }
 
+fn Updates::apply_station_read(self : Updates, w : World, seen : StationSeen) -> Unit {
+  let read = empty_item()
+  read.installed = true
+  read.version = seen.version
+  read.note = seen.note
+  read.channel = Some(seen.channel)
+  let mut release : Option[station_cli::SignedRelease] = None
+  let mut included : Option[Included] = None
+  match seen.feed {
+    Text(text) => match base_codec::json_parse(text) {
+      Ok(feed) => {
+        match station_cli::verify_feed(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
+          Ok(r) => {
+            release = Some(r)
+            read.latest = Some(r.version)
+            included = seen.included
+          }
+          Err(why) => io_eprintln(w, "updates: the station's latest release does not verify: not offered (" + why + ")")
+        }
+        let (before, why) = station_cli::earlier_in(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature))
+        if why.length() > 0 { io_eprintln(w, "updates: releases before the latest do not verify: not offered") }
+        read.earlier = before
+      }
+      Err(_) => io_eprintln(w, "updates: the station's latest release is not JSON")
+    }
+    Failed => match self.items.get("station") {
+      Some(prev) if prev.channel == read.channel => {
+        read.latest = prev.latest
+        for r in prev.earlier { read.earlier.push(r) }
+        release = self.latest_release
+        included = self.latest_included
+      }
+      _ => ()
+    }
+    Unjoined => ()
+  }
+  self.override_meta = read_override(w, self.app)
+  self.latest_release = release
+  self.latest_included = included
+  self.apply_read("station", read)
+}
+
 /// What a worker came to, applied.
 fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
   match work {
@@ -248,32 +290,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
         spawn(s, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants)) })
         return
       }
-      let read = empty_item()
-      read.installed = true
-      read.version = seen.version
-      read.note = seen.note
-      read.channel = Some(seen.channel)
-      let mut release : Option[station_cli::SignedRelease] = None
-      match seen.feed {
-        Some(text) => match base_codec::json_parse(text) {
-          Ok(feed) => {
-            match station_cli::verify_feed(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
-              Ok(r) => release = Some(r)
-              Err(why) => io_eprintln(w, "updates: the station's latest release does not verify: not offered (" + why + ")")
-            }
-            let (before, why) = station_cli::earlier_in(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature))
-            if why.length() > 0 { io_eprintln(w, "updates: releases before the latest do not verify: not offered") }
-            read.earlier = before
-          }
-          Err(_) => io_eprintln(w, "updates: the station's latest release is not JSON")
-        }
-        None => ()
-      }
-      read.latest = match release { Some(r) => Some(r.version); None => None }
-      self.override_meta = read_override(w, self.app)
-      self.latest_release = release
-      self.latest_included = seen.included
-      self.apply_read("station", read)
+      self.apply_station_read(w, seen)
       self.changed(w)
       self.resume_auto(w)
       self.auto_update(w, s, "a newer release out")
