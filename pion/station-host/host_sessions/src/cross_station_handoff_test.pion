@@ -137,6 +137,7 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     error_msg: "",
     fail_kind: TurnFailKind::Other,
     pending_reply: None,
+    subscription_only: false,
   }
 }
 
@@ -749,7 +750,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
         handoff_id: "ho-rl-1", error: "",
         threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_mem", title: "Test", connect: "feishu-1", captured_max_n: 3L }]),
         triggers: merged,
-        turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None,
+        turn: "turn-rl-1", error_msg: "rate limited", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
       },
     )
   })
@@ -767,7 +768,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
         to: "", to_name: "", target_session: "", target_link: "",
         handoff_id: "", error: "no eligible peer",
         threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
-        turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
+        turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       },
     )
   })

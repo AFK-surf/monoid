@@ -123,6 +123,8 @@ fn handle_native_chat_handoff_prepared(
     return
   }
   let now_ms = owner.wall_ms(w)
+  let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
+  let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let fail_cleanup = fn(err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
@@ -133,6 +135,8 @@ fn handle_native_chat_handoff_prepared(
       }
       None => {
         if outcome.reason == "rate_limit" && outcome.turn != "" {
+          // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
+          if rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, retain, outcome.error_msg, now_ms) { return }
           let _ = finish_with(
             Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
             ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
@@ -154,6 +158,12 @@ fn handle_native_chat_handoff_prepared(
   }
   if !outcome.ok {
     fail_cleanup(outcome.error, outcome.retain_in_flight)
+    return
+  }
+  // (a turn a person stopped while its chat was staged: nothing is committed, the target's staging aborted by the
+  // recovery, the turn ended as stopped)
+  if stopped {
+    fail_cleanup("the turn was stopped before the handoff was committed", true)
     return
   }
   // Fence 2: verify no new active turn started (except the just-ended rate_limit turn).

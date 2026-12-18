@@ -124,6 +124,7 @@ fn execute_cross_station_handoff_with(
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
       error: err, threads: job.threads, triggers: job.triggers,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   // P1-1: mixed-version guard for remote Station connect host — fail closed if host lacks `connectRouteCas`.
@@ -164,9 +165,13 @@ fn execute_cross_station_handoff_with(
       Ok(desc) => {
         // P1-1: target station must advertise `sessionHandoff: true`.
         if !(prop(desc, "sessionHandoff") is Bool(true)) { continue }
+        // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
+        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
+        if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
-          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model))
+          let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only)
           if cap == "none" { continue }
           match parse_station_load_candidate(c.0, idx, desc, false) {
             Some(sc) => {
@@ -308,6 +313,7 @@ fn execute_cross_station_handoff_with(
       ("session", base_codec::json_obj(sess_fields)), ("threads", base_codec::json_arr(threads_json)),
       ("reason", base_codec::json_str(job.reason)),
     ])
+    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_ans = match ask_fn(to_id, prep_req) {
       Ok(v) => v
       Err(e) => {
@@ -373,6 +379,7 @@ fn execute_cross_station_handoff_with(
       to: to_id, to_name: to_name, target_session: target_session, target_link: target_link,
       handoff_id: handoff_id, error: "", threads: job.threads, triggers: job.triggers,
       turn: job.turn, error_msg: job.error_msg, fail_kind: job.fail_kind, pending_reply: job.pending_reply,
+      subscription_only: job.subscription_only,
     }
   }
   fail(last_err, false)
@@ -535,6 +542,8 @@ fn try_submit_cross_station_handoff(
   error_msg : String,
   fail_kind : TurnFailKind,
   pending_reply : Option[host_http::Pending],
+  // (only to a station with a subscription free: the automatic handoffs off spent subscriptions, never a manual one)
+  subscription_only~ : Bool = false,
 ) -> Result[Int64, String] {
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
   if reason == "manual" && owner.active.contains(key) { return Err("session is currently running a turn") }
@@ -548,7 +557,7 @@ fn try_submit_cross_station_handoff(
   if handoff_session_is_native_chat(db, key) {
     return try_submit_native_chat_handoff(
       db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
-      now_ms, turn, error_msg, fail_kind, pending_reply,
+      now_ms, turn, error_msg, fail_kind, pending_reply, subscription_only~,
     )
   }
   let elig = handoff_check_eligibility(db, owner.data, key, home_ws)?
@@ -605,7 +614,7 @@ fn try_submit_cross_station_handoff(
     origin_message_count: elig.origin_message_count,
     threads: ImmArray::from_array(threads_with_n), triggers: ImmArray::from_array(triggers),
     candidates: ImmArray::from_array([]), now_ms, stop: owner.stop, plane: Some(plane), box: owner.box,
-    turn, error_msg, fail_kind, pending_reply,
+    turn, error_msg, fail_kind, pending_reply, subscription_only,
   }
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::Start(job))) {
     let _ = owner.failover.handoff_in_flight.remove(key)
@@ -634,9 +643,12 @@ fn handle_cross_station_handoff_done(
   if !outcome.retain_in_flight {
     let _ = owner.failover.handoff_in_flight.remove(outcome.key)
   }
+  let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
+  let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let now_ms = owner.wall_ms(w)
   if outcome.ok {
-    let all_triggers = handoff_collect_window_triggers(db, outcome.key, outcome.threads, outcome.triggers, now_ms)
+    // (a turn a person stopped meanwhile is not taken up on the target: only what came after its messages goes there)
+    let all_triggers = handoff_collect_window_triggers(db, outcome.key, outcome.threads, if stopped { ImmArray::from_array([]) } else { outcome.triggers }, now_ms)
     // Persist merged window triggers into `out_file` so crash/retry recovery never drops window messages.
     let out_file = handoff_out_path(data, outcome.key)
     match handoff_read_json(out_file) {
@@ -657,7 +669,7 @@ fn handle_cross_station_handoff_done(
       engine.app.gen().counters.now = now_ms.to_double()
       let _ = engine.store("endTurn", [
         base_codec::json_str(outcome.turn), base_codec::json_str("aborted"),
-        base_codec::json_str("other: handed_off"), base_codec::json_null(), base_codec::json_null(),
+        base_codec::json_str(if stopped { "other: stopped" } else { "other: handed_off" }), base_codec::json_null(), base_codec::json_null(),
       ])
       let _ = engine.store("setRunning", [base_codec::json_str(outcome.key), base_codec::json_bool(false)])
     }
@@ -697,6 +709,8 @@ fn handle_cross_station_handoff_done(
     }
     None => {
       if outcome.reason == "rate_limit" && outcome.turn != "" {
+        // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
+        if rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, outcome.retain_in_flight, outcome.error_msg, now_ms) { return }
         let _ = finish_with(
           Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
           ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
