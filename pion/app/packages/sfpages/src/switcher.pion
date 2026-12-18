@@ -1393,9 +1393,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     .min_height(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
     .height(.By(most), loc="src/sfpages/switcher.pion@stillfail")
     |> ignore
-    // (what scrolls past its foot fading out over the room after its last line: ⌘K's panel's curve)
+    // (what scrolls past its foot fading out over the room after its last line: ⌘K's panel's curve; past its top over
+    // 4pt, so a line scrolled under it is never cut hard)
     if foot_in > 0.0 {
-      l.fades(.Is((0.0, 0.0, 0.0, foot_in)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      l.fades(.Is((0.0, 4.0, 0.0, foot_in)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
     combo.list_node(l)
     let lit = l.selected(fn() { chosen_key.get() })
@@ -1430,39 +1431,75 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
       }
     })
     |> ignore
-    l.show(at_once=true, fn() { finder.late_count.get() != 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
+    // (it goes quicker than it comes, its words kept as they were while it goes: finder_late_banner)
+    l.show(at_once=true, leave=if signals::untracked(ui::reduced_motion) { 0.0 } else { finder_late_leave_ms }, fn() { finder.late_count.get() != 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
   |> ignore
 }
 
+///|
+/// The late results' pill's own ground: opaque, what floats over the search's panel (sf::panel_ground: white in light);
+/// in the dark a step lighter than that panel, which would hide it. What the hand does over it is laid over this
+/// (sf::hover_ground_node), never put in its place: a hover's ink alone is all but clear, and the list showed through.
+fn finder_late_ground() -> Int64 {
+  let th = sf::theme()
+  if th.dark { sf::over(sf::panel_ground(), sf::alpha(th.p.text, 0.08)) } else { sf::panel_ground() }
+}
+
+///|
+/// The shadow under the late results' pill, cast outside it alone: Comma's small one, else what floats' (sf::float_shadow).
+fn finder_late_shadow() -> (Double, Double, Int64) {
+  if sf::comma_look() { sf::comma_shadow_sm() } else { sf::float_shadow() }
+}
+
+///|
+/// What the late results' pill says for `n` results come (none: the order changed).
+fn finder_late_words(n : Int) -> String {
+  if n > 0 { sf::t("web-main.switcher.lateResults", args=[("n", n.to_string())]) } else { sf::t("web-main.switcher.lateReordered") }
+}
+
 fn finder_late_banner(slot : view::View) -> Unit {
+  // (the count it came for kept as it goes: the count is back to none from the moment it is taken)
+  let said = signals::ref_new(finder.late_count.untracked())
   let label = fn() {
     let n = finder.late_count.get()
-    if n > 0 { sf::t("web-main.switcher.lateResults", args=[("n", n.to_string())]) } else { sf::t("web-main.switcher.lateReordered") }
+    if n != 0 { said.v = n }
+    finder_late_words(said.v)
   }
   sf::style_node(slot, fn() { ui::style(align=.ACenter) }, loc="src/sfpages/switcher.pion@stillfail")
   let touch = ui::pointing() is .Finger
   slot.over(.Is(true), edges=(Some(0.0), Some(if touch { 0.0 } else { 8.0 }), Some(0.0), None), loc="src/sfpages/switcher.pion@stillfail").points(.Is(false)) |> ignore
-  sf::action_box_node(slot, label, fn(_) { (finder.apply_late)() |> ignore }, fn(b) {
+  // (taken by the hand, a cause: it goes its way out, as the list it holds out over moves for none, View::transitions_only)
+  sf::action_box_node(slot, label, fn(_) {
+    if slot.leaving() { return }
+    view::transition(fn() { (finder.apply_late)() |> ignore }, within=slot)
+  }, fn(b) {
+    // (a finger's 44pt round a 32pt pill, a pointer's the pill)
     sf::style_node(b, fn() {
-      ui::style(min_h=if touch { .S11 } else { .Fixed(30.0) }, justify=.JCenter, align=.ACenter)
+      ui::style(min_h=if touch { .S11 } else { .S8 }, justify=.JCenter, align=.ACenter)
     }, loc="src/sfpages/switcher.pion@stillfail")
-    b.points(.Is(true)) |> ignore
+    // (let go of the hand from the moment it goes: what is under it takes the next press)
+    b.points(.By(fn() { !slot.leaving() })) |> ignore
+    // (its focus ring round the pill, not a square round its room)
+    b.radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     if !ui::reduced_motion() {
-      let progress = motion::presence_in(b, motion::tween(140.0, ease=.Out))
-      b.alpha(.By(progress), loc="src/sfpages/switcher.pion@stillfail").shift(.By(fn() { (0.0, (progress() - 1.0) * 4.0) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      let p = motion::presence_in(b, motion::tween(finder_late_come_ms, ease=.Out), exit=motion::tween(finder_late_leave_ms, ease=.Leave))
+      b.alpha(.By(p), loc="src/sfpages/switcher.pion@stillfail").offset(.By(fn() { (0.0, (1.0 - p()) * -finder_late_fall) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
     b.box(fn(face) {
       sf::style_node(face, fn() {
-        ui::style(row=true, h=if touch { .S8 } else { .Fixed(30.0) }, px=.S3, gap=.S1_5, align=.ACenter)
+        ui::style(row=true, h=.S8, px=.S3, gap=.S1_5, align=.ACenter)
       }, loc="src/sfpages/switcher.pion@stillfail")
       face.radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/sfpages/switcher.pion@stillfail")
-      .ground(.By(fn() { if sf::lit_node(b) { sf::theme().p.hover } else { sf::theme().p.card } }), loc="src/sfpages/switcher.pion@stillfail")
-      .edge(.By(fn() { (sf::rule_w, sf::theme().p.line) }), loc="src/sfpages/switcher.pion@stillfail")
-      .shadow(.Is((sf::bubble_raised.sigma, sf::bubble_raised.dy, sf::bubble_raised.color)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-      sf::icon_node(face, "arrow-up", 14.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-      sf::words_node(face, label, fn() { ui::text_style(size=.Meta, weight=.Medium, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      .ground(.By(finder_late_ground), loc="src/sfpages/switcher.pion@stillfail")
+      .edge(.By(fn() { sf::control_edge(hot=sf::lit_node(b)) }), loc="src/sfpages/switcher.pion@stillfail")
+      .shadow(.By(finder_late_shadow), loc="src/sfpages/switcher.pion@stillfail")
+      .shadow_outside(.Is(true), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::hover_ground_node(face, by=b, color=fn() { if b.pressed() { sf::press_ink() } else { ui::tree_theme().color(.Hover) } })
+      sf::icon_node(face, "arrow-up", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      sf::words_node(face, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, tabular=true, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    sf::focus_ring_node(b)
   }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
 }
 
@@ -1548,9 +1585,13 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
           finder_history("clear", "")
           (finder.focus_field)()
         }, fn(b) {
-          if ui::pointing() is .Finger {
-            sf::style_node(b,fn() { ui::style(min_h=.S11,justify=.JCenter) },in_row=true,loc="src/sfpages/switcher.pion@stillfail")
-          }
+          // (a ground of its own under the hand, its words still ending where the times under it end: as far out
+          // as its room in)
+          let touch = ui::pointing() is .Finger
+          sf::style_node(b, fn() { ui::style(min_h=if touch { .S11 } else { .S6 }, px=.S2, mr=sf::room_of(-8.0), justify=.JCenter, align=.ACenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+          b.radius(.By(finder_corner), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          sf::hover_ground_node(b)
+          sf::focus_ring_node(b)
           sf::words_node(b, clear, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
         }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
@@ -1559,7 +1600,7 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
         sf::words_node(q, words, fn() { f().head_words }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
       FindLine::Note(_) => {
-        sf::style_node(q, fn() { ui::style(w=.Full, py=sf::room_of(40.0), gap=.S2, align=.ACenter, justify=.JCenter).then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
+        sf::style_node(q, fn() { ui::style(w=.Full, pt=.S8, pb=.S5, gap=.S2, align=.ACenter, justify=.JCenter).then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
         sf::icon_node(q, "search", 20.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
         sf::words_node(q, words, fn() { f().quiet_words }, loc="src/sfpages/switcher.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       }
@@ -1763,12 +1804,12 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         }, loc="src/sfpages/switcher.pion@stillfail")
       }
       match first {
-        .Operator(_,_,_) => icon(fn() { "filter" })
+        .Operator(_,_,_) => icon(fn() { match now() { .Operator(_,t,_) => finder_operator_icon(t); _ => "filter" } })
         .LoadMore(_) => icon(fn() { "chevron-down" })
         .Recent(_) => icon(fn() { "clock" })
         .Broaden(_, _) => icon(fn() {
           match now() {
-            .Broaden("all", _) => "search"
+            .Broaden("all", _) => "arrow-left"
             .Broaden("archived", _) => "archive"
             .Broaden("everywhere", _) => "web"
             .Broaden(_, _) => "filter"
@@ -1872,12 +1913,13 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
         top.min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
         match first {
           .Operator(_,_,_) => {
-            sf::words_node(top,fn() { match now() { .Operator(_,t,_) => t; _ => "" } },fn() { f().title },loc="src/sfpages/switcher.pion@stillfail") |> ignore
-            sf::words_node(top,fn() { match now() { .Operator(_,_,h) => h; _ => "" } },fn() { ui::text_style(size=.Meta,color=.Muted,wrap=false) },loc="src/sfpages/switcher.pion@stillfail") |> ignore
+            finder_token_node(top,fn() { match now() { .Operator(_,t,_) => t; _ => "" } })
+            sf::words_node(top,fn() { match now() { .Operator(_,_,h) => h; _ => "" } },fn() { ui::text_style(size=.Meta,color=.Muted,wrap=false,w=.Cut) },loc="src/sfpages/switcher.pion@stillfail")
+            .shrink(.Is(1.0),loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)),loc="src/sfpages/switcher.pion@stillfail") |> ignore
           }
           .Recent(_) => sf::words_node(top, label, fn() { f().title }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .Broaden(_, _) =>
-          sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Data(sf::theme().p.accent_text), wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .LoadMore(_) | .More(_) =>
           sf::words_node(top, label, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=sf::grow) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
           .Command(_, _) =>
@@ -2035,9 +2077,36 @@ pub fn finder_escape_hint() -> String {
   else { sf::t("common.close") }
 }
 
+///|
+/// The icon of an operator the search offers to complete, by what it says: whose (`from:`), where (`in:`), when
+/// (`after:`, `before:`), without (`-`), the words as they are (`""`); any other a filter's.
+fn finder_operator_icon(token : String) -> String {
+  if token.starts_with("from:") { "user" }
+  else if token.starts_with("in:") { "chat" }
+  else if token.starts_with("after:") || token.starts_with("before:") { "clock" }
+  else if token.starts_with("-") { "minus" }
+  else if token.starts_with("\"") { "text" }
+  else { "filter" }
+}
+
+///|
+/// An operator the search offers to complete, as it would be typed (`from:`, `in:"build logs"`): a small key of its own
+/// (finder_cap's ground and line) so where it ends and what it does begins reads at once, cut short where it is long.
+fn finder_token_node(parent : view::View, token : () -> String) -> Unit {
+  parent.box(fn(chip) {
+    sf::style_node(chip, fn() { ui::style(row=true, h=.S5, px=.S1_5, align=.ACenter) }, in_row=true, loc="src/sfpages/switcher.pion@stillfail")
+    chip.shrink(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail")
+    .ground(.By(fn() { ui::tree_theme().color(.Tint) }), loc="src/sfpages/switcher.pion@stillfail")
+    .radius(.By(fn() { if sf::comma_look() { 4.0 } else { 6.0 } }), loc="src/sfpages/switcher.pion@stillfail")
+    .edge(.By(finder_edge), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    sf::words_node(chip, token, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, wrap=false, w=.Cut) }, loc="src/sfpages/switcher.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+  }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+}
+
 pub fn finder_cap(parent : view::View, name : () -> String, small : Bool) -> Unit {
-  let h = if small { 18.0 } else { 20.0 }
-  let pad = h / 4.0
+  let h = 20.0
+  let pad = 6.0
   parent.box(fn(cap) {
     cap.words(.By(name), look=view::WordsLook::of(11.0, weight=500, line=14.0, wrap=false), loc="src/sfpages/switcher.pion@stillfail")
     .words_centered(.Is(true), loc="src/sfpages/switcher.pion@stillfail").words_middle(.Is(true), loc="src/sfpages/switcher.pion@stillfail")
@@ -2063,7 +2132,7 @@ fn finder_filters_active() -> Bool {
 }
 
 fn finder_band_height(tabs : Bool) -> Double {
-  if sf::theme().chat_list.keys { if tabs { 40.0 } else { 38.0 } }
+  if sf::theme().chat_list.keys { if tabs { 40.0 } else { 36.0 } }
   else { 44.0 }
 }
 
