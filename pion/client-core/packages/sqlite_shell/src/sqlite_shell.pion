@@ -24,9 +24,9 @@ struct Conn {
   mut began : Int64
 }
 
-/// The most statements a connection keeps prepared, its reads' and ordinary writes' together: eight leave half of
-/// SQLite FFI's 4096 slots free even at 256 connections.
-let IDLE_MOST : Int = 8
+/// The most statements a connection keeps prepared, its reads' and ordinary writes' together: 32 leave half of
+/// SQLite FFI's 4096 slots free even at 64 connections while avoiding thrashing across multi-query turns.
+let IDLE_MOST : Int = 32
 
 // A statement kept prepared, reset and its bindings cleared, as sql_native keeps a connection's (`kept.pion`): one
 // asked again is stepped as it was, never prepared again. Oldest first in `Conn.idle`, the least used let go of first.
@@ -120,6 +120,43 @@ pub struct SqliteShell {
 }
 
 let SHELLS_MADE : Array[Int] = [0]
+
+/// Pure memoization of `sqlite_ffi::print_of(sql)` across shells in the same test worker process.
+let PRINT_CACHE : Map[String, sqlite_ffi::Print] = Map::new()
+let PRINT_CACHE_MOST : Int = 2048
+
+fn cached_print_of(sql : String) -> sqlite_ffi::Print {
+  match PRINT_CACHE.get(sql) {
+    Some(p) => p
+    None => {
+      let p = sqlite_ffi::print_of(sql)
+      if PRINT_CACHE.length() >= PRINT_CACHE_MOST {
+        PRINT_CACHE.clear()
+      }
+      PRINT_CACHE.set(sql, p)
+      p
+    }
+  }
+}
+
+/// Whether `sql.exec` only opens, ends or names a transaction or savepoint (matches `sql_native`'s `tx_word`):
+/// never changes the schema, so kept prepared statements stay valid across transactions.
+fn tx_exec_only(print : sqlite_ffi::Print) -> Bool {
+  if print.multi { return false }
+  let t = print.text
+  if t == "COMMIT" || t == "BEGIN IMMEDIATE" || t == "ROLLBACK" { return true }
+  let mut end = 0
+  while end < t.length() && t.code_unit_at(end) != 32 && t.code_unit_at(end) != 59 {
+    end += 1
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<end {
+    let c = t.code_unit_at(i)
+    sb.write_byte((if c >= 97 && c <= 122 { c - 32 } else { c }).to_byte())
+  }
+  let word = sb.to_string()
+  word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" || word == "SAVEPOINT" || word == "RELEASE" || word == "END"
+}
 
 fn shell_err(message : String) -> shell::AskResult {
   shell::AskResult::Err(shell::ShellError::{ message, })
@@ -436,7 +473,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   // A budget of the call's own, or the test's ceiling where none is armed.
   let own = match base_codec::json_get(args, "budget") { Some(_) => Some(budget_arg(args)); None => None }
   let at = if op == "sql.run" || op == "sql.all" { conn.idle_index(sql) } else { -1 }
-  let print = if at >= 0 { conn.idle[at].print } else { sqlite_ffi::print_of(sql) }
+  let print = if at >= 0 { conn.idle[at].print } else { cached_print_of(sql) }
   if own.is_some() {
     if conn.step == 1 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if print.multi { return shell_err(shell::ASK_REFUSED + "multiple_statements") }
@@ -451,9 +488,13 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   // (its entry in this connection's meter: the statement counted there as it ends, as sql_db counts a station's)
   let entry = db.meter_entry(print)
+  let named = op == "sql.all" && (match base_codec::json_get(args, "named") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  })
   let t0 = clock_monotonic_us()
   let ran : Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] = if op == "sql.exec" {
-    conn.clear_idle()
+    if !tx_exec_only(print) { conn.clear_idle() }
     let r = match db.exec(sql) {
       Ok(_) => Ok(([], [], 0L))
       Err(e) => Err((e.message, e.code, 0L))
@@ -464,7 +505,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
     r
   } else {
-    run_rows(conn, sql, params, op, entry, t0, armed || conn.step == 1, print, at)
+    run_rows(conn, sql, params, op, named, entry, t0, armed || conn.step == 1, print, at)
   }
   let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
   let steps = match ran {
@@ -504,10 +545,6 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     }
   }
   if op == "sql.all" {
-    let named = match base_codec::json_get(args, "named") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
     return match ran {
       Ok((cols, rows, _)) =>
       if named {
@@ -615,6 +652,7 @@ fn run_rows(
   sql : String,
   params : Array[base_codec::Json],
   op : String,
+  named : Bool,
   entry : Int,
   t0 : Int64,
   armed : Bool,
@@ -660,8 +698,8 @@ fn run_rows(
   }
   // Other writes can change the schema. SQLite rechecks changes from other connections on step (prepare_v2).
   if write && !keep { conn.clear_idle() }
-  let mut cols = column_names(st)
-  let mut n = cols.length()
+  let mut cols : Array[String] = if named && at < 0 { column_names(st) } else { [] }
+  let mut n = if named && at < 0 { cols.length() } else { st.column_count() }
   let mut first = at >= 0
   let out : Array[base_codec::Json] = []
   while true {
@@ -669,8 +707,12 @@ fn run_rows(
     // (a statement kept is made again by its first step where the schema changed since: `SELECT *` may name more)
     if first && (rc == sqlite_ffi::SQLITE_ROW || rc == sqlite_ffi::SQLITE_DONE) {
       first = false
-      cols = column_names(st)
-      n = cols.length()
+      if named {
+        cols = column_names(st)
+        n = cols.length()
+      } else {
+        n = st.column_count()
+      }
     }
     if rc == sqlite_ffi::SQLITE_ROW {
       if op != "sql.all" {
