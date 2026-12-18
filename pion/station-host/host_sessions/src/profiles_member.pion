@@ -281,11 +281,11 @@ fn is_pool_copy(p : base_codec::Json) -> Bool { is_borrowed(p) && field(prop(p,"
 fn claude_artifacts_enabled(p : base_codec::Json) -> Bool { !is_pool_copy(p) && !(prop(p,"claudeArtifacts") is Bool(false)) }
 fn claude_subscription(p : base_codec::Json) -> Bool { field(p,"runtime") == "claude" && field(prop(p,"access"),"kind") == "subscription" }
 
-// Profile `id`'s check and allowance as kept (`profile_status`).
+// Profile `id`'s check and allowance as kept (`profile_status`, as `profile_status_load_one` keeps it).
 fn status_of(db : sql_db::Db, id : String) -> (Option[base_codec::Json],Option[base_codec::Json]) {
-  let row = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1",[base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => return (None,None) }
-  let parsed = fn(k : String) -> Option[base_codec::Json] { match base_codec::json_parse(text_column(row,k)) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None } }
-  (parsed("check_json"),parsed("quota_json"))
+  let (check,quota) = match profile_status_load_one(db,id) { Ok(Some(r)) => r; _ => return (None,None) }
+  let parsed = fn(text : String) -> Option[base_codec::Json] { match base_codec::json_parse(text) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None } }
+  (parsed(check),parsed(quota))
 }
 
 fn check_without_checked_at(v : base_codec::Json) -> String {

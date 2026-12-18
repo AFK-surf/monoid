@@ -37,23 +37,13 @@ fn ProfileStatusSnapshot::load(db : sql_db::Db) -> ProfileStatusSnapshot {
   ProfileStatusSnapshot::{ rows: rows }
 }
 
-// One profile's row alone, for a judgment of that profile only: from the table kept of this connection where it still
-// stands, else one statement for that row however many of its fields are read (never the whole table read for it).
+// One profile's row alone, for a judgment of that profile only: as kept of this connection where it still stands (the
+// table whole or that profile alone; its row taken out, never the table copied), else one statement for that row
+// however many of its fields are read (never the whole table read for it).
 fn ProfileStatusSnapshot::load_one(db : sql_db::Db, id : String) -> ProfileStatusSnapshot {
   let rows : Map[String, ProfileStatusRow] = Map::new()
-  match profile_status_try_cached(db) {
-    Some(all) => {
-      for r in all {
-        if r.0 == id {
-          rows.set(id, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
-        }
-      }
-      return ProfileStatusSnapshot::{ rows: rows }
-    }
-    None => ()
-  }
-  match db.first("SELECT check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => rows.set(id, ProfileStatusRow::{ check_text: text_column(row, "check_json"), quota_text: text_column(row, "quota_json"), parsed: None })
+  match profile_status_load_one(db, id) {
+    Ok(Some((c, q))) => rows.set(id, ProfileStatusRow::{ check_text: c, quota_text: q, parsed: None })
     _ => ()
   }
   ProfileStatusSnapshot::{ rows: rows }

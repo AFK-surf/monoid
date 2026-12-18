@@ -9,8 +9,8 @@ import "station_sessions"
 import "station_store"
 
 fn candidate_health_at(db : sql_db::Db, id : String, owner : Option[TurnOwner], now_ms : Int64, host_unreachable : Bool = false, account_key~ : String = "", group~ : String = "", agy~ : Bool = false, model~ : Option[String] = None) -> station_drivers::ProfileHealth {
-  let saved = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => Map::new() }
-  parse_profile_status(text_column(saved, "check_json"), text_column(saved, "quota_json")).health_at(id, owner, now_ms, host_unreachable=host_unreachable, account_key~, group~, agy~, model~)
+  let (check, quota) = match profile_status_load_one(db, id) { Ok(Some(r)) => r; _ => ("", "") }
+  parse_profile_status(check, quota).health_at(id, owner, now_ms, host_unreachable=host_unreachable, account_key~, group~, agy~, model~)
 }
 
 fn profile_health_from_kept(check_j : base_codec::Json, quota_j : base_codec::Json, host_unreachable : Bool = false) -> station_drivers::ProfileHealth {
@@ -33,8 +33,8 @@ fn candidate_health(db : sql_db::Db, id : String, host_unreachable : Bool = fals
 }
 
 fn stored_account_key(db : sql_db::Db, id : String) -> Option[String] {
-  let saved = match db.first("SELECT check_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => return None }
-  match base_codec::json_parse(text_column(saved, "check_json")) {
+  let (check, _) = match profile_status_load_one(db, id) { Ok(Some(r)) => r; _ => return None }
+  match base_codec::json_parse(check) {
     Ok(j) => {
       let acc = field(j, "account").trim()
       if acc != "" { Some(acc) } else { None }
@@ -143,8 +143,8 @@ fn failover_borrowed_serves(w : Option[World], cfg : base_codec::Json, data : St
 
 // What a profile's last check (`profile_status.check_json`) says, as stored; null where none is.
 fn stored_check_json(db : sql_db::Db, id : String) -> base_codec::Json {
-  match db.first("SELECT check_json FROM profile_status WHERE profile=?", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => match base_codec::json_parse(text_column(row, "check_json")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  match profile_status_load_one(db, id) {
+    Ok(Some((check, _))) => match base_codec::json_parse(check) { Ok(j) => j; Err(_) => base_codec::json_null() }
     _ => base_codec::json_null()
   }
 }
@@ -838,8 +838,8 @@ fn spend_profile_commit(
       None => ()
     }
   } else {
-    let failed_quota = match db.first("SELECT quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(failed_profile)]) {
-      Ok(Some(qrow)) => station_drivers::parse_stored_profile_quota(text_column(qrow, "quota_json"))
+    let failed_quota = match profile_status_load_one(db, failed_profile) {
+      Ok(Some((_, quota))) => station_drivers::parse_stored_profile_quota(quota)
       _ => None
     }
     let has_ok_quota = match failed_quota {
