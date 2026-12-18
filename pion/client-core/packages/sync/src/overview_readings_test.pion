@@ -292,10 +292,10 @@ test "overview readings: readings over a kept overview parse nothing again until
   let s = sqlite_shell::SqliteShell::new(rt)
   let told : Array[String] = []
   let core = or_setup(rt, s, "acct-kept-overlay", 20, told)
-  // Warm `kept` with the stored row.
+  // The row as its stream wrote it, held by the stream: taken as read, nothing parsed (`warm_overview_fields`).
   core.overview_cache.reset_counters()
   or_must(base_codec::json_stringify(or_shown(core, "machine")) == "{\"cpu\":1,\"memory\":3}", "initial machine")
-  or_must(core.overview_cache.overviews_read == 1, "initial read parses once (got " + core.overview_cache.overviews_read.to_string() + ")")
+  or_must(core.overview_cache.overviews_read == 0, "initial read parses nothing (got " + core.overview_cache.overviews_read.to_string() + ")")
 
   // Readings-only patch: held in memory, `station` table untouched, `overview_readings_changed` fired, `kept` reused without re-parsing.
   let gen = core.db.table_generation("station")
@@ -329,11 +329,11 @@ test "overview readings: readings over a kept overview parse nothing again until
     Some(o) => o
     None => panic("overview readings: none shown after non-reading patch")
   }
-  or_must(core.overview_cache.overviews_read == 1, "changed row parses once (got " + core.overview_cache.overviews_read.to_string() + ")")
+  or_must(core.overview_cache.overviews_read == 0, "changed row, as its stream wrote it, parses nothing (got " + core.overview_cache.overviews_read.to_string() + ")")
   or_must(base_codec::json_stringify(base_codec::json_get(shown2, "name").unwrap_or(base_codec::Json::Null)) == "\"Station A, renamed\"", "renamed field shown")
   or_must(base_codec::json_stringify(base_codec::json_get(shown2, "machine").unwrap_or(base_codec::Json::Null)) == "{\"cpu\":11,\"memory\":33}", "persisted machine shown after readings cleared")
   // Reading again reuses the refreshed `kept`.
   or_must(base_codec::json_stringify(or_shown(core, "name")) == "\"Station A, renamed\"", "re-read after refresh")
-  or_must(core.overview_cache.overviews_read == 1, "re-read reuses refreshed kept (got " + core.overview_cache.overviews_read.to_string() + ")")
+  or_must(core.overview_cache.overviews_read == 0, "re-read parses nothing (got " + core.overview_cache.overviews_read.to_string() + ")")
   s.dispose()
 }
