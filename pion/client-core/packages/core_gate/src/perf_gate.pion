@@ -318,8 +318,9 @@ fn organize_rows_of(m : Array[(String, Int)], name : String) -> Int {
   0
 }
 
-fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int) -> Result[Unit, String] {
+fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int, rows_b : Int, want_rows : Int) -> Result[Unit, String] {
   ensure_eq_int(b.statements, a.statements, name + " statement count at 2 and 6 stations")?
+  // perf_fixture assigns each row a distinct last_active so the tie query never fires; personal/unlocked stay at 1 SQL.
   let max_stmts = if name == "organize.unsorted" { 3 } else { 1 }
   ensure(
     a.statements >= 1 && a.statements <= max_stmts && b.statements <= max_stmts,
@@ -329,7 +330,10 @@ fn check_organize_gate(name : String, a : GateCount, b : GateCount, rows_a : Int
     a.writes == 0 && b.writes == 0 && a.transactions == 0 && b.transactions == 0,
     name + " must be read-only (writes " + a.writes.to_string() + "/" + b.writes.to_string() + ", transactions " + a.transactions.to_string() + "/" + b.transactions.to_string() + ")",
   )?
-  ensure(rows_a > 0 && rows_b > 0, name + " must return non-empty rows (" + rows_a.to_string() + "/" + rows_b.to_string() + ")")
+  ensure(
+    rows_a == want_rows && rows_b == want_rows,
+    name + " must return " + want_rows.to_string() + " rows (" + rows_a.to_string() + "/" + rows_b.to_string() + ")",
+  )
 }
 
 fn list_name(i : Int, l : ChatList) -> String {
@@ -477,7 +481,7 @@ fn t_no_read_grows(g : PerfGate, world : World) -> Result[Unit, String] {
       ensure(b.statements <= 8, name + " uses at most eight statements (" + b.statements.to_string() + ")")?
     }
     if name.starts_with("organize.") {
-      check_organize_gate(name, a, b, organize_rows_of(g.organized[0], name), organize_rows_of(g.organized[1], name))?
+      check_organize_gate(name, a, b, organize_rows_of(g.organized[0], name), organize_rows_of(g.organized[1], name), 20)?
     }
     if b.statements > a.statements {
       gr.push("statements " + a.statements.to_string() + "→" + b.statements.to_string())
