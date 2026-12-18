@@ -17,7 +17,7 @@ fn infra_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
     // (each workspace's own station first: the one every workspace has; then the pools some share)
     let keys=["agents","pools"]
     let labels=[tr(a,"agents")+" "+agents(a).length().to_string(),tr(a,"pools")+" "+a.pools.length().to_string()]
-    col.box(fn(t){t.rigid();segments(t,a,tr(a,"infra"),keys,labels,fn(){infra_tab(a)},fn(k){ if !a.busy {reset_view(a);a.tab=k;draw(a)} },stretch=a.narrow)})
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"infra"),keys,labels,fn(){infra_tab(a)},fn(k){pick_infra_tab(a,k)},stretch=a.narrow)})
     text(col,tr(a,if infra_tab(a)=="pools" {"poolsIntro"} else {"agentsIntro"}),c.text_tertiary,role=small_type)
     let data=shown(a)
     if data.length()==0 {
@@ -35,6 +35,15 @@ fn infra_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   })
 }
 
+// The machines' inner tab chosen: an entry of the history of its own.
+fn pick_infra_tab(a : App,k : String) -> Unit {
+  if a.busy {return}
+  reset_view(a)
+  a.tab=k
+  route_push(a)
+  draw(a)
+}
+
 fn open_pool(a : App,x : codec::Json) -> Unit {
   if a.writing {return}
   close(a)
@@ -44,8 +53,10 @@ fn open_pool(a : App,x : codec::Json) -> Unit {
   a.edit=ui::Field::new()
   a.edit.set(str(x,"name"))
   a.scroll.put(0.0)
+  a.pending_detail=""
+  a.pending_item=""
   draw(a)
-  route(a)
+  route_push(a)
 }
 
 fn pool_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {

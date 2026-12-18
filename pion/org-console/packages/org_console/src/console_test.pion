@@ -2775,3 +2775,368 @@ test "client features: every row's control and the audience dialog's columns sta
     }
   }
 }
+
+// ---- the browser's history: the person's moves push entries, everything else replaces, Back and Forward put back ----
+
+fn routes_of(sent : Array[String]) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for x in sent {
+    let j = json(x)
+    if str(j, "op") == "route" { out.push(get(j, "body")) }
+  }
+  out
+}
+
+// (where the last route said the console is: mode|org|tab|ws|pool|sub|detail|item)
+fn where_last(sent : Array[String]) -> String {
+  let all = routes_of(sent)
+  if all.length() == 0 { return "none" }
+  let b = all[all.length() - 1]
+  [str(b, "mode"), str(b, "org"), str(b, "tab"), str(b, "ws"), str(b, "pool"), str(b, "sub"), str(b, "detail"), str(b, "item")].join("|")
+}
+
+fn expect_at(sent : Array[String], want : String, what : String) -> Unit {
+  let got = where_last(sent)
+  if got != want { panic(what + ": " + got) }
+}
+
+// (no route from the `from`th on pushes: the history's own moves and what the console does by itself replace)
+fn none_pushed(sent : Array[String], from : Int, what : String) -> Unit {
+  let all = routes_of(sent)
+  for i in from..<all.length() { if str(all[i], "mode") != "replace" { panic(what + ": " + all[i].stringify()) } }
+}
+
+fn rows_json(key : String, list : Array[codec::Json]) -> String {
+  let parts : Array[String] = []
+  for x in list { parts.push(x.stringify()) }
+  "{" + q(key) + ":" + list_of(parts) + "}"
+}
+
+fn history_app(sent : Array[String]) -> App {
+  let a = owner_app(sent)
+  let s = sample("teams", false)
+  a.info = json(s.info.stringify().replace(q(s.org), q("org_demo")))
+  a.teams = s.teams
+  a.members = s.members
+  a.spaces = s.spaces
+  a.pools = s.pools
+  a.stations = s.stations
+  a.roles = s.roles
+  a.bindings = s.bindings
+  a.orgs = [json("{\"id\":\"org_demo\",\"name\":\"Acme\",\"roles\":[\"owner\"]}"), json("{\"id\":\"org_next\",\"name\":\"North\",\"roles\":[\"auditor\"]}")]
+  a.page = "overview"
+  a
+}
+
+test "each move the person makes pushes an entry of the history, saying where it went" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  go(a, "teams")
+  expect_at(sent, "push|org_demo|teams|||||", "a page")
+  idle(a)
+  inspect(a, a.members[1])
+  expect_at(sent, "push|org_demo|teams||||members|chen", "a member's drawer")
+  close_drawer(a)
+  expect_at(sent, "push|org_demo|teams|||||", "the drawer closed")
+  let closed = routes_of(sent).length()
+  close_drawer(a)
+  if routes_of(sent).length() != closed { panic("a closed drawer closed again") }
+  go(a, "workspaces")
+  idle(a)
+  open_space(a, a.spaces[0])
+  expect_at(sent, "push|org_demo|workspaces|ws1||||", "a workspace's page")
+  idle(a)
+  pick_space_tab(a, "client")
+  expect_at(sent, "push|org_demo|workspaces|ws1||client||", "its tab")
+  let n = routes_of(sent).length()
+  pick_space_tab(a, "client")
+  if routes_of(sent).length() != n { panic("the same tab pushed again") }
+  back_to_list(a)
+  expect_at(sent, "push|org_demo|workspaces|||||", "back to the list")
+  go(a, "infra")
+  idle(a)
+  pick_infra_tab(a, "pools")
+  expect_at(sent, "push|org_demo|infra|||pools||", "the pools")
+  open_pool(a, a.pools[0])
+  expect_at(sent, "push|org_demo|infra||p_build|||", "a pool's page")
+  back_to_list(a)
+  expect_at(sent, "push|org_demo|infra|||pools||", "back to the pools")
+  go(a, "policies")
+  idle(a)
+  pick_policy_tab(a, "bindings")
+  expect_at(sent, "push|org_demo|policies|||bindings||", "the bindings")
+  // (another organization: its entry pushed once what the caller may do there is read)
+  choose(a, "org_next", "overview", push=true)
+  ok(a, "{\"roles\":[\"auditor\"],\"my_permissions\":{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}}")
+  for _ in 0..<4 { ok(a, "{}") }
+  expect_at(sent, "push|org_next|overview|||||", "another organization")
+}
+
+test "a role's drawer opened from a member's is one entry, Back returning to the member" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "teams"
+  inspect(a, a.members[1])
+  let n = routes_of(sent).length()
+  open_role_binding(a, "people_admin")
+  let all = routes_of(sent)
+  if all.length() != n + 1 { panic("not one entry: " + (all.length() - n).to_string()) }
+  expect_at(sent, "push|org_demo|policies||||roles|people_admin", "the role's drawer")
+  if a.detail != "roles" || str(a.record, "id") != "people_admin" { panic("the drawer not open") }
+  // (its list read keeps it open, and says so without a new entry)
+  ok(a, a.info.stringify())
+  ok(a, rows_json("roles", a.roles))
+  if a.detail != "roles" { panic("the drawer lost on its read") }
+  none_pushed(sent, n + 1, "a read pushed")
+}
+
+test "what the console does by itself replaces the entry it stands on" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "teams"
+  set_lang(a, "zh")
+  expect_at(sent, "replace|org_demo|teams|||||", "a language")
+  set_dark(a)
+  expect_at(sent, "replace|org_demo|teams|||||", "the theme")
+  reload_current(a)
+  expect_at(sent, "replace|org_demo|teams|||||", "a reload")
+  idle(a)
+  // (a drawer let go by a narrowing or a list read without its row: the entry follows, no new one)
+  inspect(a, a.members[1])
+  let from = routes_of(sent).length()
+  pick_team(a, "t_rd")
+  expect_at(sent, "replace|org_demo|teams|||||", "a narrowing")
+  a.team_filter = ""
+  inspect(a, a.members[1])
+  let read_from = routes_of(sent).length()
+  reload_current(a)
+  ok(a, a.info.stringify())
+  ok(a, "{}")
+  ok(a, "{\"members\":[]}")
+  if a.detail != "" { panic("a member gone kept") }
+  expect_at(sent, "replace|org_demo|teams|||||", "a member gone")
+  none_pushed(sent, read_from, "a read pushed")
+  if from >= read_from { panic("no narrowing before") }
+  // (the log left as reading it is lost)
+  a.page = "audit"
+  idle(a)
+  let audit_from = routes_of(sent).length()
+  load_page(a)
+  ok(a, "{\"roles\":[\"admin\"],\"my_permissions\":{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}}}")
+  if a.page != "overview" { panic("still on the log") }
+  expect_at(sent, "replace|org_demo|overview|||||", "the log left")
+  none_pushed(sent, audit_from, "leaving the log pushed")
+  // (a workspace's settings left as managing it is lost, and the workspace gone)
+  let b = history_app(sent)
+  b.page = "workspaces"
+  b.subview = "ws"
+  b.sub_id = "ws1"
+  b.sub_tab = "settings"
+  let ws_from = routes_of(sent).length()
+  load_page(b)
+  expect_at(sent, "replace|org_demo|workspaces|ws1||settings||", "its settings")
+  ok(b, "{\"roles\":[\"auditor\"],\"my_permissions\":{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}}")
+  if b.sub_tab != "access" { panic("settings kept") }
+  expect_at(sent, "replace|org_demo|workspaces|ws1||||", "settings let go")
+  ok(b, "{\"workspaces\":[]}")
+  for _ in 0..<4 { ok(b, "{}") }
+  if b.subview != "" { panic("a deleted workspace stayed open") }
+  expect_at(sent, "replace|org_demo|workspaces|||||", "a deleted workspace")
+  none_pushed(sent, ws_from, "a fall back pushed")
+}
+
+test "Back and Forward put the console where each entry was, never pushing" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "teams"
+  let pop = fn(fields : Array[(String, String)]) {
+    let all = fields.copy()
+    all.push(("org", q("org_demo")))
+    receive(a, obj([("op", q("popstate")), ("data", obj(all))]))
+  }
+  let from = routes_of(sent).length()
+  // (another page, at a workspace's own tab: read first)
+  pop([("tab", q("workspaces")), ("ws", q("ws1")), ("sub", q("client"))])
+  if a.page != "workspaces" || a.subview != "ws" || a.sub_id != "ws1" || a.sub_tab != "client" || !a.busy { panic("not at the workspace's tab") }
+  expect_at(sent, "replace|org_demo|workspaces|ws1||client||", "the workspace")
+  idle(a)
+  // (its other tab, then its list: shown at once, nothing read)
+  let asked = sent.length()
+  pop([("tab", q("workspaces")), ("ws", q("ws1"))])
+  if a.sub_tab != "access" || a.busy { panic("its first tab") }
+  pop([("tab", q("workspaces"))])
+  if a.subview != "" || a.busy || sent.length() != asked + 2 { panic("the list read again") }
+  expect_at(sent, "replace|org_demo|workspaces|||||", "the list")
+  // (another page with a member's drawer: found once the roster is read)
+  pop([("tab", q("teams")), ("detail", q("members")), ("item", q("chen"))])
+  if a.page != "teams" || a.detail != "" || !a.busy { panic("the page not read") }
+  expect_at(sent, "replace|org_demo|teams||||members|chen", "a drawer asked")
+  let lists = [rows_json("teams", a.teams), rows_json("members", a.members), rows_json("workspaces", a.spaces), rows_json("pools", a.pools), rows_json("roles", a.roles), rows_json("bindings", a.bindings)]
+  ok(a, a.info.stringify())
+  for l in lists { ok(a, l) }
+  if a.detail != "members" || str(a.record, "sub") != "chen" { panic("the drawer not found: " + a.detail) }
+  expect_at(sent, "replace|org_demo|teams||||members|chen", "the drawer found")
+  // (closed and opened again in place)
+  pop([("tab", q("teams"))])
+  if a.detail != "" || a.busy { panic("the drawer kept") }
+  pop([("tab", q("teams")), ("detail", q("members")), ("item", q("chen"))])
+  if a.detail != "members" || a.busy { panic("the drawer not opened again") }
+  // (one gone since: the drawer let go, the entry put right)
+  pop([("tab", q("teams")), ("detail", q("members")), ("item", q("gone"))])
+  if a.detail != "" { panic("a drawer of no one") }
+  expect_at(sent, "replace|org_demo|teams|||||", "a gone drawer")
+  // (the machines' inner tab and a pool's page, from the pools in hand)
+  pop([("tab", q("infra")), ("sub", q("pools"))])
+  idle(a)
+  pop([("tab", q("infra")), ("pool", q("p_build"))])
+  if a.subview != "pool" || a.sub_id != "p_build" || a.tab != "pools" || a.busy || a.edit.text() != "构建沙箱池" { panic("the pool's page") }
+  pop([("tab", q("infra")), ("sub", q("pools"))])
+  if a.subview != "" || a.tab != "pools" { panic("back to the pools") }
+  pop([("tab", q("infra"))])
+  if infra_tab(a) != "agents" { panic("back to the agents") }
+  // (an organization the caller has no console for: the address put back where it is)
+  receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_gone")), ("tab", q("teams"))]))]))
+  if a.org != "org_demo" { panic("an unknown organization entered") }
+  expect_at(sent, "replace|org_demo|infra|||||", "the address put back")
+  none_pushed(sent, from, "the history's own move pushed")
+  // (another the caller has: entered there)
+  receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_next")), ("tab", q("audit"))]))]))
+  ok(a, "{\"roles\":[\"auditor\"],\"my_permissions\":{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}}")
+  for _ in 0..<4 { ok(a, "{}") }
+  if a.org != "org_next" || a.page != "audit" { panic("not in the other organization: " + a.org + " " + a.page) }
+  expect_at(sent, "replace|org_next|audit|||||", "another organization")
+  none_pushed(sent, from, "the history's own move pushed")
+}
+
+test "Back during a write waits for it, then puts the console there" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "teams"
+  ask(a, "api", [("path", q("/v1/orgs/org_demo/teams")), ("method", q("POST"))], fn(_) { () })
+  if !a.writing { panic("not writing") }
+  receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_demo")), ("tab", q("policies")), ("sub", q("bindings"))]))]))
+  if a.page != "teams" || a.pending_pop is None { panic("moved under a write") }
+  ok(a, "{}")
+  if a.page != "policies" || a.tab != "bindings" || a.pending_pop is Some(_) { panic("not taken after the write: " + a.page) }
+  expect_at(sent, "replace|org_demo|policies|||bindings||", "after the write")
+  // (signed out meanwhile: nothing taken)
+  let b = history_app(sent)
+  b.page = "login"
+  let n = sent.length()
+  receive(b, obj([("op", q("popstate")), ("data", obj([("org", q("org_demo")), ("tab", q("teams"))]))]))
+  if sent.length() != n || b.page != "login" { panic("a signed-out console moved") }
+}
+
+fn deep_link(sent : Array[String], entry : String) -> App {
+  let a = app(fn(s) { sent.push(s) })
+  start(a)
+  ok(a, entry)
+  ok(a, "{\"user\":{\"sub\":\"lin\",\"email\":\"lin@example.com\"},\"workspaces\":[]}")
+  ok(a, "{\"orgs\":[{\"id\":\"org_demo\",\"name\":\"Acme\",\"roles\":[\"owner\"]}]}")
+  ok(a, "{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":true,\"org\":[],\"teams\":{}}}")
+  for _ in 0..<4 { ok(a, "{}") }
+  a
+}
+
+test "an address opens the console at the workspace, pool or inner tab it names" {
+  let sent : Array[String] = []
+  let a = deep_link(sent, "{\"signed\":true,\"org\":\"org_demo\",\"tab\":\"workspaces\",\"ws\":\"ws1\",\"sub\":\"client\"}")
+  if a.page != "workspaces" || a.subview != "ws" || a.sub_id != "ws1" || a.sub_tab != "client" { panic("not at the workspace: " + a.page + "/" + a.subview) }
+  expect_at(sent, "replace|org_demo|workspaces|ws1||client||", "the workspace")
+  ok(a, "{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":true,\"org\":[],\"teams\":{}}}")
+  ok(a, "{\"workspaces\":[{\"id\":\"ws1\",\"name\":\"W\"}]}")
+  if a.edit.text() != "W" { panic("its name not to edit: " + a.edit.text()) }
+  none_pushed(sent, 0, "a first load pushed")
+  let b = deep_link(sent, "{\"signed\":true,\"org\":\"org_demo\",\"tab\":\"infra\",\"pool\":\"p1\"}")
+  if b.page != "infra" || b.subview != "pool" || b.sub_id != "p1" || b.tab != "pools" { panic("not at the pool") }
+  expect_at(sent, "replace|org_demo|infra||p1|||", "the pool")
+  // (a pool gone: its list instead)
+  ok(b, "{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":true,\"org\":[],\"teams\":{}}}")
+  ok(b, "{\"pools\":[]}")
+  for _ in 0..<3 { ok(b, "{}") }
+  if b.subview != "" { panic("a pool gone stayed open") }
+  expect_at(sent, "replace|org_demo|infra|||pools||", "the pool gone")
+  let c = deep_link(sent, "{\"signed\":true,\"org\":\"org_demo\",\"tab\":\"policies\",\"sub\":\"bindings\"}")
+  if c.page != "policies" || policy_tab(c) != "bindings" { panic("not at the bindings") }
+  expect_at(sent, "replace|org_demo|policies|||bindings||", "the bindings")
+  none_pushed(sent, 0, "a first load pushed")
+}
+
+fn deep_link_as(sent : Array[String], entry : String, info : String) -> App {
+  let a = app(fn(s) { sent.push(s) })
+  let teams = rows_json("teams", sample("teams", false).teams)
+  start(a)
+  ok(a, entry)
+  ok(a, "{\"user\":{\"sub\":\"lin\",\"email\":\"lin@example.com\"},\"workspaces\":[]}")
+  ok(a, "{\"orgs\":[{\"id\":\"org_demo\",\"name\":\"Acme\",\"roles\":[\"admin\"]}]}")
+  ok(a, info)
+  ok(a, "{}")
+  ok(a, "{}")
+  ok(a, teams)
+  ok(a, "{}")
+  a
+}
+
+test "a department's workspace admin opened at a workspace's settings keeps them until the workspace says otherwise" {
+  let sent : Array[String] = []
+  let info = "{\"roles\":[\"admin\"],\"my_permissions\":{\"owner\":false,\"org\":[],\"teams\":{\"t_rd\":[\"workspaces.manage\"]}}}"
+  let s = sample("teams", false)
+  for pair in [("ws1", "settings"), ("ws3", "")] {
+    let a = deep_link_as(sent, "{\"signed\":true,\"org\":\"org_demo\",\"tab\":\"workspaces\",\"ws\":" + q(pair.0) + ",\"sub\":\"settings\"}", info)
+    if a.sub_tab != "settings" { panic("let go before the workspace was read: " + a.sub_tab) }
+    expect_at(sent, "replace|org_demo|workspaces|" + pair.0 + "||settings||", "opened")
+    // (what the caller may do read before the workspace: nothing let go yet)
+    ok(a, info)
+    if a.sub_tab != "settings" { panic("let go by the permissions alone: " + a.sub_tab) }
+    expect_at(sent, "replace|org_demo|workspaces|" + pair.0 + "||settings||", "the permissions read")
+    ok(a, rows_json("workspaces", s.spaces))
+    ok(a, rows_json("teams", s.teams))
+    for _ in 0..<3 { ok(a, "{}") }
+    // (its own department's workspace kept at its settings; another's shown its access, the address put right)
+    let want = if pair.1 == "" { "access" } else { pair.1 }
+    if a.sub_tab != want { panic(pair.0 + ": " + a.sub_tab) }
+    let mut said = false
+    for b in routes_of(sent) { if str(b, "ws") == pair.0 && str(b, "sub") == "" { said = true } }
+    if said != (pair.1 == "") { panic(pair.0 + ": the address " + where_last(sent)) }
+    none_pushed(sent, 0, "a first load pushed")
+  }
+}
+
+test "a password sign-in opens the console where its address names" {
+  let sent : Array[String] = []
+  let a = app(fn(s) { sent.push(s) })
+  a.page = "login"
+  a.auth_password = true
+  open_dialog(a, "password", json("{}"))
+  a.fields[0].set("lin@example.com")
+  a.fields[1].set("fixture")
+  submit(a)
+  if str(last(sent), "op") != "password" { panic(last(sent).stringify()) }
+  ok(a, "{\"org\":\"org_demo\",\"tab\":\"workspaces\",\"ws\":\"ws1\",\"sub\":\"client\"}")
+  ok(a, "{\"user\":{\"sub\":\"lin\",\"email\":\"lin@example.com\"},\"workspaces\":[]}")
+  ok(a, "{\"orgs\":[{\"id\":\"org_demo\",\"name\":\"Acme\",\"roles\":[\"owner\"]}]}")
+  ok(a, "{\"roles\":[\"owner\"],\"my_permissions\":{\"owner\":true,\"org\":[],\"teams\":{}}}")
+  for _ in 0..<4 { ok(a, "{}") }
+  if a.page != "workspaces" || a.subview != "ws" || a.sub_id != "ws1" || a.sub_tab != "client" { panic("not at the workspace: " + a.page + "/" + a.sub_tab) }
+  expect_at(sent, "replace|org_demo|workspaces|ws1||client||", "signed in")
+}
+
+test "Back during a write that shows a key once keeps the key, the address put back" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "settings"
+  ask(a, "api", [("path", q("/v1/orgs/org_demo/provision-keys")), ("method", q("POST"))], fn(data) { open_dialog(a, "once", data) })
+  receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_demo")), ("tab", q("teams"))]))]))
+  ok(a, "{\"key\":\"fixture-key\"}")
+  if a.dialog != "once" || a.page != "settings" || a.pending_pop is Some(_) { panic("the key closed: " + a.dialog + " " + a.page) }
+  expect_at(sent, "replace|org_demo|settings|||||", "the address put back")
+}
+
+test "Back closing a drawer in place keeps its row as it slides away" {
+  let sent : Array[String] = []
+  let a = history_app(sent)
+  a.page = "teams"
+  inspect(a, a.members[1])
+  receive(a, obj([("op", q("popstate")), ("data", obj([("org", q("org_demo")), ("tab", q("teams"))]))]))
+  if a.detail != "" || str(a.record, "sub") != "chen" { panic("the row let go: " + a.record.stringify()) }
+}

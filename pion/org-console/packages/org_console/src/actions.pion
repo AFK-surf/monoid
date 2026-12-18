@@ -452,7 +452,7 @@ fn submit(a : App) -> Unit {
   let named = obj([("name", q(value))])
   let ws = str(a.item, "workspace")
   match a.dialog {
-    "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a) })
+    "password" => ask(a, "password", [("body", obj([("email", q(value)), ("password", q(a.fields[1].text()))]))], fn(data) { close(a); a.org = str(data, "org"); a.page = str(data, "tab"); signed(a, at=data) })
     "create" => write(a, "POST", "/workspaces", obj([("name", q(value)), ("team_id", if a.option == "" { "null" } else { q(a.option) })]))
     "adopt" => {
       let target = if a.option != "" { a.option } else { value }

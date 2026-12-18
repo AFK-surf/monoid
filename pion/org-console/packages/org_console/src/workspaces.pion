@@ -45,7 +45,22 @@ fn open_space(a : App,x : codec::Json) -> Unit {
   a.edit=ui::Field::new()
   a.edit.set(str(x,"name"))
   a.scroll.put(0.0)
-  load_page(a)
+  a.pending_detail=""
+  a.pending_item=""
+  load_page(a,push=true)
+}
+
+// The tab a workspace's own page shows: its settings are its managers' alone, one not managing it (or before the
+// workspace is read) shown its access instead. The state is left as it is: `load_page` and `read_info` let it go
+// once the workspace is read.
+fn space_tab_shown(a : App,ws : codec::Json) -> String {
+  if a.sub_tab=="" || a.sub_tab=="settings" && !manages_space(a,ws) {"access"} else {a.sub_tab}
+}
+
+// A workspace's own page's tab chosen: an entry of the history of its own.
+fn pick_space_tab(a : App,k : String) -> Unit {
+  if k!=space_tab_shown(a,current_space(a)) {a.sub_tab=k;route_push(a)}
+  draw(a)
 }
 
 // (a label 12/16 over its value, the detail pages' meta line)
@@ -103,14 +118,12 @@ fn space_page(p : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       meta(r,tr(a,"col.members"),fn(v){text(v,str(ws,"members"),page_colors().text_primary)})
       meta(r,tr(a,"guests"),fn(v){text(v,str(ws,"guests"),page_colors().text_primary)})
     })
-    // (its settings are its managers': one no longer managing it is shown its access instead)
-    if a.sub_tab=="settings" && !manages_space(a,ws) {a.sub_tab="access"}
     // (what of its people's app is turned off is read by whoever reads the workspace, changed by its managers alone)
     let keys=if manages_space(a,ws) {["access","infra","client","settings"]} else {["access","infra","client"]}
     let labels : Array[String]=[]
     for k in keys {labels.push(tr(a,"wsTab."+k))}
-    col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){if a.sub_tab=="" {"access"} else {a.sub_tab}},fn(k){a.sub_tab=k;draw(a)},stretch=a.narrow)})
-    match a.sub_tab {
+    col.box(fn(t){t.rigid();segments(t,a,tr(a,"workspace"),keys,labels,fn(){space_tab_shown(a,current_space(a))},fn(k){pick_space_tab(a,k)},stretch=a.narrow)})
+    match space_tab_shown(a,ws) {
       "infra" => space_infra(col,a,layer,ws)
       "settings" => space_settings(col,a,ws)
       "client" => space_client(col,a,layer,ws)

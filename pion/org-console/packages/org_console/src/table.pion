@@ -150,6 +150,17 @@ fn inspect(a : App,x : codec::Json) -> Unit {
   if a.writing {return}
   a.record=x
   a.detail=section(a)
+  a.pending_detail=""
+  a.pending_item=""
+  route_push(a)
+  draw(a)
+}
+
+// The drawer closed (its close, Back or Escape): an entry of the history of its own, Back opening it again.
+fn close_drawer(a : App) -> Unit {
+  if a.writing || a.detail=="" {return}
+  a.detail=""
+  route_push(a)
   draw(a)
 }
 
@@ -502,7 +513,7 @@ fn said(a : App, v : codec::Json) -> String {
 fn inspector(panel : view::View,a : App) -> Unit {
   let c=page_colors()
   let kind=a.detail
-  let back=fn(){if !a.writing {a.detail="";draw(a)}}
+  let back=fn(){close_drawer(a)}
   panel.ground(surface_ground(a)).row(true)
   panel.takes_back(back).on_key(fn(k){if k.code==ui::key_escape && a.dialog=="" {back();true}else{false}})
   if !a.narrow {comma_ui::divider_node(panel,vertical=true)}
