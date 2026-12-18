@@ -12,7 +12,7 @@ import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, PeerStopped, STOPPING, mayHaveRun
 import { mayHaveTaken } from "../src/connects/workspace.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
 import { type Bytes, NoLink, Refused, withBytes } from "../src/mesh/bus.ts";
-import { given, settle } from "./hub-fakes.ts";
+import { given, settle, testClock } from "./hub-fakes.ts";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 
 const cloudOf = (station: string, peers: string[]): any =>
@@ -63,7 +63,8 @@ test("a request on a connection whose other end is gone fails as that, by the ch
   const { source, target, again } = await pair();
   const dead = { now: false };
   serving(target, [source.id()], killedAfter(dead));
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 0, heardMs: 100 });
+  const { clock, adjust, begun } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 1_000, heardMs: 100, clock });
   try {
     assert.deepEqual(await call(target.id(), "ws", { method: "first" }), { ok: "first" });
     // Its station killed (its endpoint gone without a word), and started again with the same key.
@@ -71,7 +72,14 @@ test("a request on a connection whose other end is gone fails as that, by the ch
     vanish(target);
     const back = await again();
     serving(back, [source.id()], async (r) => ({ ok: r.method }));
-    const failed = await given(settled(call(target.id(), "ws", { method: "lost" })), "the request failed by the check");
+    let over = false;
+    const lost = settled(call(target.id(), "ws", { method: "lost" })).finally(() => (over = true));
+    // (the first request's check, then this one's: on the clock, and nothing fails before it is due)
+    await begun(2);
+    await settle();
+    assert.equal(over, false, "not failed before its check is due");
+    await adjust(1_000);
+    const failed = await given(lost, "the request failed by the check");
     assert.ok("e" in failed && failed.e instanceof PeerGone, `failed as gone: ${"e" in failed ? failed.e.message : "answered"}`);
     assert.equal(mayHaveRun(failed.e), true, "post-write PeerGone is marked mayHaveRun");
     assert.ok(!(failed.e instanceof PeerStopped), "killed, it said nothing: not a process stopping");
@@ -86,7 +94,8 @@ test("a request whose bytes a station killed stops taking fails as gone at once:
   const { source, target, again } = await pair({ window: 64 * 1024, held: true });
   const dead = { now: false };
   serving(target, [source.id()], killedAfter(dead));
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, heardMs: 50, idleMs: 0 });
+  const { clock, adjust } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, heardMs: 50, idleMs: 1_000, clock });
   // (a megabyte, more than the window: what a station that takes none of it leaves waiting)
   async function* megabyte(): Bytes {
     for (let i = 0; i < 16; i++) yield Buffer.alloc(64 * 1024, i);
@@ -97,7 +106,13 @@ test("a request whose bytes a station killed stops taking fails as gone at once:
     vanish(target);
     const back = await again();
     serving(back, [source.id()], async (r) => ({ ok: r.method }));
-    const failed = await given(settled(call(target.id(), "ws", withBytes({ method: "lost" }, megabyte()))), "the request failed as its bytes were not taken");
+    let over = false;
+    const lost = settled(call(target.id(), "ws", withBytes({ method: "lost" }, megabyte()))).finally(() => (over = true));
+    // (its bytes written till the window is full, the piece that waits for room on the clock: not failed till it is due)
+    await settle();
+    assert.equal(over, false, "not failed before its piece's wait is over");
+    await adjust(1_000);
+    const failed = await given(lost, "the request failed as its bytes were not taken");
     assert.ok("e" in failed && failed.e instanceof PeerGone, `failed as gone: ${"e" in failed ? failed.e.message : "answered"}`);
     assert.deepEqual(await given(call(target.id(), "ws", withBytes({ method: "again" }, megabyte())), "answered on a new connection"), { ok: "again" });
   } finally { await Promise.all([source.close(), target.close()]); }
@@ -141,7 +156,8 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     } else if (r.method !== "quick") await slow.promise;
     return { ok: r.method };
   });
-  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 0, heardMs: 3_000 });
+  const { clock, adjust, begun } = testClock();
+  const call = peerCall(source, cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 1_000, heardMs: 3_000, clock });
   try {
     assert.deepEqual(await call(target.id(), "ws", { method: "quick" }), { ok: "quick" });
     // This station's end of the connection (the other end's peer): its relay's round trip held by the test.
@@ -151,6 +167,11 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     kept.asked = 0;
     kept.answering = (ms) => (askedOnce.resolve(ms), relay.promise);
     const waiting = [call(target.id(), "ws", { method: "slow-1" }), call(target.id(), "ws", { method: "slow-2" })];
+    // (the quick request's check, then each slow one's: none asks before it is due)
+    await begun(3);
+    await settle();
+    assert.equal(kept.asked, 0, "nothing asked before its check is due");
+    await adjust(1_000);
     assert.equal(await given(askedOnce.promise, "its connection asked whether it is there"), 3_000, "given HEARD_MS to answer in");
     await settle();
     assert.equal(kept.asked, 1, "one ask however many wait");
@@ -164,6 +185,9 @@ test("a live station's connection over a slow relay is kept: one ask while reque
     kept.answering = () => new Promise<boolean>(() => {});
     const heard = call(target.id(), "ws", { method: "heard" });
     await given(heardReached.promise, "the request reached it");
+    // (its check due, and passed: something was heard since the request went)
+    await begun(4);
+    await adjust(1_000);
     await settle();
     assert.equal(kept.asked, 0, "nothing asked of a connection heard from");
     heardGo.resolve();

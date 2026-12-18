@@ -512,6 +512,10 @@ if part ts; then
   if touches '^scripts/e2e-local'; then
     step "CI: sparse E2E source checkout" node --test scripts/e2e-local-sparse.test.mjs
   fi
+  # A sparse checkout's lazy blob fetch, retried after a network reset and failing with git's own status after three.
+  if touches '^scripts/git-sparse-expand'; then
+    step "CI: sparse checkout widening retries" node --test scripts/git-sparse-expand.test.mjs
+  fi
   if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
     step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
   fi

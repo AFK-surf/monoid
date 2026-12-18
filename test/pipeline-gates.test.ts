@@ -1453,9 +1453,10 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
         if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
         for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
           if (/^\s*#/.test(line)) continue;
-          if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // Directly or through scripts/git-sparse-expand.sh (which retries the lazy blob fetch).
+          if (/\b(?:sparse-checkout|git-sparse-expand\.sh) disable\b/.test(line)) { dirs = []; break; }
           // A sparse checkout widened in place (`git sparse-checkout add /a/ /b`): the steps after it read those too.
-          const added = line.match(/\bsparse-checkout add\s+(.+)$/)?.[1];
+          const added = line.match(/\b(?:sparse-checkout|git-sparse-expand\.sh) add\s+(.+)$/)?.[1];
           if (added) {
             dirs = [...dirs, ...added.trim().split(/\s+/).filter(p => !p.startsWith("-")).map(p => p.replace(/^\/|\/$/g, ""))];
             continue;
@@ -1624,4 +1625,22 @@ test("only main's static web deployment saves the shared Brotli cache", () => {
       assert.equal(stepRuns(restore?.if, { web_beta: "true" }, { "parts.outputs.parts": "web-beta" }), true);
     }
   }
+});
+
+test("a sparse checkout widened over the network retries its lazy blob fetch", () => {
+  // `git sparse-checkout set|add|disable|reapply` in a blobless clone fetches the newly included blobs with no retries
+  // of its own (one `curl 56` reset failed main's pion-station); scripts/git-sparse-expand.sh retries it. Only a local
+  // one (GIT_NO_LAZY_FETCH=1, which never fetches) may call git directly.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const bare = /\bgit\b(?:\s+-c\s+\S+)*\s+sparse-checkout\s+(?:set|add|disable|reapply)\b/;
+  let wrapped = 0;
+  for (const name of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+    const lines = readFileSync(new URL(name, dir), "utf8").split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+    for (const [i, line] of lines.entries()) {
+      if (/scripts\/git-sparse-expand\.sh (?:set|add|disable)\b/.test(line)) wrapped++;
+      if (!bare.test(line) || /\bGIT_NO_LAZY_FETCH=1\s+git\b/.test(line)) continue;
+      assert.fail(`${name}:${i + 1}: use bash scripts/git-sparse-expand.sh instead: ${line.trim()}`);
+    }
+  }
+  assert.ok(wrapped >= 4, `expected the four widened sparse checkouts to use git-sparse-expand.sh, saw ${wrapped}`);
 });
