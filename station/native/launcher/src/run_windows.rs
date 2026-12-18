@@ -201,6 +201,8 @@ struct System {
     admin: Entrance,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
+    /// Whether the last spawn started the last known good Pion (`Os::last_spawn_was_prev`).
+    last_prev: Cell<bool>,
     /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to the last known
     /// good Pion or Node.
     fallback: BreakerFallback,
@@ -220,6 +222,7 @@ impl Os for System {
         let app = &self.options.app;
         let resolved = crate::station_while(app, &self.options.data, &self.fallback).map_err(io::Error::other)?;
         self.last_engine.set(resolved.engine_label());
+        self.last_prev.set(resolved.is_pion_prev());
         let mut command = resolved.command();
         // Node listens where it may (127.0.0.1, any port) and says where once it serves; the launcher's ports, which
         // agents and the CLI are told, it is given to say as its own.
@@ -265,6 +268,10 @@ impl Os for System {
 
     fn engine_label(&self) -> &'static str {
         self.last_engine.get()
+    }
+
+    fn last_spawn_was_prev(&self) -> bool {
+        self.last_prev.get()
     }
 
     fn pion_status(&self) -> data::PionStatus {
@@ -603,7 +610,7 @@ pub fn run(mut options: Options) -> i32 {
     let _ = std::fs::remove_file(run.join(RENEWED_TO));
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), fallback: BreakerFallback::None };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), last_prev: Cell::new(false), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.start();
     serve(&mut station)
@@ -679,7 +686,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), fallback: BreakerFallback::None };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), last_prev: Cell::new(false), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);

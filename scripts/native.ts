@@ -809,7 +809,7 @@ const PARTS: Record<string, Part> = {
   // The station in Pion, `stillfail-station-pion`: the station host (pion/station-host/scripts/build.sh, its pion.lock's
   // compiler) on every platform. Linked against libstillfail_shell.a (`shell-apple-station` on macOS, `shell-station`
   // elsewhere); build.sh refuses a binary that links anything but the system's. Bundled beside
-  // Node and enabled only on explicit `config.json` `"engine": "pion"` opt-in.
+  // Node: the default engine on Linux and macOS, on Windows only where `config.json` `"engine"` names `"pion"`.
   "station-pion": {
     files: (t) => [exe("stillfail-station-pion")(t)],
     targets: STATION_BINS,
