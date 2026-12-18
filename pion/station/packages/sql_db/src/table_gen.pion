@@ -193,6 +193,24 @@ fn thread_project_write_touches(tbl : String, sql : String) -> Bool {
   tbl == "threads" && update_touches_any(sql, THREAD_PROJECT_THREADS_COLUMNS)
 }
 
+// Persisted rig adds (host_mesh rig_holds.pion) read only `rig_adds`. No trigger writes `rig_adds`. A commit of this
+// process that may change `rig_adds` moves the generation twice: once before SQLite commits it
+// (`SHARED_RIG_ADDS_COMMITTING` held up while it commits) and once after, so a reader that saw the generation still
+// with nothing committing read no part of it.
+let SHARED_RIG_ADDS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_RIG_ADDS_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn rig_adds_write_gen() -> Int { SHARED_RIG_ADDS_GEN.load() }
+
+/// Whether a commit of this process that may change `rig_adds` is under way.
+pub fn rig_adds_committing() -> Bool { SHARED_RIG_ADDS_COMMITTING.load() > 0 }
+
+/// The `rig_adds` generation, none while a commit that may change it is under way.
+pub fn rig_adds_cache_gen() -> Option[Int] {
+  let g0 = rig_adds_write_gen()
+  if !rig_adds_committing() && rig_adds_write_gen() == g0 { Some(g0) } else { None }
+}
+
 // The opened chats view (readops_chats opened_view_cache.pion) reads only `opened_chats` and, of `sessions`, the
 // columns `OPENED_VIEW_SESSIONS_COLUMNS` name. No trigger writes `opened_chats` nor those columns
 // (`sessions_original_runtime` writes `original_runtime` alone). A commit of this process that may change the view
@@ -919,6 +937,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_JOBS_SCHEDULE_GEN.fetch_add(1)
   let _ = SHARED_PROJECTS_LIVE_GEN.fetch_add(1)
   let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
+  let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
   tell_opened_view([OpenedViewTouch::All], true)
   let _ = SHARED_USAGE_15M_HIST_GEN.fetch_add(1)
   let _ = SHARED_ANSWERS_GEN.fetch_add(1)
@@ -1048,16 +1067,35 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
   self.end_opened_view_commit()
   self.end_answers_commit()
   self.end_thread_project_commit()
+  self.end_rig_adds_commit()
   self.end_outflow_commit()
   self.end_usage_15m_commit()
   self.end_usage_15m_sess_commit()
   self.end_usage_range_commit()
+}
+
+/// Before SQLite commits what may change `rig_adds`: its generation moved and held as committing.
+fn Db::begin_rig_adds_commit(self : Db) -> Unit {
+  if !self.committing_rig_adds {
+    self.committing_rig_adds = true
+    let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(1)
+    let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+  }
+}
+
+/// After it (committed or not): the generation moved again, and no longer held.
+fn Db::end_rig_adds_commit(self : Db) -> Unit {
+  if self.committing_rig_adds {
+    let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
+    let _ = SHARED_RIG_ADDS_COMMITTING.fetch_add(-1)
+    self.committing_rig_adds = false
+  }
 }
 
 /// Before SQLite commits what may change `threads.project`: its generation moved and held as committing.
@@ -1293,6 +1331,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_thread_project_write = false
     if !self.committing_thread_project { let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1) }
   }
+  if self.pending_rig_adds_write {
+    self.pending_rig_adds_write = false
+    if !self.committing_rig_adds { let _ = SHARED_RIG_ADDS_GEN.fetch_add(1) }
+  }
   self.publish_opened_view()
   if self.pending_usage_15m_hist_write {
     self.pending_usage_15m_hist_write = false
@@ -1314,6 +1356,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_jobs_schedule_write = true
   self.pending_projects_live_write = true
   self.pending_thread_project_write = true
+  self.pending_rig_adds_write = true
   self.pending_opened_view_write = true
   self.pending_opened_view_all = true
   self.pending_opened_view_touches.clear()
@@ -1354,6 +1397,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if outflow_chats_write_touches(tbl, sql) { self.note_outflow_touch() }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
       if thread_project_write_touches(tbl, sql) { self.pending_thread_project_write = true }
+      if tbl == "rig_adds" { self.pending_rig_adds_write = true }
       if opened_view_write_touches(tbl, sql) { self.note_opened_view_write() }
       if answers_write_touches(tbl, sql) { self.note_answers_write() }
       if !self.usage_monotonic && usage_15m_hist_touches(tbl, sql) { self.note_usage_15m_hist(tbl) }

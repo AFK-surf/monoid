@@ -596,6 +596,37 @@ test "thread_project_write_gen tracks threads.project alone with committing barr
   expect(!thread_project_committing() && thread_project_write_gen() == bc + 2, "released after commit")
 }
 
+test "rig_adds_write_gen tracks rig_adds writes and DDL alone with committing barrier" {
+  let db = Db::mock_for_test(42L)
+  for sql in [
+    "INSERT INTO rig_adds (ws, rig, body, pin) VALUES ('w', 'r', '{}', NULL)",
+    "UPDATE rig_adds SET body = '{}' WHERE ws = 'w' AND rig = 'r'",
+    "DELETE FROM rig_adds WHERE ws = 'w' AND rig = 'r'",
+    "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig))",
+    "DROP TABLE IF EXISTS rig_adds",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "INSERT INTO mesh_announcements (ws, station, body) VALUES ('w', 's', '{}')",
+  ] {
+    let before = rig_adds_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(rig_adds_write_gen() == before, "stays: " + sql)
+  }
+  let bc = rig_adds_write_gen()
+  db.begin_rig_adds_commit()
+  expect(rig_adds_committing() && rig_adds_cache_gen() == None && rig_adds_write_gen() == bc + 1, "held while committing")
+  db.end_rig_adds_commit()
+  expect(!rig_adds_committing() && rig_adds_cache_gen() == Some(bc + 2), "released after commit")
+}
+
 // A Comma index's own file (comma-indexes/<ws>.db) and the store's tables no answer reads, written every second on a
 // busy station, against the tables an answer reads (or a trigger of theirs writes) that must still move it.
 test "outflowChats moves for no write of a Comma index or the store's tables its answers never read" {
