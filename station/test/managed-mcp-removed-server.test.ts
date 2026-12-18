@@ -8,8 +8,9 @@ import { TestClock } from "effect/testing";
 import { ConfigFile } from "../src/ops/config.ts";
 import { ManagedMcp, toolsCatalogHash } from "../src/tools/managed-mcp.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
+import { normalizeMcpMounts } from "../src/tools/mcp-mounts.ts";
 
-test("removed MCP server returns actionable message naming replacement server instead of unknown tool", async () => {
+test("removed MCP server returns actionable message, empty-tools server is not reported removed, and session-owned server keeps unknown tool", async () => {
   const scope = Effect.runSync(Scope.make());
   const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
   await Effect.runPromise(clock.setTime(10_000_000));
@@ -19,11 +20,14 @@ test("removed MCP server returns actionable message naming replacement server in
   let peerHasMonoidGarden = true;
   try {
     const cfg = new ConfigFile(dir);
+    cfg.update((raw) => {
+      raw.mcpServers = { empty_srv: { command: "fake", enabled: true } };
+    });
     const mgr = new ManagedMcp({
       config: cfg,
-      makeClient: () => ({
-        connect: async () => [tool("whoami")],
-        listTools: async () => [tool("whoami")],
+      makeClient: (name) => ({
+        connect: async () => (name === "empty_srv" ? [] : [tool("whoami")]),
+        listTools: async () => (name === "empty_srv" ? [] : [tool("whoami")]),
         callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
         close: async () => {},
       }),
@@ -45,15 +49,25 @@ test("removed MCP server returns actionable message naming replacement server in
     await mgr.start();
     await mgr.syncWorkspace("ws-1");
 
-    const mount = "MonoidGarden=MonoidGarden@668efec48052";
-    const beforeMounts = mgr.mountsFor("ws-1");
-    assert.deepEqual(beforeMounts, [mount]);
+    // Display-prefix changes across peer online/offline states normalize to the exact same (real, station) key set.
+    assert.deepEqual(
+      normalizeMcpMounts(["aaaa11_winnow=winnow@aaaa1111", "bbbb22_winnow=winnow@bbbb2222"]),
+      normalizeMcpMounts(["aaaa11_winnow=winnow@aaaa1111", "winnow=winnow@bbbb2222"]),
+      "peer online state display rename keeps normalized mount set unchanged",
+    );
 
-    // Transient disconnect within 15m grace keeps mount set unchanged (no warm process churn).
+    const mount = "MonoidGarden=MonoidGarden@668efec48052";
+    const beforeMounts = normalizeMcpMounts(mgr.mountsFor("ws-1"));
+    assert.deepEqual(beforeMounts, ["MonoidGarden@668efec48052"]);
+
+    // Configured local server with empty tools must NOT be reported as removed.
+    assert.equal(mgr.missingServerMessage("ws-1", "empty_srv=empty_srv", "ping"), undefined);
+
+    // Transient disconnect within 15m grace keeps normalized mount set unchanged.
     peerOnline = false;
     await mgr.syncWorkspace("ws-1");
     await Effect.runPromise(clock.adjust(60_000));
-    assert.deepEqual(mgr.mountsFor("ws-1"), beforeMounts, "mount set stays stable during 15m grace");
+    assert.deepEqual(normalizeMcpMounts(mgr.mountsFor("ws-1")), beforeMounts, "mount set stays stable during 15m grace");
 
     // While server exists, an invalid tool name still returns undefined (falls through to unknown tool).
     assert.equal(mgr.missingServerMessage("ws-1", mount, "does_not_exist"), undefined);
@@ -68,9 +82,9 @@ test("removed MCP server returns actionable message naming replacement server in
       cfg: { type: "http", url: "https://monoid.garden/mcp", enabled: true, shared: false },
     });
 
-    const afterMounts = mgr.mountsFor("ws-1");
-    assert.deepEqual(afterMounts, ["garden=garden"]);
-    assert.notDeepEqual(afterMounts, beforeMounts, "mount set changes when server is replaced");
+    const afterMounts = normalizeMcpMounts(mgr.mountsFor("ws-1"));
+    assert.deepEqual(afterMounts, ["garden"]);
+    assert.notDeepEqual(afterMounts, beforeMounts, "normalized mount set changes when server is replaced");
 
     const msg = mgr.missingServerMessage("ws-1", mount, "whoami");
     assert.ok(msg, "missingServerMessage returns guidance when server is removed");
@@ -83,13 +97,16 @@ test("removed MCP server returns actionable message naming replacement server in
     assert.ok(noRepl);
     assert.doesNotMatch(noRepl, /sf-garden/);
 
-    // Verify McpEndpoint surfaces the actionable message as an isError tool result instead of -32602 unknown tool.
+    // Verify McpEndpoint:
+    // 1) Removed managed server returns actionable isError tool result instead of -32602 unknown tool.
+    // 2) Session-owned server calling an unknown tool STILL returns -32602 unknown tool (never missingServerMessage).
     const endpoint = new McpEndpoint(
       (t) => (t === "tok-1" ? "s1" : undefined),
       [],
       undefined,
       undefined,
       {
+        sessionTools: () => ({ tools: [], shadowedServers: new Set(["own_srv"]) }),
         resolveDynamicTool: (_s, name, srv) => mgr.resolveToolFor("ws-1", name, srv),
         missingServerMessage: (_s, srv, toolName) => mgr.missingServerMessage("ws-1", srv, toolName),
       },
@@ -105,6 +122,18 @@ test("removed MCP server returns actionable message naming replacement server in
     assert.equal(body.error, undefined, "no JSON-RPC -32602 error for removed server");
     assert.equal(body.result?.isError, true);
     assert.match(body.result?.content?.[0]?.text ?? "", /sf-MonoidGarden.*sf-garden/);
+
+    const ownRes = await endpoint.handle(
+      "POST",
+      "Bearer tok-1",
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "no_such_tool", arguments: {} } }),
+      undefined,
+      { kind: "server", server: "own_srv=own_srv" },
+    );
+    const ownBody = ownRes.body as { error?: { code?: number; message?: string }; result?: unknown };
+    assert.equal(ownBody.result, undefined);
+    assert.equal(ownBody.error?.code, -32602);
+    assert.match(ownBody.error?.message ?? "", /unknown tool/);
 
     await mgr.close();
   } finally {

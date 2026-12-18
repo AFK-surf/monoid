@@ -1,10 +1,11 @@
 import "base_codec"
 import "station_tools"
 
-test "missing_server_message names removed server, next step, and replacement server providing the tool" (w : World) {
+test "configured_server_keys_with_peers and missing_server_message use configured set regardless of empty tools" (w : World) {
   let empty_peers : Map[String, String] = Map::new()
-  let mut grace_mounts_online = ""
-  let mut grace_mounts_offline = ""
+  let mut keys_empty_tools = ""
+  let mut keys_loaded_tools = ""
+  let mut empty_tools_msg : Option[String] = None
   let mut gone_with_replacement : Option[String] = None
   let mut gone_without_replacement : Option[String] = None
   let mut present_unknown_tool : Option[String] = None
@@ -15,13 +16,50 @@ test "missing_server_message names removed server, next step, and replacement se
     let peer_tools = [McpTool::{ name: "whoami", description: "who", input_schema: station_tools::normalize_tool_schema(None) }]
     m.upsert_peer_server("ws-1", "668efec48052", "tokyo-mac-studio-0", "MonoidGarden", "h1", peer_tools)
 
-    // Within 15m offline grace, mount set stays unchanged (so warm Claude processes are not rebuilt on transient disconnects).
-    grace_mounts_online = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 10000L, PEER_OFFLINE_GRACE_MS).join(",")
-    m.mark_peer_unreachable("ws-1", "668efec48052", 10000L)
-    grace_mounts_offline = m.exposed_server_names_with_peers("ws-1", false, empty_peers, 10000L + 60000L, PEER_OFFLINE_GRACE_MS).join(",")
+    // Configure local dynamic `alpha` with EMPTY tools (`[]`) first: must already be in configured keys and NOT reported as removed.
+    let cfg = station_tools::ManagedServerConfig::{
+      transport: station_tools::ManagedTransport::Http,
+      command: "",
+      args: [],
+      env: [],
+      url: "https://alpha.example.com/mcp",
+      headers: [],
+      enabled: true,
+      shared: false,
+      managed: false,
+      auth: "",
+      auth_scope: "",
+    }
+    let slot_empty = Slot::{
+      name: "alpha",
+      cfg_raw: base_codec::json_stringify(station_tools::server_config_to_json(cfg)),
+      workspace: Some("ws-1"),
+      enabled: true,
+      shared: false,
+      key: "k1",
+      status: "connecting",
+      tools_raw: "[]",
+      tools_truncated: false,
+      error: None,
+      failures: 0,
+      connected_at: 0L,
+      gen: 1,
+      retry_at: 0L,
+      stdio: None,
+      http: None,
+      sse: None,
+    }
+    m.slots.with_lock(fn(held) { held.set("alpha", slot_empty) })
+    keys_empty_tools = m.configured_server_keys_with_peers(w, "ws-1", false, empty_peers, 10000L, PEER_OFFLINE_GRACE_MS).join(",")
+    empty_tools_msg = m.missing_server_message_with_peers(w, "ws-1", "alpha=alpha", "ping", false, empty_peers, 10000L, PEER_OFFLINE_GRACE_MS)
+
+    // Populate tools on `alpha`: configured key set must stay identical (empty -> loaded does NOT flip signature).
+    m.slots.with_lock(fn(held) { held.set("alpha", Slot::{ ..slot_empty, status: "ready", tools_raw: tools_json(garden_tools) }) })
+    keys_loaded_tools = m.configured_server_keys_with_peers(w, "ws-1", false, empty_peers, 10000L, PEER_OFFLINE_GRACE_MS).join(",")
 
     // While MonoidGarden still exists in catalog, a truly nonexistent tool still returns None (`unknown tool`).
     present_unknown_tool = m.missing_server_message_with_peers(
+      w,
       "ws-1",
       "MonoidGarden=MonoidGarden@668efec48052",
       "no_such_tool",
@@ -33,6 +71,7 @@ test "missing_server_message names removed server, next step, and replacement se
 
     // Remove MonoidGarden from peer_catalog and add local workspace `garden` dynamic snapshot with `whoami`.
     let _ = m.reconcile_peer_digest("ws-1", "668efec48052", "tokyo-mac-studio-0", Map::new())
+    m.slots.with_lock(fn(held) { let _ = held.remove("alpha") })
     m.dynamic_snapshots.with_lock(fn(ds) {
       let entry = base_codec::json_obj([
         ("shared", base_codec::json_bool(false)),
@@ -43,6 +82,7 @@ test "missing_server_message names removed server, next step, and replacement se
     })
 
     gone_with_replacement = m.missing_server_message_with_peers(
+      w,
       "ws-1",
       "MonoidGarden=MonoidGarden@668efec48052",
       "whoami",
@@ -52,6 +92,7 @@ test "missing_server_message names removed server, next step, and replacement se
       PEER_OFFLINE_GRACE_MS,
     )
     gone_without_replacement = m.missing_server_message_with_peers(
+      w,
       "ws-1",
       "MonoidGarden=MonoidGarden@668efec48052",
       "only_on_old_server",
@@ -63,8 +104,9 @@ test "missing_server_message names removed server, next step, and replacement se
     m.stop()
   })
 
-  debug_assert(grace_mounts_online == "MonoidGarden=MonoidGarden@668efec48052", "online mount: " + grace_mounts_online)
-  debug_assert(grace_mounts_offline == grace_mounts_online, "transient disconnect within 15m grace keeps mount set unchanged")
+  debug_assert(keys_empty_tools == "MonoidGarden@668efec48052,alpha", "empty tools server already in configured set: " + keys_empty_tools)
+  debug_assert(keys_loaded_tools == keys_empty_tools, "loading tools does not change configured server set")
+  debug_assert(empty_tools_msg is None, "configured server with empty tools is NOT reported as removed")
   debug_assert(present_unknown_tool is None, "existing server with unknown tool still falls through to unknown tool")
 
   match gone_with_replacement {

@@ -87,6 +87,7 @@ pub struct ManagedMcp {
   last_broadcast : Mutex[Map[String, String]]
   // Serializes `<data>/mcp-catalog.json` snapshot builds and atomic writes across threads.
   persist_lock : Mutex[Int]
+  reconciled : AtomicInt
   calls : AtomicInt
 }
 
@@ -163,6 +164,7 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
+    reconciled: AtomicInt::new(0),
     calls: AtomicInt::new(0),
   }
   base.load_catalog()
@@ -560,6 +562,7 @@ fn ManagedMcp::reconcile_with(
       }
     })
   })
+  self.reconciled.store(1)
   if snapshot_changed { self.persist_catalog() }
   on_close(closing)
 }

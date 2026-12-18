@@ -21,10 +21,11 @@ import { runChangeWords } from "./run-change.ts";
 import {
   SPENT_BEFORE, afreshSettle, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
   compactFailedNoticeCoded, failureNotice, failureNoticeCoded, formatDelivery, OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice,
-  limitShownNoticeCoded, MOUNTS_APART, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
+  limitShownNoticeCoded, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
   type DeclaredState, type SessionDeps, type Snapshot,
 } from "./actor.ts";
 import { code, validCode } from "../ops/notice-code.ts";
+import { normalizeMcpMounts } from "../tools/mcp-mounts.ts";
 
 type Json = any;
 
@@ -1310,13 +1311,9 @@ export class MbActor {
         const runtime = opened.identity.runtime;
         this.runtime = runtime;
         const handle = this.#program.allocHandle(this);
-        const mcpMounts =
-          MOUNTS_APART.has(runtime) && deps.mcpServersFor !== undefined
-            ? [...new Set(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []))].sort()
-            : undefined;
-        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }), ...(mcpMounts === undefined ? {} : { mcpMounts }) });
+        this.#agents.set(handle, { generation, session: opened.session, profile: opened.profile, model: opened.identity.model, ...(heard === undefined ? {} : { heard }), ...(opened.mcpMounts === undefined ? {} : { mcpMounts: opened.mcpMounts }) });
         this.#route(opened.session, generation);
-        const { session: _, ...rest } = opened;
+        const { session: _, mcpMounts: _m, ...rest } = opened;
         return { ...rest, handle, runtime };
       }
       case "retune": {
@@ -1354,7 +1351,7 @@ export class MbActor {
         const entry = this.#agents.get(args[0]);
         if (entry?.session?.outlived?.() === true) return true;
         if (entry?.mcpMounts !== undefined && deps.mcpServersFor !== undefined) {
-          const current = [...new Set(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []))].sort();
+          const current = normalizeMcpMounts(await Promise.resolve(deps.mcpServersFor(this.key)).catch(() => []));
           if (current.length !== entry.mcpMounts.length || current.some((v, i) => v !== entry.mcpMounts![i])) return true;
         }
         return false;

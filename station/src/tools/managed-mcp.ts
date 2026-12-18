@@ -531,10 +531,10 @@ export class ManagedMcp {
   }
 
   /// The servers this station lists as its own in `ws`: those it runs, and its persisted connect servers not back yet.
-  private localServersIn(ws: string): Set<string> {
-    const out = new Set<string>(this.pendingSnapshotsIn(ws));
+  private localServersIn(ws: string | null): Set<string> {
+    const out = new Set<string>(ws ? this.pendingSnapshotsIn(ws) : []);
     for (const [name, entry] of this.servers) {
-      if (entry.cfg.enabled !== false && (entry.workspace === null || entry.workspace === ws)) out.add(name);
+      if (entry.cfg.enabled !== false && (entry.workspace === null || (ws !== null && entry.workspace === ws))) out.add(name);
     }
     return out;
   }
@@ -571,17 +571,35 @@ export class ManagedMcp {
     return online.length === 1 ? online[0] : online.length === 0 && all.length === 1 ? all[0] : undefined;
   }
 
+  private peerHasConfiguredServer(ws: string, server: string): boolean {
+    const peers = this.activePeers(ws, false);
+    const hasIn = (peerId: string, srvName: string) => peers.find((x) => x.peerId === peerId)?.servers.has(srvName) === true;
+    const mount = parseMount(server);
+    if (mount.station !== undefined) {
+      if (hasIn(mount.station, mount.server)) return true;
+      if (mount.named) return false;
+      const tag = `${mount.station.slice(0, 6)}_`;
+      return mount.server.startsWith(tag) && hasIn(mount.station, mount.server.slice(tag.length));
+    }
+    if (mount.named) return false;
+    for (const { peerId } of peers) {
+      const tag = `${peerId.slice(0, 6)}_`;
+      if (server.startsWith(tag) && hasIn(peerId, server.slice(tag.length))) return true;
+    }
+    return peers.some((p) => hasIn(p.peerId, server));
+  }
+
   /// When a mounted `/mcp/x/<server>` call missed, returns an actionable message if `<server>` itself is no longer
   /// configured/cached in `workspace` (removed or renamed) — naming any currently available replacement server(s) in
-  /// `workspace` that provide `toolName` — or `undefined` when `<server>` still exists.
+  /// `workspace` that provide `toolName` — or `undefined` when `<server>` still exists in the configured set.
   missingServerMessage(workspace: string | null | undefined, server: string, toolName: string): string | undefined {
     if (!server) return undefined;
     const ws = typeof workspace === "string" && workspace !== "" ? workspace : null;
     const mount = parseMount(server);
     if (mount.station === undefined) {
-      if (this.localEntriesOf(ws, mount.server).length > 0) return undefined;
-      if (!mount.named && ws && this.peerServerFor(ws, server) !== undefined) return undefined;
-    } else if (ws && this.peerServerFor(ws, server) !== undefined) {
+      if (this.localServersIn(ws).has(mount.server)) return undefined;
+      if (!mount.named && ws && this.peerHasConfiguredServer(ws, server)) return undefined;
+    } else if (ws && this.peerHasConfiguredServer(ws, server)) {
       return undefined;
     }
     const replacements = new Set<string>();

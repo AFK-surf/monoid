@@ -336,7 +336,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
-        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active.set(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         owner.borrow.sync_local_active(owner)
@@ -416,6 +416,25 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
     let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms())
   }
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
+}
+
+// Normalized `(real, station)` configured MCP server set for `warm_signature` (dropping display prefixes and ignoring
+// tool counts so neither peer online/offline `collides` renames nor empty-to-loaded tool transitions churn warm
+// processes).
+fn claude_mcp_signature_mounts_for(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Array[String] {
+  if !mounts_apart(text_column(row, "runtime")) { return [] }
+  let key = text_column(row, "key")
+  if is_external_plugin_session(db, key) { return [] }
+  let raw : Array[String] = []
+  match owner.mcp {
+    Some(m) => {
+      let ws = optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
+      for k in m.managed.configured_server_keys_for(w, ws) { raw.push(k) }
+    }
+    None => ()
+  }
+  for m in claude_mcp_servers_for(w, db, owner, row) { raw.push(m) }
+  normalize_mcp_mounts(raw)
 }
 
 // Whether a runtime mounts third-party servers apart from `stillfail` (`/mcp/core`): Claude Code, Pi and Antigravity
@@ -585,6 +604,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
     }
     None => ()
   }
+  let mcp_mounts = claude_mcp_signature_mounts_for(w, db, owner, plan_row)
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   // (Codex's app-server too, its profile's: codex_runner.pion)
   let resolved_bin : Option[String] = if is_warm_kind(spec.runtime) || spec.runtime is Codex {
@@ -595,7 +615,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         if pending_long { owner.long_chat_pending.set(key, turn) }
         owner.active.set(key, run)
         owner.borrow.sync_local_active(owner)
-        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None })
+        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts })
         let box = owner.box
         let assets = owner.assets
         let wait_key = key
@@ -614,7 +634,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   } else {
     None
   }
-  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin })
+  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts })
 }
 
 // Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where

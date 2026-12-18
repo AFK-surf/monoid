@@ -699,7 +699,7 @@ export class McpEndpoint {
           const sep = name.indexOf("__");
           const server = sep > 0 ? name.slice(0, sep) : "";
           if (scope.kind !== "server" && server !== "" && scoped.connecting?.has(server)) return reply({ result: stillConnecting(server) });
-          if (scope.kind === "server" && this.missingServerMessage) {
+          if (scope.kind === "server" && this.sessionServerOf(scoped, scope.server) === undefined && this.missingServerMessage) {
             const gone = await Promise.resolve(this.missingServerMessage(session, scope.server, name)).catch(() => undefined);
             if (gone !== undefined) return reply({ result: { content: [{ type: "text", text: gone }], isError: true } });
           }
