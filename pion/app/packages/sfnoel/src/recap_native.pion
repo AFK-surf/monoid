@@ -325,6 +325,7 @@ fn RecapNative::draw_step(
       .Ready(pw, ph, px)
     }
     .Pending => .Pending
+    .Unavailable => .Unavailable
     .Failed => .Failed
   }
 }
@@ -537,6 +538,11 @@ fn recap_native_node(slot : view::View, src : sfbase::Source, sess : RecapSessio
             }
           }
           .Pending => ()
+          .Unavailable => {
+            // (native 3D backend unavailable on this host: leave the recap its HTML page, matching sync `create() <= 0`)
+            nat.dispose(p)
+            sess.fallback_reason.set("native")
+          }
           .Failed => {
             nat.fails = nat.fails + 1
             if !is_ready || nat.fails >= nr_fails_max {

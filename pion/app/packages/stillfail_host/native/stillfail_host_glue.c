@@ -420,8 +420,9 @@ static void *pion_sfnoel_recap_worker_trampoline(void *arg) {
 #endif
 
 /* Lazily spawns the dedicated background GPU worker thread for the Christmas recap scene.
- * Detached so the UI thread never blocks waiting on teardown; 8 MiB stack avoids iOS/macOS
- * 512 KiB secondary-thread stack limits during shader compilation and scene setup. */
+ * Detached and lives until process exit (reused across recap sessions, sleeping on its channel
+ * while idle) so the UI thread never blocks on teardown; 8 MiB stack avoids iOS/macOS 512 KiB
+ * secondary-thread stack limits during shader compilation and scene setup. */
 int64_t pion_sfnoel_spawn_recap_worker(void) {
     pion_enter_mt();
 #ifdef _WIN32

@@ -22,7 +22,9 @@ pub enum Recap3dStep {
   Ready(Int, Int, Bytes)
   ///| Worker is still preparing (cold compile or rendering in flight): keep waiting without failing.
   Pending
-  ///| Rendering or GPU initialization failed.
+  ///| Native 3D backend is unavailable on this host (no GPU / unsupported): fall back to HTML page (`"native"`).
+  Unavailable
+  ///| Rendering or GPU upload failed after startup: fall back to static card (`"webgl"`).
   Failed
 }
 

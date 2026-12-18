@@ -19,6 +19,7 @@ pub enum RecapWorkerCmd {
 ///| Events emitted from the background GPU worker back to the UI render thread (`Send`).
 pub enum RecapWorkerEv {
   Frame(Int, Int, Int, Bytes)
+  Unavailable(Int)
   Failed(Int)
 }
 
@@ -28,6 +29,7 @@ let recap_worker_ctx_slot : Mutex[Option[ui::WorkerCtx[RecapWorkerCmd, RecapWork
 pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> Unit {
   let mut scene : Option[RecapScene] = None
   let mut scene_gen = 0
+  let mut unavailable_gen = 0
   let mut size = SizeTaken::new()
   ctx.run_loop(fn(cmd, emit) {
     match cmd {
@@ -40,19 +42,27 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
           }
           None => ()
         }
+        unavailable_gen = 0
         size = SizeTaken::new()
         match RecapScene::new(16, 16, dark~) {
           Ok(s) => {
             scene = Some(s)
             scene_gen = gen
           }
-          Err(_) => emit(.Failed(gen))
+          Err(_) => {
+            unavailable_gen = gen
+            emit(.Unavailable(gen))
+          }
         }
       }
       .Render(gen, w, h, dpr, t, f) => {
         if gen != scene_gen {
           if scene is None {
-            emit(.Failed(gen))
+            if gen == unavailable_gen {
+              emit(.Unavailable(gen))
+            } else {
+              emit(.Failed(gen))
+            }
           }
           return
         }
@@ -78,6 +88,9 @@ pub fn recap_worker_run(ctx : ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) -> U
         }
       }
       .Dispose(gen) => {
+        if gen == unavailable_gen {
+          unavailable_gen = 0
+        }
         if gen == scene_gen {
           match scene {
             Some(s) => {
@@ -122,6 +135,7 @@ struct AsyncRecapState {
   mut active_gen : Int
   mut in_flight : Bool
   mut ready_frame : Option[(Int, Int, Bytes)]
+  mut unavailable : Bool
   mut failed : Bool
   mut first_frame_delivered : Bool
 }
@@ -134,6 +148,7 @@ fn AsyncRecapState::new(worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv
     active_gen: 0,
     in_flight: false,
     ready_frame: None,
+    unavailable: false,
     failed: false,
     first_frame_delivered: false,
   }
@@ -170,6 +185,12 @@ fn recap_threep_async_player_from_state(
                 state.ready_frame = Some((bw, bh, px))
               }
             }
+            .Unavailable(ev_gen) => {
+              if ev_gen == state.active_gen {
+                state.in_flight = false
+                state.unavailable = true
+              }
+            }
             .Failed(ev_gen) => {
               if ev_gen == state.active_gen {
                 state.in_flight = false
@@ -177,6 +198,10 @@ fn recap_threep_async_player_from_state(
               }
             }
           }
+        }
+        if state.unavailable {
+          state.unavailable = false
+          return .Unavailable
         }
         if state.failed {
           state.failed = false
@@ -222,6 +247,7 @@ fn recap_threep_async_player_from_state(
             state.active_gen = gen
             state.in_flight = false
             state.ready_frame = None
+            state.unavailable = false
             state.failed = false
             state.first_frame_delivered = false
             if !worker.send(.Start(gen, dark)) {
@@ -254,6 +280,7 @@ fn recap_threep_async_player_from_state(
         state.active_gen = 0
         state.in_flight = false
         state.ready_frame = None
+        state.unavailable = false
         state.failed = false
         state.first_frame_delivered = false
       }
