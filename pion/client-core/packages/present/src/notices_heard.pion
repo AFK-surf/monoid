@@ -138,9 +138,8 @@ pub fn NoticesHeard::workspaces(self : NoticesHeard) -> Array[String] {
   self.items.keys()
 }
 
-/// A workspace's notices (`value(workspace)`); with none given, every workspace's, the latest `KEEP` (`value(null)`:
-/// sorted by the number in their ids, which `localId`'s random ones never have, so in the order of the workspaces'
-/// ids, `Workspaces.all()`).
+/// A workspace's notices (`value(workspace)`); with none given, every workspace's, the latest `KEEP` by when each was
+/// heard (`at`), those heard at once in the order of the workspaces' ids (`Workspaces.all()`).
 pub fn NoticesHeard::value(self : NoticesHeard, workspace : Option[String], may : (String) -> Bool) -> Array[views::NoticeItemInput] {
   match workspace {
     Some(w) => {
@@ -175,10 +174,15 @@ pub fn NoticesHeard::value(self : NoticesHeard, workspace : Option[String], may 
           None => ()
         }
       }
-      let from = if all.length() > notices_keep() { all.length() - notices_keep() } else { 0 }
+      // (each workspace's oldest first: all of them so too, by when each was heard, so the latest `KEEP` are kept
+      // whatever workspace they are of; heard at once, in the workspaces' order)
+      let sorted = ps_stable_sort(all, fn(a : views::NoticeItemInput, b : views::NoticeItemInput) -> Int {
+        if a.at < b.at { -1 } else if a.at > b.at { 1 } else { 0 }
+      })
+      let from = if sorted.length() > notices_keep() { sorted.length() - notices_keep() } else { 0 }
       let out : Array[views::NoticeItemInput] = []
-      for i in from..<all.length() {
-        out.push(all[i])
+      for i in from..<sorted.length() {
+        out.push(sorted[i])
       }
       out
     }
