@@ -1,4 +1,5 @@
 import "codec"
+import "hostapi"
 import "collections"
 import "sf"
 import "sfbase"
@@ -298,5 +299,120 @@ test "recap: usageWorkload aggregates work_hours_label and 05:00 boundary picks 
   if latest != "02:38" {
     panic("expected latest prompt 02:38 (post-midnight > 23:40), got \{latest}")
   }
+  recap_reset()
+}
+
+///| A made-up native player: counts its calls, answers a see-through 2×2 frame (or refuses to start).
+fn recap_fake_player(log : Array[String], starts~ : Bool = true) -> Recap3dPlayer {
+  Recap3dPlayer::{
+    create: fn(_) {
+      log.push("create")
+      if starts { 7 } else { 0 }
+    },
+    resize: fn(h, w, ht, _) {
+      log.push("resize")
+      h == 7 && w > 0 && ht > 0
+    },
+    render_to_rgba: fn(h, _, f) {
+      log.push(if f.embedded { "render" } else { "render-standalone" })
+      if h == 7 { Some((2, 2, Bytes::new(16))) } else { None }
+    },
+    dispose: fn(h) { log.push("dispose \{h}") },
+  }
+}
+
+fn recap_log_has(log : Array[String], s : String) -> Bool {
+  for l in log {
+    if l == s {
+      return true
+    }
+  }
+  false
+}
+
+test "recap: a registered native player draws the embedded scene over the app, plays on Space and is disposed on Escape" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:330@stillfail",
+  )
+  t.draw()
+  // (the frames reach the window's layer as a native host's would)
+  let prev_host = hostapi::host_ext()
+  hostapi::set_layer_upload_hook(fn(_, w, h, px) {
+    log.push("upload")
+    px.length() == w * h * 4
+  })
+  recap_open_manual(src=Some(src))
+  t.frames(3)
+  if !recap_log_has(log, "create") || !recap_log_has(log, "render") || recap_log_has(log, "render-standalone") {
+    recap_unregister_3d_player()
+    panic("expected the native player made and drawing embedded frames, got \{log.join(", ")}")
+  }
+  let (sess, nat) = match recap_session.untracked() {
+    Some(sess) =>
+    match sess.native {
+      Some(nat) => (sess, nat)
+      None => panic("expected the session's native playback")
+    }
+    None => panic("expected the recap open")
+  }
+  if !nat.ready.untracked() || nat.mode.untracked() != "card" || sess.fallback_reason.untracked() != "" {
+    panic("expected the native scene ready on its cover (fallback \"\{sess.fallback_reason.untracked()}\", \{log.join(", ")})")
+  }
+  t.key(ui::key_space)
+  t.draw()
+  if nat.mode.untracked() != "opening" && nat.mode.untracked() != "playing" {
+    panic("Space should start the film, mode \{nat.mode.untracked()}")
+  }
+  t.key(ui::key_escape)
+  t.draw()
+  if recap_open() || !recap_log_has(log, "dispose 7") || !recap_log_has(log, "upload") {
+    panic("Escape should close the recap and dispose the native scene, got \{log.join(", ")}")
+  }
+  hostapi::set_host_ext(prev_host)
+  recap_unregister_3d_player()
+  recap_reset()
+}
+
+test "recap: a native player that cannot start leaves the recap its page" {
+  recap_reset()
+  sfbase::christmas_recap_feature.set(true)
+  sf::set_words(sfbase::fill)
+  let log : Array[String] = []
+  recap_register_3d_player(recap_fake_player(log, starts=false))
+  let src = recap_test_source([])
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_overlay_node(root, src, sides=fn() { (0.0, 0.0) })
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/recap_overlay_wbtest_test.pion:380@stillfail",
+  )
+  t.draw()
+  recap_open_manual(src=Some(src))
+  t.frames(2)
+  let native = match recap_session.untracked() {
+    Some(sess) => sess.native
+    None => panic("expected the recap open")
+  }
+  if native is Some(_) || recap_log_has(log, "render") {
+    panic("a player that refuses to start must not draw, got \{log.join(", ")}")
+  }
+  recap_unregister_3d_player()
   recap_reset()
 }

@@ -1,0 +1,76 @@
+// `sfnoel`'s native recap player on ThreeP: the registered `Recap3dPlayer` keeps each scene by its
+// handle and answers frames as top-down premultiplied RGBA8 for `ui::ShaderTarget::upload_rgba`.
+
+import "sfnoel"
+
+let players : Map[Int, RecapScene] = Map::new()
+
+let next_handle : Array[Int] = [0]
+
+fn frame_options(t : Double, f : sfnoel::Recap3dFrame) -> RecapDrawOptions {
+  RecapDrawOptions::{
+    ..RecapDrawOptions::at(t),
+    cover: f.cover,
+    embedded: f.embedded,
+    year_view: f.year_view,
+    opacity: f.opacity,
+    wind: f.wind,
+    reduced: f.reduced,
+    entry: if f.has_entry { Some((f.entry_idle, f.entry_start)) } else { None },
+    web: true,
+  }
+}
+
+///| The player `stillfail_host` and `sffilm` register (`sfnoel::recap_register_3d_player`).
+pub fn recap_threep_player() -> sfnoel::Recap3dPlayer {
+  sfnoel::Recap3dPlayer::{
+    create: fn(dark) {
+      match RecapScene::new(16, 16, dark~) {
+        Ok(s) => {
+          next_handle[0] = next_handle[0] + 1
+          players.set(next_handle[0], s)
+          next_handle[0]
+        }
+        Err(_) => 0
+      }
+    },
+    resize: fn(h, w, ht, dpr) {
+      match players.get(h) {
+        Some(s) =>
+        if s.width == w && s.height == ht && s.dpr_asked == dpr {
+          true
+        } else {
+          s.dpr_asked = dpr
+          s.resize(w, ht, dpr~) is Ok(_)
+        }
+        None => false
+      }
+    },
+    render_to_rgba: fn(h, t, f) {
+      match players.get(h) {
+        Some(s) =>
+        match s.draw(t, frame_options(t, f)) {
+          Ok(_) =>
+          match s.read_rgba() {
+            Ok(px) => {
+              let (bw, bh) = s.drawing_buffer_size()
+              Some((bw, bh, px))
+            }
+            Err(_) => None
+          }
+          Err(_) => None
+        }
+        None => None
+      }
+    },
+    dispose: fn(h) {
+      match players.get(h) {
+        Some(s) => {
+          s.dispose()
+          players.remove(h)
+        }
+        None => ()
+      }
+    },
+  }
+}

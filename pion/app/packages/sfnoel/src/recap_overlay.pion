@@ -31,6 +31,8 @@ struct RecapSession {
   exporting : signals::Signal[Bool]
   copied : signals::Signal[Bool]
   mut page : Option[ui::NativeView]
+  ///| The scene drawn natively (a registered `Recap3dPlayer`), else the page / summary card.
+  mut native : Option[RecapNative]
   mut disposed : Bool
   // (the night coming in over the app as it opens: 0 the app as it was, 1 the recap's whole)
   enter : motion::Way
@@ -64,6 +66,10 @@ fn recap_dispose_session(sess : RecapSession) -> Unit {
         sess.page = Option::None
       }
       Option::None => ()
+    }
+    match (sess.native, recap_3d_player()) {
+      (Some(nat), Some(p)) => nat.dispose(p)
+      _ => ()
     }
   }
 }
@@ -115,6 +121,8 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
   let stack = sf::claim_layer_stack()
   let recap_env = ui::env("STILLFAIL_RECAP")
   let initial_fallback = if recap_env == "export3x" { "export3x" } else if recap_env == "fallback" { "webgl" } else { "" }
+  // The native scene starts building as the recap opens; it shows itself with its first frame.
+  let native = if initial_fallback == "" { recap_native_new(sf::theme().dark) } else { Option::None }
   recap_session.set(
     Some(RecapSession::{
       id: id,
@@ -126,6 +134,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
       exporting: signals::signal(false, same=fn(a, b) { a == b }),
       copied: signals::signal(false, same=fn(a, b) { a == b }),
       page: Option::None,
+      native,
       disposed: false,
       enter: motion::Way::new(0.0),
     }),
@@ -333,13 +342,31 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         true
       })
 
-      sf::fullscreen_overlay_node(n, fn() { recap_close(src=Some(src), mark_seen=true) }, loc="src/sfnoel/recap_overlay.pion@stillfail")
-      .ground(.Is(recap_bg_ink), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      let close_now = fn() { recap_close(src=Some(src), mark_seen=true) }
+      let native_on = fn() { sess.native is Some(_) && sess.fallback_reason.get() == "" }
+      sf::fullscreen_overlay_node(n, close_now, on_key=fn(k, dismiss_escape) {
+        match sess.native {
+          Some(nat) if sess.fallback_reason.untracked() == "" => recap_native_key(nat, k, fn() { ignore(dismiss_escape()) })
+          // (a key handler takes the overlay's own Escape: the page and the summary card close on it as before)
+          _ => k.code == ui::key_escape && k.mods == 0 && dismiss_escape()
+        }
+      }, loc="src/sfnoel/recap_overlay.pion@stillfail")
+      .ground(.By(fn() { if native_on() { 0x00000000L } else { recap_bg_ink } }), loc="src/sfnoel/recap_overlay.pion@stillfail")
       .alpha(.By(fn() { sess.enter.shown_on(n) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
       |> ignore
-      // It comes in over the app as night falls, never cut in: the page's own scene then rises out of that night
-      // (host-polish.css), the band's ink and the page's the same, so the two meet without a seam.
-      sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      match sess.native {
+        // The native scene is see-through over the app and comes in with its first frame: no curtain before it.
+        Some(nat) if sess.fallback_reason.untracked() == "" => recap_native_enter(n, sess, nat)
+        // It comes in over the app as night falls, never cut in: the page's own scene then rises out of that night
+        // (host-polish.css), the band's ink and the page's the same, so the two meet without a seam.
+        _ => sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+      }
+      // A native scene that fails before its first frame falls back with the night coming in as before.
+      n.reacts(fn() { sess.fallback_reason.get() }, fn(r) {
+        if r != "" && sess.native is Some(_) && sess.enter.target() < 1.0 {
+          sess.enter.go(1.0, motion::tween(recap_enter_ms, ease=.Out), at=n.cause_at(), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        }
+      }, at_start=false)
 
       // Leave a `#0a1022` top strip for system bars (mobile) or macOS traffic lights / Windows & Linux
       // `window_keys_node` `.Bar` + drag region (desktop, 38pt) so NativeView::page never covers window controls.
@@ -361,6 +388,8 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
         let reason = sess.fallback_reason.get()
         if reason == "export3x" {
           4
+        } else if reason == "" && sess.native is Some(_) {
+          5
         } else if reason == "webgl" {
           3
         } else if reason == "load_failed" {
@@ -374,9 +403,17 @@ pub fn recap_overlay_node(root : view::View, src : sfbase::Source, sides? : () -
       }, fn(slot, state) {
         slot
         .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfnoel/recap_overlay.pion@stillfail")
-        .padding(.By(fn() { (0.0, top_bar_h(), 0.0, 0.0) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
+        .padding(.By(fn() { (0.0, if state == 5 { 0.0 } else { top_bar_h() }, 0.0, 0.0) }), loc="src/sfnoel/recap_overlay.pion@stillfail")
         |> ignore
-        if state == 4 {
+        if state == 5 {
+          match sess.native {
+            Some(nat) => {
+              recap_native_node(slot, src, sess, nat, sides)
+              recap_native_skip_node(slot, src, sides)
+            }
+            Option::None => ()
+          }
+        } else if state == 4 {
           slot.ground(.Is(poster_stage_bg), loc="src/sfnoel/recap_overlay.pion@stillfail") |> ignore
           recap_poster_canvas_node(slot, sess.summary, false, true)
         } else if state == 2 {
