@@ -18,6 +18,7 @@ pub fn StationEvents::apply_marks_to_db(
   marks_tag : Option[(String, String)] = None,
   marks_epoch : Option[Int] = None,
   kept_gen : Option[Int64] = None,
+  defer_slice : Option[Array[StagedSharedSlice]] = None,
 ) -> sql::SqlResult[Array[String]] {
   if !valid_station_marks(answer) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
@@ -35,6 +36,11 @@ pub fn StationEvents::apply_marks_to_db(
     Some(rows) if self.woke.staged_delta_fence == shared_fence => Some(rows)
     _ => None
   }
+  // (a large list or delta left staged is told a slice at a time after this answer, `shared_meta` with its last)
+  let sliced_whole = defer_slice.is_some() && ready is Some(snapshot) && shared_listing_rows(base_codec::json_arr(snapshot.rows)).is_some()
+  let sliced_delta = defer_slice.is_some() && ready.is_none() && staged.is_none() &&
+  ready_delta is Some(rows) && rows.length() + self.woke.staged_delta_gone.length() > SHARED_DELTA_SLICE_ROWS
+  let relist = [false]
   let incoming_selves : Array[String] = []
   for value in shared_items(payload, "selves") {
     match value {
@@ -263,6 +269,12 @@ pub fn StationEvents::apply_marks_to_db(
       sql::SqlResult::Ok(value) => value
     }
     match ready {
+      Some(snapshot) if sliced_whole => {
+        relist[0] = self.shared_refetch || changed || was_hidden_known != viewer.hidden_known || was_muted_known != viewer.muted_known
+        if let Some(out) = defer_slice {
+          out.push(StagedSharedSlice::{ rows: snapshot.rows, gone: [], listing: Some(SharedListing::new(targets~)), viewer, tag: self.woke.staged_shared_tag, archive: staged_archive_epoch, reading: snapshot.reading, dirty: self.woke.shared_dirty_gen })
+        }
+      }
       Some(snapshot) => {
         let rows = self.retold_shared_rows(snapshot.rows)
         match self.reconcile_listing_in_burst(b, rows, staged_ids) {
@@ -289,6 +301,9 @@ pub fn StationEvents::apply_marks_to_db(
           return sql::SqlResult::Ok((viewer, true))
         }
         match ready_delta {
+          Some(delta_rows) if sliced_delta => if defer_slice is Some(out) {
+            out.push(StagedSharedSlice::{ rows: delta_rows, gone: self.woke.staged_delta_gone, listing: None, viewer, tag: self.woke.staged_delta_tag, archive: staged_archive_epoch, reading: staged_delta_reading, dirty: self.woke.shared_dirty_gen })
+          }
           Some(delta_rows) => {
             match self.apply_shared_delta_in_burst(b, delta_rows, self.woke.staged_delta_gone, viewer, staged_ids) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -319,6 +334,7 @@ pub fn StationEvents::apply_marks_to_db(
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+    if sliced_whole { return sql::SqlResult::Ok((viewer, false)) }
     match self.put_shared_meta(b, viewer) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok((viewer, false))
@@ -332,9 +348,10 @@ pub fn StationEvents::apply_marks_to_db(
     }
     sql::SqlResult::Ok((viewer, refetch)) => {
       self.burst_committed()
-      if is_whole { if refetch { self.woke.marks_kept = None } else { self.keep_whole_marks(payload, viewer, marks_tag) } }
+      let handed = defer_slice is Some(out) && out.length() > 0
+      if is_whole { if refetch || relist[0] { self.woke.marks_kept = None } else { self.keep_whole_marks(payload, viewer, marks_tag) } }
       self.shared_viewer = Some(viewer)
-      self.shared_refetch = refetch
+      self.shared_refetch = refetch || relist[0]
       if is_whole {
         self.marks_pending = false
         self.staged_shared = None
@@ -347,15 +364,15 @@ pub fn StationEvents::apply_marks_to_db(
       self.publish_changed_rows(affected, staged_first[0])
       if is_whole && !refetch {
         self.read_committed(OverlayDomain::Marks, marks_epoch)
-        if ready.is_some() || ready_delta.is_some() { self.read_committed(OverlayDomain::Shared, staged_archive_epoch) }
-        if !self.shared_list_read { self.shared_events.clear(); self.notify_cursor_committed() }
+        if !handed && (ready.is_some() || ready_delta.is_some()) { self.read_committed(OverlayDomain::Shared, staged_archive_epoch) }
+        if !handed && !self.shared_list_read { self.shared_events.clear(); self.notify_cursor_committed() }
       }
-      match ready {
+      if !handed { match ready {
         Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
         None => if ready_delta.is_some() && !refetch {
           self.heard_list_read("chats", staged_delta_reading, true)
         }
-      }
+      } }
       sql::SqlResult::Ok(affected)
     }
   }

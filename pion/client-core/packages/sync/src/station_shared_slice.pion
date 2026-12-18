@@ -29,7 +29,21 @@ struct SharedDeltaSlice {
   events : Array[String]
   queued : Map[String, Bool]
   listing : Option[SharedListing]
+  // (what a whole marks answer released: `apply_marks_to_db`, `"marks"` ordered for it)
+  marks_handoff : Bool
   done : (effect::Exit[Int]) -> Unit
+}
+
+/// What a whole marks answer left staged for `start_shared_slice`, as `apply_marks_to_db` would have written it in one.
+struct StagedSharedSlice {
+  rows : Array[base_codec::Json]
+  gone : Array[String]
+  listing : Option[SharedListing]
+  viewer : SharedViewer
+  tag : Option[(String, String)]
+  archive : Option[Int]
+  reading : Int
+  dirty : Int
 }
 
 /// A whole `GET /chats?shared` list told a slice at a time, as `apply_snapshot` writes it in one: the sidecars it no
@@ -44,10 +58,11 @@ struct SharedListing {
   carry : Array[base_codec::Json]
   mut carried : Int
   mut told : Bool
+  targets : MarkTargets // (whose marks a marks answer just moved: never kept as they are)
 }
 
-fn SharedListing::new() -> SharedListing {
-  SharedListing::{ skipped: [], first: false, unskip: false, carry: [], carried: 0, told: false }
+fn SharedListing::new(targets : MarkTargets = MarkTargets::{ sessions: [], threads: [] }) -> SharedListing {
+  SharedListing::{ skipped: [], first: false, unskip: false, carry: [], carried: 0, told: false, targets }
 }
 
 /// The rows of a whole list sliced: a top-level array of shared rows alone, longer than a slice. Anything else
@@ -105,16 +120,6 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
   }
   let ev = self.events
   ev.cancel_shared_slice()
-  if s.listing is Some(listing) {
-    match ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.shared_listing_prep_in_burst(b, s.rows, s.viewer, s.gone, listing) }) {
-      sql::SqlResult::Err(e) => {
-        ev.burst_rolled_back()
-        (s.done)(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
-        return
-      }
-      sql::SqlResult::Ok(_) => ev.burst_committed()
-    }
-  }
   ev.woke.shared_slice_touched = Some(s.touched)
   if let Some(box) = ev.woke.archive_outbox {
     let slices = match box.shared_slices {
@@ -127,7 +132,16 @@ fn SyncScheduler::start_shared_slice(self : SyncScheduler, s : SharedDeltaSlice)
     }
     slices.set(ev.station, s.touched)
   }
-  self.shared_slice_k(s, ev.woke.shared_slice_gen, 0)
+  let gen = ev.woke.shared_slice_gen
+  if !s.marks_handoff { return self.shared_slice_k(s, gen, 0) }
+  // (the marks answer's wake ends here: what the app asked runs before the first slice)
+  effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => self.shared_slice_k(s, gen, 0)
+      effect::Exit::Interrupted => ev.abort_shared_slice(s, gen, effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => ev.abort_shared_slice(s, gen, effect::Exit::Failed(e))
+    }
+  })
 }
 
 fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice, gen : Int64, ex : effect::Exit[Int]) -> Unit {
@@ -141,11 +155,21 @@ fn StationEvents::abort_shared_slice(self : StationEvents, s : SharedDeltaSlice,
 
 fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen : Int64, start : Int) -> Unit {
   let ev = self.events
-  if start > 0 {
+  if start > 0 || s.marks_handoff {
     let error = if gen != ev.woke.shared_slice_gen { Some("shared_read_epoch_changed") } else { self.shared_slice_error(s) }
     if let Some(msg) = error {
       ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(msg)))
       return
+    }
+  }
+  if start == 0 && s.listing is Some(listing) {
+    match ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ev.shared_listing_prep_in_burst(b, s.rows, s.viewer, s.gone, listing) }) {
+      sql::SqlResult::Err(e) => {
+        ev.burst_rolled_back()
+        ev.abort_shared_slice(s, gen, effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
+        return
+      }
+      sql::SqlResult::Ok(_) => ev.burst_committed()
     }
   }
   let rows : Array[base_codec::Json] = []
@@ -269,7 +293,7 @@ fn SyncScheduler::shared_slice_k(self : SyncScheduler, s : SharedDeltaSlice, gen
     ev.publish_changed_rows(s.affected, first)
     ev.read_committed(OverlayDomain::Shared, s.archive)
     self.pending_refresh.remove(s.key)
-    self.completed_order.push("snapshot")
+    if !s.marks_handoff { self.completed_order.push("snapshot") }
     self.notify_resource_confirmed("chats:" + self.station, s.cap_gen, s.link, s.admitted, s.account)
     (s.done)(effect::Exit::Succeeded(s.count))
     return
