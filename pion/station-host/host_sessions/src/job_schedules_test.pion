@@ -77,6 +77,12 @@ test "a wake schedule: made with no process, woken at its time with its run, pau
   let p = js_row(db, id)
   js_must(text_column(p, "state") == "paused" && int_column(p, "watch") == 0L && int_column(p, "paused") == 1L && sql_db::row_val(p, "next_run_at") is Null, "paused")
   js_must(schedules_wait(db, jobs, notices, t0 + 5L * hour, cache~) == -1L, "no wait while paused")
+  for chats in [false, true] {
+    match jp_open_jobs(db, jp_viewer("home", true), chats) {
+      Ok(Arr(rows)) => js_must(rows.length() == 1 && base_codec::json_stringify(rows[0]).contains("\"paused\":true"), "paused schedule stays visible")
+      _ => panic("open jobs")
+    }
+  }
   // Run by hand while paused: a manual run told, its slot as it was.
   let _ = js_tool(db, jobs, schedule, dir, "job_manage", [("id", base_codec::json_str(id)), ("action", base_codec::json_str("trigger"))], t0 + 5L * hour)
   let now_told = notices.pending.get("live").unwrap_or([])

@@ -58,6 +58,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   self.preload_station_memory_kept(["terminals", "screens"], online)
   let mut has_jobs = false
   let held : Array[LongJobsHeld] = []
+  let remote_sources : Map[String, (String, String)] = Map::new()
   for b in briefs {
     if !b.online {
       continue
@@ -76,8 +77,11 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
         Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
         _ => job_chats.want(addr, sess)
       }
-      match present::remote_owner(sess) {
-        Some((owner_st, owner_sess)) => if brief_names.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
+      match task_owner(addr, sess) {
+        Some((owner_st, owner_sess, sandbox)) => if brief_names.contains(owner_st) {
+          job_chats.want(owner_st, owner_sess)
+          if sandbox == "" || owner_st != addr { remote_sources.set(sess, (owner_st, owner_sess)) }
+        }
         None => ()
       }
     }
@@ -110,8 +114,8 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
           None => ()
         }
       }
-      match present::remote_owner(present::cj_string(j, "session").unwrap_or("")) {
-        Some((owner_st, owner_sess)) => if brief_names.contains(owner_st) {
+      match task_owner(addr, present::cj_string(j, "session").unwrap_or("")) {
+        Some((owner_st, owner_sess, _)) => if brief_names.contains(owner_st) {
           match job_chats.of(owner_st, owner_sess) {
             Some((cid, _, arch, _, _)) => if !arch { at_work_asked.push((owner_st, cid)) }
             None => ()
@@ -153,7 +157,13 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       _ => ()
     }
     let sess = present::cj_string(j, "session").unwrap_or("")
-    let found = job_chats.of(addr, sess)
+    // A local sandbox has no source station in its session. Resolve it here,
+    // before the shared from_fn cache keyed only by session.
+    let local_key = match task_owner(addr, sess) {
+      Some((owner, key, sandbox)) if owner == addr && sandbox != "" => key
+      _ => sess
+    }
+    let found = job_chats.of(addr, local_key)
     let mine = !multi || self.long_job_found_mine(addr, found, slack_at)
     let fields : Array[(String, base_codec::Json)] = []
     match found {
@@ -189,7 +199,11 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     let sname_opt = if several { Some(if b.name.length() > 0 { b.name } else { addr }) } else { None }
     let decorated_jobs : Array[base_codec::Json] = []
     for rj in h.kept_jobs {
-      decorated_jobs.push(named_job(addr, rj))
+      let job = named_job(addr, rj)
+      match task_owner(addr, j_str(job, "session")) {
+        Some((_, _, sandbox)) if sandbox != "" => decorated_jobs.push(present::cj_with(job, "stationName", base_codec::json_str(sandbox)))
+        _ => decorated_jobs.push(job)
+      }
     }
     open_list.push((addr, sname_opt, decorated_jobs))
     next_open_list.push((addr, sname_opt, h.raw_jobs))
@@ -297,7 +311,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
   let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
   let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
-    let (owner_st, owner_sess) = match present::remote_owner(sess) {
+    let (owner_st, owner_sess) = match remote_sources.get(sess) {
       Some(p) => p
       None => return None
     }

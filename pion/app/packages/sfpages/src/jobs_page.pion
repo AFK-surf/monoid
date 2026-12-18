@@ -30,7 +30,7 @@ fn jobs_page_key(job : Option[codec::Json]) -> String {
 
 ///|
 /// The workspace's background jobs as a settings page (`.Jobs`).
-pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, src? : sfbase::Source, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let topic = fn() { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get() }
   // (those stopped here: left out at once, back where the stop could not be done)
   let gone : signals::Signal[Array[String]] = signals::signal([])
@@ -84,7 +84,7 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
     if kind == 4 || kind == 5 {
       jobs_page_chat_node(b, core, piece, fn() { Some(value()) }, kind == 4, stop_all)
     } else {
-      jobs_page_row_node(b, core, piece, fn() { Some(value()) }, kind == 0, stop)
+      jobs_page_row_node(b, core, src, piece, fn() { Some(value()) }, kind == 0, stop)
     }
   }
   sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { model.get().keys }, reused=jobs_page_row_kind, make_reused=row_block, fn(b, key) {
@@ -334,7 +334,7 @@ fn jobs_page_chat_node(b : view::View, core : settings::Core, piece : () -> sf::
       // word ends, a button's padding in, where no button is at it)
       t.box(fn(w) {
         w.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail").padding(.By(fn() { (0.0, 0.0, if stops_all() { 0.0 } else { sf::button_padx }, 0.0) }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
-        w.show(fn() { !(state() is .Alone) && settings::text(cv(), "host") != "" }, fn(h) {
+        w.show(fn() { !(state() is .Alone) && (!stops_all() || b.window_w() >= 360.0) && settings::text(cv(), "host") != "" }, fn(h) {
           // (a station's name at most so wide, cut there: the chat's title the head's to keep)
           h.max_width(.Is(Some(jobs_page_host_most)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
           sf::words_node(h, fn() { settings::text(cv(), "host") }, fn() { jobs_page_host_words }, loc="src/sfpages/jobs_page.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/jobs_page.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
@@ -376,7 +376,7 @@ fn jobs_page_chat_node(b : view::View, core : settings::Core, piece : () -> sf::
 /// runs on where that is not its chat's, a job of no chat where it runs (the sidebar list's lines, sfdesk's
 /// open_job_alone_node); at its end how long it has been up and its stop; pressed (`goes`: it leads somewhere), its
 /// chat, screen, terminal or page.
-fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::CardPiece, jv : () -> Option[codec::Json], goes : Bool, stop : (Option[codec::Json]) -> Unit) -> Unit {
+fn jobs_page_row_node(b : view::View, core : settings::Core, src : Option[sfbase::Source], piece : () -> sf::CardPiece, jv : () -> Option[codec::Json], goes : Bool, stop : (Option[codec::Json]) -> Unit) -> Unit {
   b.grow(.Is(1.0), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
   let stopping = fn() {
     let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
@@ -384,7 +384,7 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
   }
   let alone = fn() { settings::flag(jv(), "chatAlone") }
   // (one waiting for room read out so, its row's words beside its name not read with it)
-  b.says(.By(fn() { if job_is_queued(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
+  b.says(.By(fn() { if job_is_queued(jv()) || job_is_paused(jv()) { Some(view::said(.Group, label=job_said_as(jv()))) } else { Option::None } }), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
   let body = fn(r : sf::RowScope) {
     // (on its title's first line, across that line's middle, not the row's first line box's: a dot is no icon; its
     // dot where its chat's head's title starts, past the marks' column)
@@ -399,7 +399,7 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
     r.title(cut=true, after=fn(a) {
       a.row(.Is(true), loc="src/sfpages/jobs_page.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/jobs_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/jobs_page.pion@stillfail") |> ignore
       job_marks_node(a, jv)
-    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) })
+    }, after_shown=fn() { job_troubled(jv()) || job_is_queued(jv()) || job_is_paused(jv()) })
     // (under it: what it last said, where it runs where its chat's head does not say it)
     r.below(fn(u) {
       // (its lines where its title starts: past its dot and the 6 a lead stands from its title; their ends where its
@@ -410,13 +410,14 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
         if which == 1 {
           job_source_node(p, jv)
         } else {
-          job_child_line_node(p, jv, fn() { settings::text(jv(), "chatHost") })
+          job_child_line_node(p, jv, fn() { settings::text(jv(), "chatHost") }, show_cadence=true)
         }
       }, loc="src/sfpages/jobs_page.pion@stillfail")
     })
     r.tail(fn(t) {
+      if src is Some(source) { job_schedule_actions_node(t, source, jv) }
       // (how long it has been up where it says, beside its stop)
-      t.show(fn() { settings::text(jv(), "age") != "" }, fn(a) { sf::words_node(a, fn() { settings::text(jv(), "age") }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+      t.show(fn() { job_kind_of(jv()) != "schedule" && settings::text(jv(), "age") != "" }, fn(a) { sf::words_node(a, fn() { settings::text(jv(), "age") }, fn() { jobs_page_count_words }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
       sf::button_node(t, fn() {
         match settings::text(settings::field(jv(), "stop"), "word") {
           "" => sf::t("web-main.jobs.stop")
@@ -428,7 +429,7 @@ fn jobs_page_row_node(b : view::View, core : settings::Core, piece : () -> sf::C
   }
   sf::card_piece_node(b, piece, wide_group=true, fn(card) {
     if goes {
-      sf::row_box_node(card, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+      sf::row_box_node(card, fn() { settings::text(jv(), "name") }, press=fn() { jobs_page_go(core, src, signals::untracked(jv)) }, body, loc="src/sfpages/jobs_page.pion@stillfail")
     } else {
       sf::row_box_node(card, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
     }
@@ -484,7 +485,7 @@ fn jobs_page_goes(job : Option[codec::Json]) -> Bool {
 
 ///|
 /// A row pressed: a screen or a simulator to it, a terminal to it, a web service to its page, a task to its chat.
-fn jobs_page_go(core : settings::Core, job : Option[codec::Json]) -> Unit {
+fn jobs_page_go(core : settings::Core, src : Option[sfbase::Source], job : Option[codec::Json]) -> Unit {
   let station = settings::text(job, "station")
   let stop = settings::field(job, "stop")
   if settings::text(stop, "screen") != "" {
@@ -495,7 +496,12 @@ fn jobs_page_go(core : settings::Core, job : Option[codec::Json]) -> Unit {
     sfbase::open_page(.Service(station, settings::text(job, "id")))
   } else {
     match sfbase::job_chat(job) {
-      Some(c) => (core.open_chat)(c.station, c.session, c.title)
+      Some(c) => {
+        (core.open_chat)(c.station, c.session, c.title)
+        if src is Some(source) {
+          if signals::untracked(sfbase::shell.v.beside_room) { (sfbase::shell.v.open_job)(source, c, settings::text(job, "id")) }
+        }
+      }
       None => ()
     }
   }

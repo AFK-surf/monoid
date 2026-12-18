@@ -678,6 +678,8 @@ pub let fix_reflect_runs : signals::Ref[Int] = signals::ref_new(-1)
 pub let fix_schedule_paused : signals::Ref[Int] = signals::ref_new(-1)
 
 pub let fix_schedule_manual : signals::Ref[Int] = signals::ref_new(0)
+let fix_sync_paused : signals::Ref[Int] = signals::ref_new(1)
+let fix_sync_manual : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: downloads_fixture.mbt:35:5:46:46
 pub let fix_downloads : Array[FixDownload] = []

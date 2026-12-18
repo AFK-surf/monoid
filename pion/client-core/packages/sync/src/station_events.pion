@@ -770,6 +770,7 @@ pub struct StationEvents {
   // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
   mut on_jobs_listed : () -> Unit
   // a job's event put in its session's detail (`sync.ts` `onJob`'s `patchDetail`): that session's
+  mut on_job_removed : (String) -> Unit
   mut on_job_detail : (String) -> Unit
   // an event of what its searches find told (`sync.ts` `SEARCHED`: a session, a thread, a job, each or its removal):
   // the searches of it shown asked again (`#searchStale`)
@@ -934,6 +935,7 @@ pub fn StationEvents::new(
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
     on_jobs_listed: fn() -> Unit { () },
+    on_job_removed: fn(_) {},
     on_job_detail: fn(_key : String) -> Unit { () },
     on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
@@ -1094,7 +1096,7 @@ fn StationEvents::apply_committed_job_op(self : StationEvents, op : StagedJobOp)
       self.sync_authoritative_job_live(jid, open, Some(payload))
     }
     StagedJobOp::Remove(jid) => {
-      self.jobs.remove(jid)
+      self.forget_job(jid)
       self.sync_authoritative_job_live(jid, false, None)
     }
   }
@@ -1275,6 +1277,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
+  self.on_job_removed = fn(_) {}
   self.on_job_detail = fn(_key : String) -> Unit { () }
   self.on_searched = fn() -> Unit { () }
   self.on_state_changed = fn(_s : ConnectionState) -> Unit { () }
@@ -1410,44 +1413,11 @@ pub fn StationEvents::running_session_count(self : StationEvents) -> Int {
   n
 }
 
-pub fn StationEvents::job_status(self : StationEvents, id : String) -> Option[JobStatus] {
-  self.jobs.get(id)
-}
-
-pub fn StationEvents::open_jobs(self : StationEvents) -> Array[JobStatus] {
-  let out : Array[JobStatus] = []
-  for i in 0..<self.job_order.length() {
-    match self.jobs.get(self.job_order[i]) {
-      Some(j) => if j.open { out.push(j) }
-      None => ()
-    }
-  }
-  out
-}
-
-pub fn StationEvents::open_job_count(self : StationEvents) -> Int {
-  let mut n = 0
-  for i in 0..<self.job_order.length() {
-    match self.jobs.get(self.job_order[i]) {
-      Some(j) => if j.open { n += 1 }
-      None => ()
-    }
-  }
-  n
-}
-
 fn StationEvents::track_session(self : StationEvents, s : SessionStatus) -> Unit {
   if self.sessions.get(s.key).is_none() {
     self.session_order.push(s.key)
   }
   self.sessions.set(s.key, s)
-}
-
-fn StationEvents::track_job(self : StationEvents, j : JobStatus) -> Unit {
-  if self.jobs.get(j.id).is_none() {
-    self.job_order.push(j.id)
-  }
-  self.jobs.set(j.id, j)
 }
 
 pub fn StationEvents::set_hooks(

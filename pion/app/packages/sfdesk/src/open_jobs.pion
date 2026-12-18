@@ -214,6 +214,8 @@ fn open_job_go(src : sfbase::Source, job : Option[codec::Json], close : () -> Un
         side_tab_open(src, r, "jobs")
       } else {
         sfbase::open_page(.Chat(r))
+        // Opening from Home gives a wide window room beside the chat only after navigation.
+        if signals::untracked(sfbase::shell.v.beside_room) { (sfbase::shell.v.open_job)(src, r, id) }
       }
     }
     .Nowhere => ()
@@ -882,7 +884,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
   }
   let leads = fn() { !(open_job_goes(job()) is .Nowhere) }
   let word = fn() { open_job_stop_word(job()) }
-  let age = fn() { settings::text(job(), "age") }
+  let age = fn() { if sfpages::job_kind_of(job()) == "schedule" { settings::text(settings::field(job(), "scheduleView"), "cadenceText") } else { settings::text(job(), "age") } }
   parent.box(fn(o) {
     sf::style_node(o, fn() { open_job_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
     o.box(fn(b) {
@@ -906,6 +908,8 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       let end = fn() -> OpenJobEnd {
         if stopping() || failed() is Some(_) {
           .Doing
+        } else if sfpages::job_schedule_busy(src, job()) || (ui::pointing() is .Finger && sfpages::job_kind_of(job()) == "schedule") {
+          .Stop
         } else if ui::pointing() is .Finger {
           .Both
         } else if sf::lit_in_node(o) || o.focus_within() {
@@ -956,6 +960,8 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
                 sf::words_node(p, age, fn() { open_job_age }, loc="src/sfdesk/open_jobs.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
               }
               if which == 1 || which == 2 {
+                p.row(.Is(true), loc="src/sfdesk/open_jobs.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+                sfpages::job_schedule_actions_node(p, src, job)
                 // (its stop, a press of its own in the row's: quiet, red under the hand)
                 sf::action_box_node(p, fn() { open_job_stop_label(job()) }, fn(_) {
                   if !signals::untracked(stopping) {
@@ -981,7 +987,7 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
         if signals::untracked(alone) {
           sfpages::job_source_node(words, job)
         } else {
-          sfpages::job_child_line_node(words, job, host)
+          sfpages::job_child_line_node(words, job, host, show_cadence=false)
         }
       }, loc="src/sfdesk/open_jobs.pion@stillfail")
       |> ignore

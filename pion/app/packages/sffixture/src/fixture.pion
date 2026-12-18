@@ -80,7 +80,7 @@ pub fn fixture_chat_tabs(mode : String) -> collections::OrderedMap[String, codec
     "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("screen:[\"ws-1/st-1\",\"browser:tab-1\"]"))]; collections::ordered_map_from_array(pairs) })
     "chat-letters-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("letters"))]; collections::ordered_map_from_array(pairs) })
     "chat-things-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("things"))]; collections::ordered_map_from_array(pairs) })
-    "chat-jobs-side" | "chat-jobs-reflect-side" | "chat-jobs-many-side" | "chat-jobs-task-side" | "chat-jobs-schedule-side" | "chat-jobs-schedule-paused-side" | "chat-jobs-schedule-config-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(pairs) })
+    "chat-jobs-side" | "chat-jobs-reflect-side" | "chat-jobs-many-side" | "chat-jobs-unified-side" | "chat-jobs-task-side" | "chat-jobs-schedule-side" | "chat-jobs-schedule-paused-side" | "chat-jobs-schedule-config-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("jobs"))]; collections::ordered_map_from_array(pairs) })
     "chat-subchats-panel" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("subchats"))]; collections::ordered_map_from_array(pairs) })
     "chat-files-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("files"))]; collections::ordered_map_from_array(pairs) })
     "chat-drive-side" => ({ let pairs : Array[(String, codec::Json)] = [("ws1/st1:s-c1", kept("drive:[\"ws1/st1\"]"))]; collections::ordered_map_from_array(pairs) })
@@ -1818,7 +1818,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // (待处理 open, Maple offline: decide_fixture.mbt)
     // (待处理 open, Maple offline: decide_fixture.mbt)
     // (home-foot-dense: its stations well, the 运行中 chip leading the foot alone)
-    "chats" if f.mode.starts_with("home-attention") || (f.mode.starts_with("home-foot") && f.mode != "home-foot-dense") => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_trouble(v, params)) })
+    "chats" if f.mode.starts_with("home-attention") || (f.mode.starts_with("home-foot") && f.mode != "home-foot-dense" && f.mode != "home-foot-unified") => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_trouble(v, params)) })
     "chats" if f.mode == "home-syncing" => collections::opt_map(fixture_chats(f, params), fn(v) { listed_chats(fix_with_syncing(v)) })
     "chats" if f.mode == "home-restart-interrupted" && f.step == 0 =>
     collections::opt_map(fixture_chats(f, params), fn(v) {
@@ -2543,7 +2543,7 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if mode.starts_with("projects-arc") {
     // (Arc's folders: the Arc sidebar its list)
     ({ let pairs : Array[(String, Bool)] = [("arcSidebar", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" || mode == "home-foot-dense" {
+  } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" || mode == "home-foot-dense" || mode == "home-foot-unified" {
     // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on; home-foot-dense: its 运行中 the
     // viewer's own)
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
@@ -3576,7 +3576,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
               Option::None if name == "link.parse" =>
               done(Ok(fixture_link_parse(settings::text(Some(params), "url"))))
               Option::None =>
-              match decide_fixture_call(name) {
+              match decide_fixture_call(name, settings::text(Some(params), "id")) {
                 Some(r) => done(r)
                 Option::None => done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unknown_call")), ("message", codec::Json::String("这份假数据没有 " + name))]))))
               }

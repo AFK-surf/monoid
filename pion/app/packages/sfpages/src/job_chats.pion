@@ -114,10 +114,15 @@ fn job_said_queued(j : codec::Json) -> codec::Json {
 }
 
 ///|
+pub fn job_is_paused(job : Option[codec::Json]) -> Bool {
+  job_kind_of(job) == "schedule" && settings::text(job, "state") == "paused"
+}
+
+///|
 /// A job's dot's state: one waiting for room quiet and still (`waiting`), never as one running; else its tone's
 /// (job_dot_tone).
 pub fn job_dot_of(job : Option[codec::Json]) -> String {
-  if job_is_queued(job) {
+  if job_is_queued(job) || job_is_paused(job) {
     "waiting"
   } else {
     job_dot_tone(settings::text(job, "tone"))
@@ -130,6 +135,8 @@ pub fn job_said_as(job : Option[codec::Json]) -> String {
   let name = settings::text(job, "name")
   if job_is_queued(job) {
     name + " " + sf::t("web-main.jobs.queued")
+  } else if job_is_paused(job) {
+    name + " " + sf::t("core-logic.jobs.word.paused")
   } else {
     name
   }

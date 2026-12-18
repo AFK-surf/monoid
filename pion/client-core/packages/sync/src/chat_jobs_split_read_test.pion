@@ -200,3 +200,65 @@ test "a schedule's prompt and what woke its runs a station's job event carried n
   ts_must(!shown.contains("alpha") && !shown.contains("beta"), "neither its prompt nor what woke a run in the list: " + shown)
   sh.dispose()
 }
+
+test "remote jobs follow their owning agent through SSE, including a sandbox on this station" {
+  let rt = effect::Runtime::new()
+  let core = cf_core(rt, sqlite_shell::SqliteShell::new(rt), "remote-chat-jobs")
+  let here = core.station
+  let ev = fn(name : String, data : String, id : String) -> wire::Event { wire::Event::{ name, data, id: Some(id) } }
+  let there = CF_WS + "/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing station") }
+  let roster = "{\"id\":\"ws-find\",\"name\":\"Jobs\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"},{\"id\":\"cedar\",\"name\":\"Cedar\"}]}"
+  let _ = store::upsert_workspace(core.db, CF_WS, roster, confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  core.db.invalidate_caches()
+  let answer = fn(summary : Bool) -> base_codec::Json {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
+    match core.evaluate_chat_jobs_topic(1L, t) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("missing chatJobs")
+    }
+  }
+  let briefs = [cf_brief(there, "Cedar"), cf_brief(here, "Maple"), cf_brief(there, "Cedar")]
+  let read = fn() -> Array[base_codec::Json] {
+    let jobs : Array[base_codec::Json] = []
+    core.append_remote_jobs(here, ["chat:a"], jobs, briefs)
+    jobs
+  }
+  let _ = remote.apply_jobs(base_codec::json_arr([]))
+  let _ = core.events.apply_jobs(base_codec::json_arr([]))
+  let _ = remote.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"running\",\"session\":\"remote:ws-find:maple:chat:a\",\"name\":\"build\"}", "ab.1")])
+  let _ = core.events.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"running\",\"session\":\"remote:ws-find:sandbox:colab-l4:chat:a\",\"name\":\"sandbox build\"}", "ab.2")])
+  let jobs = read()
+  ts_must(jobs.length() == 2, base_codec::json_stringify(base_codec::json_arr(jobs)))
+  ts_must(j_str(jobs[0], "station") == there && j_str(jobs[0], "stationName") == "Cedar", "remote route")
+  ts_must(j_str(jobs[1], "station") == here && j_str(jobs[1], "stationName") == "colab-l4", "sandbox route")
+  let shown = answer(false)
+  ts_must(present::cj_arr(shown, "jobs").length() == 2, base_codec::json_stringify(shown))
+  let summary = answer(true)
+  ts_must(present::cj_true(summary, "hasJobs") && present::cj_num(summary, "backgroundCount") == Some(2.0), "both counted")
+  let only = core.chat_jobs_changed(core.frame_touched.owners)
+  let topic = fn(key : String) -> protocol::Topic {
+    protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("session", base_codec::json_str(key))] }
+  }
+  ts_must(only(topic("chat:a")) && !only(topic("chat:b")) && only(topic("sess")), "only owning subscription")
+  let initial = b6e3_mk_wire(core, "{\"id\":81,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + here + "\",\"thread\":7}}")
+  ts_must(initial.contains("Cedar"), initial)
+  let _ = b6e3_mk_wire(core, "{\"id\":82,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + here + "\",\"session\":\"chat:b\"}}")
+  let _ = core.drain_pending_wire_events()
+  let check_link = fn(state : ConnectionState, online : Bool) -> Unit {
+    core.note_station_link(there, state)
+    let mut told = false
+    for event in core.drain_pending_wire_events() {
+      ts_must(!event.0.contains("\"id\":82,"), "unrelated subscription refreshed")
+      if event.0.contains("\"id\":81,") { told = true }
+    }
+    ts_must(told && base_codec::json_stringify(answer(false)).contains("Cedar") == online, "remote job follows link")
+  }
+  check_link(ConnectionState::Disconnected("offline"), false)
+  check_link(ConnectionState::Connected, true)
+  let _ = remote.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"exited\",\"session\":\"remote:ws-find:maple:chat:a\"}", "ab.3")])
+  ts_must(read().length() == 1 && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "closed remote job removed")
+  core.stop()
+}

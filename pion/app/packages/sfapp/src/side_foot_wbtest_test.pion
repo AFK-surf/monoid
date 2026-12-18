@@ -306,7 +306,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], every_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -323,6 +323,7 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
     }
   }, topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
+    if name == "doing" && doing_now is Some(d) { return sfbase::Topic::{ ..got, value: d.get() } }
     if name == "longJobs" {
       // (every job (`every`) where the test says them apart from those left up long)
       // (as the test says them now, where it changes them)
@@ -1218,4 +1219,49 @@ test "wide: a short-lived preview stopped from the open list, every job told wit
   every_now.set(Some(foot_long_of([old, preview], [])))
   t.run_for(ui::move_most_ms)
   if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "preview" && w.5 > 0.0 }) { panic("listed again under its id, not shown") }
+}
+
+///|
+test "unified schedule: the foot swaps cadence for keys in place and keeps them while acting" {
+  let asked : Array[String] = []
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let every : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, asked~, every_now=every, doing_now=doing)
+  every.set(Some(sffixture::unified_jobs(true)))
+  t.run_for(ui::move_most_ms)
+  let (_, pop) = foot_jobs_opened(t)
+  let button = fn(label : String) { t.query(.Button, label=label) }
+  let row = fn() { collections::opt_unwrap(side_row_at(t, "检查构建", pop.x + pop.w)) }
+  let before = row()
+  let (x, y, _, h) = collections::opt_unwrap(t.rect_of("检查构建"))
+  let (_, below, _, _) = collections::opt_unwrap(t.rect_of("编译安装包"))
+  let (ax, _, aw, _) = collections::opt_unwrap(foot_pop_rect(t, pop, "每 2 小时"))
+  let stop = "停止「检查构建」"
+  if button(stop) is Some(_) || button("暂停") is Some(_) || button("立即运行") is Some(_) { panic("keys at rest") }
+  if side_row_at(t, "同步报告 已暂停", pop.x + pop.w) is Option::None || t.find("已暂停") is Option::None { panic("paused semantics") }
+  t.move_to(x + 4.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let (sx, sy, sw, sh) = collections::opt_unwrap(foot_pop_rect(t, pop, "停止"))
+  if (sx + sw - ax - aw).abs() > 0.5 || (sy + sh / 2.0 - y - h / 2.0).abs() > 2.0 { panic("stop moved") }
+  if (row().3 - before.3).abs() > 0.5 || (collections::opt_unwrap(t.rect_of("编译安装包")).1 - below).abs() > 0.5 { panic("row moved") }
+  let obj = fn(a : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(a)) }
+  let params = obj([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("j-sched"))])
+  for action in [("暂停", "job.pause"), ("恢复", "job.resume"), ("立即运行", "job.trigger")] {
+    let (label, call) = action
+    t.move_to(x + 4.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    let b = collections::opt_unwrap(button(label)).rect
+    t.tap(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !asked.contains(call + " " + params.stringify()) { panic(call + " missing: " + asked.join("|")) }
+    doing.set(Some(obj([("doing", codec::Json::Array([obj([("call", codec::Json::String(call)), ("params", params)])]))])))
+    t.move_to(pop.x + pop.w + 40.0, y)
+    t.run_for(ui::move_most_ms)
+    if button(stop) is Option::None || button("立即运行") is Option::None { panic("keys gone while " + call) }
+    doing.set(Option::None)
+    sffixture::fix_schedule_paused.v = if call == "job.pause" { 1 } else { 0 }
+    every.set(Some(sffixture::unified_jobs(true)))
+    t.run_for(ui::move_most_ms)
+  }
+  if !t.corner_faults().is_empty() { panic("corners") }
 }

@@ -222,6 +222,9 @@ pub fn job_meta_line_node(v : view::View, job : () -> Option[codec::Json], at? :
     |> ignore
   }, loc="src/sfpages/job_timeline_node.pion@stillfail")
   v.show(fn() { when() != "" }, fn(w) { sf::words_node(w, when, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
+  v.show(fn() { job_kind_of(job()) == "task" && settings::text(job(), "stationName") != "" }, fn(w) {
+    sf::words_node(w, fn() { settings::text(job(), "stationName") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/job_timeline_node.pion@stillfail")
   v.show(fn() { sched_text("nextText") != "" }, fn(w) { sf::words_node(w, fn() { sched_text("nextText") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
   v.show(fn() { sched_text("nextInText") != "" }, fn(w) { sf::words_node(w, fn() { sched_text("nextInText") }, fn() { job_when_words }, loc="src/sfpages/job_timeline_node.pion@stillfail") |> ignore }, loc="src/sfpages/job_timeline_node.pion@stillfail")
   v.show(fn() { code() != "" && !(sched() is Some(codec::Json::Object(_))) }, fn(w) {

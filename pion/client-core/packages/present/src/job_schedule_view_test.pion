@@ -55,3 +55,17 @@ test "a chat's jobs carry no schedule's prompt, whatever its job came with" {
   let text = base_codec::json_stringify(list)
   if !text.contains("job_p") || text.contains("alpha") || text.contains("beta") { panic(text) }
 }
+
+test "long jobs group running and paused schedules with watches and never remind about them" {
+  let c = PresentClock::{ now: 1797500000000L, offset_min: 0, lang: "en", origin: "" }
+  let paused = cj_without(jsv_job("paused", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":true}", "[]"), "watch")
+  let running = cj_with(jsv_job("running", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":false}", "[]"), "id", base_codec::json_str("job_b"))
+  let stations = [("ws/st", Some("Local"), [paused, running])]
+  let all = long_jobs(stations, c, every=true)
+  let groups = cj_arr(all, "groups")
+  if groups.length() != 1 || jsv_s(groups[0], "key") != "watches" || cj_arr(groups[0], "jobs").length() != 2 { panic(base_codec::json_stringify(all)) }
+  for j in cj_arr(groups[0], "jobs") {
+    if jsv_s(cj_at(j, "scheduleView"), "cadenceText") == "" { panic("no schedule view") }
+  }
+  if !cj_arr(long_jobs(stations, c), "groups").is_empty() { panic("schedule reminder") }
+}
