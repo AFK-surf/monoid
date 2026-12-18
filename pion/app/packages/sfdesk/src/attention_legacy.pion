@@ -402,26 +402,14 @@ fn attention_item_legacy_node(row : view::View, src : sfbase::Source, i : () -> 
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 
 fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::Workspace, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
-  attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
-  let now = station_trouble_words(src, w)
-  if now != "" {
-    trouble_keep(src, w, "seen", codec::Json::String(now))
-  }
-  if sfbase::long_jobs_lit(src, w) {
-    sfbase::long_jobs_seen(src, w)
-  }
-  trouble_forget(src, w)
-  attention_panel_opened()
-  v.owns(fn() {
-    attention.trouble_seen = Option::None
-    attention_panel_closed()
-  }) |> ignore
+  attention_page_shown(v, src, w, true)
   attention_let_go_settled(v, src)
+  let read_marks = attention_marks_items_reader(v, src, w)
   // (the page's list a block a row, as 待处理's new page does (attention_page_node_v3): what it lists worked out once a
   // change, its keys told the page only as one comes, goes or moves, each row and each heading told only as its own
   // comes out otherwise; a row's block given to the next row as one goes and another comes)
   let plan = signals::computed(fn(_) {
-    let gs = attention_groups(src, w, true)
+    let gs = attention_groups(src, w, true, marks=read_marks)
     let tr = bell_trouble(src, w)
     let mut sev = gs.length() > 1
     for g in gs {
@@ -460,7 +448,7 @@ fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::
   let tr_c = signals::computed(fn(_) { plan.get().tr }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention_legacy.pion@stillfail")
   let rows_by = v.keyed_by(fn() { plan.get().rows }, fn(r) { r.key }, same=attention_legacy_page_row_same)
   let names_by = v.keyed_by(fn() { plan.get().names }, fn(p) { p.0 }, same=fn(a, b) { a == b })
-  let row_block = fn(b : view::View, key : () -> String) { attention_legacy_page_row_node(b, src, w, rows_by, key) }
+  let row_block = fn(b : view::View, key : () -> String) { attention_legacy_page_row_node(b, src, w, rows_by, key, read_marks) }
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { keys_c.get() }, reused=attention_legacy_page_row_kind, make_reused=fn(b, _, key) { row_block(b, key) }, fn(b, key) {
     match key {
       "trouble" => {
@@ -478,7 +466,7 @@ fn attention_page_node_legacy(v : view::View, src : sfbase::Source, w : sfbase::
       }
       "jobs" => open_jobs_node(b, src, w, fn() { })
       "empty" => sf::page_said_node(b, fn() { sf::t("web-main.attention.empty") }, loc="src/sfdesk/attention_legacy.pion@stillfail")
-      "foot" => attention_foot_node(b, src, w, fn() { })
+      "foot" => attention_foot_node(b, src, w, fn() { }, marks=read_marks)
       _ if key.starts_with("head/") => {
         let ws_id = utf16::exact_view(key, start=5).to_string()
         let last_name : signals::Ref[String] = signals::ref_new("")
@@ -541,7 +529,7 @@ fn attention_legacy_page_row_kind(k : String) -> Option[Int] {
 /// and another comes: everything of it reads the key it shows now, never the one it was made for), what it was last
 /// while its row goes; woken only as its own row comes out otherwise (`rows_by`). Pressed, its chat opened over the
 /// page, the workspace's others gone through after it.
-fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String) -> Unit {
+fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String, read_marks : () -> Option[codec::Json]) -> Unit {
   let last : signals::Ref[AttentionLegacyPageRow] = signals::ref_new(AttentionLegacyPageRow::{ key: "", ws_id: "", item: codec::Json::Object(collections::ordered_map_new()) })
   let row_c = signals::computed(fn(_) {
     match rows_by.get(key()) {
@@ -556,6 +544,6 @@ fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfba
   }, same=fn(a, b) { a.0 == b.0 && settings::json_same(a.1, b.1) }, loc="src/sfdesk/attention_legacy.pion@stillfail")
   attention_item_legacy_node(b, src, fn() { item_c.get().1 }, quick=true, fn() {
     let (ws_id, it) = signals::untracked(fn() { item_c.get() })
-    attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })), over=true)
+    attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id, marks=read_marks) })), over=true)
   })
 }
