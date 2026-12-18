@@ -448,8 +448,9 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const page = card?.type === "login" && chat.loginCards === true && card.station === undefined ? (hub.logins?.page(String(card.login)) ?? null) : null;
   const loginHere = page !== null;
   // (the page goes only into what the platform shows, never into the card the chat keeps; a login card the platform
-  // cannot show inline is omitted from the platform post while kept in the chat)
-  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE ? null : card;
+  // cannot show inline is omitted from the platform post while kept in the chat; Telegram's is posted as it is, and
+  // says to finish in the app)
+  const shown = loginHere ? { ...card, page } : card?.type === "login" && surface !== STILLFAIL_SURFACE && !surface.startsWith("telegram:") ? null : card;
   if (card !== null && surface !== STILLFAIL_SURFACE && !(chat.cards === true && (card.type === "options" || card.type === "text")) && card.type !== "login") {
     throw new Error('cards (options, a text field) are not shown here; write the choices or the question in the text and end with kind "need_human"');
   }

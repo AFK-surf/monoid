@@ -351,3 +351,30 @@ fn telegram_edit_refused(cfg : Array[(String, base_codec::Json)], id : String, i
   }
   None
 }
+
+/// The message a Telegram reply quotes, as the worker read it from the reply's update (the Bot API has no way to fetch it):
+/// taken once, so a reply read again is kept again by the worker. None for any other event.
+fn telegram_quoted_snap(ev : host_connects::ConnectInboundEvent) -> QuotedSnap {
+  if ev.kind != "telegram" || ev.quoted == "" { return QuotedSnap::none() }
+  match host_connects::telegram_take_replied(ev.connect_id, ev.channel, ev.message_ts) {
+    Some((text, files_json)) => QuotedSnap::{ parent: ev.quoted, text: text, files_json: files_json }
+    None => QuotedSnap::none()
+  }
+}
+
+/// A Telegram reply kept for chats on their way, read again as they arrive: what it quoted (its event's `quotedText` and
+/// `quotedFiles`) goes back to the worker's table, so the actor takes it as it takes the reply.
+fn telegram_requote(ev : host_connects::ConnectInboundEvent, line : String) -> Unit {
+  if ev.kind != "telegram" || ev.quoted == "" { return }
+  match base_codec::json_parse(line) {
+    Ok(event) => {
+      let m = prop(event, "message")
+      let files = match prop(m, "quotedFiles") {
+        Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
+        _ => ""
+      }
+      host_connects::telegram_record_replied(ev.connect_id, ev.channel, ev.message_ts, field(m, "quotedText"), files)
+    }
+    Err(_) => ()
+  }
+}
