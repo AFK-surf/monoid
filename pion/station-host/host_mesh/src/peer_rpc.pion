@@ -745,22 +745,32 @@ fn Plane::roster(self : Plane,wanted : Option[String],secs : Int64) -> base_code
   build_roster_json(self.client.store,wanted,secs)
 }
 
+fn rosters_workspaces_json(memberships : Array[station_cloud::Membership], station : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for m in memberships {
+    let ids : Array[base_codec::Json] = []
+    for peer in m.peers {
+      let id = station_common::json_str_field(peer, "id").unwrap_or("")
+      if id != "" && id != station { ids.push(base_codec::json_str(id)) }
+    }
+    out.push(base_codec::json_obj([("workspace", base_codec::json_str(m.workspace)), ("stations", base_codec::json_arr(ids))]))
+  }
+  out
+}
+
 fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
   let (station,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.workspace_name,st.removed_at.is_some(),st.access == "oneway" || st.rig.is_some()); None => ("","",false,false) }
-  let workspaces : Array[base_codec::Json]=[]
-  for m in store.full_memberships(secs.to_double()) {
-    let ids : Array[base_codec::Json]=[]
-    for peer in m.peers {
-      let id=station_common::json_str_field(peer,"id").unwrap_or("")
-      if id!="" && id!=station { ids.push(base_codec::json_str(id)) }
-    }
-    workspaces.push(base_codec::json_obj([("workspace",base_codec::json_str(m.workspace)),("stations",base_codec::json_arr(ids))]))
-  }
+  let secs_f = secs.to_double()
+  let workspaces = rosters_workspaces_json(store.full_memberships(secs_f), station)
+  // Include joined rig and org-oneway workspaces for remote task roster revocation (Node `followRoster` uses `cloud.memberships()`),
+  // while keeping `workspaces` scoped to `full_memberships` for copies/move/connects.
+  let all_workspaces = rosters_workspaces_json(store.memberships(secs_f), station)
   base_codec::json_obj([
     ("station",base_codec::json_str(station)),("home",base_codec::json_str(store.home().unwrap_or(""))),("home_name",base_codec::json_str(home_name)),
     ("current",base_codec::json_bool(store.peers_current && store.state.is_some())),("removed",base_codec::json_bool(removed)),("rig",base_codec::json_bool(rig)),
     ("workspaces",base_codec::json_arr(workspaces)),
+    ("all_workspaces",base_codec::json_arr(all_workspaces)),
     ("share_workspaces", match store.org_policy() {
       Some(org) if !org.allow_external_xshare => station_common::json_str_arr(org.workspaces)
       _ => base_codec::json_null()
