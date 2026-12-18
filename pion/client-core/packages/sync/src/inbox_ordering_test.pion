@@ -1,0 +1,375 @@
+// End-to-end inbox notification ordering regressions:
+// 1. Card editedAt > lastActiveAt stays at editedAt in `kept.at` after answering/reading (`inbox_auto_keep_chat`).
+// 2. Live-focused already-kept chat receiving an agent reply before `unread` flips (`from_attend=true`) advances `kept.at`.
+// 3. `inbox_key_active_at` returns effective time for card/block/failed rows while keeping quiet rows at `lastActiveAt`.
+// 4. Snooze expiry (`now >= until`) lifts the item to `until`, persists to `kept` across `inbox_trim`, while manual
+//    unsnooze (`until=0`) and early wake (`seq > wake_seq` with `now < until`) do not lift to future `until`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn io_put_chat(core : ClientCore, id : String, thread : Int, last_active : Int64, json : String, unread : Int, tone : Option[String], asks : Int) -> Unit {
+  let tone_p = match tone {
+    Some(t) => base_codec::json_str(t)
+    None => base_codec::json_null()
+  }
+  match core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, unread, tone, asks, json) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, json_remove(?, '$.unread'))",
+    params=[
+      base_codec::json_str(pcs_address(1)),
+      base_codec::json_str(id),
+      base_codec::json_str(id),
+      base_codec::json_int64(-last_active),
+      base_codec::json_int64(last_active),
+      base_codec::json_int(thread),
+      base_codec::json_int(unread),
+      tone_p,
+      base_codec::json_int(asks),
+      base_codec::json_str(json),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => panic("inbox_ordering: put chat: " + e.message)
+    _ => ()
+  }
+}
+
+fn io_put_entry(core : ClientCore, thread : Int, seq : Int, json : String) -> Unit {
+  match core.db.run(
+    "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)",
+    params=[
+      base_codec::json_str(pcs_address(1)),
+      base_codec::json_int(thread),
+      base_codec::json_int(seq),
+      base_codec::json_str(json),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => panic("inbox_ordering: put entry: " + e.message)
+    _ => ()
+  }
+}
+
+fn io_kept_at(core : ClientCore, key : String) -> Int64 {
+  match core.inbox_state_shown(OPS_WS).kept.get(key) {
+    Some(k) => k.at
+    None => panic("inbox_ordering: missing kept " + key)
+  }
+}
+
+fn io_marks_items(core : ClientCore) -> Array[base_codec::Json] {
+  let j = match core.own_workspace_marks(summary=false) {
+    Ok(v) => v
+    Err(e) => panic("inbox_ordering: marks: " + e)
+  }
+  let ws = base_codec::json_get(base_codec::json_get(j, "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
+  match base_codec::json_get(ws, "items") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn io_item_at(items : Array[base_codec::Json], session : String) -> Int64 {
+  for it in items {
+    if present::cj_string(it, "session").unwrap_or("") == session {
+      return j_opt_int64(it, "at").unwrap_or(-1L)
+    }
+  }
+  panic("inbox_ordering: missing item " + session)
+}
+
+fn io_item_pos(items : Array[base_codec::Json], session : String) -> Int {
+  for i in 0..<items.length() {
+    if present::cj_string(items[i], "session").unwrap_or("") == session {
+      return i
+    }
+  }
+  -1
+}
+
+fn io_card_json(created : Int64, edited : Int64) -> String {
+  let ed = if edited > 0L { ",\"editedAt\":" + edited.to_string() } else { "" }
+  "{\"seq\":5,\"card\":{\"type\":\"text\",\"assignee\":\"alice@example.com\"},\"message\":{\"seq\":5,\"text\":\"approve?\",\"createdAt\":" +
+  created.to_string() + ed + "}}"
+}
+
+test "inbox_ordering: edited card keeps editedAt after read/handled and ranks above quieter chats" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [10000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let card_key = "chat:" + st + "/c-card"
+  let card_row = "{\"id\":\"c-card\",\"session\":\"c-card\",\"thread\":11,\"title\":\"Card\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"last\":{\"seq\":5},\"card\":" + io_card_json(1000L, 9000L) + "}"
+  let other_row = "{\"id\":\"c-other\",\"session\":\"c-other\",\"thread\":12,\"title\":\"Other\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":5000,\"last\":{\"seq\":3}}"
+  io_put_chat(core, "c-card", 11, 1000L, card_row, 0, Some("wait"), 1)
+  io_put_chat(core, "c-other", 12, 5000L, other_row, 1, Some("done"), 0)
+
+  // Before answering: card item is at editedAt (9000) above c-other (5000).
+  let before = io_marks_items(core)
+  bp_must(io_item_at(before, "c-card") == 9000L, "before read: card at editedAt: " + io_item_at(before, "c-card").to_string())
+  bp_must(io_item_pos(before, "c-card") < io_item_pos(before, "c-other"), "before read: card ranked above other")
+
+  // Answer/read the card: inbox_auto_keep_chat records kept.at = 9000 (not 1000).
+  core.inbox_auto_keep_chat(st, 11, seq=Some(5L), only_if_marked=true)
+  bp_must(io_kept_at(core, card_key) == 9000L, "kept.at stays at editedAt: " + io_kept_at(core, card_key).to_string())
+
+  // Once card is gone and chat is read, it stays listed read at 9000 above c-other (5000).
+  let settled_row = "{\"id\":\"c-card\",\"session\":\"c-card\",\"thread\":11,\"title\":\"Card\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"last\":{\"seq\":5}}"
+  io_put_chat(core, "c-card", 11, 1000L, settled_row, 0, None, 0)
+  let after = io_marks_items(core)
+  bp_must(io_item_at(after, "c-card") == 9000L, "after read: card stays at 9000: " + io_item_at(after, "c-card").to_string())
+  s.dispose()
+}
+
+test "inbox_ordering: foreground already-kept chat advances kept.at on live agent reply before unread flips" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [10000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let key = "chat:" + st + "/c-live"
+  let row = "{\"id\":\"c-live\",\"session\":\"c-live\",\"thread\":21,\"title\":\"Live\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":2000,\"last\":{\"seq\":11}}"
+  io_put_chat(core, "c-live", 21, 2000L, row, 0, None, 0)
+  core.inbox_auto_keep_batch(OPS_WS, [(key, Some(11L), 2000L)])
+  bp_must(io_kept_at(core, key) == 2000L, "initial kept.at is 2000")
+
+  // Agent message arrives at seq 12 with createdAt=8000 while chat row still says unread=false, lastActiveAt=2000.
+  io_put_entry(core, 21, 12, "{\"seq\":12,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"done\",\"createdAt\":8000}")
+  core.inbox_auto_keep_chat(st, 21, seq=Some(12L), only_if_marked=true, from_attend=true)
+  bp_must(io_kept_at(core, key) == 8000L, "kept.at advances to entry createdAt 8000")
+
+  // Older entry format using `at` field (no `createdAt`) also advances kept.at.
+  io_put_entry(core, 21, 13, "{\"seq\":13,\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"more\",\"at\":9500}")
+  core.inbox_auto_keep_chat(st, 21, seq=Some(13L), only_if_marked=true, from_attend=true)
+  bp_must(io_kept_at(core, key) == 9500L, "kept.at advances to entry at 9500")
+
+  // Person's own message does NOT bump kept.at.
+  io_put_entry(core, 21, 14, "{\"seq\":14,\"kind\":\"message\",\"authorKind\":\"person\",\"text\":\"thanks\",\"createdAt\":12000}")
+  core.inbox_auto_keep_chat(st, 21, seq=Some(14L), only_if_marked=true, from_attend=true)
+  bp_must(io_kept_at(core, key) == 9500L, "person message does not bump kept.at")
+  s.dispose()
+}
+
+test "inbox_ordering: inbox_key_active_at uses effective time for card/block/failed and keeps quiet rows at lastActiveAt" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let st = pcs_address(1)
+
+  // Card with editedAt > lastActiveAt (even if tone/asks columns weren't derived yet)
+  let c_card = "{\"id\":\"k-card\",\"session\":\"k-card\",\"thread\":31,\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"card\":" + io_card_json(1000L, 7500L) + "}"
+  io_put_chat(core, "k-card", 31, 1000L, c_card, 0, None, 0)
+  bp_must(core.inbox_key_active_at("chat:" + st + "/k-card") == Some(7500L), "card editedAt wins")
+
+  // Block turn endedAt > lastActiveAt with card
+  let c_block = "{\"id\":\"k-block\",\"session\":\"k-block\",\"thread\":32,\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"card\":" + io_card_json(1000L, 0L) + ",\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":8200,\"outcome\":\"ok\",\"ending\":\"need_help\"}}]}"
+  io_put_chat(core, "k-block", 32, 1000L, c_block, 0, None, 0)
+  bp_must(core.inbox_key_active_at("chat:" + st + "/k-block") == Some(8200L), "block endedAt wins")
+
+  // Failed agent endedAt > lastActiveAt
+  let c_fail = "{\"id\":\"k-fail\",\"session\":\"k-fail\",\"thread\":33,\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":8800,\"outcome\":\"failed\"}}]}"
+  io_put_chat(core, "k-fail", 33, 1000L, c_fail, 0, None, 0)
+  bp_must(core.inbox_key_active_at("chat:" + st + "/k-fail") == Some(8800L), "failed endedAt wins")
+
+  // Failed agent when lastActiveAt is absent
+  let c_fail_no_base = "{\"id\":\"k-fail0\",\"session\":\"k-fail0\",\"thread\":34,\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":8900,\"outcome\":\"failed\"}}]}"
+  io_put_chat(core, "k-fail0", 34, 0L, c_fail_no_base, 0, None, 0)
+  bp_must(core.inbox_key_active_at("chat:" + st + "/k-fail0") == Some(8900L), "failed endedAt wins with no lastActiveAt")
+
+  // Quiet final turn endedAt > lastActiveAt stays at lastActiveAt
+  let c_quiet = "{\"id\":\"k-quiet\",\"session\":\"k-quiet\",\"thread\":35,\"mine\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":9900,\"outcome\":\"ok\",\"ending\":\"final\"}}]}"
+  io_put_chat(core, "k-quiet", 35, 1000L, c_quiet, 0, None, 0)
+  bp_must(core.inbox_key_active_at("chat:" + st + "/k-quiet") == Some(1000L), "quiet turn never drifts")
+  s.dispose()
+}
+
+test "inbox_ordering: expired snooze lifts to until, persists across trim, and manual unsnooze / early wake do not lift" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let k_old = "chat:" + st + "/c-old"
+  let k_unsnooze = "chat:" + st + "/c-unsnooze"
+  let k_early = "chat:" + st + "/c-early"
+  let k_fail = "chat:" + st + "/c-fail"
+
+  io_put_chat(core, "c-old", 41, 1000L, "{\"id\":\"c-old\",\"session\":\"c-old\",\"thread\":41,\"title\":\"Old\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-new", 42, 4000L, "{\"id\":\"c-new\",\"session\":\"c-new\",\"thread\":42,\"title\":\"New\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":4000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-unsnooze", 43, 1500L, "{\"id\":\"c-unsnooze\",\"session\":\"c-unsnooze\",\"thread\":43,\"title\":\"Unsnooze\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1500,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-early", 44, 3000L, "{\"id\":\"c-early\",\"session\":\"c-early\",\"thread\":44,\"title\":\"Early\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":3000,\"last\":{\"seq\":6}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-fail", 45, 1200L, "{\"id\":\"c-fail\",\"session\":\"c-fail\",\"thread\":45,\"title\":\"Fail\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1200,\"last\":{\"seq\":5},\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":1200,\"outcome\":\"failed\"}}]}", 0, Some("alert"), 0)
+
+  // Snooze c-old until 6000, c-unsnooze until 9000 then cancel (until=0), c-early until 9000 with wakeSeq=5 (seq=6 already wakes it early), fail key until 6200.
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_old + "\",\"until\":6000,\"wakeSeq\":5}")
+  let _ = bp_call(core, 3, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_unsnooze + "\",\"until\":9000}")
+  let _ = bp_call(core, 4, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_unsnooze + "\",\"until\":0}")
+  let _ = bp_call(core, 5, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_early + "\",\"until\":9000,\"wakeSeq\":5}")
+  let _ = bp_call(core, 6, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + st + "/c-fail@1200\",\"until\":6200}")
+
+  // At now=5000: c-old and c-fail are snoozed; c-unsnooze stays at 1500; c-early wakes early at 3000 (NOT 9000).
+  let mid = io_marks_items(core)
+  bp_must(io_item_pos(mid, "c-old") == -1, "c-old still snoozed at 5000")
+  bp_must(io_item_pos(mid, "c-fail") == -1, "c-fail still snoozed at 5000")
+  bp_must(io_item_at(mid, "c-unsnooze") == 1500L, "manual unsnooze does not lift: " + io_item_at(mid, "c-unsnooze").to_string())
+  bp_must(io_item_at(mid, "c-early") == 3000L, "early wake does not lift to future until: " + io_item_at(mid, "c-early").to_string())
+
+  // Advance clock to 6500 >= 6200 and trigger foreground wake: c-old lifts to 6000, c-fail lifts to 6200, both above c-new (4000).
+  now[0] = 6500L
+  core.inbox_check_moments()
+  let woke = io_marks_items(core)
+  bp_must(io_item_at(woke, "c-old") == 6000L, "expired snooze lifts c-old to 6000: " + io_item_at(woke, "c-old").to_string())
+  bp_must(io_item_at(woke, "c-fail") == 6200L, "expired fail snooze lifts c-fail to 6200: " + io_item_at(woke, "c-fail").to_string())
+  bp_must(io_item_pos(woke, "c-fail") < io_item_pos(woke, "c-old"), "c-fail (6200) ranks above c-old (6000)")
+  bp_must(io_item_pos(woke, "c-old") < io_item_pos(woke, "c-new"), "c-old (6000) ranks above c-new (4000)")
+
+  // Both woken chats were persisted to `kept` at their `until`, so even if expired snoozes are trimmed away, order holds.
+  bp_must(io_kept_at(core, k_old) == 6000L, "c-old persisted in kept at 6000")
+  bp_must(io_kept_at(core, k_fail) == 6200L, "c-fail persisted in kept at 6200")
+  let sub = match core.progress_who(OPS_WS) {
+    Some(v) => v
+    None => panic("inbox_ordering: missing progress_who")
+  }
+  let cur = inbox_state_copy(Some(core.inbox_state_shown(OPS_WS)))
+  cur.snoozed.remove(k_old)
+  cur.snoozed.remove("fail:" + st + "/c-fail@1200")
+  let _ = core.inbox_take(OPS_WS, sub, cur, None)
+  let after_trim = io_marks_items(core)
+  bp_must(io_item_at(after_trim, "c-old") == 6000L, "after trim: c-old stays at 6000")
+  bp_must(io_item_at(after_trim, "c-fail") == 6200L, "after trim: c-fail stays at 6200")
+  bp_must(io_item_pos(after_trim, "c-old") < io_item_pos(after_trim, "c-new"), "after trim: c-old still above c-new")
+  s.dispose()
+}
+
+test "inbox_ordering: early-woken chat does not lift to until once now passes until" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let key = "chat:" + st + "/c-ew"
+
+  // Snooze at seq=5 until 9000.
+  io_put_chat(core, "c-ew", 51, 2000L, "{\"id\":\"c-ew\",\"session\":\"c-ew\",\"thread\":51,\"title\":\"EW\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":2000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"until\":9000,\"wakeSeq\":5}")
+
+  // New message arrives at seq=6 at at=6000 (wakes early) and is read/kept at 6000.
+  now[0] = 6000L
+  io_put_chat(core, "c-ew", 51, 6000L, "{\"id\":\"c-ew\",\"session\":\"c-ew\",\"thread\":51,\"title\":\"EW\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":6000,\"last\":{\"seq\":6}}", 0, None, 0)
+  core.inbox_auto_keep_batch(OPS_WS, [(key, Some(6L), 6000L)])
+
+  // Once now=9500 >= until=9000, neither workspaceMarks nor inbox_record_woken_snoozes lifts it to 9000.
+  now[0] = 9500L
+  core.inbox_check_moments()
+  bp_must(io_kept_at(core, key) == 6000L, "early-woken kept.at stays 6000: " + io_kept_at(core, key).to_string())
+  let items = io_marks_items(core)
+  bp_must(io_item_at(items, "c-ew") == 6000L, "early-woken item.at stays 6000: " + io_item_at(items, "c-ew").to_string())
+  s.dispose()
+}
+
+test "inbox_ordering: chat removed with x after early wake or archived is not resurrected when snooze until passes" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let k_rm = "chat:" + st + "/c-rm"
+  let k_quiet = "chat:" + st + "/c-quiet-rm"
+
+  io_put_chat(core, "c-rm", 61, 2000L, "{\"id\":\"c-rm\",\"session\":\"c-rm\",\"thread\":61,\"title\":\"RM\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":2000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-quiet-rm", 62, 2000L, "{\"id\":\"c-quiet-rm\",\"session\":\"c-quiet-rm\",\"thread\":62,\"title\":\"QRM\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":2000,\"last\":{\"seq\":5}}", 0, None, 0)
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_rm + "\",\"until\":9000,\"wakeSeq\":5}")
+  let _ = bp_call(core, 3, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_quiet + "\",\"until\":9000,\"wakeSeq\":5}")
+
+  // c-rm wakes early at seq=6, enters kept, then user removes it with x (`inbox.keep remove=true`).
+  io_put_chat(core, "c-rm", 61, 6000L, "{\"id\":\"c-rm\",\"session\":\"c-rm\",\"thread\":61,\"title\":\"RM\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":6000,\"last\":{\"seq\":6}}", 0, None, 0)
+  core.inbox_auto_keep_batch(OPS_WS, [(k_rm, Some(6L), 6000L)])
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_rm + "\",\"remove\":true}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(k_rm), "c-rm removed from kept")
+
+  // Advance past until=9000 and trigger wake: neither c-rm nor quiet c-quiet-rm is resurrected into kept.
+  now[0] = 9500L
+  core.inbox_check_moments()
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(k_rm), "removed early-woken chat must not resurrect in kept")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(k_quiet), "quiet unkept chat must not resurrect in kept")
+  s.dispose()
+}
+
+test "inbox_ordering: dismissed fail snooze expiring does not write mapped chat key into kept" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let fail_key = "fail:" + st + "/c-df@1200"
+  let chat_key = "chat:" + st + "/c-df"
+
+  io_put_chat(core, "c-df", 71, 1200L, "{\"id\":\"c-df\",\"session\":\"c-df\",\"thread\":71,\"title\":\"DF\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1200,\"last\":{\"seq\":5},\"agents\":[{\"key\":\"a\",\"process\":\"cold\",\"lastTurn\":{\"startedAt\":1,\"endedAt\":1200,\"outcome\":\"failed\"}}]}", 0, Some("alert"), 0)
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + fail_key + "\",\"until\":6000}")
+  let _ = bp_call(core, 3, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + fail_key + "\"}")
+
+  now[0] = 6500L
+  core.inbox_check_moments()
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(chat_key), "dismissed fail snooze must not write chat key into kept")
+  s.dispose()
+}
+
+test "inbox_ordering: cold-start expired snooze survives an unrelated inbox write without inbox_check_moments" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let k_a = "chat:" + st + "/c-cold-a"
+  let k_b = "chat:" + st + "/c-cold-b"
+
+  io_put_chat(core, "c-cold-a", 81, 1000L, "{\"id\":\"c-cold-a\",\"session\":\"c-cold-a\",\"thread\":81,\"title\":\"ColdA\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  io_put_chat(core, "c-cold-b", 82, 4000L, "{\"id\":\"c-cold-b\",\"session\":\"c-cold-b\",\"thread\":82,\"title\":\"ColdB\",\"mine\":true,\"unread\":true,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":4000,\"last\":{\"seq\":5}}", 1, Some("done"), 0)
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_a + "\",\"until\":6000,\"wakeSeq\":5}")
+
+  // Advance clock past until=6000 WITHOUT calling inbox_check_moments() (cold restart / missed timer).
+  // Trigger an unrelated inbox write for chat B: inbox_take must promote A into kept at 6000 before trimming expired snoozes.
+  now[0] = 7000L
+  core.inbox_auto_keep_chat(st, 82, seq=Some(5L), only_if_marked=true)
+  bp_must(io_kept_at(core, k_a) == 6000L, "cold-start expired snooze promoted into kept at 6000: " + io_kept_at(core, k_a).to_string())
+  let items = io_marks_items(core)
+  bp_must(io_item_at(items, "c-cold-a") == 6000L, "cold-start A stays at 6000: " + io_item_at(items, "c-cold-a").to_string())
+  bp_must(io_item_pos(items, "c-cold-a") < io_item_pos(items, "c-cold-b"), "cold-start A (6000) still ranks above B (4000)")
+  s.dispose()
+}
+
+test "inbox_ordering: explicit inbox.keep remove on a kept chat with expired snooze does not resurrect it" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 1)
+  core.set_viewer("alice@example.com", sub="u-alice")
+  let now : Array[Int64] = [5000L]
+  core.choose.wall_now.read = Some(fn() -> Int64 { now[0] })
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let st = pcs_address(1)
+  let k_a = "chat:" + st + "/c-rm-exp"
+
+  io_put_chat(core, "c-rm-exp", 91, 1000L, "{\"id\":\"c-rm-exp\",\"session\":\"c-rm-exp\",\"thread\":91,\"title\":\"RmExp\",\"mine\":true,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":1000,\"last\":{\"seq\":5}}", 0, None, 0)
+  core.inbox_auto_keep_batch(OPS_WS, [(k_a, Some(5L), 1000L)])
+  let _ = bp_call(core, 2, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_a + "\",\"until\":6000,\"wakeSeq\":5}")
+
+  // Advance clock past until=6000, then explicitly remove A from kept via inbox.keep(remove=true).
+  now[0] = 7000L
+  let _ = bp_call(core, 3, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + k_a + "\",\"remove\":true}")
+  bp_must(!core.inbox_state_shown(OPS_WS).kept.contains(k_a), "explicitly removed chat must not be resurrected by expired snooze")
+  s.dispose()
+}

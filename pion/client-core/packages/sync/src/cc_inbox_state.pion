@@ -601,7 +601,7 @@ fn inbox_bound_ctx(kept : Map[String, InboxKept], ctx : Map[String, Int64]) -> M
   out
 }
 
-fn inbox_merge(a : InboxState, b : InboxState, now_ms : Int64) -> InboxState {
+fn inbox_merge_untrimmed(a : InboxState, b : InboxState) -> InboxState {
   let dismissed : Map[String, InboxDismissed] = Map::new()
   for k in a.dismissed.keys() {
     match a.dismissed.get(k) {
@@ -635,7 +635,11 @@ fn inbox_merge(a : InboxState, b : InboxState, now_ms : Int64) -> InboxState {
     }
   }
   let (kept, kept_ctx) = inbox_merge_kept(a, b)
-  inbox_trim(InboxState::{ dismissed, snoozed, kept, kept_ctx }, now_ms)
+  InboxState::{ dismissed, snoozed, kept, kept_ctx }
+}
+
+fn inbox_merge(a : InboxState, b : InboxState, now_ms : Int64) -> InboxState {
+  inbox_trim(inbox_merge_untrimmed(a, b), now_ms)
 }
 
 /// What the record of `inboxState` keeps for a person (`inbox-state.ts` `Held`), read and parsed once a call: its
@@ -850,11 +854,35 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
     Some(h) => h
     None => self.inbox_record(ws, sub)?
   }
+  let mut held_cur = prev
   let now_ms = self.choose_now()
-  let merged = match prev.state {
-    Some(w) => inbox_merge(w, given, now_ms)
-    None => inbox_merge(given, given, now_ms)
+  let prev_kept : Option[Map[String, InboxKept]] = match prev.state {
+    Some(w) => Some(w.kept)
+    None => None
   }
+  let raw_merged = match prev.state {
+    Some(w) => inbox_merge_untrimmed(w, given)
+    None => inbox_merge_untrimmed(given, given)
+  }
+  if self.inbox_keeps_in(ws) && inbox_has_expired_snoozed(raw_merged, now_ms) && !self.db.is_closed() {
+    let woken = self.inbox_collect_woken_snoozes(raw_merged, prev_kept, now_ms)
+    if woken.length() > 0 {
+      let (actor, with_actor) = self.inbox_actor(held_cur)
+      held_cur = with_actor
+      let mut counter = raw_merged.kept_ctx.get(actor).unwrap_or(0L)
+      for entry in woken {
+        let (key, until) = entry
+        let (at, seq) = match raw_merged.kept.get(key) {
+          Some(existing) => (if existing.at > until { existing.at } else { until }, existing.seq)
+          None => (until, None)
+        }
+        counter += 1L
+        raw_merged.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }]))
+      }
+      raw_merged.kept_ctx.set(actor, counter)
+    }
+  }
+  let merged = inbox_trim(raw_merged, now_ms)
   match prev.state {
     Some(w) => if inbox_state_equal(merged, w) { return Ok(()) }
     None => ()
@@ -874,7 +902,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
       reached.push(address)
     }
   }
-  self.inbox_write(ws, sub, prev, (Some(merged), owed, prev.met), true, defer_marks_push=defer_marks_push)?
+  self.inbox_write(ws, sub, held_cur, (Some(merged), owed, prev.met), true, defer_marks_push=defer_marks_push)?
   for address in reached {
     self.inbox_carry(address)
   }
@@ -919,6 +947,7 @@ fn ClientCore::inbox_arm_wake(self : ClientCore) -> Unit {
         effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
           if self.inbox_wake_gen == gen {
             self.inbox_wake_at = None
+            self.inbox_record_woken_snoozes(self.choose_now())
             self.device_touch("workspaceMarks")
             self.push_topic_changes("workspaceMarks")
             self.inbox_arm_wake()
@@ -947,6 +976,7 @@ pub fn ClientCore::inbox_check_moments(self : ClientCore) -> Unit {
     }
   }
   if expired {
+    self.inbox_record_woken_snoozes(now)
     self.device_touch("workspaceMarks")
     self.push_topic_changes("workspaceMarks")
   }

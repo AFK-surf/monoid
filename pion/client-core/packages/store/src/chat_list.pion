@@ -1399,23 +1399,70 @@ fn write_station_docs(
   sql::SqlResult::Ok(0)
 }
 
-// Project just the timestamp. json_type excludes booleans (json_extract would return 1 for true).
-// A session with no timestamp still wins over an id of the same name.
-pub fn chat_last_active_at(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[Int64] {
+/// A chat's timestamp, and its record only where it is marked (a tone, or asking) or says what may list it later than its
+/// last activity (a card, a decision, a need, its agents: a row whose columns were not derived), so a chat saying none
+/// of those parses nothing. None where none is listed. json_type excludes booleans
+/// (json_extract would return 1 for true); a session with no timestamp still wins over an id of the same name.
+pub fn chat_listed_at_parts(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[(Option[Int64], Option[String])] {
   let st = sql::SqlParam::Text(station)
   let name = sql::SqlParam::Text(named)
-  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[Double]] {
-    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> Double { if r.col_is_null(0) { 0.0 } else { r.col_double(0) } })
+  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Double, Option[String])]] {
+    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> (Double, Option[String]) {
+      (if r.col_is_null(0) { 0.0 } else { r.col_double(0) }, r.col_opt_text(1))
+    })
   }
   let got = match thread {
-    Some(t) => read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [st, sql::SqlParam::Int(t)])
-    None => match read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1", [st, name]) {
-      sql::SqlResult::Ok(rows) if rows.length() == 0 => read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat WHERE station = ? AND archived = ? AND id = ?", [st, sql::SqlParam::Int(0), name])
+    Some(t) => read(
+      "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1",
+      [st, sql::SqlParam::Int(t)],
+    )
+    None => match read(
+      "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1",
+      [st, name],
+    ) {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => read(
+        "SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END, CASE WHEN tone IS NOT NULL OR coalesce(asks, 0) = 1 OR json_type(json, '$.card') = 'object' OR json_type(json, '$.decision') = 'object' OR json_type(json, '$.need') = 'object' OR json_type(json, '$.agents') = 'array' THEN json END FROM chat WHERE station = ? AND archived = ? AND id = ?",
+        [st, sql::SqlParam::Int(0), name],
+      )
       other => other
     }
   }
   match got {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 && rows[0] > 0.0 => Some(rows[0].to_int64())
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some((if rows[0].0 > 0.0 { Some(rows[0].0.to_int64()) } else { None }, rows[0].1))
+    _ => None
+  }
+}
+
+/// Whether an unarchived chat is actively marked (`unread`, `tone`, or `asks`), and its `last.seq` where present:
+/// used when recording expired snoozes so archived, quiet-removed or already early-woken chats are never resurrected.
+pub fn chat_woken_snooze_state(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[(Bool, Option[Int64])] {
+  let st = sql::SqlParam::Text(station)
+  let name = sql::SqlParam::Text(named)
+  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[(Bool, Option[Int64])]] {
+    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> (Bool, Option[Int64]) {
+      let marked = !r.col_is_null(0) && r.col_int(0) != 0
+      let seq = if r.col_is_null(1) { None } else { Some(r.col_double(1).to_int64()) }
+      (marked, seq)
+    })
+  }
+  let got = match thread {
+    Some(t) => read(
+      "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1",
+      [st, sql::SqlParam::Int(t)],
+    )
+    None => match read(
+      "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1",
+      [st, name],
+    ) {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => read(
+        "SELECT CASE WHEN coalesce(unread, 0) != 0 OR tone IS NOT NULL OR coalesce(asks, 0) = 1 THEN 1 ELSE 0 END, CASE WHEN json_type(json, '$.last.seq') IN ('integer','real') THEN json_extract(json, '$.last.seq') END FROM chat WHERE station = ? AND archived = ? AND id = ?",
+        [st, sql::SqlParam::Int(0), name],
+      )
+      other => other
+    }
+  }
+  match got {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
     _ => None
   }
 }
