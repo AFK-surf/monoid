@@ -357,7 +357,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       // (the station's word as the link's error: each station's transport reads its own, never another's)
       refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
       prepare=Some(fn(address : String, endpoint : base_codec::Json, trace : Option[mesh::PrepareTrace], pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
-        leaf.prepare_k(address, endpoint, pk, trace=trace)
+        leaf.prepare_dial_k(address, endpoint, pk, trace=trace)
       }),
       linked=Some(fn(address : String, link : mesh::Link, endpoint : base_codec::Json, answer : base_codec::Json, lk : (effect::Exit[Unit]) -> Unit) -> Unit {
         leaf.linked_k(address, link, endpoint, answer, lk)
