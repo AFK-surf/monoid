@@ -1486,8 +1486,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       groups.push(("starred", ks))
     }
     let ot = others()
-    if !ot.is_empty() {
+    // (the models no runtime installed here runs, left out: a way to list them, dimmed, after the rest of the models;
+    // 2026-12-18 用户「因为运行时不支持而不能用的模型也应该默认隐藏或者灰掉，可以给一个选项显示出来」)
+    let unrunnable = settings::number(v(), "unrunnable") > 0.0
+    if !ot.is_empty() || unrunnable {
       let ks = collections::arr_map(ot, fn(o) { "model/" + triple_option_id(Some(o)) })
+      if unrunnable {
+        ks.push("unrunnable/")
+      }
       groups.push(("others", ks))
     }
     let turned = if up { collections::arr_rev(groups) } else { groups }
@@ -1610,6 +1616,23 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               |> ignore
             } else if k.starts_with("apart/") {
               r.box(fn(a) { sf::style_node(a, fn() { triple_apart() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+            } else if k.starts_with("unrunnable/") {
+              let shows = fn() { settings::flag(v(), "showUnrunnable") }
+              let words = fn() {
+                if shows() {
+                  sf::t("web-main.model.hideUnrunnable")
+                } else {
+                  sf::t("web-main.model.showUnrunnable", args=[("count", settings::number(v(), "unrunnable").to_int().to_string())])
+                }
+              }
+              triple_option_node(r, words, fn() { false }, fn(row) {
+                sf::icon_node(row, if shows() { "eye-off" } else { "eye" }, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+                sf::words_node(row, words, fn() { triple_muted_lines }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+              }, checks=false, press=fn() {
+                let on = !settings::flag(signals::untracked(v), "showUnrunnable")
+                pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("showUnrunnable", if on { codec::Json::True } else { codec::Json::False })]; collections::ordered_map_from_array(pairs) }))
+              })
+              |> ignore
             } else if k.starts_with("model/") {
               model_row(r, utf16::exact_view(k, start=6), fn() { !combo_selected() }, fn() { false })
             } else {
@@ -2273,10 +2296,29 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
           mw.ceil()
         }
       }, fn(c) {
+        // (one the station has not installed greyed, not to be picked, and under them the way to its settings to
+        // install it: 2026-12-18 用户「如果运行时没装，应该灰掉……然后整一个跳转可以去到设置里装」)
+        let missing = settings::strings(signals::untracked(v), "runtimesMissing")
         let choices = collections::arr_filter_map(settings::items(signals::untracked(v), "runtimes"), fn(r) {
-          if r is codec::Json::String(r) { Some(sf::choice(r, settings::runtime_label(r), icon="runtime:" + r)) } else { None }
+          if r is codec::Json::String(r) {
+            let absent = missing.contains(r)
+            Some(sf::choice(r, settings::runtime_label(r), note=if absent { sf::t("web-main.model.runtimeNotInstalled") } else { "" }, icon="runtime:" + r, disabled=absent))
+          } else {
+            None
+          }
         })
-        sf::pick(head, choices, signals::untracked(now), fn(r) { pick_save(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("runtime", codec::Json::String(r))]; collections::ordered_map_from_array(pairs) })) }, from=.Node(c), search=false)
+        if !missing.is_empty() {
+          choices.push(sf::choice(triple_install_runtimes, sf::t("web-main.model.installRuntimes"), icon="settings"))
+        }
+        sf::pick(head, choices, signals::untracked(now), fn(r) {
+          if r == triple_install_runtimes {
+            triple.open = ""
+            close()
+            sfbase::open_page(.Setting(settings::Route::Station(station)))
+          } else {
+            pick_save(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("runtime", codec::Json::String(r))]; collections::ordered_map_from_array(pairs) }))
+          }
+        }, from=.Node(c), search=false)
       })
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2687,9 +2729,13 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
   // how it would run picked, after its name (the core's: as it last ran here; one never run here, how it was set by
   // hand in the panel since it opened; the user, 2026-11-10: 「常用模型按理说是包括思考深度的」); nothing after the one
   // picked, whose own is what the panel shows beside the models
+  // (none of its runtimes installed on the station: dimmed, said so, pressed the station's settings to install one)
+  let unrunnable = fn() { settings::flag(o(), "unrunnable") }
   let usual = fn() {
     if settings::flag(o(), "acpDefault") {
       sf::t("core-views.choose.acp_default")
+    } else if unrunnable() {
+      sf::t("web-main.model.runtimeMissing")
     } else if is_current() {
       ""
     } else {
@@ -2703,7 +2749,11 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     let oo = signals::untracked(o)
     let raw_model = settings::text(oo, "model")
     let is_acp = triple_is_acp_only(oo)
-    if settings::text(oo, "availability") == "borrowable" {
+    if settings::flag(oo, "unrunnable") {
+      triple.open = ""
+      close()
+      sfbase::open_page(.Setting(settings::Route::Station(station)))
+    } else if settings::text(oo, "availability") == "borrowable" {
       // (another station's: borrowed first, from the foot)
       pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("model", codec::Json::String(raw_model))]; collections::ordered_map_from_array(pairs) }))
     } else {
@@ -2751,6 +2801,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     line.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      mc.alpha(.By(fn() { if unrunnable() { triple_unrunnable_alpha } else { 1.0 } }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       triple_option_node(mc, name, picked, fn(row) {
         // (all of its name in the room its column leaves it, on a second line where one is not enough: what goes with
         // the model picked beside the models takes the room its words need first)
