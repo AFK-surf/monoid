@@ -162,7 +162,7 @@ test "longJobs chat memo: what a job's chat is found as, its work, its archive a
   sh.dispose()
 }
 
-test "longJobs chat memo: an answer found by a session another row may take is let go of as its rows move" {
+test "longJobs chat memo: an answer found as the one listed chat of its session holds over its own activity, and is let go of as another row takes the session" {
   let rt = effect::Runtime::new()
   rt.advance(1800000000)
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -171,8 +171,12 @@ test "longJobs chat memo: an answer found by a session another row may take is l
   let _ = jcm_refreshed(core)
   let _ = ljm_read(core)
   ljm_put(core, j_set_field(ljm_doc("c2", "s2", 42), "lastActiveAt", base_codec::json_int(2345)))
-  ljm_must(jcm_refreshed(core).contains("longJobs"), "a session's answer is not proven by its row alone")
-  ljm_must(base_codec::json_stringify(ljm_read(core)) == base_codec::json_stringify(ljm_cold(core)), "as a cold read")
+  // (the one listed chat of its session: its activity moves nothing its job's chat is found as)
+  let from = sh.ran.length()
+  ljm_must(!jcm_refreshed(core).contains("longJobs"), "the one listed chat of its session holds over its own activity")
+  let warm = base_codec::json_stringify(ljm_read(core))
+  ljm_must(ljm_chat_reads(sh, from) == 0, "held: no chat read")
+  ljm_must(warm == base_codec::json_stringify(ljm_cold(core)), "as a cold read")
   // (another chat taking that session wins it where it comes first)
   let _ = jcm_refreshed(core)
   let _ = ljm_read(core)
