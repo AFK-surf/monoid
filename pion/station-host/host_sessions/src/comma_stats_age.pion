@@ -618,11 +618,22 @@ fn stats_scope_each(t : sql_db::Db, stats : RevIndex, cache : TableWriteCache, f
     None => ()
   }
   let (sql, params) = stats_age_candidates_query(t, from_day, stations=usage_scope)?
-  if cache.load_scope(t, sql, params, key, false, selected, stats_age_day_key(from_day))? {
-    match cache.scope_of(key) { Some(s) => return Ok(cache.each_of(t, stats.name, s)); None => () }
+  if !cache.is_overflow_scope(key) {
+    if cache.load_scope(t, sql, params, key, false, selected, stats_age_day_key(from_day))? {
+      match cache.scope_of(key) { Some(s) => return Ok(cache.each_of(t, stats.name, s)); None => () }
+    }
   }
   Ok(fn(look : (String, () -> String) -> Unit) -> Result[Unit, String] {
-    ix(t.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit { look(cur.str(1), fn() -> String { cur.str(2) }) }))
+    ix(t.each_row(sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+      let hex = cur.str(1)
+      look(hex, fn() -> String {
+        let body = cur.str(2)
+        if !cache.digests.contains(hex) && cache.digests.length() < cache.digest_most {
+          cache.keep_digest(hex, cache.digest_of(body))
+        }
+        body
+      })
+    }))
   })
 }
 
@@ -632,6 +643,9 @@ fn task_scope_each(t : sql_db::Db, tasks : RevIndex, cache : TableWriteCache) ->
   match cache.scope_of(INDEX_TASK_SCOPE) {
     Some(s) => return Ok(Some(cache.each_of(t, tasks.name, s)))
     None => ()
+  }
+  if cache.is_overflow_scope(INDEX_TASK_SCOPE) {
+    return Ok(None)
   }
   let sql = "SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM " + tasks.name + " WHERE removed IS 0 ORDER BY rowid"
   if cache.load_scope(t, sql, [], INDEX_TASK_SCOPE, true, None, "")? {

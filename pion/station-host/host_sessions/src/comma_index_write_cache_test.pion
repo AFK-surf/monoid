@@ -389,7 +389,11 @@ test "comma-index-write-cache: rows past its room are streamed after the writes 
   wc_seed(x, wc_cat(wc_rows("st-A", 0, 3000, Map::new()), wc_old(300)), wc_tasks(500, Map::new()))
   for round in 1..<4 {
     let c = wc_build(x, wc_rows("st-A", 0, 3000, wc_changes(round, 5, 577)), wc_tasks(500, Map::new()), Some(["st-A"]))
-    debug_assert(wc_n(c, "cands") == 2 && wc_n(c, "task:scan") == 2, "read as far as the room, then streamed: " + wc_said(c))
+    if round == 1 {
+      debug_assert(wc_n(c, "cands") == 2 && wc_n(c, "task:scan") == 2, "round 1 discovers overflow then streams: " + wc_said(c))
+    } else {
+      debug_assert(wc_n(c, "cands") == 1 && wc_n(c, "task:scan") == 1, "round " + round.to_string() + " skips load_scope on overflow: " + wc_said(c))
+    }
     debug_assert(x.cache.stats.digests.length() <= 100 && x.cache.stats.scopes.length() == 0, "within its room")
   }
   // A small station's scope fits beside: kept.
@@ -401,6 +405,117 @@ test "comma-index-write-cache: rows past its room are streamed after the writes 
   }
   wc_done(x)
   wc_done(y)
+}
+
+test "comma-index-write-cache: 20,000 active rows stay warm past the old 16k limit" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-20k", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 20000, Map::new()), wc_old(300)), [])
+  let ch_of = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<5 { m.set((j * 3989 + round * 17) % 20000, round) }
+    m
+  }
+  let c0 = wc_build(x, wc_rows("st-A", 0, 20000, ch_of(1)), [], None)
+  debug_assert(wc_n(c0, "cands") == 1 && wc_n(c0, "diff:stats") == 0, "cold 20k: " + wc_said(c0))
+  debug_assert(x.cache.valid && x.cache.stats.digests.length() == 20000, "all 20k digests kept")
+  for round in 2..<5 {
+    let c = wc_build(x, wc_rows("st-A", 0, 20000, ch_of(round)), [], None)
+    debug_assert(wc_n(c, "cands") == 0 && wc_n(c, "diff:stats") == 0 && wc_n(c, "point") == 0, "warm 20k round " + round.to_string() + ": " + wc_said(c))
+    debug_assert(x.cache.stats.digests.length() == 20000, "20k digests kept round " + round.to_string())
+  }
+  wc_done(x)
+}
+
+test "comma-index-write-cache: all and scoped scopes exceeding 16k combined alternate without eviction" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-all-scoped", IndexDbWriteCache::new())
+  wc_seed(x, wc_cat(wc_old(300), wc_cat(wc_rows("st-A", 0, 10000, Map::new()), wc_rows("st-B", 0, 8000, Map::new()))), [])
+  let ch_a = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<3 { m.set((j * 1997 + round) % 10000, round) }
+    m
+  }
+  let ch_b = fn(round : Int) -> Map[Int, Int] {
+    let m : Map[Int, Int] = Map::new()
+    for j in 0..<3 { m.set((j * 1597 + round) % 8000, round) }
+    m
+  }
+  let cands : Array[String] = []
+  let c0 = wc_build(x, wc_cat(wc_rows("st-A", 0, 10000, ch_a(1)), wc_rows("st-B", 0, 8000, ch_b(1))), [], None)
+  cands.push(wc_n(c0, "cands").to_string())
+  debug_assert(wc_n(c0, "diff:stats") == 0, "all cold: " + wc_said(c0))
+  let c1 = wc_build(x, wc_rows("st-A", 0, 10000, ch_a(2)), [], Some(["st-A"]))
+  cands.push(wc_n(c1, "cands").to_string())
+  debug_assert(wc_n(c1, "diff:stats") == 0, "scoped cold: " + wc_said(c1))
+  let c2 = wc_build(x, wc_cat(wc_rows("st-A", 0, 10000, ch_a(3)), wc_rows("st-B", 0, 8000, ch_b(3))), [], None)
+  cands.push(wc_n(c2, "cands").to_string())
+  debug_assert(wc_n(c2, "diff:stats") == 0 && wc_n(c2, "point") == 0, "all warm: " + wc_said(c2))
+  let c3 = wc_build(x, wc_rows("st-A", 0, 10000, ch_a(4)), [], Some(["st-A"]))
+  cands.push(wc_n(c3, "cands").to_string())
+  debug_assert(wc_n(c3, "diff:stats") == 0 && wc_n(c3, "point") == 0, "scoped warm: " + wc_said(c3))
+  debug_assert(cands.join(",") == "1,1,0,0", "cands sequence: " + cands.join(","))
+  debug_assert(x.cache.stats.scopes.length() == 2 && x.cache.stats.rows == 28000, "both scopes retained without eviction")
+  wc_done(x)
+}
+
+test "comma-index-write-cache: an overflowed scope recovers and caches again once tombstones shrink it into room" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-shrink", IndexDbWriteCache::new(digest_most=200, rows_most=200, scopes_most=2))
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 250, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let key = index_scope_key(WC_FROM, sc_of)
+  // Round 1: discovers overflow (load_scope + streaming fallback).
+  let c1 = wc_build(x, wc_rows("st-A", 0, 250, Map::new()), [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "round 1 overflow: " + wc_said(c1))
+  // Round 2: skips load_scope via overflow negative cache.
+  let c2 = wc_build(x, wc_rows("st-A", 0, 250, Map::new()), [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 1 && x.cache.stats.is_overflow_scope(key), "round 2 skipped load_scope: " + wc_said(c2))
+  // Round 3: drop 100 rows down to 150 -> removed() clears overflow_scopes.
+  let c3 = wc_build(x, wc_rows("st-A", 0, 150, Map::new()), [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 1 && !x.cache.stats.is_overflow_scope(key), "round 3 shrink clears overflow: " + wc_said(c3))
+  // Round 4: retries load_scope, fits in 200, caches scope.
+  let c4 = wc_build(x, wc_rows("st-A", 0, 150, Map::new()), [], sc_of)
+  debug_assert(wc_n(c4, "cands") == 1 && x.cache.stats.scopes.length() == 1 && !x.cache.stats.is_overflow_scope(key), "round 4 cached: " + wc_said(c4))
+  // Round 5: warm hit with zero candidate scans and zero diff queries.
+  let ch : Map[Int, Int] = Map::new()
+  ch.set(5, 9)
+  ch.set(75, 9)
+  let c5 = wc_build(x, wc_rows("st-A", 0, 150, ch), [], sc_of)
+  debug_assert(wc_n(c5, "cands") == 0 && wc_n(c5, "diff:stats") == 0 && wc_n(c5, "point") == 0, "round 5 warm: " + wc_said(c5))
+  wc_done(x)
+}
+
+test "comma-index-write-cache: external write, VACUUM and rollback clear overflow_scopes along with the cache" (w : World) {
+  station_sys::set_world(w)
+  let x = wc_new("wc-overflow-guards", IndexDbWriteCache::new(digest_most=100, rows_most=200, scopes_most=2))
+  wc_seed(x, wc_cat(wc_rows("st-A", 0, 250, Map::new()), wc_old(300)), [])
+  let sc_of = Some(["st-A"])
+  let key = index_scope_key(WC_FROM, sc_of)
+  let rows = wc_rows("st-A", 0, 250, Map::new())
+  let c0 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c0, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "initial overflow: " + wc_said(c0))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow")
+  // 1. External write invalidates cache and clears overflow_scopes.
+  let k7 = bytes_hex_lower(wc_key("st-A", 7).to_bytes())
+  for p in [x.path, x.twin_path] { wc_ext(p, "UPDATE stats_index SET json = '{\"day\":\"2026-12-17\",\"station\":\"st-A\",\"x\":1}' WHERE key = CAST(x'" + k7 + "' AS TEXT)") }
+  let c1 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c1, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after external write: " + wc_said(c1))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow after ext")
+  // 2. VACUUM invalidates cache and clears overflow_scopes.
+  for db in [x.db, x.twin] { match db.exec("VACUUM") { Ok(_) => (); Err(e) => panic(e.message) } }
+  let c2 = wc_build(x, rows, [], sc_of)
+  debug_assert(wc_n(c2, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after VACUUM: " + wc_said(c2))
+  debug_assert(wc_n(wc_build(x, rows, [], sc_of), "cands") == 1, "steady overflow after VACUUM")
+  // 3. Rollback invalidates cache and clears overflow_scopes on the next build.
+  let odd = wc_cat(rows, [(wc_key("st-A", 5000), "usage", "{\"day\":{\"toString\":1},\"station\":\"st-A\"}")])
+  let _ = wc_build(x, odd, [], sc_of)
+  debug_assert(wc_n(wc_build(x, odd, [], sc_of), "cands") == 1, "steady overflow before rollback")
+  let (failed, _) = wc_try(x, rows, [], sc_of)
+  debug_assert(failed is Err(_), "unreadable row fails and rolls back")
+  let c3 = wc_build(x, wc_cat(rows, [(wc_key("st-A", 5000), "usage", "{\"day\":\"2026-12-16\",\"station\":\"st-A\"}")]), [], sc_of)
+  debug_assert(wc_n(c3, "cands") == 2 && x.cache.stats.is_overflow_scope(key), "after rollback: " + wc_said(c3))
+  wc_done(x)
 }
 
 test "comma-index-write-cache: a whole Task build asks SQLite of no row once warm" (w : World) {
