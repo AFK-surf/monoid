@@ -16,14 +16,28 @@ pub struct Recap3dFrame {
   pub entry_start : Double
 }
 
+///| One non-blocking frame step of an asynchronous native 3D player.
+pub enum Recap3dStep {
+  ///| Frame is ready: top-down premultiplied RGBA8 `(width, height, pixels)`.
+  Ready(Int, Int, Bytes)
+  ///| Worker is still preparing (cold compile or rendering in flight): keep waiting without failing.
+  Pending
+  ///| Rendering or GPU initialization failed.
+  Failed
+}
+
 ///| A native renderer of the recap scene: `create(dark) -> handle` (`<= 0`: unavailable),
 ///| `resize(handle, width, height, dpr)` in points, `render_to_rgba(handle, t, frame)` the frame as
 ///| top-down premultiplied RGBA8 `(width, height, pixels)`, `dispose(handle)`.
+///| When `step` is `Some(step_fn)`, `sfnoel` calls `step_fn(handle, width, height, dpr, t, frame)`
+///| instead of synchronous `resize` + `render_to_rgba`, keeping UI rendering non-blocking while
+///| the worker prepares frames.
 pub struct Recap3dPlayer {
   pub create : (Bool) -> Int
   pub resize : (Int, Int, Int, Double) -> Bool
   pub render_to_rgba : (Int, Double, Recap3dFrame) -> Option[(Int, Int, Bytes)]
   pub dispose : (Int) -> Unit
+  pub step : Option[(Int, Int, Int, Double, Double, Recap3dFrame) -> Recap3dStep]
 }
 
 let recap_players : Array[Recap3dPlayer] = []

@@ -5,3 +5,15 @@ version = "0.1.0"
 [dependencies]
 threep = { workspace = true }
 sfnoel = { path = "../sfnoel" }
+ui = { workspace = true }
+
+[link.test.macos]
+c_sources = ["native/recap_worker_test_shim.c"]
+libs = ["pthread"]
+
+[link.test.linux]
+c_sources = ["native/recap_worker_test_shim.c"]
+libs = ["pthread"]
+
+[link.test.windows]
+c_sources = ["native/recap_worker_test_shim.c"]

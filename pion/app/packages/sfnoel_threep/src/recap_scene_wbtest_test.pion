@@ -2,6 +2,9 @@
 // on a GPU answers frames of its drawing buffer (where the machine has none, the scene is refused
 // and the overlay keeps its page, which `sfnoel`'s tests cover).
 
+import "sfnoel"
+import "ui"
+
 fn recap_check(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("sfnoel_threep: " + msg)
@@ -131,5 +134,167 @@ test "compile batch matches unprewarmed frame and leaves no render target bound"
       s_cold.dispose()
       s_warm.dispose()
     }
+  }
+}
+
+extern "C" fn c_test_spawn_recap_worker() -> Int = "pion_sfnoel_test_spawn_recap_worker"
+
+extern "C" fn c_test_now_us() -> Int64 = "pion_sfnoel_test_now_us"
+
+extern "C" fn c_test_sleep_ms(ms : Int64) -> Unit = "pion_sfnoel_test_sleep_ms"
+
+extern "C" fn c_test_log_bench(ui_first_us : Int64, bg_ready_us : Int64, sync_cold_us : Int64) -> Unit = "pion_sfnoel_test_log_bench"
+
+test "async worker renders frame 0 off UI thread and matches sync RGBA byte-for-byte" {
+  let _ = pion_sfnoel_recap_worker_entry
+  // Probe whether this host has a GPU before running the end-to-end GPU comparison.
+  let sync_probe = match RecapScene::new(64, 40, dark=true) {
+    Err(_) => return // (no GPU here)
+    Ok(s) => s
+  }
+  let f0 = sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  let f1 = sfnoel::Recap3dFrame::{ ..f0, cover: false, wind: 0.5 }
+  let sync_t0 = c_test_now_us()
+  match sync_probe.resize(64, 40, dpr=1.0) {
+    Err(e) => {
+      sync_probe.dispose()
+      panic("sync resize: " + e)
+    }
+    Ok(_) => ()
+  }
+  match sync_probe.draw(0.0, frame_options(0.0, f0)) {
+    Err(e) => {
+      sync_probe.dispose()
+      panic("sync draw: " + e)
+    }
+    Ok(_) => ()
+  }
+  let sync_px0 = match sync_probe.read_rgba() {
+    Err(e) => {
+      sync_probe.dispose()
+      panic("sync read_rgba: " + e)
+    }
+    Ok(px) => px
+  }
+  let (sync_bw, sync_bh) = sync_probe.drawing_buffer_size()
+  let sync_cold_us = c_test_now_us() - sync_t0
+  sync_probe.dispose()
+
+  let player = recap_threep_async_player(fn() { c_test_spawn_recap_worker() != 0 })
+  let step_fn = match player.step {
+    Some(f) => f
+    None => panic("async player must provide step")
+  }
+  let ui_t0 = c_test_now_us()
+  let handle = (player.create)(true)
+  recap_check(handle > 0, "async create must return positive handle")
+  let first = step_fn(handle, 64, 40, 1.0, 0.0, f0)
+  let ui_first_us = c_test_now_us() - ui_t0
+  // UI thread create + first step must be non-blocking (never wait for GPU compile).
+  recap_check(first is .Pending, "first async step should return Pending immediately")
+  recap_check(ui_first_us < 50000L, "UI thread create+first step must not block on GPU compile, took \{ui_first_us}us (sync cold=\{sync_cold_us}us)")
+
+  // Wait for background worker to finish compiling and rendering frame 0.
+  let mut got0 : Option[(Int, Int, Bytes)] = None
+  let deadline = c_test_now_us() + 15000000L
+  while c_test_now_us() < deadline {
+    match step_fn(handle, 64, 40, 1.0, 0.0, f0) {
+      .Ready(bw, bh, px) => {
+        got0 = Some((bw, bh, px))
+        break
+      }
+      .Pending => c_test_sleep_ms(1L)
+      .Failed => panic("async worker failed rendering frame 0")
+    }
+  }
+  let bg_ready_us = c_test_now_us() - ui_t0
+  let (bw0, bh0, px0) = match got0 {
+    Some(v) => v
+    None => panic("timed out waiting for async worker frame 0")
+  }
+  recap_check(bw0 == sync_bw && bh0 == sync_bh, "async frame 0 size matches sync")
+  recap_check(px0 == sync_px0, "async frame 0 RGBA bytes must match sync path 100% byte-for-byte")
+  c_test_log_bench(ui_first_us, bg_ready_us, sync_cold_us)
+
+  // Render frame 1 via the same live worker and confirm completion.
+  let mut got1 : Option[(Int, Int, Bytes)] = None
+  let deadline1 = c_test_now_us() + 10000000L
+  while c_test_now_us() < deadline1 {
+    match step_fn(handle, 64, 40, 1.0, 1.0, f1) {
+      .Ready(bw, bh, px) => {
+        got1 = Some((bw, bh, px))
+        break
+      }
+      .Pending => c_test_sleep_ms(1L)
+      .Failed => panic("async worker failed rendering frame 1")
+    }
+  }
+  match got1 {
+    Some((bw1, bh1, px1)) => recap_check(bw1 == sync_bw && bh1 == sync_bh && px1.length() == bw1 * bh1 * 4, "frame 1 dimensions valid")
+    None => panic("timed out waiting for async worker frame 1")
+  }
+
+  (player.dispose)(handle)
+}
+
+test "async player enforces single-in-flight and drops stale generation frames without GPU" {
+  let (worker, ctx) : (ui::Worker[RecapWorkerCmd, RecapWorkerEv], ui::WorkerCtx[RecapWorkerCmd, RecapWorkerEv]) = ui::Worker::pair()
+  let player = recap_threep_async_player_with_worker(worker)
+  let step_fn = match player.step {
+    Some(f) => f
+    None => panic("expected step")
+  }
+  let f0 = sfnoel::Recap3dFrame::{
+    cover: true,
+    embedded: true,
+    year_view: 0.0,
+    opacity: 1.0,
+    wind: 0.0,
+    reduced: false,
+    has_entry: false,
+    entry_idle: 0.0,
+    entry_start: 0.0,
+  }
+  let h1 = (player.create)(true)
+  recap_check(h1 == 1, "first handle should be gen 1")
+  // Two consecutive steps while in-flight must only enqueue one Render command.
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "first step pending")
+  recap_check(step_fn(h1, 64, 40, 1.0, 0.0, f0) is .Pending, "second step while in-flight stays pending")
+  // Dispose gen 1 and open gen 2 before gen 1's frame arrives.
+  (player.dispose)(h1)
+  let h2 = (player.create)(false)
+  recap_check(h2 == 2, "second handle should be gen 2")
+  recap_check(step_fn(h2, 64, 40, 1.0, 0.0, f0) is .Pending, "gen 2 step pending")
+  worker.close()
+  let mut starts = 0
+  let mut renders = 0
+  let mut disposes = 0
+  ctx.run_loop(fn(cmd, emit) {
+    match cmd {
+      .Start(_, _) => starts = starts + 1
+      .Render(gen, _, _, _, _, _) => {
+        renders = renders + 1
+        // Emit stale gen 1 frame first, then valid gen 2 frame.
+        let px = Bytes::new(16)
+        emit(.Frame(gen, 2, 2, px))
+      }
+      .Dispose(_) => disposes = disposes + 1
+    }
+  })
+  recap_check(starts == 2 && renders == 2 && disposes == 1, "expected 2 starts, 2 single-in-flight renders, 1 dispose; got \{starts}/\{renders}/\{disposes}")
+  // Draining events on gen 2 drops stale gen 1 frame and returns gen 2 frame.
+  match step_fn(h2, 64, 40, 1.0, 0.0, f0) {
+    .Ready(bw, bh, px) => recap_check(bw == 2 && bh == 2 && px.length() == 16, "gen 2 frame delivered")
+    _ => panic("expected gen 2 Ready frame after dropping stale gen 1 frame")
   }
 }

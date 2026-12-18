@@ -23,6 +23,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -400,6 +401,49 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
  * an archive member is taken only for a name still wanted). */
 extern void stillfail_speech_calls_use(void);
 #endif
+
+/* Exported by `sfnoel_threep` (`recap_player_async.pion`). */
+extern void pion_sfnoel_recap_worker_entry(void);
+
+#ifdef _WIN32
+static DWORD WINAPI pion_sfnoel_recap_worker_trampoline(LPVOID arg) {
+    (void)arg;
+    pion_sfnoel_recap_worker_entry();
+    return 0;
+}
+#else
+static void *pion_sfnoel_recap_worker_trampoline(void *arg) {
+    (void)arg;
+    pion_sfnoel_recap_worker_entry();
+    return NULL;
+}
+#endif
+
+/* Lazily spawns the dedicated background GPU worker thread for the Christmas recap scene.
+ * Detached so the UI thread never blocks waiting on teardown; 8 MiB stack avoids iOS/macOS
+ * 512 KiB secondary-thread stack limits during shader compilation and scene setup. */
+int64_t pion_sfnoel_spawn_recap_worker(void) {
+    pion_enter_mt();
+#ifdef _WIN32
+    HANDLE th = CreateThread(NULL, 8u * 1024u * 1024u, pion_sfnoel_recap_worker_trampoline, NULL, 0, NULL);
+    if (th == NULL) {
+        return 0;
+    }
+    CloseHandle(th);
+    return 1;
+#else
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        return 0;
+    }
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    (void)pthread_attr_setstacksize(&attr, 8u * 1024u * 1024u);
+    pthread_t th;
+    int rc = pthread_create(&th, &attr, pion_sfnoel_recap_worker_trampoline, NULL);
+    (void)pthread_attr_destroy(&attr);
+    return rc == 0 ? 1 : 0;
+#endif
+}
 
 void pion_stillfail_host_attach(void) {
 #if (defined(__APPLE__) && TARGET_OS_IPHONE) || defined(__ANDROID__)
