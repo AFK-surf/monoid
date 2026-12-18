@@ -1,10 +1,11 @@
 import "host_connects"
 import "host_runtime"
+import "station_sys"
 
 // What `telegram_call_stop` gives a call (`telegram_call_stop_e2e.pion` runs the entries over a loopback Bot API).
 
 test "telegram_call_stop: a call has the connect's run stop beside the station's, none recorded leaves the station's" {
-  let dir = "/tmp/stillfail-test-telegram-call-stop-unit-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-test-telegram-call-stop-unit-" + clock_monotonic_us().to_string()
   let st = host_runtime::CancelToken::new()
   debug_assert(!host_runtime::cancelled(telegram_call_stop(dir, "tg1", st)), "none recorded: the station's stop alone")
   let alone = telegram_call_stop(dir, "tg1", st)

@@ -969,8 +969,8 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   assert.match(upkeep, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   const suites: [string, RegExp][] = [
     ["hub_rig", /pionc build pion\/station-host\/tests\/hub_rig /],
-    ["host_mesh unit", /pionc test --json --package host_mesh pion\/station-host/],
-    ["host_connects unit", /pionc test --json --package host_connects pion\/station-host/],
+    ["host_mesh unit", /pionc test --json --timings --package host_mesh pion\/station-host/],
+    ["host_connects unit", /pionc test --json --timings --package host_connects pion\/station-host/],
     ["host_upkeep contract", /pionc build pion\/station-host\/host_upkeep\/tests\/contract /],
     ["host_upkeep integration", /node pion\/station-host\/host_upkeep\/tests\/integration\.mjs /],
     ["replica_heap_bounded", /node pion\/station-host\/host_upkeep\/tests\/replica_heap_bounded\.mjs /],
@@ -980,7 +980,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
     ["streams", /pionc run pion\/station-host\/tests\/streams /],
     ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
-    ["host_upkeep unit", /pionc test --json --package host_upkeep pion\/station-host/],
+    ["host_upkeep unit", /pionc test --json --timings --package host_upkeep pion\/station-host/],
     ["connects", /pionc build pion\/station-host\/host_connects\/tests /],
     ["devices", /pionc run pion\/station-host\/host_devices\/tests\/integration /],
     ["mesh presence tools", /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/],
@@ -1002,8 +1002,8 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS it filled;
   // the host_connects unit tests in station-host-upkeep after the host_connects tests built, on the CAS they filled
   // there: neither job compiles more than two things at once.
-  const meshUnit = /pionc test --json --package host_mesh pion\/station-host/;
-  const connectsUnit = /pionc test --json --package host_connects pion\/station-host/;
+  const meshUnit = /pionc test --json --timings --package host_mesh pion\/station-host/;
+  const connectsUnit = /pionc test --json --timings --package host_connects pion\/station-host/;
   assert.equal(count(upkeep, meshUnit), 0, "host_mesh unit tests are not station-host-upkeep's");
   assert.equal(count(sessions, connectsUnit), 0, "host_connects unit tests are not station-host-sessions'");
   const meshAt = sessions.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/);

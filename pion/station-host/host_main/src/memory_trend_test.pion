@@ -5,7 +5,7 @@ import "os"
 import "station_sys"
 
 fn mt_dir(tag : String) -> String {
-  let dir = "/tmp/stillfail-mt-" + tag + "-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-mt-" + tag + "-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::unlink(dir + "/" + TREND_FILE)
   dir

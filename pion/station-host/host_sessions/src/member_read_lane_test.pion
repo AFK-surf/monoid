@@ -115,7 +115,7 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
   db0.close()
   // (two steps allowed: the third is not taken, the read says not ready, the list is the builder's)
   let db1 = mrl_unlisted_db()
-  let path = "/tmp/read-lane-bring-" + host_shim::pid().to_string() + "/stillfail.db"
+  let path = station_sys::tmpdir() + "/read-lane-bring-" + host_shim::pid().to_string() + "/stillfail.db"
   let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=false)
   set_active_read_index_builder(Some(b))
   let conn1 = ReadConn::{ ..ReadConn::of(db1), path: path }
@@ -171,7 +171,7 @@ test "read lane: bring_on held off by another writer leaves the rest to the buil
 
 test "read lane: only a shown read's writes go before the builder's background ones" (w : World) {
   host_shim::set_world(w)
-  let path = "/tmp/read-lane-fg-" + host_shim::pid().to_string() + "/stillfail.db"
+  let path = station_sys::tmpdir() + "/read-lane-fg-" + host_shim::pid().to_string() + "/stillfail.db"
   for shown in [true, false] {
     let db = mrl_unlisted_db()
     let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
