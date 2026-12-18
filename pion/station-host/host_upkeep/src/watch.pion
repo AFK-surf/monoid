@@ -9,14 +9,21 @@ pub enum MemoryPressure {
   Critical
 }
 
+let HIGH_AVAILABLE_CAP_BYTES : Int64 = 4294967296L // 4 GiB
+let CRITICAL_AVAILABLE_CAP_BYTES : Int64 = 2147483648L // 2 GiB
+
 pub fn memory_pressure(available : Int64, total : Int64, full : Double, some : Double = -1.0, swapless_anon : Double = -1.0) -> MemoryPressure {
   let known = available >= 0L && total > 0L && available <= total
   let share = if known { available.to_double() / total.to_double() } else { 1.0 }
   let tight = !known || share < 0.25
+  // Cap available-memory thresholds at 4 GiB (high) / 2 GiB (critical) so large-memory machines (e.g. 256 GiB+)
+  // do not falsely classify tens of GiB of free RAM as memory pressure (station/src/platform/text.ts).
+  let low_critical = known && share < 0.04 && available < CRITICAL_AVAILABLE_CAP_BYTES
+  let low_high = known && share < 0.1 && available < HIGH_AVAILABLE_CAP_BYTES
   // A severe stall with a quarter or more available is file cache reclaim or writeback, which stopping a job does
   // not ease: high (new work waits), critical only while memory is tight (station/src/platform/text.ts).
-  if share < 0.04 || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
-  if share < 0.1 || full >= 50.0 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
+  if low_critical || swapless_anon >= 0.88 || (tight && (full >= 20.0 || some >= 60.0)) { return Critical }
+  if low_high || full >= 50.0 || swapless_anon >= 0.8 || (tight && (full >= 10.0 || some >= 30.0)) { return High }
   if known || full >= 0.0 || some >= 0.0 || swapless_anon >= 0.0 { Normal } else { Unknown }
 }
 
@@ -27,9 +34,13 @@ fn sample_memory(meminfo : String, psi : String) -> (MemoryPressure, Int64) {
   let some = ptr_alloc(8L)
   let anon = ptr_alloc(8L)
   upkeep_read_memory(meminfo.as_cstr(),psi.as_cstr(),a,t,p,some,anon)
-  // `upkeep_read_memory` reports `available` and `total` in KiB on Linux, macOS, and Windows.
+  // `upkeep_read_memory` reports `available` and `total` in KiB on Linux, macOS, and Windows; convert to bytes
+  // so `memory_pressure` applies its absolute byte caps consistently across all callers.
+  let avail_kib = ptr_read_i64(a,0L)
   let total_kib = ptr_read_i64(t,0L)
-  let reading = memory_pressure(ptr_read_i64(a,0L),total_kib,ptr_read_f64(p,0L),some=ptr_read_f64(some,0L),swapless_anon=ptr_read_f64(anon,0L))
+  let avail_bytes = if avail_kib >= 0L { avail_kib * 1024L } else { -1L }
+  let total_bytes_raw = if total_kib > 0L { total_kib * 1024L } else { -1L }
+  let reading = memory_pressure(avail_bytes,total_bytes_raw,ptr_read_f64(p,0L),some=ptr_read_f64(some,0L),swapless_anon=ptr_read_f64(anon,0L))
   ptr_free(some)
   ptr_free(anon)
   ptr_free(a)

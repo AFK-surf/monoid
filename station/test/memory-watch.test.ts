@@ -360,6 +360,15 @@ test("what the machines say reads", () => {
   assert.equal(pressureOfAvailable(fieldOrNull("MemTotal: 100 kB\n", "MemAvailable"), 100), null);
   assert.equal(pressureOfAvailable(0, null), null);
   assert.equal(pressureOfAvailable(101, 100), null);
+  // Large-memory machines (e.g. 256 GiB) cap available-memory thresholds at 4 GiB (high) and 2 GiB (critical).
+  assert.equal(pressureOfAvailable(20 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(3 * GiB, 256 * GiB), "high");
+  assert.equal(pressureOfAvailable(1 * GiB, 256 * GiB), "critical");
+  assert.equal(pressureOfLevel("1", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfLevel("2", 8 * GiB, 256 * GiB), "normal");
+  assert.equal(pressureOfAvailable(1.5 * GiB, 16 * GiB), "high");
+  assert.equal(pressureOfAvailable(0.5 * GiB, 16 * GiB), "critical");
   assert.deepEqual(parsePs("  1     0     1  1024 /sbin/launchd\n99705 99451 99705 27 node a b\n"), [
     { pid: 1, ppid: 0, pgid: 1, bytes: 1024 * 1024, command: "/sbin/launchd" },
     { pid: 99705, ppid: 99451, pgid: 99705, bytes: 27 * 1024, command: "node a b" },

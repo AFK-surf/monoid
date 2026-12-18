@@ -953,10 +953,12 @@ export const unix: Platform = {
         readFile("/proc/meminfo", "utf8"),
         readFile("/proc/pressure/memory", "utf8").catch(() => null),
       ]);
-      // Every field in kB, as /proc/meminfo writes them: compared as they are.
-      const available = fieldOrNull(info, "MemAvailable");
-      const total = fieldOrNull(info, "MemTotal");
-      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), total);
+      // `/proc/meminfo` fields are in KiB; convert available/total to bytes for `pressureOfAvailable`'s byte caps.
+      const availableKib = fieldOrNull(info, "MemAvailable");
+      const totalKib = fieldOrNull(info, "MemTotal");
+      const available = availableKib === null ? null : availableKib * 1024;
+      const total = totalKib === null ? null : totalKib * 1024;
+      const swapless = pressureOfSwaplessAnon(fieldOrNull(info, "AnonPages"), fieldOrNull(info, "Shmem"), fieldOrNull(info, "SwapTotal"), totalKib);
       return worsePressure(worsePressure(pressureOfAvailable(available, total), pressureOfMemoryPsi(psi, available, total)), swapless);
     } catch {
       return null;

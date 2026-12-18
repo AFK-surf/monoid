@@ -14,12 +14,19 @@ export const parseU64 = (s: string): number | null => (/^\+?[0-9]+$/.test(s) ? N
 /// str::parse::<f64> for what these commands write (no inf or nan here).
 export const parseF64 = (s: string): number | null => (/^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(s) ? Number(s) : null);
 
-/// What a system's memory left says of its pressure (where it has no level of its own): under a tenth available is high,
-/// under 4% critical.
+/// Absolute byte caps for available-memory pressure thresholds so large-memory machines (e.g. 256 GiB+) do not
+/// falsely trigger pressure with tens of GiB free.
+export const HIGH_AVAILABLE_CAP_BYTES = 4 * 1024 ** 3;
+export const CRITICAL_AVAILABLE_CAP_BYTES = 2 * 1024 ** 3;
+
+/// What a system's memory left says of its pressure (where it has no level of its own): under a tenth (capped at
+/// 4 GiB) available is high, under 4% (capped at 2 GiB) critical. Callers pass bytes.
 export function pressureOfAvailable(available: number | null, total: number | null): "normal" | "high" | "critical" | null {
   if (available === null || total === null || !(total > 0) || !(available >= 0) || available > total) return null;
   const share = available / total;
-  return share < 0.04 ? "critical" : share < 0.1 ? "high" : "normal";
+  if (share < 0.04 && available < CRITICAL_AVAILABLE_CAP_BYTES) return "critical";
+  if (share < 0.1 && available < HIGH_AVAILABLE_CAP_BYTES) return "high";
+  return "normal";
 }
 
 /// macOS's kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical. Warn is high only while the memory left
