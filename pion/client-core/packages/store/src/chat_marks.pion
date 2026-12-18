@@ -83,7 +83,7 @@ pub fn chat_marks_slim_parsed(raw_json : String) -> Option[base_codec::Json] {
 }
 
 fn sql_chat_marks_row_put() -> String {
-  "INSERT OR REPLACE INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1))"
+  "INSERT INTO chat_marks_row (station, id, last_active, unread, json) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)) ON CONFLICT (station, id) DO UPDATE SET last_active = excluded.last_active, unread = excluded.unread, json = excluded.json WHERE chat_marks_row.last_active IS NOT excluded.last_active OR chat_marks_row.unread IS NOT excluded.unread OR chat_marks_row.json IS NOT excluded.json"
 }
 
 /// A row held to be kept: its text, or its record (`chat_marks_slim_parsed`) written out only as it is kept.
@@ -196,7 +196,7 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql) -> sql::Sql
     }
     for sum in sums {
       let (station, viewer, ver, base) = sum
-      match b.run_typed("INSERT OR REPLACE INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?)",
+      match b.run_typed("INSERT INTO chat_marks_sum(station,viewer,ver,base) VALUES(?,?,?,?) ON CONFLICT(station) DO UPDATE SET viewer = excluded.viewer, ver = excluded.ver, base = excluded.base WHERE chat_marks_sum.viewer IS NOT excluded.viewer OR chat_marks_sum.ver IS NOT excluded.ver OR chat_marks_sum.base IS NOT excluded.base",
         [sql::SqlParam::Text(station), sql::SqlParam::Text(viewer), sql::SqlParam::Int64(ver.to_int64()), sql::SqlParam::Text(base)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
