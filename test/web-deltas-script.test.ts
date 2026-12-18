@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -432,4 +432,30 @@ test("web-deltas.ts parses --jobs, runs concurrent workers (>1 in flight) with b
   assert.ok(dlRes.uploaded.length < 6, `expected deadline to skip remaining deltas, uploaded ${dlRes.uploaded.length}`);
   const deadlineWarnings = warnings.filter((w) => w.includes("deadline reached"));
   assert.equal(deadlineWarnings.length, 1, `expected exactly one deadline warning, got ${deadlineWarnings.length}`);
+});
+
+test("web deltas reuse cached Q11 but prefer the deployed .br file", async (t) => {
+  const appDir = mkdtempSync(join(tmpdir(), "web-delta-cache-"));
+  const old = process.env.STILLFAIL_BROTLI_CACHE_DIR;
+  t.after(() => {
+    if (old === undefined) delete process.env.STILLFAIL_BROTLI_CACHE_DIR;
+    else process.env.STILLFAIL_BROTLI_CACHE_DIR = old;
+    rmSync(appDir, { recursive: true, force: true });
+  });
+  const cache = join(appDir, "cache");
+  process.env.STILLFAIL_BROTLI_CACHE_DIR = cache;
+  const bytes = makePseudoWasm(7);
+  for (const file of ["stillfail_web.wasm", "core.wasm"]) writeFileSync(join(appDir, file), bytes);
+  const opts = { appDir, store: createLocalStore(join(appDir, "store")), jobs: 1 };
+  await runWebDeltas(opts);
+  const path = join(cache, sha256(bytes) + ".q11.br");
+  const inode = statSync(path).ino;
+  utimesSync(path, 1, 1);
+  await runWebDeltas(opts);
+  assert.equal(statSync(path).ino, inode);
+  assert.ok(statSync(path).mtimeMs > 1000);
+  for (const file of ["stillfail_web.wasm", "core.wasm"]) writeFileSync(join(appDir, file + ".br"), readFileSync(path));
+  utimesSync(path, 1, 1);
+  await runWebDeltas(opts);
+  assert.equal(statSync(path).mtimeMs, 1000);
 });
