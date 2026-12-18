@@ -55,32 +55,68 @@ fn sched_route_policy_of(policy : base_codec::Json) -> SchedRoutePolicy {
   SchedRoutePolicy::{policy:taken,rules:rules,account_policies:sched_core::policy_of(taken).account_policies}
 }
 
+// What a pick reads of a policy `p` whose mark is `mark`.
+fn sched_route_kept_of(mark : String, p : SchedPolicy) -> SchedRouteKept {
+  let policy = p.policy()
+  let live = p.epoch >= 1L && field(policy,"mode") != "off"
+  SchedRouteKept::{
+    mark:mark,enforced:match p.enforced() { Some(e) => Some(sched_route_policy_of(e)); None => None },
+    said:if live { sched_core::policy_of(station_rules_bridge::base_to_form(policy)).account_policies } else { [] },
+    fair:live && (match prop(prop(policy,"fairShare"),"perRequesterMaxShare") { Num(n,_) => n < 1.0; _ => false }),
+  }
+}
+
 // What stands for workspace `ws` (none kept: no policy). A store that cannot be read never reads as no policy: what
 // was last read stands, and with nothing read yet the error is said, so nothing is judged without the policy that may
 // be in force. Where the store says another policy stands now and its text cannot be read, the error is said too:
-// the one read before is not the one in force.
+// the one read before is not the one in force. What this connection kept of the table where it still stands
+// (scheduling_policy_kept.pion) answers first: its row, or its mark where that is the one read before.
 fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKept],String] {
   if ws == "" { return Ok(None) }
-  let kept = SCHED_ROUTE_POLICIES.get(ws)
-  let mark = match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
-    Ok(Some(r)) => (match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r,"policy_hash")
-    Ok(None) => {
+  let kept = match SCHED_ROUTE_POLICIES.get(ws) {
+    Some(k) => k
+    // (nothing read before to stand for a failed read: the row whole, as `sched_policy_read` reads it)
+    None => return match sched_policy_row(db,ws)? {
+      Some(p) => {
+        let read = sched_route_kept_of(p.mark(),p)
+        SCHED_ROUTE_POLICIES.set(ws,read)
+        Ok(Some(read))
+      }
+      None => Ok(None)
+    }
+  }
+  match sched_policy_try_cached(db,ws) {
+    Some(None) => {
       let _ = SCHED_ROUTE_POLICIES.remove(ws)
       return Ok(None)
     }
-    Err(e) => return match kept { Some(k) => Ok(Some(k)); None => Err("cannot read the scheduling policy: " + e.message) }
-  }
-  match kept { Some(k) if k.mark == mark => return Ok(Some(k)); _ => () }
-  let read = match sched_policy_read(db,ws) {
-    Ok(p) => {
-      let policy = p.policy()
-      let live = p.epoch >= 1L && field(policy,"mode") != "off"
-      SchedRouteKept::{
-        mark:mark,enforced:match p.enforced() { Some(e) => Some(sched_route_policy_of(e)); None => None },
-        said:if live { sched_core::policy_of(station_rules_bridge::base_to_form(policy)).account_policies } else { [] },
-        fair:live && (match prop(prop(policy,"fairShare"),"perRequesterMaxShare") { Num(n,_) => n < 1.0; _ => false }),
-      }
+    Some(Some(p)) => {
+      let mark = p.mark()
+      if kept.mark == mark { return Ok(Some(kept)) }
+      let read = sched_route_kept_of(mark,p)
+      SCHED_ROUTE_POLICIES.set(ws,read)
+      return Ok(Some(read))
     }
+    None => ()
+  }
+  match sched_policy_try_mark(db,ws) { Some(m) if m == kept.mark => return Ok(Some(kept)); _ => () }
+  let before = sched_policy_marks(db)
+  let mark = match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
+    Ok(Some(r)) => (match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r,"policy_hash")
+    Ok(None) => {
+      match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.id(),b.0,b.1,ws,None); _ => () }
+      let _ = SCHED_ROUTE_POLICIES.remove(ws)
+      return Ok(None)
+    }
+    Err(_) => return Ok(Some(kept))
+  }
+  if kept.mark == mark {
+    // (its text not read: its mark alone is kept, so the next pick asks nothing)
+    match before { Some(b) if sched_policy_still(db,b) => sched_policy_keep_mark(db.id(),b.0,b.1,ws,mark); _ => () }
+    return Ok(Some(kept))
+  }
+  let read = match sched_policy_read(db,ws) {
+    Ok(p) => sched_route_kept_of(mark,p)
     // (another policy stands now than the one read before: what that one said is no word of this one)
     Err(e) => return Err(e)
   }
