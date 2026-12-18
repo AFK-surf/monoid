@@ -488,3 +488,106 @@ test "core.fg omits unknown CPU and sends an empty SQL list when the meter fails
     held_must(s == "{\"sql_ms\":0,\"sql_n\":0,\"steps\":[],\"sql\":[]}", s)
   }
 }
+
+extern "C" fn pion_rt_test_set_csw(packed : Int64) -> Unit
+
+fn held_quiet_shell(rt : effect::Runtime) -> shell::Shell {
+  shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([("top", base_codec::json_arr([])), ("entries", base_codec::json_arr([])), ("lost", base_codec::json_bool(false))]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+test "core.held says whether its worst turn ran shown, the shown turns apart, and the worst turn's context switches" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  // (the first window: a shown 130 ms turn, told at once, its switches beside it)
+  let first = match held_count(h, sh, 130L, "wake", shown=true, csw=Some((5L, 1L))) { Some(a) => a; None => panic("held: not told") }
+  let out1 = base_codec::json_stringify(base_codec::json_obj(first))
+  held_must(out1.contains("\"stillfail.shown\":true") && out1.contains("\"stillfail.shown_rounds\":1"), out1)
+  held_must(out1.contains("\"stillfail.shown_worst_ms\":130") && out1.contains("\"stillfail.offcpu.nvcsw\":5") && out1.contains("\"stillfail.offcpu.nivcsw\":1"), out1)
+  // (the next: a shown 130 ms turn and a hidden 250 ms one, the worst hidden, the shown kept apart)
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 120L, "wake", shown=true, csw=Some((5L, 1L))).is_some(), "window begun")
+  held_must(held_count(h, sh, 130L, "wake", shown=true, csw=Some((5L, 1L))).is_none(), "within the minute")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let second = match held_count(h, sh, 250L, "wake", csw=Some((20L, 2L))) { Some(a) => a; None => panic("held: next not told") }
+  let out2 = base_codec::json_stringify(base_codec::json_obj(second))
+  held_must(out2.contains("\"stillfail.held_ms\":250") && out2.contains("\"stillfail.shown\":false"), out2)
+  held_must(out2.contains("\"stillfail.shown_rounds\":1") && out2.contains("\"stillfail.shown_worst_ms\":130"), out2)
+  held_must(out2.contains("\"stillfail.offcpu.nvcsw\":20") && out2.contains("\"stillfail.offcpu.nivcsw\":2"), out2)
+  // (the window after begun again: no shown turn, nothing of them said; a worst turn of unknown switches says none,
+  // never those of the turn it put behind it)
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 110L, "wake").is_some(), "window begun again")
+  held_must(held_count(h, sh, 140L, "wake", csw=Some((7L, 3L))).is_none(), "within the minute again")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let third = match held_count(h, sh, 300L, "wake") { Some(a) => a; None => panic("held: third not told") }
+  let out3 = base_codec::json_stringify(base_codec::json_obj(third))
+  held_must(out3.contains("\"stillfail.shown\":false") && !out3.contains("\"stillfail.shown_rounds\"") && !out3.contains("\"stillfail.shown_worst_ms\""), out3)
+  held_must(!out3.contains("\"stillfail.offcpu."), out3)
+}
+
+test "a held turn's context switches are the readings' difference, 31 bits each wrapping, none where either is unknown" {
+  let pack = fn(nv : Int64, niv : Int64) -> Int64 { (nv << 31) | niv }
+  held_must(csw_delta(pack(10L, 4L), pack(25L, 6L)) == Some((15L, 2L)), "a difference")
+  held_must(csw_delta(-1L, pack(25L, 6L)).is_none() && csw_delta(pack(1L, 1L), -1L).is_none(), "unknown")
+  held_must(csw_delta(pack(2147483646L, 2147483647L), pack(1L, 0L)) == Some((3L, 1L)), "wrapped")
+  held_must(csw_delta(pack(0L, 0L), pack(0L, 0L)) == Some((0L, 0L)), "none")
+  // (read through the host's `pion_core_thread_csw`: unknown by default, a packed reading as the test says)
+  held_must(csw_delta(pion_core_thread_csw(), pion_core_thread_csw()).is_none(), "unknown host")
+  pion_rt_test_set_csw(pack(3L, 9L))
+  let from = pion_core_thread_csw()
+  pion_rt_test_set_csw(pack(8L, 10L))
+  let now = pion_core_thread_csw()
+  pion_rt_test_set_csw(-1L)
+  held_must(from >= 0L && csw_delta(from, now) == Some((5L, 1L)), "read through the host")
+}
+
+test "a held turn's switches are read as it ends, before what core.held asks to tell it" {
+  let pack = fn(nv : Int64, niv : Int64) -> Int64 { (nv << 31) | niv }
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  // (the statements of the turn asked after it ended: switches then are its telling's, not the turn's)
+  let asked = [0]
+  h.turn_asked.push(fn() {
+    asked[0] = asked[0] + 1
+    pion_rt_test_set_csw(pack(50L, 40L))
+  })
+  pion_rt_test_set_csw(pack(3L, 1L))
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(sess)
+  pion_rt_test_set_csw(pack(5L, 2L))
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(sess, None, 1000000L, wake=true)
+  pion_rt_test_set_csw(-1L)
+  pion_rt_test_set_mono_us(0L)
+  let mut told = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told = text }
+  }
+  held_must(asked[0] > 0, "the turn's statements asked")
+  held_must(told.contains("\"stillfail.offcpu.nvcsw\":2") && told.contains("\"stillfail.offcpu.nivcsw\":1"), "the turn's own: " + told)
+}
+
+test "core.held counts every shown turn of its window and the longest of them" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+  held_must(held_count(h, sh, 110L, "wake").is_some(), "window begun")
+  held_must(held_count(h, sh, 130L, "wake", shown=true).is_none(), "within the minute")
+  held_must(held_count(h, sh, 180L, "wake", shown=true).is_none(), "within the minute")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let told = match held_count(h, sh, 100L, "wake") { Some(a) => a; None => panic("held: not told") }
+  let out = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(out.contains("\"stillfail.shown_rounds\":2") && out.contains("\"stillfail.shown_worst_ms\":180") && out.contains("\"stillfail.shown\":true"), out)
+}

@@ -3,6 +3,9 @@
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE // RUSAGE_THREAD
+#endif
 #include "core_former_file.h"
 #include "core_worker_slot.h"
 
@@ -28,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -690,6 +694,17 @@ int64_t pion_core_thread_cpu_us(void) {
         return -1;
     }
     return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+#endif
+}
+
+// The calling thread's voluntary and involuntary context switches, 31 bits each as `nv << 31 | niv`; -1 where unknown.
+int64_t pion_core_thread_csw(void) {
+#if defined(__linux__) && defined(RUSAGE_THREAD)
+    struct rusage ru;
+    return getrusage(RUSAGE_THREAD, &ru) != 0 ? -1
+        : (int64_t)((((uint64_t)ru.ru_nvcsw & 0x7FFFFFFFULL) << 31) | ((uint64_t)ru.ru_nivcsw & 0x7FFFFFFFULL));
+#else
+    return -1;
 #endif
 }
 
