@@ -12,12 +12,12 @@ import "store"
 /// `client.focus` as one of the page's windows says it (`cc_focus_windows.pion`): the rest of the histories follows
 /// the workspaces in view as they move (`focusMoved`), and the stations' use is followed only while a page is in view
 /// (`untilShown` / `untilHidden`).
-pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json) -> Unit {
+pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json, defer_marks_push : Bool = false) -> Unit {
   let was = self.focus_workspaces()
   let was_shown = self.attend_shown()
   let touched = self.focus_window_said(params)
   self.set_output_in_view(self.attend_shown())
-  self.chat_open_note_focus(params, was_shown)
+  self.chat_open_note_focus(params, was_shown, defer_marks_push=defer_marks_push)
   self.focus_chats_told(touched)
   if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
     self.resources_tune()
