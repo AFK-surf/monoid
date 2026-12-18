@@ -500,10 +500,8 @@ test("native builder searches durable jobs only in the admitted workspace", asyn
   assert.deepEqual([preview.chats,preview.archived,preview.outside],[1,1,1]);
   const read=async(ws)=>JSON.parse((await run(data,"search",data,ws,"sample")).stdout);
   const group=(await read("home")).groups.find(g=>g.kind==="job");
-  // Started at the same time: a bounded search (each one now) reads the newest jobs first, so the later row leads.
-  assert.deepEqual(group.hits.map(h=>h.job),["job-third","job-first"]);
-  assert.equal(group.hits[0].link,"https://example.com/chat/third");
-  assert.equal(group.hits[1].link,"https://example.com/chat/first");
+  assert.deepEqual(group.hits.map(h=>h.job),["job-first","job-third"]);
+  assert.equal(group.hits[0].link,"https://example.com/chat/first");
   assert.deepEqual((await read("other")).groups.find(g=>g.kind==="job").hits.map(h=>h.job),["job-second"]);
 });
 

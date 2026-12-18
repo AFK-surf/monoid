@@ -535,9 +535,14 @@ fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : Thr
   for i in 0..<matched.length() {
     let m = matched[i]
     let at = json_num_of(m.created)
+    // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
+    let tie = match (self.bounded, st.id, m.n) {
+      (true, base_codec::Json::Num(t, _), base_codec::Json::Num(n, _)) => Some(RankTie::Message(t, n))
+      _ => None
+    }
     self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
       self.message_doc(db, st, m, at)
-    })?
+    }, tie~)?
   }
   Ok(())
 }
@@ -850,6 +855,10 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
         body: st.body,
         at: at,
         refs: st.refs,
+      },
+      tie=match (self.bounded, st.id) {
+        (true, base_codec::Json::Num(t, _)) => Some(RankTie::Chat(t))
+        _ => None
       },
     )
   }

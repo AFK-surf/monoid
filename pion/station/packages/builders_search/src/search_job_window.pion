@@ -204,7 +204,8 @@ fn ReadingStepper::bounded_jobs_page(
   for arg in scan.args { params.push(arg) }
   let cols = ["id", "name", "command", "cwd", "port", "state", "started_at"]
   // (row, key as read, its batch name, whether stored as TEXT, its exact value to bind)
-  let hits : Array[(Map[String, base_codec::Json], base_codec::Json, Option[String], Bool, base_codec::Json)] = []
+  // (… and its tie: where an unbounded walk, session key then rowid, would have added it)
+  let hits : Array[(Map[String, base_codec::Json], base_codec::Json, Option[String], Bool, base_codec::Json, RankTie)] = []
   let mut count = 0
   let mut last = 0L
   match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
@@ -218,8 +219,16 @@ fn ReadingStepper::bounded_jobs_page(
     let named : Map[String, base_codec::Json] = Map::new()
     named.set("session_key", key)
     named.set("bytes", bytes)
-    let text = c.opt_str(11) == Some("text")
-    hits.push((row, key, batch_key(named), text, if text { bytes } else { key }))
+    let storage = c.opt_str(11).unwrap_or("null")
+    let text = storage == "text"
+    let rank = if storage == "integer" || storage == "real" { 1 } else if text { 2 } else if storage == "blob" { 3 } else { 0 }
+    let raw : Array[Int] = []
+    match bytes {
+      base_codec::Json::Arr(xs) => { for x in xs { raw.push(sql_db::json_blob_byte(x).to_int()) } }
+      _ => ()
+    }
+    let tie = RankTie::Job(rank, if rank == 1 { c.double(1) } else { 0.0 }, raw, c.raw_i64(0))
+    hits.push((row, key, batch_key(named), text, if text { bytes } else { key }, tie))
   }) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
@@ -231,7 +240,7 @@ fn ReadingStepper::bounded_jobs_page(
     let ends : Map[String, base_codec::Json] = Map::new()
     for hit in hits {
       match hit {
-        (_, key, Some(k), _, _) => if !ends.contains(k) {
+        (_, key, Some(k), _, _, _) => if !ends.contains(k) {
           ends.set(k, base_codec::json_null())
           texts.push(key)
         }
@@ -242,12 +251,12 @@ fn ReadingStepper::bounded_jobs_page(
     // Keyed by storage and exact value: two keys a lossy decoding makes alike stay apart.
     let alone : Map[String, Option[(JobSessionRow, Option[base_codec::Json])]] = Map::new()
     for hit in hits {
-      let (row, key, name, text, value) = hit
+      let (row, key, name, text, value, tie) = hit
       match name {
         Some(k) => match visible.get(k) {
           Some(st) => {
             self.saw_bounded_session(false, key)
-            self.pages.add(job_doc(row, st.key, st.current, st.thread))
+            self.pages.add(job_doc(row, st.key, st.current, st.thread), tie=Some(tie))
           }
           None => ()
         }
@@ -264,7 +273,7 @@ fn ReadingStepper::bounded_jobs_page(
           match found {
             Some((s, chat)) => {
               self.saw_bounded_session(text, value)
-              self.pages.add(job_doc(row, key, s, chat))
+              self.pages.add(job_doc(row, key, s, chat), tie=Some(tie))
             }
             None => ()
           }

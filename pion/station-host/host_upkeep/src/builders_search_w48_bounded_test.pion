@@ -909,3 +909,64 @@ test "w48 bounded: a session of an earlier page moved before the next is read fa
   host_native::release_shell()
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
+
+test "w48 bounded: ties of time fall as an unbounded read's, given time, while a cut still keeps the newest" (w : World) {
+  host_shim::set_world(w)
+  let dir = w48_tmp("ties")
+  debug_assert(host_native::acquire_shell(dir), "acquire_shell")
+  let db = spd_open_mem()
+  // 100 chats made at once, each with one message at once, and a thread of 60 messages at once; jobs of three
+  // sessions started at once.
+  let ok = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 1..=100 {
+      let id = base_codec::json_int(i)
+      let key = base_codec::json_str("s" + i.to_string())
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,'W')", [key])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','ember',?2,'needle chat',1,?2)", [id, key])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [id, key])?
+      let count = if i == 3 { 60 } else { 1 }
+      for n in 1..=count {
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','lin@example.com','needle line',1)", [id, base_codec::json_int(n)])?
+      }
+    }
+    for j in 1..=30 {
+      let key = if j % 3 == 0 { "s3" } else if j % 3 == 1 { "s1" } else { "s2" }
+      let _ = t.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'needle job','run','/w',?1,'exited',1,'')", [base_codec::json_str("job-" + j.to_string()), base_codec::json_str(key)])?
+    }
+    Ok(())
+  }, fn(e) { e })
+  debug_assert(ok.is_ok(), "seed")
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  for kinds in [["chat"], ["message"], ["job"], ["chat", "message", "job"]] {
+    for limit in [5, 50] {
+      let plain = builders_search::ReadingStepper::new(dir, "/", Some(kinds), asker, false, builders_search::terms("needle"), limit, 0)
+      w48_finish(plain, db, client)
+      let timed = builders_search::ReadingStepper::new(
+        dir, "/", Some(kinds), asker, false, builders_search::terms("needle"), limit, 0,
+        until_ms=Some(1000L), now_ms=fn() -> Int64 { 0L },
+      )
+      w48_finish(timed, db, client)
+      debug_assert(plain.result_raw().join(",") == timed.result_raw().join(","), kinds.join(",") + " limit " + limit.to_string() + ": ties as unbounded:\n" + plain.result_raw().join(",") + "\n" + timed.result_raw().join(","))
+    }
+  }
+  // Cut after the first window: the newest chats are kept, their ties by thread.
+  let clock = [0L]
+  let cut = builders_search::ReadingStepper::new(
+    dir, "/", Some(["chat"]), asker, false, builders_search::terms("needle"), 5, 0,
+    until_ms=Some(1000L), now_ms=fn() -> Int64 { clock[0] },
+  )
+  let times = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.starts_with("SELECT n, at FROM entries") { times[0] = times[0] + 1 }
+  }))
+  let _ = w48_step_until(cut, db, client, fn() -> Bool { times[0] >= 32 })
+  clock[0] = 1000L
+  w48_finish(cut, db, client)
+  db.set_query_observer(None)
+  let chats = w48_ints(w48_groups(cut.result_raw()), "chat", "thread")
+  debug_assert(chats == [69, 70, 71, 72, 73], "the newest window's chats, by thread: " + cut.result_raw().join(","))
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
