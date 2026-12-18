@@ -1703,10 +1703,9 @@ class MainPlanTest(unittest.TestCase):
         # (what no rule maps runs the jobs whose checkout holds it: a file at the root every job's; one none holds, none)
         out, why = plan_main(["unmapped-root-sentinel.txt"], self.sparse, ok)
         self.assertEqual(out, {k: True for k in ALL_KEYS})
-        # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
-        # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
+        # (every pion-ui.yml job checks out scripts/ or a file inside it in cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
@@ -1784,7 +1783,7 @@ class MainPlanTest(unittest.TestCase):
         out, _ = plan_main(["scripts/brand-new-helper.sh"], self.sparse, ok)
         self.assertEqual(
             {k for k, v in out.items() if v},
-            {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"},
+            set(ALL_KEYS),
         )
 
     def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:

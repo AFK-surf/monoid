@@ -98,6 +98,8 @@ permissions:
   actions: read
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   PIPELINE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
   # The workflow comes from the merge commit. Keep this fallback fixed for heads that predate the manifest.
   # Add suites and change counts only in the checked-out tree.

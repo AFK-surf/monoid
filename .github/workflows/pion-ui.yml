@@ -53,6 +53,7 @@ on:
       - "pion/plugin_sdk/pion.toml"
       - "pion/plugin_sdk/pion.lock"
       - "scripts/native.ts"
+      - "scripts/pion-fetch-retry.sh"
       # (invar's SFDELTA1 decoder the service worker carries, which the web build holds to the pinned invar's)
       - "web/vendor/invar-wasm-delta.mjs"
       - ".node-version"
@@ -98,6 +99,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
 
 jobs:
   plan:
@@ -305,6 +310,7 @@ jobs:
             shared/shapes
             bin/stillfail.ps1
             scripts/native.ts
+            scripts/pion-fetch-retry.sh
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
         run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
@@ -532,10 +538,10 @@ jobs:
           PID_WORDS=$!
           (
             set -euo pipefail
-            "$PIONC" fetch pion/app >/dev/null
-            "$PIONC" fetch pion/ui >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
             # (the organization console's checkouts too: checked and tested beside pion/ui and pion/app on the restored CAS)
-            "$PIONC" fetch pion/org-console >/dev/null
+            bash scripts/pion-fetch-retry.sh "$PIONC" pion/org-console >/dev/null
             # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
             # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; overlapped with pionc fmt --check, read-only on
             # ~/.cache/pion/git so it does not pollute the git cache; what is invar's own told apart: its listener left
@@ -829,6 +835,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -925,7 +932,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
@@ -1163,9 +1170,9 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null &
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null &
           PID_FETCH_APP=$!
-          "$PIONC" fetch pion/client-core >/dev/null &
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/client-core >/dev/null &
           PID_FETCH_CORE=$!
           RC_FETCH=0
           wait "$PID_FETCH_APP" || RC_FETCH=1
@@ -1352,6 +1359,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1448,7 +1456,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard 1/1 \
@@ -1543,6 +1551,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1642,7 +1651,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           (
             set -euo pipefail
@@ -1787,6 +1796,7 @@ jobs:
             pion/sched
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
+            scripts/pion-fetch-retry.sh
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1884,8 +1894,8 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          "$PIONC" fetch pion/rules >/dev/null
-          "$PIONC" fetch pion/sched >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/rules >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/sched >/dev/null
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
           # `set -e` off and go on past a failure)
           (
@@ -2066,6 +2076,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2170,7 +2181,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
@@ -2273,6 +2284,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2376,7 +2388,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "1/1" \
@@ -2474,6 +2486,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2572,7 +2585,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
           # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
           # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
@@ -2677,6 +2690,7 @@ jobs:
             pion/station-main/packages/station_ops
             pion/station-main/packages/station_common
             pion/station-main/packages/station_sys
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2780,7 +2794,7 @@ jobs:
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/fullstack >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/fullstack >/dev/null
           T0="$(date +%s)"
           # (each journey runs its seeds on one core; the journeys share nothing, so they run four at a time)
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/fullstack/packages/sffullstack \
@@ -2865,6 +2879,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2964,7 +2979,7 @@ jobs:
       - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3/4 1/2
 
       - name: Check CAS save budget
@@ -3170,7 +3185,7 @@ jobs:
           # Check out pion.lock's git dependencies before launching either gate so neither writes
           # ~/.cache/pion/git at the same time as the build step's own `pionc fetch pion/app` (cold after a pin change).
           T_A0="$(date +%s)"
-          timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null || timeout 30 "$PREFIX/bin/pionc" fetch pion/app >/dev/null
+          bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc" pion/app >/dev/null
           nohup sh -c 'PIONC="$1" PIONC_JOBS=4 sh pion/app/scripts/check-native-host.sh android "$2/android" > "$2/android-native.log" 2>&1
             rc=$?
             echo "Phase Android arm64 native gate: $(( $(date +%s) - $3 ))s (exit $rc)" >> "$2/android-native.log"
@@ -3448,6 +3463,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3575,8 +3591,8 @@ jobs:
             python pion/app/scripts/win_git_cache.py join
           fi
           if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui > /dev/null
             echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
@@ -3851,6 +3867,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3976,8 +3993,8 @@ jobs:
             python pion/app/scripts/win_git_cache.py join
           fi
           if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
-            "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app > /dev/null
+            bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui > /dev/null
             echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
