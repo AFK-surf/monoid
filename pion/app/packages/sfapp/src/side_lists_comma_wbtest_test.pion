@@ -180,7 +180,7 @@ test "side lists in Comma's look: 收件箱's, the chats', the files' and the se
 }
 
 ///|
-test "side lists in Comma's look: 远程's tabs one line each, 8 in from both sides, 2 apart, round 10; no audit, corner or squeeze fault" {
+test "side lists in Comma's look: 远程's tabs one line each, 8 in from both sides, 2 apart, round as the Arc sidebar's chats' lines (a control's corner); no audit, corner or squeeze fault" {
   let t = sl_desk("place-remote-home", windows=true)
   sfbase::accounts_subs_sync(["acct-a"])
   sfbase::workspace_owner_set("ws1", "acct-a")
@@ -192,7 +192,8 @@ test "side lists in Comma's look: 远程's tabs one line each, 8 in from both si
   sfbase::remote_space_open("ws1", desk) |> ignore
   sfbase::remote_space_select("ws1", a)
   t.run_for(ui::move_most_ms)
-  sl_rows_at(t, "remote", [sfbase::remote_page_title(term), sfbase::remote_page_title(desk)], 40.0, 440.0, sf::side_compact_corner(), sides=true)
+  // (a line each as the Arc sidebar's chats' compact lines are: sfpages' compact_side_corners, a control's corner)
+  sl_rows_at(t, "remote", [sfbase::remote_page_title(term), sfbase::remote_page_title(desk)], 40.0, 440.0, sf::comma_control_corner, sides=true)
   // (what the audit says of a terminal's bar, as main has it, is not the list's: the rest holds)
   sl_clean(t, "remote", collections::arr_filter(sl_audit(t), fn(f) { !(f.starts_with("rule 4:") && f.contains("~/still.fail/station")) }))
 }

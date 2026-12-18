@@ -86,6 +86,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows; the chats' files kept a page a turn down
   `kept_read`, never sorted by SQLite whole. The room counts agents' transcripts alone (`log_bytes`, characters of
   their JSON); letting one go drops only its own cached items.
+- A workspace's records (`ws_records.pion`) are a row each, their tables made as a workspace's records are first read or
+  written, never as the database opens (no schema version), a write touching only the rows it wins: never kept whole
+  as one document, whose every row written read and wrote the workspace's whole.
 - An empty account database is made whole in one outer transaction, each install a savepoint of it so an optional one
   fails alone: no install begins a transaction of its own (a nested `BEGIN` fails).
 

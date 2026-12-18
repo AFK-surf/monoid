@@ -206,24 +206,31 @@ export class WsRecords {
   }
 
   /// What a person reads of `ws` (`GET /ws-records`): the team's rows and their own, of `kinds`; live ones, or with
-  /// `sinceRev` every one changed after it (deletions too). Bounded by WS_RECORDS_READ_MOST: a page of changes cut there
-  /// says its last row's rev, read on from it.
-  read(ws: string, viewer: string, kinds: string[], sinceRev: number | null): { rev: number; viewer: string; rows: WsRecordRow[] } {
+  /// `sinceRev` every one changed after it (deletions too). Bounded by WS_RECORDS_READ_MOST rows read (one more asked
+  /// to know whether there are): a page cut there says `more`, and of changes its last row's rev, read on from it,
+  /// whatever of it the person may see (a page of others' own rows says none of them, and more all the same).
+  read(ws: string, viewer: string, kinds: string[], sinceRev: number | null): { rev: number; viewer: string; rows: WsRecordRow[]; more?: true } {
     let rev = this.rev(ws);
     const rows: WsRecordRow[] = [];
+    let more = false;
     if (kinds.length > 0) {
       const marks = kinds.map(() => "?").join(", ");
-      const raws = (sinceRev === null
-        ? this.db.prepare(`SELECT kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at FROM ws_records WHERE ws = ? AND kind IN (${marks}) AND ((scope = 'team' AND owner = '') OR (scope = 'personal' AND owner = ?)) AND deleted_at IS NULL ORDER BY kind, scope, rank, id LIMIT ${WS_RECORDS_READ_MOST}`).all(ws, ...kinds, viewer)
-        : this.db.prepare(`SELECT kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at FROM ws_records WHERE ws = ? AND rev > ? ORDER BY rev LIMIT ${WS_RECORDS_READ_MOST}`).all(ws, sinceRev)) as Raw[];
-      // (a page of changes cut at the limit: read on from its last, never from the workspace's rev, or what is past it is never read)
-      if (sinceRev !== null && raws.length === WS_RECORDS_READ_MOST) rev = Number(raws[raws.length - 1]!.rev);
+      const asked = WS_RECORDS_READ_MOST + 1;
+      let raws = (sinceRev === null
+        ? this.db.prepare(`SELECT kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at FROM ws_records WHERE ws = ? AND kind IN (${marks}) AND ((scope = 'team' AND owner = '') OR (scope = 'personal' AND owner = ?)) AND deleted_at IS NULL ORDER BY kind, scope, rank, id LIMIT ${asked}`).all(ws, ...kinds, viewer)
+        : this.db.prepare(`SELECT kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at FROM ws_records WHERE ws = ? AND rev > ? ORDER BY rev LIMIT ${asked}`).all(ws, sinceRev)) as Raw[];
+      if (raws.length > WS_RECORDS_READ_MOST) {
+        more = true;
+        raws = raws.slice(0, WS_RECORDS_READ_MOST);
+        // (a page of changes cut at the limit: read on from its last, never from the workspace's rev, or what is past it is never read)
+        if (sinceRev !== null) rev = Number(raws[raws.length - 1]!.rev);
+      }
       for (const r of raws) {
         if (!kinds.includes(r.kind) || !recordSeen(r, viewer)) continue;
         rows.push(rowOf(wireOf(r)));
       }
     }
-    return { rev, viewer, rows };
+    return more ? { rev, viewer, rows, more: true } : { rev, viewer, rows };
   }
 
   /// Every row of `ws` said in short (`wsRecords.digest`): what another station compares with what it keeps.

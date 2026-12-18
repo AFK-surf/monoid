@@ -19,7 +19,7 @@ import { Ways } from "../src/mesh/ways.ts";
 import { WS_RECORDS_SCHEMA, WsRecords, answerRecords, followRecords, levelRecords, tellRecords } from "../src/mesh/ws-records.ts";
 import { recordsRoute } from "../src/mesh/ws-records-routes.ts";
 import {
-  RecordRefusal, organizeByRules, organizeCleaned, organizeInput, rankBetween, ranksBetween, recordFromWire, recordWins,
+  RecordRefusal, WS_RECORDS_READ_MOST, organizeByRules, organizeCleaned, organizeInput, rankBetween, ranksBetween, recordFromWire, recordWins,
 } from "../../shared/ws-records.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
 
@@ -442,4 +442,19 @@ test("a file that cannot be opened is refused its reads and writes alone: made l
   stop();
   s.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a page cut at its limit says more, of changes its last row's rev, whatever of it the asker may see; the rest says none", () => {
+  const s = kept(A);
+  const put = s.records.db.prepare("INSERT INTO ws_records (ws, kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at) VALUES (?, 'remote_folder', ?, ?, ?, 'V', '{\"name\":\"n\"}', 5, 'zz', ?, NULL)");
+  // (a page's worth of another member's own rows, then two of the team's)
+  for (let i = 0; i < WS_RECORDS_READ_MOST; i++) put.run(WS, "personal", "bo@x", `b${i}`, i + 1);
+  put.run(WS, "team", "", "t1", WS_RECORDS_READ_MOST + 1);
+  put.run(WS, "team", "", "t2", WS_RECORDS_READ_MOST + 2);
+  const first = s.records.read(WS, "ana@x", ["remote_folder"], 0);
+  assert.deepEqual([first.rows.length, first.more, first.rev], [0, true, WS_RECORDS_READ_MOST], "none seen, more, its last rev");
+  const rest = s.records.read(WS, "ana@x", ["remote_folder"], first.rev);
+  assert.deepEqual([rest.rows.map((r) => r.id).sort(), rest.more], [["t1", "t2"], undefined], "the rest, no more");
+  assert.equal(s.records.read(WS, "bo@x", ["remote_folder"], null).more, true, "a first read cut says more");
+  s.close();
 });

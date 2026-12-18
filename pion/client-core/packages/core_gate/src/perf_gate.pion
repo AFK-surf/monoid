@@ -512,6 +512,23 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   // (made lazily on first profile_pace write so cold-start open runs zero extra DDL: `profile_pace.pion` `sql_ensure_profile_pace`)
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace (address TEXT PRIMARY KEY, etag TEXT NOT NULL, rev TEXT NOT NULL, from_hour INTEGER NOT NULL, max_hour INTEGER NOT NULL, max_quarter INTEGER NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL)")?
   gs.exec("CREATE TABLE IF NOT EXISTS profile_pace_part (address TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (address, kind))")?
+  // (made as a workspace's records are first asked of: `ws_records.pion` `ws_records_ready`)
+  for ddl in store::WS_RECORDS_TABLES { gs.exec(ddl)? }
+  // (a row's stamp by its whole key under each key asked, the live rows by the workspace's and kinds' key: never the
+  // table scanned, nor a key looked through the table)
+  let plan_of = fn(q : String, params : Array[base_codec::Json]) -> Result[String, String] {
+    let out : Array[String] = []
+    for r in gs.all("EXPLAIN QUERY PLAN " + q, params)? {
+      match cell([r], 0, 3) { base_codec::Json::Str(d) => out.push(d); _ => () }
+    }
+    Ok(out.join(" | "))
+  }
+  let stamps = plan_of(store::WS_RECORD_STAMPS, [base_codec::json_str("ws"), base_codec::json_str("[[\"k\",\"team\",\"\",\"i\"]]")])?
+  ensure(stamps.contains("SEARCH r USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=? AND scope=? AND owner=? AND id=?)") && !stamps.contains("SCAN r"), "ws_record stamps: " + stamps)?
+  let live = plan_of(store::WS_RECORD_LIVE, [base_codec::json_str("ws"), base_codec::json_str("[\"k\"]"), base_codec::json_str("v")])?
+  ensure(live.contains("SEARCH ws_record USING INDEX sqlite_autoindex_ws_record_1 (ws=? AND kind=?)") && !live.contains("SCAN ws_record"), "ws_record live: " + live)?
+  let any = plan_of(store::WS_RECORDS_HAS_ANY, [base_codec::json_str("ws")])?
+  ensure(any.contains("INDEX sqlite_autoindex_ws_record_1 (ws=?)") && !any.contains("SCAN ws_record"), "ws_record any: " + any)?
   // Only present during the bounded copy. Check both ordered range plans against the real shadow.
   gs.exec("SAVEPOINT md_copy_plan")?
   // Both profile tables exist only while the open copies the old arrays.

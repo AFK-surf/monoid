@@ -381,9 +381,16 @@ fn ClientCore::call_cache_clear_all(self : ClientCore, id : Int64) -> Option[pro
   if !self.cache_signed_in() {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
+  // (every workspace's records with them, in its one transaction: store's clear_all_plan; read again of the stations,
+  // what a read begun before is answered taken as none)
   match store::clear_all_kept(self.db) {
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
-    Ok(_) => self.clear_all_held()
+    Ok(plan) => {
+      self.clear_all_held()
+      // (a document from before let go of too, its tables not made yet: what showed it told again all the same, its
+      // stations read again as their links open or they tell of their records)
+      self.ws_records_cleared(read_again=plan.ws_records)
+    }
   }
   self.maint_room_back(all=true)
   self.fill_stop_chats()

@@ -944,7 +944,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "wsRecords" {
     // (the workspace's records changed there: views/ws-records.ts reads what changed since it read last)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
-      self.read_ws_records(st)
+      // (read on till the rev it told is reached: a page it cut short read on even with no word of more)
+      let told = match base_codec::json_get(data, "rev") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+      self.read_ws_records(st, want=told)
     }
   } else if name == "folders" {
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) { self.folders_carry(st) }

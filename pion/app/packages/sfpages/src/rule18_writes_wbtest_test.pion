@@ -91,7 +91,7 @@ test "terminal.end: refused, said; while it goes, its row's × is a ring and pre
       (base.topic_read)(name, params)
     }
   }, call: fn(name, params, done) { calls.push((name, params, done)) } }
-  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "/work", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false, last: true, peek: false }
+  let row : RemoteRow = RemoteRow::{ key: "t/ws1/st1/term-1", station: "ws1/st1", kind: "terminal", id: "term-1", icon: "terminal", title: "work", under: "/work", machine: "", status: "", agent: false, lit: false, mine: false, closable: true, cwd: "/work", watch: false, last: true }
   if remote_row_doing(src, row) { panic("nothing on doing: not ending") }
   remote_row_close(src, "ws1", row)
   if calls.length() != 1 || calls[0].0 != "terminal.end" { panic("terminal.end asked") }

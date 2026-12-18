@@ -126,8 +126,7 @@ fn tape_off() -> Unit {
 pub fn tape_holds(src : sfbase::Source, w : sfbase::Workspace, width : Double) -> Bool {
   let gated = pane_gate_kind(src, w) != .None
   let lit = lit_place()
-  // (远程 with nothing open: its launchpad the pane's whole, as a place with no sidebar)
-  let bare = place_bare(lit) || (lit == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
+  let bare = place_bare(lit)
   !gated && !bare && (sf::layout(width) is sf::Layout::Medium || sf::native_on() || sf::native_able())
 }
 

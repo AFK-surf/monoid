@@ -6861,21 +6861,27 @@ let words_keys : String =
 "web-pages.projects.tag_rename_title\u{1e}" +
 "web-pages.projects.tag_scope_note\u{1e}" +
 "web-pages.remote.agentDriving\u{1e}" +
-"web-pages.remote.arc.all\u{1e}" +
-"web-pages.remote.arc.clear\u{1e}" +
+"web-pages.remote.arc.clearTip\u{1e}" +
 "web-pages.remote.arc.close\u{1e}" +
 "web-pages.remote.arc.empty\u{1e}" +
+"web-pages.remote.arc.emptyPhone\u{1e}" +
 "web-pages.remote.arc.tab\u{1e}" +
 "web-pages.remote.arc.toTab\u{1e}" +
 "web-pages.remote.arc.toWindow\u{1e}" +
-"web-pages.remote.arc.today\u{1e}" +
-"web-pages.remote.arc.windows\u{1e}" +
+"web-pages.remote.connect\u{1e}" +
+"web-pages.remote.connectBrowser\u{1e}" +
+"web-pages.remote.connectDesktop\u{1e}" +
+"web-pages.remote.connectNewTerminal\u{1e}" +
 "web-pages.remote.copyLink\u{1e}" +
 "web-pages.remote.copyUrl\u{1e}" +
+"web-pages.remote.filterNamed\u{1e}" +
 "web-pages.remote.float.many\u{1e}" +
 "web-pages.remote.folders.add\u{1e}" +
 "web-pages.remote.folders.addDesktop\u{1e}" +
+"web-pages.remote.folders.addDesktopHere\u{1e}" +
+"web-pages.remote.folders.addNone\u{1e}" +
 "web-pages.remote.folders.addTerminal\u{1e}" +
+"web-pages.remote.folders.addTerminalHere\u{1e}" +
 "web-pages.remote.folders.apply\u{1e}" +
 "web-pages.remote.folders.create\u{1e}" +
 "web-pages.remote.folders.disconnect\u{1e}" +
@@ -6897,7 +6903,6 @@ let words_keys : String =
 "web-pages.remote.folders.organize\u{1e}" +
 "web-pages.remote.folders.organizeNone\u{1e}" +
 "web-pages.remote.folders.organized\u{1e}" +
-"web-pages.remote.folders.personal\u{1e}" +
 "web-pages.remote.folders.planDrop\u{1e}" +
 "web-pages.remote.folders.planNew\u{1e}" +
 "web-pages.remote.folders.planSays\u{1e}" +
@@ -6905,7 +6910,6 @@ let words_keys : String =
 "web-pages.remote.folders.scopePersonal\u{1e}" +
 "web-pages.remote.folders.scopeTeam\u{1e}" +
 "web-pages.remote.folders.signInRefused\u{1e}" +
-"web-pages.remote.folders.team\u{1e}" +
 "web-pages.remote.folders.toPersonal\u{1e}" +
 "web-pages.remote.folders.toTeam\u{1e}" +
 "web-pages.remote.folders.undo\u{1e}" +
@@ -6927,12 +6931,14 @@ let words_keys : String =
 "web-pages.remote.newBrowserTab\u{1e}" +
 "web-pages.remote.newSession\u{1e}" +
 "web-pages.remote.newViewOn\u{1e}" +
+"web-pages.remote.noCapability\u{1e}" +
 "web-pages.remote.noStations\u{1e}" +
 "web-pages.remote.openChatTerminal\u{1e}" +
 "web-pages.remote.openHereTerminal\u{1e}" +
 "web-pages.remote.openInFiles\u{1e}" +
 "web-pages.remote.openInRemoteBrowser\u{1e}" +
 "web-pages.remote.running\u{1e}" +
+"web-pages.remote.runningBadge\u{1e}" +
 "web-pages.remote.runningCount\u{1e}" +
 "web-pages.remote.sendUrlToChat\u{1e}" +
 "web-pages.remote.showAll\u{1e}" +
@@ -12115,21 +12121,27 @@ let en_packed : String =
 "Rename tag\u{1e}" +
 "Renaming and deleting apply to the unarchived chats this device has synced\u{1e}" +
 "Agent active\u{1e}" +
-"All machines\u{1e}" +
-"Clear\u{1e}" +
+"Close unpinned local tabs (keeps remote sessions running)\u{1e}" +
 "Close tab\u{1e}" +
 "Press ⌘T or open a remote session on the right\u{1e}" +
+"Tap + below to pick a machine and open its desktop, browser or a terminal\u{1e}" +
 "Tab\u{1e}" +
 "Move to remote tabs\u{1e}" +
 "Open in new window\u{1e}" +
-"Today\u{1e}" +
-"Windows\u{1e}" +
+"Connect\u{1e}" +
+"Open Browser\u{1e}" +
+"View Desktop\u{1e}" +
+"New Terminal\u{1e}" +
 "Copy terminal link\u{1e}" +
 "Copy URL\u{1e}" +
-"Remote · {count}\u{1e}" +
+"Filter remote: {named}\u{1e}" +
+"Remote {count}\u{1e}" +
 "Add to this folder\u{1e}" +
 "{station}'s desktop\u{1e}" +
+"Desktop\u{1e}" +
+"No online machine to add from\u{1e}" +
 "Terminal on {station}\u{1e}" +
+"Terminal\u{1e}" +
 "Apply\u{1e}" +
 "Create\u{1e}" +
 "Disconnect\u{1e}" +
@@ -12151,7 +12163,6 @@ let en_packed : String =
 "Organize\u{1e}" +
 "Nothing to organize\u{1e}" +
 "Organized {items} tabs\u{1e}" +
-"My folders\u{1e}" +
 "Leave {title} out\u{1e}" +
 "New\u{1e}" +
 "{folders} new folders, {items} tabs\u{1e}" +
@@ -12159,15 +12170,14 @@ let en_packed : String =
 "Mine\u{1e}" +
 "Team\u{1e}" +
 "A sign-in in progress can't go in a folder\u{1e}" +
-"Team folders\u{1e}" +
 "Make it mine\u{1e}" +
 "Share with the team\u{1e}" +
 "Undo\u{1e}" +
 "Font size\u{1e}" +
 "All\u{1e}" +
 "Mine\u{1e}" +
-"Nothing matches\u{1e}" +
-"Filter machines or sessions\u{1e}" +
+"No machine matches\u{1e}" +
+"Filter machines\u{1e}" +
 "Link copied\u{1e}" +
 "Close window\u{1e}" +
 "{count} in progress\u{1e}" +
@@ -12181,19 +12191,21 @@ let en_packed : String =
 "New browser tab\u{1e}" +
 "New\u{1e}" +
 "New view on {station}\u{1e}" +
+"Remote control unavailable\u{1e}" +
 "No online stations right now\u{1e}" +
 "Open terminal in chat workspace\u{1e}" +
 "Open terminal here\u{1e}" +
 "Open folder in Files\u{1e}" +
 "Open in remote browser\u{1e}" +
 "Open\u{1e}" +
+"Running\u{1e}" +
 "Open ({count})\u{1e}" +
 "Send URL to chat\u{1e}" +
 "Show all\u{1e}" +
 "Show less\u{1e}" +
 "{count} remote open\u{1e}" +
-"Remote · {name}\u{1e}" +
-"Remote waiting to sign in · {name}\u{1e}" +
+"Remote: {name}\u{1e}" +
+"Remote waiting to sign in: {name}\u{1e}" +
 "Switch remote session\u{1e}" +
 "Remote\u{1e}" +
 "Direct\u{1e}" +
@@ -17357,21 +17369,27 @@ let ja_packed : String =
 "タグ名を変更\u{1e}" +
 "名前の変更と削除は、この端末に同期済みのアーカイブされていないチャットに適用されます\u{1e}" +
 "Agent 操作中\u{1e}" +
-"すべてのマシン\u{1e}" +
-"クリア\u{1e}" +
+"ピン留めしていないローカルタブを閉じる（リモートセッションは維持）\u{1e}" +
 "タブを閉じる\u{1e}" +
 "⌘T を押すか、右側でリモートセッションを開きます\u{1e}" +
+"下の ＋ からマシンを選び、デスクトップ・ブラウザ・ターミナルを開きます\u{1e}" +
 "タブ\u{1e}" +
 "リモートのタブに移動\u{1e}" +
 "新しいウィンドウで開く\u{1e}" +
-"今日\u{1e}" +
-"ウィンドウ\u{1e}" +
+"リモート接続\u{1e}" +
+"ブラウザを開く\u{1e}" +
+"デスクトップを表示\u{1e}" +
+"新しいターミナル\u{1e}" +
 "ターミナルのリンクをコピー\u{1e}" +
 "URL をコピー\u{1e}" +
-"リモート · {count}\u{1e}" +
+"リモートを絞り込む：{named}\u{1e}" +
+"リモート {count}\u{1e}" +
 "このフォルダに追加\u{1e}" +
 "{station} のデスクトップ\u{1e}" +
+"デスクトップ\u{1e}" +
+"追加できるオンラインのマシンがありません\u{1e}" +
 "{station} のターミナル\u{1e}" +
+"ターミナル\u{1e}" +
 "適用\u{1e}" +
 "作成\u{1e}" +
 "切断\u{1e}" +
@@ -17393,7 +17411,6 @@ let ja_packed : String =
 "まとめて整理\u{1e}" +
 "整理するタブはありません\u{1e}" +
 "{items} 件を整理しました\u{1e}" +
-"個人フォルダ\u{1e}" +
 "{title} を整理しない\u{1e}" +
 "新規\u{1e}" +
 "フォルダを {folders} 個作成、{items} 件を整理\u{1e}" +
@@ -17401,15 +17418,14 @@ let ja_packed : String =
 "個人\u{1e}" +
 "チーム\u{1e}" +
 "ログイン中のセッションはフォルダに入れられません\u{1e}" +
-"チームフォルダ\u{1e}" +
 "個人フォルダにする\u{1e}" +
 "チームフォルダにする\u{1e}" +
 "元に戻す\u{1e}" +
 "文字サイズ\u{1e}" +
 "すべて\u{1e}" +
 "自分に関係\u{1e}" +
-"一致するものはありません\u{1e}" +
-"マシンやセッションを絞り込む\u{1e}" +
+"一致するマシンはありません\u{1e}" +
+"マシンを絞り込む\u{1e}" +
 "リンクをコピーしました\u{1e}" +
 "ウインドウを閉じる\u{1e}" +
 "{count} 件進行中\u{1e}" +
@@ -17423,19 +17439,21 @@ let ja_packed : String =
 "新規ブラウザタブ\u{1e}" +
 "新規\u{1e}" +
 "{station} で新規ビューを開く\u{1e}" +
+"リモート操作は利用できません\u{1e}" +
 "現在オンラインの Station はありません\u{1e}" +
 "チャットのワークスペースでターミナルを開く\u{1e}" +
 "ここでターミナルを開く\u{1e}" +
 "ファイルでこのフォルダを開く\u{1e}" +
 "リモートブラウザで開く\u{1e}" +
 "開いている\u{1e}" +
+"実行中\u{1e}" +
 "開いている ({count})\u{1e}" +
 "URL をチャットに送る\u{1e}" +
 "すべて表示\u{1e}" +
 "折りたたむ\u{1e}" +
 "{count} 件のリモートが開いています\u{1e}" +
-"リモート · {name}\u{1e}" +
-"リモートのサインイン待ち · {name}\u{1e}" +
+"リモート：{name}\u{1e}" +
+"リモートのサインイン待ち：{name}\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "リモート\u{1e}" +
 "ダイレクト\u{1e}" +
@@ -22599,21 +22617,27 @@ let ko_packed : String =
 "태그 이름 변경\u{1e}" +
 "이름 변경과 삭제는 이 기기에 동기화된 보관되지 않은 대화에 적용됩니다\u{1e}" +
 "Agent 작업 중\u{1e}" +
-"모든 머신\u{1e}" +
-"정리\u{1e}" +
+"고정되지 않은 로컬 탭 닫기 (원격 세션 유지)\u{1e}" +
 "탭 닫기\u{1e}" +
 "⌘T를 누르거나 오른쪽에서 원격 세션을 여세요\u{1e}" +
+"아래 ＋에서 기기를 골라 데스크톱, 브라우저 또는 터미널을 여세요\u{1e}" +
 "탭\u{1e}" +
 "원격 탭으로 이동\u{1e}" +
 "새 창에서 열기\u{1e}" +
-"오늘\u{1e}" +
-"창\u{1e}" +
+"원격 연결\u{1e}" +
+"브라우저 열기\u{1e}" +
+"데스크톱 보기\u{1e}" +
+"새 터미널\u{1e}" +
 "터미널 링크 복사\u{1e}" +
 "URL 복사\u{1e}" +
-"원격 · {count}\u{1e}" +
+"원격 필터: {named}\u{1e}" +
+"원격 {count}\u{1e}" +
 "이 폴더에 추가\u{1e}" +
 "{station} 데스크톱\u{1e}" +
+"데스크톱\u{1e}" +
+"추가할 수 있는 온라인 머신이 없습니다\u{1e}" +
 "{station} 터미널\u{1e}" +
+"터미널\u{1e}" +
 "적용\u{1e}" +
 "만들기\u{1e}" +
 "연결 끊기\u{1e}" +
@@ -22635,7 +22659,6 @@ let ko_packed : String =
 "한 번에 정리\u{1e}" +
 "정리할 탭이 없습니다\u{1e}" +
 "{items}개 정리됨\u{1e}" +
-"내 폴더\u{1e}" +
 "{title} 제외\u{1e}" +
 "새로\u{1e}" +
 "폴더 {folders}개 생성, {items}개 정리\u{1e}" +
@@ -22643,15 +22666,14 @@ let ko_packed : String =
 "개인\u{1e}" +
 "팀\u{1e}" +
 "로그인 중인 세션은 폴더에 넣을 수 없습니다\u{1e}" +
-"팀 폴더\u{1e}" +
 "내 폴더로 전환\u{1e}" +
 "팀 폴더로 전환\u{1e}" +
 "실행 취소\u{1e}" +
 "글자 크기\u{1e}" +
 "전체\u{1e}" +
 "나와 관련\u{1e}" +
-"일치하는 항목 없음\u{1e}" +
-"머신 또는 세션 필터\u{1e}" +
+"일치하는 머신 없음\u{1e}" +
+"머신 필터\u{1e}" +
 "링크 복사됨\u{1e}" +
 "창 닫기\u{1e}" +
 "{count}개 진행 중\u{1e}" +
@@ -22665,19 +22687,21 @@ let ko_packed : String =
 "새 브라우저 탭\u{1e}" +
 "새로 만들기\u{1e}" +
 "{station}에서 새 보기\u{1e}" +
+"원격 제어 불가\u{1e}" +
 "현재 온라인 상태인 Station이 없습니다\u{1e}" +
 "이 대화 워크스페이스에서 터미널 열기\u{1e}" +
 "여기서 터미널 열기\u{1e}" +
 "파일에서 이 폴더 열기\u{1e}" +
 "원격 브라우저에서 열기\u{1e}" +
 "열려 있음\u{1e}" +
+"실행 중\u{1e}" +
 "열려 있음 ({count})\u{1e}" +
 "대화로 URL 보내기\u{1e}" +
 "모두 보기\u{1e}" +
 "접기\u{1e}" +
 "원격 {count}개 열려 있음\u{1e}" +
-"원격 · {name}\u{1e}" +
-"원격 로그인 대기 중 · {name}\u{1e}" +
+"원격: {name}\u{1e}" +
+"원격 로그인 대기 중: {name}\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "원격\u{1e}" +
 "직접 터치\u{1e}" +
@@ -27841,21 +27865,27 @@ let zh_packed : String =
 "重命名标签\u{1e}" +
 "重命名与删除作用于本机已同步、未归档的对话\u{1e}" +
 "Agent 正在操作\u{1e}" +
-"所有机器\u{1e}" +
-"清理\u{1e}" +
+"关闭本地未固定标签（不结束远端进程）\u{1e}" +
 "关闭标签\u{1e}" +
 "按 ⌘T 或在右侧打开远程会话\u{1e}" +
+"点底部 ＋ 选择机器，打开桌面、浏览器或终端\u{1e}" +
 "标签\u{1e}" +
 "收入远程标签栏\u{1e}" +
 "在新窗口打开\u{1e}" +
-"今日打开\u{1e}" +
-"独立窗口\u{1e}" +
+"连接远程\u{1e}" +
+"打开浏览器\u{1e}" +
+"查看桌面\u{1e}" +
+"新建终端\u{1e}" +
 "复制终端链接\u{1e}" +
 "复制网址\u{1e}" +
-"远程 · {count}\u{1e}" +
+"筛选远程：{named}\u{1e}" +
+"远程 {count}\u{1e}" +
 "添加到此文件夹\u{1e}" +
 "{station} 的桌面\u{1e}" +
+"桌面\u{1e}" +
+"没有可添加的在线机器\u{1e}" +
 "{station} 的终端\u{1e}" +
+"终端\u{1e}" +
 "应用\u{1e}" +
 "新建\u{1e}" +
 "断开\u{1e}" +
@@ -27877,7 +27907,6 @@ let zh_packed : String =
 "一键整理\u{1e}" +
 "没有需要整理的标签\u{1e}" +
 "已整理 {items} 项\u{1e}" +
-"个人文件夹\u{1e}" +
 "不整理 {title}\u{1e}" +
 "新建\u{1e}" +
 "新建 {folders} 个文件夹，整理 {items} 项\u{1e}" +
@@ -27885,15 +27914,14 @@ let zh_packed : String =
 "个人\u{1e}" +
 "团队\u{1e}" +
 "登录中的会话不能加入文件夹\u{1e}" +
-"团队文件夹\u{1e}" +
 "转为个人文件夹\u{1e}" +
 "转为团队文件夹\u{1e}" +
 "撤销\u{1e}" +
 "字号\u{1e}" +
 "全部\u{1e}" +
 "与我有关\u{1e}" +
-"没有匹配的会话\u{1e}" +
-"筛选机器或会话\u{1e}" +
+"没有匹配的机器\u{1e}" +
+"筛选机器\u{1e}" +
 "链接已复制\u{1e}" +
 "关闭窗口\u{1e}" +
 "{count} 个进行中\u{1e}" +
@@ -27907,19 +27935,21 @@ let zh_packed : String =
 "新建浏览器标签页\u{1e}" +
 "新建\u{1e}" +
 "在 {station} 新建视图\u{1e}" +
+"暂不支持远程控制\u{1e}" +
 "当前没有在线的 Station\u{1e}" +
 "在此对话目录打开终端\u{1e}" +
 "在此处打开终端\u{1e}" +
 "在文件中打开此目录\u{1e}" +
 "在远程浏览器中打开\u{1e}" +
 "已打开\u{1e}" +
+"运行中\u{1e}" +
 "已打开 ({count})\u{1e}" +
 "将网址发回对话\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
 "已打开 {count} 个远程\u{1e}" +
-"远程 · {name}\u{1e}" +
-"远程等待登录 · {name}\u{1e}" +
+"远程：{name}\u{1e}" +
+"远程等待登录：{name}\u{1e}" +
 "切换远程会话\u{1e}" +
 "远程\u{1e}" +
 "直点\u{1e}" +
@@ -33083,21 +33113,27 @@ let zh_tw_packed : String =
 "重新命名標籤\u{1e}" +
 "重新命名與刪除作用於本機已同步、未封存的對話\u{1e}" +
 "Agent 正在操作\u{1e}" +
-"所有機器\u{1e}" +
-"清理\u{1e}" +
+"關閉本機未釘選分頁（不結束遠端程序）\u{1e}" +
 "關閉標籤\u{1e}" +
 "按 ⌘T 或在右側開啟遠端工作階段\u{1e}" +
+"點底部 ＋ 選擇機器，開啟桌面、瀏覽器或終端機\u{1e}" +
 "標籤\u{1e}" +
 "收入遠端標籤列\u{1e}" +
 "在新視窗開啟\u{1e}" +
-"今日開啟\u{1e}" +
-"獨立視窗\u{1e}" +
+"連線遠端\u{1e}" +
+"開啟瀏覽器\u{1e}" +
+"檢視桌面\u{1e}" +
+"新增終端機\u{1e}" +
 "複製終端機連結\u{1e}" +
 "複製網址\u{1e}" +
-"遠端 · {count}\u{1e}" +
+"篩選遠端：{named}\u{1e}" +
+"遠端 {count}\u{1e}" +
 "新增到此資料夾\u{1e}" +
 "{station} 的桌面\u{1e}" +
+"桌面\u{1e}" +
+"沒有可新增的線上機器\u{1e}" +
 "{station} 的終端\u{1e}" +
+"終端\u{1e}" +
 "套用\u{1e}" +
 "新增\u{1e}" +
 "中斷\u{1e}" +
@@ -33119,7 +33155,6 @@ let zh_tw_packed : String =
 "一鍵整理\u{1e}" +
 "沒有需要整理的標籤\u{1e}" +
 "已整理 {items} 項\u{1e}" +
-"個人資料夾\u{1e}" +
 "不整理 {title}\u{1e}" +
 "新增\u{1e}" +
 "新增 {folders} 個資料夾，整理 {items} 項\u{1e}" +
@@ -33127,15 +33162,14 @@ let zh_tw_packed : String =
 "個人\u{1e}" +
 "團隊\u{1e}" +
 "登入中的工作階段不能加入資料夾\u{1e}" +
-"團隊資料夾\u{1e}" +
 "轉為個人資料夾\u{1e}" +
 "轉為團隊資料夾\u{1e}" +
 "復原\u{1e}" +
 "字級\u{1e}" +
 "全部\u{1e}" +
 "與我有關\u{1e}" +
-"沒有符合的工作階段\u{1e}" +
-"篩選機器或工作階段\u{1e}" +
+"沒有符合的機器\u{1e}" +
+"篩選機器\u{1e}" +
 "連結已複製\u{1e}" +
 "關閉視窗\u{1e}" +
 "{count} 個進行中\u{1e}" +
@@ -33149,19 +33183,21 @@ let zh_tw_packed : String =
 "新增瀏覽器分頁\u{1e}" +
 "新增\u{1e}" +
 "在 {station} 新增檢視\u{1e}" +
+"暫不支援遠端控制\u{1e}" +
 "目前沒有線上的 Station\u{1e}" +
 "在此對話目錄開啟終端機\u{1e}" +
 "在此處開啟終端機\u{1e}" +
 "在檔案中開啟此目錄\u{1e}" +
 "在遠端瀏覽器中開啟\u{1e}" +
 "已開啟\u{1e}" +
+"執行中\u{1e}" +
 "已開啟 ({count})\u{1e}" +
 "將網址傳回對話\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
 "已開啟 {count} 個遠端\u{1e}" +
-"遠端 · {name}\u{1e}" +
-"遠端等待登入 · {name}\u{1e}" +
+"遠端：{name}\u{1e}" +
+"遠端等待登入：{name}\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "遠端\u{1e}" +
 "直點\u{1e}" +
@@ -37101,9 +37137,12 @@ let remote_spaces : ShellSignal[Array[RemoteSpaceState]] = ShellSignal::new(sign
 // (remote_folders.pion: 远程's folders folded, by whose and id; each shell's own, init_window_shell)
 let remote_folded : ShellSignal[Array[String]] = ShellSignal::new(signals::signal([]))
 
+// (which tab each bookmark kept from it holds, as this shell kept it, by account and workspace: remote_folders.pion
+// remote_item_bind)
+let remote_item_binds : ShellSignal[Array[(String, String, String, String)]] = ShellSignal::new(signals::signal([]))
+
 // (remote_folders.pion: whether the workspace 远程 shows has folders, as what shows them last read; each shell's own,
 // init_window_shell)
-let remote_folders_seen : ShellSignal[Bool] = ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
 
 // (remote_folders.pion: the plan of 一键整理 shown before it is applied; each shell's own, init_window_shell)
 let remote_plan_shown : ShellSignal[Option[RemotePlan]] = ShellSignal::new(signals::signal(Option::None))
@@ -37424,7 +37463,7 @@ let init_window_shell : Unit = {
   shell_kept_signal(active_strip_on, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
   shell_kept_signal(remote_spaces, fn() { signals::signal([]) })
   shell_kept_signal(remote_folded, fn() { signals::signal([]) })
-  shell_kept_signal(remote_folders_seen, fn() { signals::signal(false, same=fn(a, b) { a == b }) })
+  shell_kept_signal(remote_item_binds, fn() { signals::signal([]) })
   shell_kept_signal(remote_plan_shown, fn() { signals::signal(Option::None) })
   shell_kept_signal(review, fn() { signals::signal_ref(Option::None) })
   // (the tab over the whole window each shell's own: tab_full.pion; one shell's layer never closes another's)

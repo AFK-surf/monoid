@@ -28,6 +28,7 @@ pub enum Page {
   PreviewFile(String, String, String, String)
   History(ChatRef, String, Option[Int])
   NewChat
+  RemoteConnect
   Place(String)
   Setting(settings::Route)
   Screen(ScreenAt)
@@ -1220,6 +1221,7 @@ pub fn page_kind(p : Page) -> String {
     .PreviewFile(_, _, _, _) => "PreviewFile"
     .History(_, _, _) => "History"
     .NewChat => "NewChat"
+    .RemoteConnect => "RemoteConnect"
     Page::Place(place) => "Place " + place_kind(place)
     .Setting(r) => "Setting " + setting_kind(r)
     Page::Screen(_) => "Screen"

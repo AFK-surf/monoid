@@ -755,8 +755,9 @@ fn filter_glass_rows(shown : String, mine_only? : Bool, archive? : Bool) -> Arra
 
 ///|
 /// 远程's sidebar (lists_side_node's makings) in node `s` as wide as the sidebar, where `at` says the block has it: its
-/// workspace's tabs as a browser's sidebar holds them (sfpages' remote_arc_list_node: 新建或搜索, 已固定, 今日打开 and
-/// 清理, the windows of their own, 所有机器与会话 at its foot) under the sidebar's top row (remote_band_node).
+/// workspace's sessions as a browser's sidebar holds them (sfpages' remote_arc_list_node: 新建 and 与我有关 / 全部, the
+/// folders under 已固定, 已打开 every session open or running a line each) under the sidebar's top row
+/// (remote_band_node).
 fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
   let list_at = side_list_at(signals::untracked(at))
   let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id }) }
@@ -792,18 +793,16 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    // (新建或搜索 where 新建对话 stands over the chats' lists: on the window's buttons' line, as a band's row is high)
-    let find_top = fn() {
-      let b = side_band_at(at(), true)
-      b.brand + band_new_top + (if b.tape { band_new_tape_over(at=b) } else { 0.0 })
-    }
+    // (under the band as the chats' lists are under theirs (lists_band_node's 新建对话): its 新建 row's room over them,
+    // held all the way on the block's way)
+    let arc_top = fn() { remote_arc_band_h(side_band_at(at(), true)) }
     // (the new 远程's tabs where 实验性功能's remoteWorkspace is on, else each station under its heading, its rows opening
     // tabs of the workbench beside it, as it was)
     list.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
       // (over all of the list's room as the list is, so what changes in it is laid out within it alone)
       b.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
       if on {
-        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=find_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
       } else {
         sfpages::remote_list_node(b, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
       }
@@ -812,7 +811,7 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
   |> ignore
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-    remote_band_node(o, at, ground?=ground)
+    remote_band_node(o, src, tips, ws, at, ground?=ground)
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
 }
@@ -827,9 +826,20 @@ fn remote_band_h(at : BandAt) -> Double {
 }
 
 ///|
+/// The room 远程's list (实验性功能's remoteWorkspace on) leaves over it, as the chats' lists leave under their band
+/// (band_h, with no 待处理 nor filter bar): the top row, 新建's row and its room over and under it.
+fn remote_arc_band_h(at : BandAt) -> Double {
+  at.brand + sf::band_row_h() + (if at.tape { band_new_top + side_new_under + band_new_tape_over(at=at) } else { band_pane_top(at=at) + band_pane_under(at=at) })
+}
+
+///|
 /// What covers the remote list's top (lists_band_node's ground) in `o`, where `at` says the block has it: on the
-/// sidebar's own ground, its top row (the window's buttons' row, dragging it).
-fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+/// sidebar's own ground, its top row (the window's buttons' row, dragging it); where 实验性功能's remoteWorkspace is
+/// on, 新建 and 与我有关 / 全部 under it as 新建对话 and the filter stand over the chats' lists (lists_band_node), fixed
+/// over the list, which goes under them.
+fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : () -> String, at : () -> SideAt, ground? : () -> Int64) -> Unit {
+  let list_at = side_list_at(signals::untracked(at))
+  let arc = fn() { sfbase::remote_workspace_on(src) }
   o.box(fn(band) {
     let band_bg = fn() {
       let a = at()
@@ -842,7 +852,17 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
         a.ground
       }
     }
-    band.fades(.Is((0.0, 0.0, 0.0, 14.0)), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+    // (as the chats' band fades into their list: its last pixels on the sidebar's colour)
+    band.fades(.By(fn() {
+      let a = side_band_at(at(), false)
+      if !arc() {
+        (0.0, 0.0, 0.0, 14.0)
+      } else {
+        let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
+        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
+        (0.0, 0.0, 0.0, sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0)))
+      }
+    }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
       .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")
@@ -852,12 +872,20 @@ fn remote_band_node(o : view::View, at : () -> SideAt, ground? : () -> Int64) ->
       signals::untracked(fn() { scrim.pointed() }) |> ignore
       scrim.ground(.By(fn() {
         let a = at()
-        if side_glass_scrim_active(a, scrim) || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
+        if side_glass_scrim_active(a, scrim) || arc() || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
       }), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
     side_top_node(band, fn() { at().brand })
+    band.show(at_once=true, arc, fn(line) {
+      line.drawn_clear_of(band) |> ignore
+      sf::style_node(line, fn() {
+        let a = side_band_at(at(), false)
+        if a.tape { band_new_tape(at=a) } else { band_new_pane(at=a) }
+      }, loc="src/sfdesk/side_node.pion@stillfail")
+      sfpages::remote_band_new_node(line, src, ws, list_at, tips, on_pick=show_page)
+    }, loc="src/sfdesk/side_node.pion@stillfail")
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
 }

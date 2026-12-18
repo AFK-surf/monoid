@@ -375,7 +375,8 @@ pub fn page_reads(src : Source, ws : String, p : Page, wide : Bool) -> OpenReads
     // in them are the wide frame's own, sfdesk's pane_opens)
     // (a place of the rail's that is a settings' page: that page's; the stations' and the profiles' with what is picked
     // in them are the wide frame's own, sfdesk's pane_opens)
-    Page::Place("remote") => {
+    // (连接远程, a phone's page of 远程's machines: what 远程's own reads of them)
+    Page::Place("remote") | .RemoteConnect => {
       let terms_on = (src.asks_terminals)()
       OpenReads::{
         // (the prefs too: 实验性功能's remoteWorkspace says which 远程 is drawn; the wide frame's workbench's tabs, as it

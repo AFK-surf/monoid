@@ -1,0 +1,374 @@
+// A workspace's records as its stations keep them (the core's `wsRecords`, sync's cc_ws_records.pion), a row each:
+// `ws_record` every row by its key (deletions too, as tombstones the stations settle by), `ws_record_rev` how far each
+// station was read, `ws_record_meta` who the person is for their own rows. Made as a workspace's records are first
+// written, never as the database opens (no schema version, nothing an open of a chat or of the account writes);
+// a workspace's rows kept before as one document (`workspace_pref(ws, "wsRecords")`: `{rows, viewer, revs}`) are moved
+// in as its records are first written here, in the transaction of what wrote, and that document let go of (read as it
+// stands till then: a read writes nothing).
+// A write touches the rows it wins alone, never the workspace's whole.
+
+import "base_codec"
+import "shell"
+import "sql"
+import "ws_records"
+
+/// The tables, each made where it is not (`ws_records_ready`).
+pub let WS_RECORDS_TABLES : Array[String] = [
+  "CREATE TABLE IF NOT EXISTS ws_record (ws TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, rank TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, deleted_at INTEGER, PRIMARY KEY (ws, kind, scope, owner, id))",
+  "CREATE TABLE IF NOT EXISTS ws_record_rev (ws TEXT NOT NULL, station TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (ws, station)) WITHOUT ROWID",
+  "CREATE TABLE IF NOT EXISTS ws_record_meta (ws TEXT NOT NULL PRIMARY KEY, viewer TEXT NOT NULL) WITHOUT ROWID",
+]
+
+/// The workspace's document the rows were kept in before.
+pub let WS_RECORDS_FORMER_PREF : String = "wsRecords"
+
+/// What is kept of the rows of `keys` (a JSON array of `[kind, scope, owner, id]`): each one's key parts and stamp.
+pub let WS_RECORD_STAMPS : String = "SELECT r.kind, r.scope, r.owner, r.id, r.updated_at, r.updated_by FROM json_each(?2) AS k CROSS JOIN ws_record AS r ON r.ws = ?1 AND r.kind = json_extract(k.value, '$[0]') AND r.scope = json_extract(k.value, '$[1]') AND r.owner = json_extract(k.value, '$[2]') AND r.id = json_extract(k.value, '$[3]')"
+
+/// Rows put whole over what is kept of them, a row the same writing nothing (a JSON array of rows as the stations say them).
+pub let WS_RECORD_PUT : String = "INSERT INTO ws_record (ws, kind, scope, owner, id, rank, body, updated_at, updated_by, deleted_at) SELECT ?1, json_extract(r.value, '$.kind'), json_extract(r.value, '$.scope'), json_extract(r.value, '$.owner'), json_extract(r.value, '$.id'), json_extract(r.value, '$.rank'), json(json_extract(r.value, '$.body')), json_extract(r.value, '$.updatedAt'), json_extract(r.value, '$.updatedBy'), json_extract(r.value, '$.deletedAt') FROM json_each(?2) AS r WHERE true ON CONFLICT(ws, kind, scope, owner, id) DO UPDATE SET rank = excluded.rank, body = excluded.body, updated_at = excluded.updated_at, updated_by = excluded.updated_by, deleted_at = excluded.deleted_at WHERE ws_record.rank IS NOT excluded.rank OR ws_record.body IS NOT excluded.body OR ws_record.updated_at IS NOT excluded.updated_at OR ws_record.updated_by IS NOT excluded.updated_by OR ws_record.deleted_at IS NOT excluded.deleted_at"
+
+/// The live rows of kinds `?2` (a JSON array) the team's or the person `?3`'s, by their key (the topic orders them
+/// with what is on its way over them: sync's cc_ws_records.pion).
+pub let WS_RECORD_LIVE : String = "SELECT kind, scope, owner, id, rank, body, updated_at FROM ws_record WHERE ws = ?1 AND kind IN (SELECT value FROM json_each(?2)) AND (scope = 'team' OR (scope = 'personal' AND owner = ?3)) AND deleted_at IS NULL"
+
+pub let WS_RECORD_REV_GET : String = "SELECT rev FROM ws_record_rev WHERE ws = ? AND station = ?"
+
+pub let WS_RECORD_REV_PUT : String = "INSERT INTO ws_record_rev (ws, station, rev) VALUES (?1, ?2, ?3) ON CONFLICT(ws, station) DO UPDATE SET rev = excluded.rev WHERE ws_record_rev.rev IS NOT excluded.rev"
+
+pub let WS_RECORD_VIEWER_GET : String = "SELECT viewer FROM ws_record_meta WHERE ws = ?"
+
+pub let WS_RECORD_VIEWER_PUT : String = "INSERT INTO ws_record_meta (ws, viewer) VALUES (?1, ?2) ON CONFLICT(ws) DO UPDATE SET viewer = excluded.viewer WHERE ws_record_meta.viewer IS NOT excluded.viewer"
+
+pub let WS_RECORDS_HAS_ANY : String = "SELECT 1 FROM ws_record WHERE ws = ? LIMIT 1"
+
+pub let WS_RECORDS_QUERY_ONLY : String = "SELECT query_only FROM pragma_query_only"
+
+/// What a workspace taken out of the account lets go of (sync's membership_drop.pion), each where its table stands.
+pub let WS_RECORD_TABLES_OF_WS : Array[String] = ["ws_record", "ws_record_rev", "ws_record_meta"]
+
+/// One kept row: its key's parts, its rank, body (JSON text), stamp and deletion.
+pub struct WsRecordKept {
+  pub kind : String
+  pub realm : String
+  pub owner : String
+  pub id : String
+  pub rank : String
+  pub body : String
+  pub updated_at : Int64
+}
+
+/// Whether `ws_record` stands, of the schema's own table by its name (`pragma_table_info`), never `sqlite_master`
+/// scanned whole.
+pub let WS_RECORDS_MADE : String = "SELECT 1 FROM pragma_table_info('ws_record') LIMIT 1"
+
+/// Whether the tables stand: asked of SQLite each time, never held beside it (a rolled-back step, a savepoint's
+/// too, may have taken them back with it).
+pub fn ws_records_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORDS_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// What `ws` kept as one document before (`WS_RECORDS_FORMER_PREF`), read and held to its shape whole: its rows (each
+/// one whole, held by its own key: its key, rank, body, stamp), who the person is and the stations it read. None where
+/// none is kept; `Err` where one is that is not of its shape, which is never taken as none (nothing moved of it,
+/// nothing written over it). How far it read each station is not taken: a station it read is read again from its first
+/// change (`ws_records_ready` keeps it at 0), so what it deleted meanwhile, or what an older core cut short, is read.
+pub struct WsFormer {
+  pub rows : Array[base_codec::Json]
+  pub viewer : String
+  pub stations : Array[String]
+}
+
+pub fn ws_records_former(db : sql::Sql, ws : String) -> sql::SqlResult[Option[WsFormer]] {
+  let raw = match get_workspace_pref(db, ws, WS_RECORDS_FORMER_PREF) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(r)) => r
+  }
+  let bad = fn(why : String) -> sql::SqlResult[Option[WsFormer]] {
+    sql::SqlResult::Err(shell::ShellError::{ message: "ws_records: the former document " + why })
+  }
+  let fields = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(f)) => f
+    _ => return bad("is not an object")
+  }
+  let former = base_codec::Json::Obj(fields)
+  let rows : Array[base_codec::Json] = []
+  match base_codec::json_get(former, "rows") {
+    // (only one that says nothing at all says no rows: one saying who or what it read says them too)
+    None => if !fields.is_empty() { return bad("has no rows") }
+    Some(base_codec::Json::Obj(held)) => {
+      for f in held {
+        if !wsr_whole(f.1) { return bad("holds a row not of its shape") }
+        if f.0 != ws_records::record_key(wsr_text(f.1, "kind"), wsr_text(f.1, "scope"), wsr_text(f.1, "owner"), wsr_text(f.1, "id")) {
+          return bad("holds a row under another's key")
+        }
+        rows.push(f.1)
+      }
+    }
+    Some(_) => return bad("has rows that are not an object")
+  }
+  let viewer = match base_codec::json_get(former, "viewer") {
+    None => ""
+    Some(base_codec::Json::Str(v)) => v
+    Some(_) => return bad("has a viewer that is not words")
+  }
+  let stations : Array[String] = []
+  match base_codec::json_get(former, "revs") {
+    None => ()
+    Some(base_codec::Json::Obj(revs)) => {
+      for r in revs {
+        match r.1 {
+          base_codec::Json::Num(n, _) if n == n.floor() && n >= 0.0 => stations.push(r.0)
+          _ => return bad("has a rev that is not a count")
+        }
+      }
+    }
+    Some(_) => return bad("has revs that are not an object")
+  }
+  sql::SqlResult::Ok(Some(WsFormer::{ rows, viewer, stations }))
+}
+
+// (a row as the stations say it, whole: its key's four words, its rank, body, stamp, and a deletion's moment where it
+// has one)
+fn wsr_whole(r : base_codec::Json) -> Bool {
+  let words = fn(k : String) { base_codec::json_get(r, k) is Some(base_codec::Json::Str(_)) }
+  let realm = wsr_text(r, "scope")
+  words("kind") && words("owner") && words("id") && words("rank") && words("updatedBy") && (realm == "team" || realm == "personal") &&
+  base_codec::json_get(r, "body") is Some(base_codec::Json::Obj(_)) && base_codec::json_get(r, "updatedAt") is Some(base_codec::Json::Num(_, _)) &&
+  (match base_codec::json_get(r, "deletedAt") { None | Some(base_codec::Json::Num(_, _)) => true; _ => false })
+}
+
+/// The tables made where they are not, and the rows `ws` kept as one document moved into them (where they win) with
+/// who the person is (where none is said), that document let go of, all in `b`'s transaction: nothing of it held in
+/// memory, so whatever of it a rollback takes back is made again the next time. A document not of its shape stops it
+/// whole (`ws_records_former`). Only a write asks it: a read reads what stands (`ws_records_live_read`).
+pub fn ws_records_ready(b : sql::Burst, ws : String, wins : (Int64, String, Option[(Int64, String)]) -> Bool) -> sql::SqlResult[Unit] {
+  let db = b.db
+  let former = match ws_records_former(db, ws) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(f) => f
+  }
+  match ws_records_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) => {
+      for ddl in WS_RECORDS_TABLES {
+        match b.exec(ddl) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+  }
+  match former {
+    None => sql::SqlResult::Ok(())
+    Some(f) => {
+      match ws_records_put_winners(b, ws, f.rows, wins) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      // (each station it read read again from its first change, its deletions too: never only its live rows, which
+      // would leave a row it deleted meanwhile kept here for good)
+      for st in f.stations {
+        match ws_record_rev(db, ws, st) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(_)) => ()
+          sql::SqlResult::Ok(None) =>
+          match ws_record_rev_put(b, ws, st, 0L) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+      }
+      if f.viewer != "" {
+        match ws_record_viewer(db, ws) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(_)) => ()
+          sql::SqlResult::Ok(None) =>
+          match ws_record_viewer_put(b, ws, f.viewer) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+      }
+      delete_workspace_pref_in_burst(b, ws, WS_RECORDS_FORMER_PREF)
+    }
+  }
+}
+
+fn wsr_text(row : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(row, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+/// What is kept of `rows`' keys (rows as the stations say them): each one's stamp (`updatedAt`, `updatedBy`), by
+/// `ws_records::record_key`; one statement, whatever the workspace holds.
+pub fn ws_record_stamps(db : sql::Sql, ws : String, rows : Array[base_codec::Json]) -> sql::SqlResult[Map[String, (Int64, String)]] {
+  let out : Map[String, (Int64, String)] = Map::new()
+  if rows.is_empty() { return sql::SqlResult::Ok(out) }
+  let keys : Array[base_codec::Json] = []
+  for r in rows {
+    keys.push(base_codec::json_arr([
+      base_codec::json_str(wsr_text(r, "kind")), base_codec::json_str(wsr_text(r, "scope")), base_codec::json_str(wsr_text(r, "owner")),
+      base_codec::json_str(wsr_text(r, "id")),
+    ]))
+  }
+  match db.all(WS_RECORD_STAMPS, params=[base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      for r in found {
+        out.set(ws_records::record_key(sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 2), sql::col_text(r, 3)), (sql::col_int64(r, 4), sql::col_text(r, 5)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// `rows` (as the stations say them, each whole and of its shape) put over what is kept of them, in one statement.
+pub fn ws_record_put_rows(b : sql::Burst, ws : String, rows : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+  if rows.is_empty() { return sql::SqlResult::Ok(()) }
+  match b.run(WS_RECORD_PUT, params=[base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rows)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Of `rows`, those later than what is kept of them (by `wins`: the stations' rule, ws_records' `record_wins`) put;
+/// how many.
+pub fn ws_records_put_winners(b : sql::Burst, ws : String, rows : Array[base_codec::Json], wins : (Int64, String, Option[(Int64, String)]) -> Bool) -> sql::SqlResult[Int] {
+  let kept = match ws_record_stamps(b.db, ws, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
+  let won : Array[base_codec::Json] = []
+  // (a row said twice: the later of them, as kept would be after the first)
+  let seen : Map[String, (Int64, String)] = Map::new()
+  for r in rows {
+    let key = ws_records::record_key(wsr_text(r, "kind"), wsr_text(r, "scope"), wsr_text(r, "owner"), wsr_text(r, "id"))
+    let at = match base_codec::json_get(r, "updatedAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+    let by = wsr_text(r, "updatedBy")
+    let cur = match seen.get(key) { Some(s) => Some(s); None => kept.get(key) }
+    if wins(at, by, cur) {
+      won.push(r)
+      seen.set(key, (at, by))
+    }
+  }
+  match ws_record_put_rows(b, ws, won) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(won.length())
+  }
+}
+
+/// How far station `station` of `ws` was read (its rev), None where it never was.
+pub fn ws_record_rev(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[Int64]] {
+  match db.all(WS_RECORD_REV_GET, params=[base_codec::json_str(ws), base_codec::json_str(station)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some(sql::col_int64(rows[0], 0)) })
+  }
+}
+
+/// Whether `ws` keeps any row (deleted ones too), by its key's first part alone.
+pub fn ws_records_has_any(db : sql::Sql, ws : String) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORDS_HAS_ANY, params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether the database takes writes now: not opened read only (a newer program's) nor turned so since
+/// (`PRAGMA query_only`).
+pub fn ws_records_writable(db : sql::Sql) -> sql::SqlResult[Bool] {
+  if db.is_read_only() { return sql::SqlResult::Ok(false) }
+  match db.all(WS_RECORDS_QUERY_ONLY) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.is_empty() || sql::col_int64(rows[0], 0) == 0L)
+  }
+}
+
+pub fn ws_record_rev_put(b : sql::Burst, ws : String, station : String, rev : Int64) -> sql::SqlResult[Unit] {
+  match b.run(WS_RECORD_REV_PUT, params=[base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_int64(rev)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Who the person is for their own rows of `ws`, as a station said, None where none did.
+pub fn ws_record_viewer(db : sql::Sql, ws : String) -> sql::SqlResult[Option[String]] {
+  match db.all(WS_RECORD_VIEWER_GET, params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some(sql::col_text(rows[0], 0)) })
+  }
+}
+
+pub fn ws_record_viewer_put(b : sql::Burst, ws : String, viewer : String) -> sql::SqlResult[Unit] {
+  match b.run(WS_RECORD_VIEWER_PUT, params=[base_codec::json_str(ws), base_codec::json_str(viewer)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// The live rows of `ws` of `kinds` that are the team's or `viewer`'s own, by their key.
+pub fn ws_records_live(db : sql::Sql, ws : String, kinds : Array[String], viewer : String) -> sql::SqlResult[Array[WsRecordKept]] {
+  let ks : Array[base_codec::Json] = []
+  for k in kinds { ks.push(base_codec::json_str(k)) }
+  match db.all(WS_RECORD_LIVE, params=[base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ks))), base_codec::json_str(viewer)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[WsRecordKept] = []
+      for r in rows {
+        out.push(WsRecordKept::{
+          kind: sql::col_text(r, 0), realm: sql::col_text(r, 1), owner: sql::col_text(r, 2), id: sql::col_text(r, 3), rank: sql::col_text(r, 4),
+          body: sql::col_text(r, 5), updated_at: sql::col_int64(r, 6),
+        })
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+// What a page reads of `ws` writes nothing (a database read only too): its document from before where it was not
+// moved yet, else the tables where they stand, else none.
+
+/// The live rows of `ws` of `kinds` the team's or `viewer`'s own, `seen` saying which are (ws_records' `record_seen`).
+pub fn ws_records_live_read(db : sql::Sql, ws : String, kinds : Array[String], viewer : String, seen : (String, String, String) -> Bool) -> sql::SqlResult[Array[WsRecordKept]] {
+  match ws_records_former(db, ws) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(f)) => {
+      let out : Array[WsRecordKept] = []
+      for r in f.rows {
+        if base_codec::json_get(r, "deletedAt") is Some(_) || !kinds.contains(wsr_text(r, "kind")) || !seen(wsr_text(r, "scope"), wsr_text(r, "owner"), viewer) {
+          continue
+        }
+        out.push(WsRecordKept::{
+          kind: wsr_text(r, "kind"), realm: wsr_text(r, "scope"), owner: wsr_text(r, "owner"), id: wsr_text(r, "id"), rank: wsr_text(r, "rank"),
+          body: base_codec::json_stringify(base_codec::json_get(r, "body").unwrap_or(base_codec::json_obj([]))),
+          updated_at: match base_codec::json_get(r, "updatedAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L },
+        })
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Ok(None) =>
+    match ws_records_made(db) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(false) => sql::SqlResult::Ok([])
+      sql::SqlResult::Ok(true) => ws_records_live(db, ws, kinds, viewer)
+    }
+  }
+}
+
+/// Who the person is for their own rows of `ws`, as a station said, None where none did (writing nothing).
+pub fn ws_records_viewer_read(db : sql::Sql, ws : String) -> sql::SqlResult[Option[String]] {
+  match ws_records_former(db, ws) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(f)) => sql::SqlResult::Ok(if f.viewer != "" { Some(f.viewer) } else { None })
+    sql::SqlResult::Ok(None) =>
+    match ws_records_made(db) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(false) => sql::SqlResult::Ok(None)
+      sql::SqlResult::Ok(true) => ws_record_viewer(db, ws)
+    }
+  }
+}

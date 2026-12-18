@@ -114,7 +114,12 @@ struct RemoteRow {
   id : String
   icon : String
   title : String
+  /// What it says of itself (its site, its folder, how it stands), how it stands beside that (`status`: an agent
+  /// driving it, who types in it) and its machine's name where it is said (`machine`), each in a slot of its own as
+  /// it is drawn (arc_line_row_node's slots), never joined into one line that cuts what matters first.
   under : String
+  status : String
+  machine : String
   agent : Bool
   lit : Bool
   mine : Bool
@@ -122,7 +127,6 @@ struct RemoteRow {
   cwd : String
   watch : Bool
   last : Bool
-  peek : Bool
 }
 
 ///|
@@ -142,7 +146,7 @@ fn remote_screen_line(sv : Option[codec::Json]) -> String {
 }
 
 ///|
-/// Station `address`'s rows (its card's on remote_hub_node): its displays and simulators, then its browser's tabs, then the terminals
+/// Station `address`'s rows (what runs on it, 远程's list's: remote_arc_node): its displays and simulators, then its browser's tabs, then the terminals
 /// open on it (where the app asks for them, `asks_t`).
 fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me? : String) -> Array[RemoteRow] {
   let me_low = sf::lower(me.unwrap_or(""))
@@ -174,6 +178,8 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       title: title,
       // (a simulator's what it is, never its size and that no one watches it: its title names the device, and a card's
       // line after its machine's name has room for little more; a display's its size, as the core says it)
+      machine: "",
+      status: "",
       under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sf::t("core-views.screen.kind.simulator") } else { remote_screen_line(sv) },
       agent: agent,
       lit: false,
@@ -182,7 +188,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       cwd: "",
       watch: false,
       last: false,
-      peek: settings::flag(sv, "peek"),
     })
   }
   for sc in screens {
@@ -203,8 +208,10 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
         sf::t("core-views.screen.kind.browser")
       }
     }
-    let under = if agent {
-      if site != "" { agent_said + " · " + site } else { agent_said }
+    let under = if agent && site == "" {
+      agent_said
+    } else if agent {
+      site
     } else if sfbase::window_has_screen(address, id) {
       sf::t("web-pages.remote.live.window")
     } else if site != "" {
@@ -224,6 +231,8 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       icon: "web",
       title: title,
       under: under,
+      machine: "",
+      status: if agent && site != "" { agent_said } else { "" },
       agent: agent,
       lit: false,
       // (a tab of the person's own, as the station says (userTab, its `browser:u_` id, as screen.pion's
@@ -233,7 +242,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       cwd: "",
       watch: false,
       last: false,
-      peek: settings::flag(sv, "peek"),
     })
   }
   if asks_t {
@@ -257,7 +265,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       // (never its title again, nor nothing: the folder whole where its name is only its last part, who types beside
       // it; else who types, else who opened it)
       let under = if cwd != "" && cwd != title {
-        if typing != "" { cwd + " · " + typing } else { cwd }
+        cwd
       } else if typing != "" {
         typing
       } else {
@@ -274,6 +282,9 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
         icon: "terminal",
         title: title,
         under: under,
+        machine: "",
+        // (who types beside its folder, in a slot of its own)
+        status: if cwd != "" && cwd != title && !sfbase::window_has_terminal(address, id) { typing } else { "" },
         agent: false,
         lit: false,
         // (opened by the person, as the station says by their address: byEmail)
@@ -282,7 +293,6 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
         cwd: cwd,
         watch: watch,
         last: false,
-        peek: false,
       })
     }
   }
@@ -579,19 +589,18 @@ fn remote_new_browser_view(src : sfbase::Source, address : String) -> Unit {
 // moved to 00_init_order.pion: remote_dot
 
 ///|
-/// What is open now (remote_hub_node's 正在打开, the sidebar's foot and a phone's strip): each window of this run
+/// What is open now (远程's list's 已打开, a phone's strip): each window of this run
 /// beside its first that shows a station's screen or a terminal (sfbase's open_remote_windows), then 远程's tabs
 /// (sfbase's remote_space_all), as rows: its mark (a sign-in's, an agent's in the accent), its name, how it stands
 /// (等待登录, Agent 操控中, 独立窗口, 标签); pressed, its window to the front or its tab shown; its × closing it.
 fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Array[RemoteRow] {
   let rows : Array[RemoteRow] = []
-  // (its station's name before how it stands, where it is known: Willow · 等待登录)
-  let from = fn(station : String, state : String) {
-    let name = match name_of {
+  // (its station's name beside how it stands, where it is known: 等待登录 on Willow, each in its own slot)
+  let name_at = fn(station : String) {
+    match name_of {
       Some(f) => f(station)
       Option::None => ""
     }
-    if name != "" { name + " · " + state } else { state }
   }
   let row = fn(kind : String, id : String, p : sfbase::Page) {
     let (station, agent) = match p {
@@ -600,7 +609,7 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       _ => ("", false)
     }
     let signing_in = p is sfbase::Page::Screen(a) && a.until_gone
-    let under = from(station, if signing_in {
+    let under = (if signing_in {
       sf::t("web-pages.remote.live.signIn")
     } else if agent {
       sf::t("web-pages.remote.agentDriving")
@@ -617,6 +626,8 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       icon: sfbase::remote_page_icon(p),
       title: sfbase::remote_page_title(p),
       under: under,
+      machine: name_at(station),
+      status: "",
       agent: false,
       lit: signing_in || agent,
       mine: true,
@@ -624,7 +635,6 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       cwd: "",
       watch: false,
       last: false,
-      peek: false,
     })
   }
   for w in sfbase::open_remote_windows() {
@@ -678,4 +688,67 @@ fn remote_close_label(r : RemoteRow) -> String {
     "terminal" => sf::t("web-pages.terminal.end")
     _ => sf::t("web-pages.screen.closeTab")
   }
+}
+
+///|
+/// A machine's name in a slot of its own in `p` (`name`, in `look`), shown where it is said, beside a title: as wide as
+/// it is up to remote_under_machine_most, cut there, never squeezed by what is beside it.
+fn remote_machine_slot(p : view::View, name : () -> String, look : () -> ui::TextStyle, lead? : Double) -> Unit {
+  let lead = lead.unwrap_or(0.0)
+  p.show(fn() { name() != "" }, fn(s) {
+    if lead > 0.0 { s.margin(.Is((lead, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_node.pion@stillfail") |> ignore }
+    s.shrink(.Is(0.0), loc="src/sfpages/remote_node.pion@stillfail").max_width(.Is(Some(remote_under_machine_most)), loc="src/sfpages/remote_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+    sf::words_node(s, name, look, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/remote_node.pion@stillfail")
+}
+
+///|
+/// The widest a machine's name is shown beside a title.
+let remote_under_machine_most : Double = 88.0
+
+///|
+/// A row's × in `k` (`label` read out, its tip in `tips`; pressed, `press`; `disabled`, faded and taking no
+/// press): a pointer's the library's icon button, row_key_side round. A finger's one button pressed in as wide and
+/// high as a finger takes (remote_key_reach: 44, Android's 48) about it, its face the same × in its middle lit under
+/// the press, standing where a pointer's does (`out` past its end; `end_room` the most it may reach past it there, the
+/// rest of its room before it, so nothing of it is cut by a card): what is past the face pressed as the face is, never
+/// what it stands on.
+fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Unit, tips : sf::TipLayer, out? : Double, end_room? : Double, disabled? : () -> Bool) -> Unit {
+  let out = out.unwrap_or(0.0)
+  let disabled = disabled.unwrap_or(fn() { false })
+  if !signals::untracked(remote_key_finger) {
+    if out != 0.0 { k.margin(.Is((0.0, 0.0, -out, 0.0)), loc="src/sfpages/remote_node.pion@stillfail") |> ignore }
+    sf::icon_button_node(k, "close", label, press, tips=tips, size=row_key_side, icon_size=row_icon, disabled=disabled, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+    return
+  }
+  let reach = remote_key_reach()
+  let past = (reach - row_key_side) / 2.0
+  let end_past = match end_room { Some(r) if r < past => r; _ => past }
+  let start_past = reach - row_key_side - end_past
+  let key = sf::action_box_node(k, label, fn(_) { if !signals::untracked(disabled) { press() } }, fn(b) {
+    b
+    .row(.Is(true), loc="src/sfpages/remote_node.pion@stillfail")
+    .width(.Is(Some(reach)), loc="src/sfpages/remote_node.pion@stillfail")
+    .height(.Is(Some(reach)), loc="src/sfpages/remote_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
+    .padding(.Is((start_past, 0.0, end_past, 0.0)), loc="src/sfpages/remote_node.pion@stillfail")
+    .margin(.Is((-start_past, -past, -end_past - out, -past)), loc="src/sfpages/remote_node.pion@stillfail")
+    .alpha(.By(fn() { if disabled() { 0.45 } else { 1.0 } }), loc="src/sfpages/remote_node.pion@stillfail")
+    |> ignore
+    b.box(fn(f) {
+      f
+      .row(.Is(true), loc="src/sfpages/remote_node.pion@stillfail")
+      .width(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
+      .height(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
+      .radius(.Is(row_key_side / 2.0), loc="src/sfpages/remote_node.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail")
+      .points(.Is(false))
+      .ground(.By(fn() { if b.press_shown() || sf::lit_node(b) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/remote_node.pion@stillfail")
+      |> ignore
+      sf::icon_node(f, "close", row_icon, .By(fn() { if b.press_shown() || sf::lit_node(b) { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/remote_node.pion@stillfail")
+  sf::tip_node(tips, key, label, side=.Bottom) |> ignore
 }
