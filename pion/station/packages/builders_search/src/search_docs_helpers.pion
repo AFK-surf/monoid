@@ -1126,6 +1126,8 @@ fn ReadingStepper::read_thread_window(
         wants_messages: wants_messages,
         wants_chat: chat_hit,
         has_edits: None,
+        has_letters: None,
+        low_n: None,
         prefetched: None,
         body: body,
         chat: chat,
@@ -1154,7 +1156,19 @@ fn ReadingStepper::read_thread_window(
     let edited : Array[base_codec::Json] = []
     let mut max_end : Option[Int64] = None
     for st in searched { win.set(thread_key(st.id), ThreadPrep::Ready(st)) }
-    match tx.each_row(thread_ends_sql(marks, self.batch_messages), params, fn(c : sql_db::RowCursor) -> Unit {
+    // Whether the store holds any letter, one seek of its partial index: none (as most stores) leaves every thread of
+    // the window to `entries_said` alone, else each thread is asked (none known where the index is missing).
+    let mut letters : Option[Bool] = None
+    if self.batch_messages && self.letters_index {
+      match tx.each_row("SELECT 1 FROM entries INDEXED BY entries_letters WHERE letter IS NOT NULL LIMIT 1", [], fn(_c : sql_db::RowCursor) -> Unit {
+        letters = Some(true)
+      }) {
+        Ok(_) => if letters.is_none() { letters = Some(false) }
+        Err(_) => ()
+      }
+    }
+    let ends = thread_ends_sql(marks, self.batch_messages, letters=letters == Some(true))
+    match tx.each_row(ends, params, fn(c : sql_db::RowCursor) -> Unit {
       let st = match win.get(thread_key(c.json(0))) {
         Some(ThreadPrep::Ready(t)) => t
         _ => return
@@ -1163,6 +1177,11 @@ fn ReadingStepper::read_thread_window(
       if !self.batch_messages || c.is_null(1) { return }
       let has_edits = c.is_one(3)
       st.has_edits = Some(has_edits)
+      st.has_letters = match letters {
+        Some(true) => Some(c.is_one(4))
+        other => other
+      }
+      st.low_n = exact_key(c.json(2))
       // Read long threads in separate pages. Negative n is legal.
       if c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
       if has_edits { edited.push(st.id) } else { plain.push(st.id) }

@@ -350,15 +350,24 @@ test "w48 bounded: a long thread reads newest messages first, keeps its chat hit
     let p3 = w48_plan(db, builders_search::search_bounded_threads_sql(first), [base_codec::json_int(100), lim])
     no_sort("threads", p3)
     debug_assert(p3.contains("SEARCH threads USING INTEGER PRIMARY KEY"), "threads seek: " + p3)
-    let p4 = w48_plan(db, builders_search::search_bounded_message_keys_sql(first), [one, base_codec::json_int(600), lim])
-    no_sort("message keys", p4)
-    debug_assert(p4.contains("entries_said") && p4.contains("entries_letters"), "message keys on both indexes: " + p4)
+    let p4 = w48_plan(db, builders_search::search_message_boundary_sql(!first, true, true), [one, base_codec::json_int(600), base_codec::json_int(255)])
+    no_sort("page boundary", p4)
+    debug_assert(p4.contains("entries_said") && p4.contains("entries_letters"), "page boundary on both indexes: " + p4)
+    let p5 = w48_plan(db, builders_search::search_message_boundary_sql(!first, true, false), [one, base_codec::json_int(600), base_codec::json_int(255)])
+    no_sort("page boundary without letters", p5)
+    debug_assert(p5.contains("SEARCH entries USING COVERING INDEX entries_said") && !p5.contains("entries_letters") && !p5.contains("MERGE") && !p5.contains("CO-ROUTINE"), "page boundary on entries_said alone: " + p5)
     for sql in [builders_search::search_bounded_messages_sql(first), builders_search::search_bounded_message_times_sql(first)] {
       no_sort("message page", w48_plan(db, sql, [one, base_codec::json_int(600), lim]))
     }
     for edited in [true, false] {
       let args : Array[base_codec::Json] = [one, base_codec::json_int(345), base_codec::json_int(600), lim, base_codec::json_str("needle")]
       no_sort("thread candidates", w48_plan(db, builders_search::search_thread_candidates_sql(words, edited, !first, true), args))
+      let last : Array[base_codec::Json] = [one, base_codec::json_int(600), lim, base_codec::json_str("needle")]
+      for letters in [true, false] {
+        let plan = w48_plan(db, builders_search::search_thread_candidates_sql(words, edited, !first, true, letters~, low=false), last)
+        no_sort("last thread candidates", plan)
+        debug_assert(plan.contains("entries_said") && plan.contains("entries_letters") == letters && plan.contains("MERGE") == letters, "last page candidates: " + plan)
+      }
     }
     let p6 = w48_plan(db, builders_search::search_bounded_job_scan_sql(words, first), [base_codec::json_int(100), lim, base_codec::json_str("needle")])
     no_sort("jobs", p6)
