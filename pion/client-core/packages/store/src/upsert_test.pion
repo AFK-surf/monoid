@@ -66,3 +66,11 @@ test "guarded upsert: several keys and columns, a nullable one included" {
     "draft",
   )
 }
+
+test "guarded upsert parts surround a batch with or without updates" {
+  let (head, tail) = sql_guarded_upsert_parts("t", ["k"], ["v"])
+  up_must_eq(head + "(?, ?), (?, ?)" + tail, sql_guarded_upsert("t", ["k"], ["v"], rows=2), "batch")
+  let (keys, ignore) = sql_guarded_upsert_parts("t", ["k"], [])
+  up_must_eq(keys, "INSERT INTO t (k) VALUES ", "keys")
+  up_must_eq(ignore, " ON CONFLICT(k) DO NOTHING", "nothing")
+}
