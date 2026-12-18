@@ -2,7 +2,13 @@ import "host_native"
 import "job_runs"
 import "sql_db"
 import "sqlite_ffi"
+import "station_jobs"
 import "station_sys"
+
+// Each test takes the shell itself and gives it back itself, so its directory goes without another release.
+fn js_rm(d : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
 
 // The query observer skips data_version. The SQLite meter counts both statements.
 fn js_queries(db : sql_db::Db, mark : sql_db::MeterMark, due : Int, versions : Int) -> Unit {
@@ -60,7 +66,8 @@ test "schedule cache: empty and future deadlines survive unrelated writes and se
   other.close()
   js_must(schedule_next_due_cached(other, c, 398L).is_err(), "closed connection")
   db.close()
-  occ_rm(dir)
+  host_native::release_shell()
+  js_rm(dir)
 }
 
 test "schedule cache: a raw WAL commit is visible at 15 seconds or on clock reversal" (w : World) {
@@ -90,7 +97,8 @@ test "schedule cache: a raw WAL commit is visible at 15 seconds or on clock reve
   js_queries(db, same, 1, 2)
   raw.close()
   db.close()
-  occ_rm(dir)
+  host_native::release_shell()
+  js_rm(dir)
 }
 
 test "schedule cache: transactions neither read nor fill the cache and errors retry" (w : World) {
@@ -118,5 +126,6 @@ test "schedule cache: transactions neither read nor fill the cache and errors re
   js_due(db, c, 0L, None)
   js_must(c.valid, "recovered")
   db.close()
-  occ_rm(dir)
+  host_native::release_shell()
+  js_rm(dir)
 }
