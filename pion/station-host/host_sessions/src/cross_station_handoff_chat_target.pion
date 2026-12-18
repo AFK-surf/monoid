@@ -491,7 +491,6 @@ fn handoff_handle_chat_rows(
 /// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation.
 fn handoff_chat_activate_db(
   db : sql_db::Db,
-  home_ws : String,
   session_key : String,
   tid : Int64,
   ws : String,
@@ -500,7 +499,8 @@ fn handoff_chat_activate_db(
   delta_deliveries : Array[base_codec::Json],
 ) -> Result[Unit, String] {
   let note = field(meta, "note")
-  let ws_col = if ws == home_ws && home_ws != "" { base_codec::json_null() } else { base_codec::json_str(ws) }
+  // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
+  let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
   let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(r)) => text_column(r, "workspace")
     _ => ""
@@ -638,8 +638,7 @@ fn handoff_handle_chat_activate(
     let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
     return Ok(ok_reply(added_deliveries > 0))
   }
-  let home_ws = failover_home_ws(w_opt, data).unwrap_or("")
-  handoff_chat_activate_db(db, home_ws, session_key, tid, ws, meta, delta_entries, delta_deliveries)?
+  handoff_chat_activate_db(db, session_key, tid, ws, meta, delta_entries, delta_deliveries)?
   let updated = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   let _ = handoff_write_json(handoff_in_path(data, session_key), updated)
   let _ = owner.failover.handoff_prepared.remove(session_key)
@@ -662,8 +661,7 @@ fn handoff_chat_self_activate(
 ) -> Result[Unit, String] {
   let ws = field(meta, "workspace")
   let tid = handoff_json_i64(meta, "thread", 0L)
-  let home_ws = failover_home_ws(Some(w), data).unwrap_or("")
-  handoff_chat_activate_db(db, home_ws, session_key, tid, ws, meta, [], [])?
+  handoff_chat_activate_db(db, session_key, tid, ws, meta, [], [])?
   let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
   let _ = owner.failover.handoff_prepared.remove(session_key)
   if owner.failover.handoff_prepared.length() == 0 {

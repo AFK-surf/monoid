@@ -690,7 +690,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
           "chat_leave" => leave_chat(w,db,session,coerced,on_rows=owner_rows_sink(owner))
           // (and the chats other workspaces share with this one: xshare.pion)
-          "chat_list" => match chat_query(db,session,call_name,coerced) {
+          "chat_list" => match chat_query(db,session,call_name,coerced,home_ws=field(remoting.cloud_state(),"workspace")) {
             Ok(listed) => Ok(listed + shared_listing(remoting.xshare,workspace.unwrap_or(field(remoting.cloud_state(),"workspace")),coerced))
             Err(e) => Err(e)
           }

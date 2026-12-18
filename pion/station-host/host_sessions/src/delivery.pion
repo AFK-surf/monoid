@@ -15,13 +15,18 @@ fn text_column(row : Map[String,base_codec::Json], key : String) -> String {
 
 fn reject(message : String) -> sql_db::SqlError { sql_db::sql_error(-1,message) }
 
-fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[base_codec::Json]) -> Result[Array[String],sql_db::SqlError] {
+// A session's workspace as one of this station's: none (or "") is its home's (`COALESCE(NULLIF(ws,''),home)`).
+fn ws_or_home(ws : base_codec::Json, home_ws : String) -> String {
+  match ws { Str(s) if s != "" => s; _ => home_ws }
+}
+
+fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[base_codec::Json], home_ws~ : String = "") -> Result[Array[String],sql_db::SqlError] {
   let members = db.all("SELECT s.key,s.ws,s.archived_by FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL",[thread])?
   let keys : Array[String] = []
   for member in members {
     if text_column(member,"archived_by") == "manual" { return Err(reject(ARCHIVED_BY_HAND_WORDS)) }
     match workspace {
-      Some(ws) => if base_codec::json_stringify(ws) != base_codec::json_stringify(sql_db::row_val(member,"ws")) { return Err(reject("unknown chat")) }
+      Some(ws) => if ws_or_home(ws,home_ws) != ws_or_home(sql_db::row_val(member,"ws"),home_ws) { return Err(reject("unknown chat")) }
       None => ()
     }
     keys.push(text_column(member,"key"))
@@ -204,7 +209,7 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
     let from = base_codec::json_str(sender)
     let row = letter_thread(t,sender,to,now=now,caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws)?
     let tid = sql_db::row_val(row,"id")
-    let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
+    let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")),home_ws~)?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
     for key in targets { can_accept_letter(t,key)? }
     let title = text_column(row,"sender_title")
@@ -249,7 +254,7 @@ fn rows_to_actor(box : Option[host_runtime::Mailbox[Request]], rows : Array[base
 fn letter_thread(t : sql_db::Db, sender : String, to : String, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Result[Map[String,base_codec::Json],sql_db::SqlError] {
   let cross_ws = match target_ws { Some(w) if caller_ws != "" && w != caller_ws => true; _ => false }
   let same = if cross_ws { None } else {
-    t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND s.ws IS src.ws JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to)])?
+    t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title,s.ws,COALESCE(src.title,src.key) sender_title,src.workspace room FROM sessions src JOIN sessions s ON s.key=?2 AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(src.ws,''),?3) JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE src.key=?1 AND src.archived_at IS NULL ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(sender),base_codec::json_str(to),base_codec::json_str(home_ws)])?
   }
   let row = match same {
     Some(r) => r
@@ -531,7 +536,7 @@ fn moved_from_thread(db : sql_db::Db, thread : Int64) -> Option[base_codec::Json
 // Where chat `key` of caller session `caller`'s own workspace was handed, once shown there, and that workspace (`home`:
 // this station's, for a session of no other). Another workspace's chat is no chat of the caller's.
 fn handed_to(db : sql_db::Db, caller : String, home : String, key : String) -> Option[(String,String)] {
-  match db.first("SELECT h.station,c.ws FROM handed_over h JOIN sessions s ON s.key=h.session JOIN sessions c ON c.key=?2 WHERE h.session=?1 AND s.ws LIKE 'handed:%' AND h.ws IS c.ws",[base_codec::json_str(key),base_codec::json_str(caller)]) {
+  match db.first("SELECT h.station,c.ws FROM handed_over h JOIN sessions s ON s.key=h.session JOIN sessions c ON c.key=?2 WHERE h.session=?1 AND s.ws LIKE 'handed:%' AND COALESCE(NULLIF(h.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3)",[base_codec::json_str(key),base_codec::json_str(caller),base_codec::json_str(home)]) {
     Ok(Some(r)) => { let ws = text_column(r,"ws"); Some((text_column(r,"station"),if ws == "" { home } else { ws })) }
     _ => None
   }
