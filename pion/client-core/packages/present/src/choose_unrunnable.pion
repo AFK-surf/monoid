@@ -1,0 +1,38 @@
+// A model control's runtimes and models the station cannot run now: runtimes its overview's `updates` say are not
+// installed (`runtimesMissing`), and models none of whose runtimes is installed (`unrunnable`).
+
+import "base_codec"
+
+/// `runtimesMissing`: those of `rts` the station's overview says are not installed, in their order.
+pub fn runtimes_missing(overview : base_codec::Json, rts : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for r in rts {
+    if !runtime_installed(overview, Some(r)) {
+      out.push(r)
+    }
+  }
+  out
+}
+
+/// Whether model option `o` runs on no runtime installed on the station (an option naming none runs as ever).
+pub fn option_unrunnable(overview : base_codec::Json, o : base_codec::Json) -> Bool {
+  let rts = ch_strings(cj_arr(o, "runtimes"))
+  if rts.length() == 0 {
+    return false
+  }
+  for r in rts {
+    if runtime_installed(overview, Some(r)) {
+      return false
+    }
+  }
+  true
+}
+
+/// A control's `options` (`ModelOption` views) with those that cannot run on the station marked `unrunnable`.
+pub fn mark_unrunnable(overview : base_codec::Json, views : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for v in views {
+    out.push(if option_unrunnable(overview, v) { cj_with(v, "unrunnable", base_codec::json_bool(true)) } else { v })
+  }
+  out
+}

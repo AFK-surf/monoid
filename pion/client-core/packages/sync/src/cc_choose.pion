@@ -34,6 +34,8 @@ struct ChooseClock {
 struct ChooseState {
   drafts : Map[String, base_codec::Json]
   other_stations : Map[String, Bool]
+  // (the models none of whose runtimes its station has installed, shown in a panel all the same: `showUnrunnable`)
+  show_unrunnable : Map[String, Bool]
   lent : Map[String, ChooseLent]
   lent_keys : Array[String]
   adding : Map[String, base_codec::Json]
@@ -147,6 +149,7 @@ fn ChooseState::new() -> ChooseState {
   ChooseState::{
     drafts: Map::new(),
     other_stations: Map::new(),
+    show_unrunnable: Map::new(),
     lent: Map::new(),
     lent_keys: [],
     adding: Map::new(),
@@ -199,6 +202,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.pending_me_unpersisted.clear()
   self.drafts.clear()
   self.other_stations.clear()
+  self.show_unrunnable.clear()
   self.hub_rev.clear()
   self.hub_sent.clear()
   self.hub_saved.clear()
@@ -258,6 +262,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   }
   maps_drop(choose_keys_where(self.drafts, pick_of), fn(k : String) -> Unit { self.drafts.remove(k) })
   maps_drop(choose_keys_where(self.other_stations, pick_of), fn(k : String) -> Unit { self.other_stations.remove(k) })
+  maps_drop(choose_keys_where(self.show_unrunnable, pick_of), fn(k : String) -> Unit { self.show_unrunnable.remove(k) })
   maps_drop(choose_keys_where(self.hand, pick_of), fn(k : String) -> Unit { self.hand.remove(k) })
   maps_drop(choose_keys_where(self.hand_was, pick_of), fn(k : String) -> Unit { self.hand_was.remove(k) })
   maps_drop(choose_keys_where(self.hand_was_none, pick_of), fn(k : String) -> Unit { self.hand_was_none.remove(k) })

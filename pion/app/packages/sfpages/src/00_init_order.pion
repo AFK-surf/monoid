@@ -6006,6 +6006,14 @@ fn confirm_foot() -> ui::Style {
 // origin: model_triple.mbt:3656:1:30:30
 let triple_list_h : Double = 360.0
 
+///|
+/// How a model none of whose runtimes is installed on the station is dimmed in a model control (as a choice not to be had).
+let triple_unrunnable_alpha : Double = 0.55
+
+///|
+/// The key of the runtimes' pick's last choice: not a runtime, the way to the station's settings to install one.
+let triple_install_runtimes : String = "\u{1}install"
+
 // origin: model_triple.mbt:3661:1:31:31
 let triple_up_need : Double = triple_list_h + 140.0
 

@@ -4357,6 +4357,8 @@ let words_keys : String =
 "web-main.model.fastNote\u{1e}" +
 "web-main.model.forgetCombo\u{1e}" +
 "web-main.model.here\u{1e}" +
+"web-main.model.hideUnrunnable\u{1e}" +
+"web-main.model.installRuntimes\u{1e}" +
 "web-main.model.likeModel\u{1e}" +
 "web-main.model.models\u{1e}" +
 "web-main.model.noMatch\u{1e}" +
@@ -4365,8 +4367,11 @@ let words_keys : String =
 "web-main.model.otherSeries\u{1e}" +
 "web-main.model.pick\u{1e}" +
 "web-main.model.runtime\u{1e}" +
+"web-main.model.runtimeMissing\u{1e}" +
+"web-main.model.runtimeNotInstalled\u{1e}" +
 "web-main.model.search\u{1e}" +
 "web-main.model.selectAll\u{1e}" +
+"web-main.model.showUnrunnable\u{1e}" +
 "web-main.model.sidekick\u{1e}" +
 "web-main.model.sidekickNone\u{1e}" +
 "web-main.model.speed\u{1e}" +
@@ -9579,6 +9584,8 @@ let en_packed : String =
 "Fast uses more quota or credits\u{1e}" +
 "Remove {name} from frequent\u{1e}" +
 "This station\u{1e}" +
+"Hide models whose runtime isn't installed\u{1e}" +
+"Install runtimes in Settings\u{1e}" +
 "Star {model}\u{1e}" +
 "Model\u{1e}" +
 "No models match\u{1e}" +
@@ -9587,8 +9594,11 @@ let en_packed : String =
 "Other\u{1e}" +
 "Choose model\u{1e}" +
 "Runtime\u{1e}" +
+"Runtime not installed\u{1e}" +
+"Not installed\u{1e}" +
 "Search models\u{1e}" +
 "All\u{1e}" +
+"Show {count} models whose runtime isn't installed\u{1e}" +
 "Sidekick\u{1e}" +
 "None\u{1e}" +
 "Speed\u{1e}" +
@@ -14789,6 +14799,8 @@ let ja_packed : String =
 "Fast はより多くの利用枠やクレジットを消費します\u{1e}" +
 "{name} をよく使う組み合わせから削除\u{1e}" +
 "この station\u{1e}" +
+"ランタイム未インストールのモデルを隠す\u{1e}" +
+"設定でランタイムをインストール\u{1e}" +
 "{model} をお気に入りに追加\u{1e}" +
 "モデル\u{1e}" +
 "一致するモデルがありません\u{1e}" +
@@ -14797,8 +14809,11 @@ let ja_packed : String =
 "その他\u{1e}" +
 "モデルを選択\u{1e}" +
 "ランタイム\u{1e}" +
+"ランタイム未インストール\u{1e}" +
+"未インストール\u{1e}" +
 "モデルを検索\u{1e}" +
 "すべて選択\u{1e}" +
+"ランタイム未インストールのモデルを {count} 件表示\u{1e}" +
 "サブモデル\u{1e}" +
 "未選択\u{1e}" +
 "速度\u{1e}" +
@@ -19999,6 +20014,8 @@ let ko_packed : String =
 "Fast는 더 많은 한도나 크레딧을 소모합니다\u{1e}" +
 "자주 쓰는 조합에서 {name} 제거\u{1e}" +
 "이 station\u{1e}" +
+"런타임이 설치되지 않은 모델 숨기기\u{1e}" +
+"설정에서 런타임 설치\u{1e}" +
 "{model} 즐겨찾기\u{1e}" +
 "모델\u{1e}" +
 "일치하는 모델 없음\u{1e}" +
@@ -20007,8 +20024,11 @@ let ko_packed : String =
 "기타\u{1e}" +
 "모델 선택\u{1e}" +
 "런타임\u{1e}" +
+"런타임 미설치\u{1e}" +
+"미설치\u{1e}" +
 "모델 검색\u{1e}" +
 "전체 선택\u{1e}" +
+"런타임이 설치되지 않은 모델 {count}개 표시\u{1e}" +
 "보조 모델\u{1e}" +
 "선택 안 함\u{1e}" +
 "속도\u{1e}" +
@@ -25209,6 +25229,8 @@ let zh_packed : String =
 "Fast 消耗更多额度或积分\u{1e}" +
 "从常用搭配移除 {name}\u{1e}" +
 "本机\u{1e}" +
+"隐藏运行时未安装的模型\u{1e}" +
+"去设置安装运行时\u{1e}" +
 "喜欢 {model}\u{1e}" +
 "模型\u{1e}" +
 "没有匹配的模型\u{1e}" +
@@ -25217,8 +25239,11 @@ let zh_packed : String =
 "其他\u{1e}" +
 "选择模型\u{1e}" +
 "运行时\u{1e}" +
+"运行时未安装\u{1e}" +
+"未安装\u{1e}" +
 "搜索模型\u{1e}" +
 "全选\u{1e}" +
+"显示 {count} 个运行时未安装的模型\u{1e}" +
 "副模型\u{1e}" +
 "未选择\u{1e}" +
 "速度\u{1e}" +
@@ -30419,6 +30444,8 @@ let zh_tw_packed : String =
 "Fast 消耗更多額度或積分\u{1e}" +
 "從常用搭配移除 {name}\u{1e}" +
 "本機\u{1e}" +
+"隱藏執行階段未安裝的模型\u{1e}" +
+"前往設定安裝執行階段\u{1e}" +
 "喜歡 {model}\u{1e}" +
 "模型\u{1e}" +
 "沒有符合的模型\u{1e}" +
@@ -30427,8 +30454,11 @@ let zh_tw_packed : String =
 "其他\u{1e}" +
 "選擇模型\u{1e}" +
 "執行階段\u{1e}" +
+"執行階段未安裝\u{1e}" +
+"未安裝\u{1e}" +
 "搜尋模型\u{1e}" +
 "全選\u{1e}" +
+"顯示 {count} 個執行階段未安裝的模型\u{1e}" +
 "副模型\u{1e}" +
 "未選擇\u{1e}" +
 "速度\u{1e}" +

@@ -857,9 +857,20 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Some(h) => if on == Some(h) { Some(h) } else { None }
     None => None
   }
+  // (a model no runtime installed here runs: left out unless asked for, the one picked or running kept)
+  let show_unrunnable = self.choose.show_unrunnable.get(key).is_some()
+  let kept_models : Array[String] = []
+  for x in [option, value_option] {
+    match x { Some(o) => match cj_string(o, "model") { Some(km) => kept_models.push(km); None => () }; None => () }
+  }
+  let mut unrunnable = 0
   let shown : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
     if narrowed.is_none() || present::runs_on(Some(listed[i]), narrowed) {
+      if present::option_unrunnable(overview, listed[i]) {
+        unrunnable += 1
+        if !show_unrunnable && !present::ch_has(kept_models, cj_string(listed[i], "model").unwrap_or("")) { continue }
+      }
       shown.push(listed[i])
     }
   }
@@ -1403,7 +1414,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("effortDefault", match level { Some(l) => if present::ch_has(efforts, l) { base_codec::json_str(l) } else { base_codec::Json::Null }; None => base_codec::Json::Null }))
   out.push(("fastPlan", base_codec::json_bool(fast_plan)))
   out.push(("fastText", present::cj_opt_str(fast_text)))
-  out.push(("options", base_codec::json_arr(annotated)))
+  out.push(("options", base_codec::json_arr(present::mark_unrunnable(overview, annotated))))
   if any_borrowable {
     out.push(("otherStations", base_codec::json_bool(other_stations)))
   }
@@ -1422,6 +1433,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   out.push(("draft", base_codec::json_obj(draft_fields)))
   out.push(("option", present::cj_opt_str(panel_option)))
   out.push(("runtimes", present::ch_str_arr(if offered.length() > 1 { offered } else { [] })))
+  out.push(("runtimesMissing", present::ch_str_arr(if offered.length() > 1 { present::runtimes_missing(overview, offered) } else { [] })))
+  if unrunnable > 0 {
+    out.push(("unrunnable", base_codec::json_num(unrunnable.to_double())))
+    out.push(("showUnrunnable", base_codec::json_bool(show_unrunnable)))
+  }
   if sidekicks.length() > 0 {
     out.push(("sidekicks", base_codec::json_arr(sidekicks)))
     out.push(("sidekickNow", base_codec::json_str(sidekick_now)))
