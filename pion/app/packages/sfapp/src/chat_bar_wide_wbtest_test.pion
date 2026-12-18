@@ -2102,6 +2102,41 @@ fn wide_bar_agent_status(status : String) -> (String, sfbase::Topic) -> sfbase::
 }
 
 ///|
+/// The chat's agents keeping watch: at rest (`idle`), their session's lead `watch` (监控中), as the core shows one a
+/// schedule or wait watches for.
+fn wide_bar_agent_watching() -> (String, sfbase::Topic) -> sfbase::Topic {
+  wide_bar_chat_field("agents", fn(was) {
+    match was {
+      Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(x) {
+        match x {
+          codec::Json::Object(m) => {
+            let o = m.copy()
+            o.set("status", codec::Json::String("idle"))
+            let s = match collections::ordered_map_get_mapkey(o, "session") {
+              Some(codec::Json::Object(sm)) => sm.copy()
+              _ => collections::ordered_map_new()
+            }
+            s.set("statusLead", codec::Json::String("watch"))
+            s.set("statusText", codec::Json::String("监控中"))
+            o.set("session", codec::Json::Object(s))
+            codec::Json::Object(o)
+          }
+          other => other
+        }
+      }))
+      _ => codec::Json::Array([])
+    }
+  })
+}
+
+///|
+/// The stops of the agents' watches in the composer-top capsule, along it.
+fn wide_bar_watch_stops(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  let said = sf::t("web-pages.chat.stopWatching")
+  collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.label == said && b.rect.1 > 400.0 && b.rect.3 < 40.0 }), fn(b) { b.rect })
+}
+
+///|
 /// The agents' halves of the composer-top capsule, along it.
 fn wide_bar_agent_halves(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
   collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && !b.label.contains("：") && b.rect.1 > 400.0 }), fn(b) { b.rect })
@@ -2184,6 +2219,24 @@ test "agentClickModel on, 大屏 and 中屏: a running or queued agent's stop fo
       if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{win.0} \{status}: pressed, session.stop for s-c1") }
       if wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0} \{status}: the stop opens nothing") }
     }
+  }
+}
+
+///|
+test "agentClickModel on, 大屏, 中屏 and a phone: an agent keeping watch has its stop after it, said 停止监控; pressed, session.stop for that agent alone" {
+  let wins : Array[(String, Double, Double, Int)] = [("大屏", 1280.0, 800.0, 0), ("中屏", 720.0, 800.0, 0), ("小屏", 390.0, 844.0, 1)]
+  for win in wins {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=win.1, h=win.2, platform=win.3, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_watching()))
+    let agents = wide_bar_agent_halves(t)
+    let stops = wide_bar_watch_stops(t)
+    if agents.length() != 1 || stops.length() != 1 || wide_bar_stops(t) != [] { panic("\{win.0}: one agent, one 停止监控: \{agents.length()} \{stops.length()}: " + t.semantics_dump()) }
+    let (a, s) = (agents[0], stops[0])
+    if s.0 < a.0 + a.2 || s.0 > a.0 + a.2 + 4.0 || s.0 + s.2 > win.1 || (s.3 - a.3).abs() > 0.5 { panic("\{win.0}: the stop right after the agent, as tall, within the window") }
+    wide_bar_click_at(t, s)
+    let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+    if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{win.0}: pressed, session.stop for s-c1") }
+    if wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("\{win.0}: the stop opens nothing") }
   }
 }
 

@@ -243,9 +243,15 @@ fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
 }
 
 ///|
-/// Whether one of the chat's agents is at work (or waiting to be): what ⌘. stops.
+/// Whether one of the chat's agents is at work (or waiting to be) or keeps watch: what ⌘. stops.
 fn agents_working(v : sfbase::ChatView) -> Bool {
-  collections::arr_iter(v.agents).any(fn(a) { a.status == "running" || a.status == "queued" })
+  collections::arr_iter(v.agents).any(fn(a) { agent_stops(a) })
+}
+
+///|
+/// Whether ⌘. stops agent `a`: at work, queued or keeping watch (sfpages' agent_can_stop, of the chat's agents).
+fn agent_stops(a : sfbase::Agent) -> Bool {
+  a.status == "running" || a.status == "queued" || a.status_lead == "watch"
 }
 
 ///|
@@ -258,7 +264,7 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
-    if a.status == "running" || a.status == "queued" {
+    if agent_stops(a) {
       sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
     }
   }

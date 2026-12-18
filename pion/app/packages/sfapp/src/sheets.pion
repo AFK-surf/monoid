@@ -1161,7 +1161,7 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
         sf::style_node(row, fn() { agent_title_row1() }, loc="src/sfapp/sheets.pion@stillfail")
         model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, agent_title_mark, fn() { state_of_badge(sfbase::agent_json_badge(a())) }, around=sheet_badge_ground, plain=true)
         row.box(fn(sp) { sp.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
-        row.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && (settings::text(a(), "status") == "running" || settings::text(a(), "status") == "queued") }, fn(at) {
+        row.show(at_once=true, fn() { !sfbase::chat_moving(src, r) && sfpages::agent_can_stop(a()) }, fn(at) {
           stop_button_node(at, src, r, key)
         }, loc="src/sfapp/sheets.pion@stillfail")
       }, loc="src/sfapp/sheets.pion@stillfail")
