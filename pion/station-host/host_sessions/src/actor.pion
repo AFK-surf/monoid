@@ -601,14 +601,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           )
         }
         let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
-          autoarchive_config(w, data)
+          autoarchive_min_positive_days(autoarchive_config(w, data))
         })
         if serving && auto_iv > 0L && now_tick >= auto_next_at {
-          let auto_days = autoarchive_config(w, data)
-          if auto_days > 0.0 {
+          let (auto_days, slack_days) = autoarchive_config(w, data)
+          if auto_days > 0.0 || slack_days > 0.0 {
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
-            })
+            }, slack_days=slack_days)
             drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
             let next_d = match auto_timer.next_delay_ms {
               Some(d) => if d < auto_iv { d } else { auto_iv }

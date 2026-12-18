@@ -154,14 +154,39 @@ fn session_has_kept_thread(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+fn autoarchive_turn_blocks(db : sql_db::Db, k : base_codec::Json, allow_block~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   match db.first("SELECT ended_at, declared FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k])? {
     Some(tr) => {
       if sql_db::is_json_null(sql_db::row_val(tr, "ended_at")) { return Ok(true) }
+      if allow_block { return Ok(false) }
       let dec = text_column(tr, "declared")
       Ok(dec == "block" || dec == "need_help" || dec == "need_human" || dec == "need_decision")
     }
     None => Ok(false)
+  }
+}
+
+fn session_is_external_only(db : sql_db::Db, k : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  let has_any = db.first("SELECT 1 FROM thread_sessions WHERE session = ?1 LIMIT 1", [k])?.is_some()
+  if !has_any { return Ok(false) }
+  let has_chat = db.first(
+    "SELECT 1 FROM thread_sessions ts JOIN threads th ON th.id = ts.thread WHERE ts.session = ?1 AND th.surface = ?2 LIMIT 1",
+    [k, base_codec::json_str(station_store::STILLFAIL_SURFACE)],
+  )?.is_some()
+  Ok(!has_chat)
+}
+
+fn session_idle_past_cutoffs(db : sql_db::Db, k : base_codec::Json, cutoff : Int64, has_cutoff : Bool, slack_cutoff : Option[Int64]) -> Result[(Bool, Bool), sql_db::SqlError] {
+  match db.first("SELECT last_active_at, COALESCE(shown_at, 0) AS shown_at FROM sessions WHERE key = ?1 AND archived_at IS NULL AND COALESCE(running,0) = 0", [k])? {
+    Some(r) => {
+      let last_at = match sql_db::row_val(r, "last_active_at") { Num(v, _) => v.to_int64(); _ => 0L }
+      let shown_at = match sql_db::row_val(r, "shown_at") { Num(v, _) => v.to_int64(); _ => 0L }
+      let idle_at = if shown_at > last_at { shown_at } else { last_at }
+      let quiet_done = has_cutoff && idle_at <= cutoff
+      let quiet_slack = match slack_cutoff { Some(sc) => idle_at <= sc; None => false }
+      Ok((quiet_done, quiet_slack))
+    }
+    None => Ok((false, false))
   }
 }
 
@@ -197,28 +222,32 @@ fn autoarchive_member_eligible(
   owner : TurnOwner,
   key : String,
   cutoff : Int64,
+  has_cutoff~ : Bool = true,
+  slack_cutoff~ : Option[Int64] = None,
   on_need_up_jobs : (String) -> Unit = fn(_k : String) -> Unit {},
 ) -> Bool {
   if key == "" || owner.active.contains(key) || owner.warm.contains(key) || owner.rooms.held(key) || has_suspended_turn(owner, key) { return false }
   let k = base_codec::json_str(key)
-  match db.first("SELECT 1 FROM sessions WHERE key = ?1 AND archived_at IS NULL AND COALESCE(running,0) = 0 AND last_active_at <= ?2 AND COALESCE(shown_at,0) <= ?2", [k, base_codec::json_int64(cutoff)]) {
-    Ok(Some(_)) => ()
-    _ => return false
+  let (quiet_done, quiet_slack) = match session_idle_past_cutoffs(db, k, cutoff, has_cutoff, slack_cutoff) {
+    Ok(pair) => pair
+    Err(_) => return false
   }
+  if !quiet_done && !quiet_slack { return false }
   if session_is_pinned_for_archive(db, key) || session_has_kept_thread(db, key) { return false }
   match station_store::session_has_binding(db, key) {
     Ok(false) => ()
     _ => return false
   }
   if session_has_up_job_for_archive(db, jobs, key, on_need_up_jobs=on_need_up_jobs) { return false }
-  match autoarchive_turn_blocks(db, k) {
+  match autoarchive_has_pending_delivery(db, k) {
     Ok(false) => ()
     _ => return false
   }
-  match autoarchive_has_pending_delivery(db, k) {
-    Ok(false) => true
-    _ => false
-  }
+  let done_ok = quiet_done && match autoarchive_turn_blocks(db, k) { Ok(false) => true; _ => false }
+  if done_ok { return true }
+  quiet_slack &&
+  match session_is_external_only(db, k) { Ok(true) => true; _ => false } &&
+  match autoarchive_turn_blocks(db, k, allow_block=true) { Ok(false) => true; _ => false }
 }
 
 fn archive_last_at_for_autoarchive(db : sql_db::Db, tid : Int64) -> (Bool, Option[Int64]) {
@@ -396,11 +425,12 @@ pub fn AutoArchiveTimer::fire(
   days : Double,
   now : Int64,
   start_prep : (host_runtime::CancelToken) -> Bool,
+  slack_days~ : Double = 0.0,
 ) -> Unit {
   if self.stopped { return }
   self.next_delay_ms = None
   let mut needed = false
-  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true })
+  let more = autoarchive_pass_core(db, jobs, owner, days, now, fn() -> Unit { needed = true }, slack_days=slack_days)
   if needed && !self.prep_in_flight {
     if start_prep(self.cancel) {
       self.prep_in_flight = true
@@ -429,18 +459,22 @@ pub fn AutoArchiveTimer::stop(self : AutoArchiveTimer) -> Unit {
   host_runtime::cancel(self.cancel)
 }
 
-fn autoarchive_commit_tx(t : sql_db::Db, anchor : String, members : Array[String], cutoff : Int64, now : Int64) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
+fn autoarchive_commit_tx(t : sql_db::Db, anchor : String, members : Array[String], cutoff : Int64, now : Int64, has_cutoff~ : Bool = true, slack_cutoff~ : Option[Int64] = None) -> Result[Option[station_store::ArchiveOutcome], sql_db::SqlError] {
   let tx_members = station_store::members_of(t, anchor)?
   if tx_members.length() == 0 { return Ok(None) }
   for m in tx_members {
     if !members.contains(m) { return Ok(None) }
     if job_runs::schedules_paused_of(t, m)? > 0 { return Ok(None) }
     let mj = base_codec::json_str(m)
-    if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND COALESCE(running,0)=0 AND last_active_at <= ?2 AND COALESCE(shown_at,0) <= ?2 AND NOT EXISTS (SELECT 1 FROM archive_pin_rows p WHERE p.session = sessions.key)", [mj, base_codec::json_int64(cutoff)])?.is_none() { return Ok(None) }
+    if t.first("SELECT 1 FROM archive_pin_rows WHERE session = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
+    let (quiet_done, quiet_slack) = session_idle_past_cutoffs(t, mj, cutoff, has_cutoff, slack_cutoff)?
+    if !quiet_done && !quiet_slack { return Ok(None) }
     if t.first("SELECT 1 FROM thread_sessions ts JOIN archive_keep_rows k ON k.thread = ts.thread WHERE ts.session = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
     if t.first("SELECT 1 FROM threads th JOIN archive_keep_rows k ON k.thread = th.id WHERE th.home = ?1 LIMIT 1", [mj])?.is_some() { return Ok(None) }
     if autoarchive_has_pending_delivery(t, mj)? { return Ok(None) }
-    if autoarchive_turn_blocks(t, mj)? { return Ok(None) }
+    let done_ok = quiet_done && !autoarchive_turn_blocks(t, mj)?
+    let slack_ok = !done_ok && quiet_slack && session_is_external_only(t, mj)? && !autoarchive_turn_blocks(t, mj, allow_block=true)?
+    if !done_ok && !slack_ok { return Ok(None) }
   }
   let outcome = station_store::archive_session(t, anchor, now, by=station_store::AUTO)?
   Ok(Some(outcome))
