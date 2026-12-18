@@ -96,6 +96,7 @@ fn sign_in_files(p : base_codec::Json) -> Array[String] {
         "devin" => { out.push("devin/data/devin/credentials.toml"); out.push("devin/account.json") }
         "agy" => { out.push("agy/.gemini/antigravity-cli/antigravity-oauth-token"); out.push("agy/account.json") }
         "kiro" => { out.push("kiro/data/kiro-cli/data.sqlite3"); out.push("kiro/account.json") }
+        "vibe" => { out.push("vibe/home/oidc_tokens.json"); out.push("vibe/home/auth_mechanism.json") }
         _ => ()
       }
     }

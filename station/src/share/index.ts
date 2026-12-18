@@ -363,6 +363,7 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
       else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
       else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
       else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+      else if (r === "vibe") out.push("vibe/home/oidc_tokens.json", "vibe/home/auth_mechanism.json");
     }
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
@@ -2362,7 +2363,7 @@ export class Sharing {
       return s !== undefined ? ((await this.services.get(s)?.identity(home)) ?? null) : null;
     }
     // (read again only once its file changed: accounts/index.ts emailKept)
-    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy" || p.runtime === "kiro" || p.runtime === "pi" || p.runtime === "fx") return accountEmailSoon(p.runtime, home);
+    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy" || p.runtime === "kiro" || p.runtime === "pi" || p.runtime === "fx" || p.runtime === "vibe") return accountEmailSoon(p.runtime, home);
     if (p.runtime === "codex") {
       try {
         const auth = JSON.parse(await readFile(join(home, "auth.json"), "utf8"));

@@ -44,17 +44,18 @@ function setup(env: Record<string, string> = {}, access: Profile["access"] = { k
     route: "test",
   };
   const events: RuntimeEvent[] = [];
+  const waiters: Array<() => void> = [];
+  const onEvent = (e: RuntimeEvent) => {
+    events.push(e);
+    if (e.type === "turnEnded") waiters.shift()?.();
+  };
+  const nextTurnEnd = () => new Promise<void>((resolve) => {
+    if (events.filter((e) => e.type === "turnEnded").length > 0) return resolve();
+    waiters.push(resolve);
+  });
   const driver = new VibeDriver({ data });
   drivers.push(driver);
-  return { options, events, driver, dump };
-}
-
-async function until(f: () => boolean | Promise<boolean>) {
-  const end = Date.now() + 10_000;
-  while (!(await f())) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 20));
-  }
+  return { options, events, onEvent, nextTurnEnd, driver, dump };
 }
 
 const ended = (events: RuntimeEvent[]) => events.filter((e) => e.type === "turnEnded");
@@ -114,8 +115,8 @@ test("vibe session: VIBE_HOME, scrubbed env, auto-approve mode, <stillfail-conte
   t.after(() => {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   });
-  const { options, events, driver, dump } = setup({ MISTRAL_API_KEY: "profile-key-ignored-on-sub" });
-  const session = await driver.open(options, (e) => events.push(e));
+  const { options, events, onEvent, nextTurnEnd, driver, dump } = setup({ MISTRAL_API_KEY: "profile-key-ignored-on-sub" });
+  const session = await driver.open(options, onEvent);
   const [first] = started(dump);
   assert.deepEqual(first.args, []);
   assert.deepEqual(first.env, {
@@ -127,44 +128,46 @@ test("vibe session: VIBE_HOME, scrubbed env, auto-approve mode, <stillfail-conte
     VIBE_ACTIVE_MODEL: null,
   });
   assert.deepEqual(sent(dump, "session/set_mode"), [{ sessionId: session.id(), modeId: "auto-approve" }]);
+  const firstTurn = nextTurnEnd();
   await session.prompt("hello");
-  await until(() => ended(events).length === 1);
+  await firstTurn;
   assert.deepEqual(ended(events)[0], { type: "turnEnded", outcome: { kind: "completed" } });
   assert.deepEqual(prompts(dump), [fxContext(options.instructions, "hello")]);
-  await until(() => lines(join(vibeSessions(options.profile.home), `${session.id()}.jsonl`)).some((l) => l.type === "end"));
-  const kept = lines(join(vibeSessions(options.profile.home), `${session.id()}.jsonl`));
+  const sid = session.id();
+  await session.dispose();
+  const kept = lines(join(vibeSessions(options.profile.home), `${sid}.jsonl`));
   assert.deepEqual(kept.map((l) => l.type), ["session", "user", "assistant", "usage", "end"]);
   assert.deepEqual(kept[3].usage, { inputTokens: 2300, cacheReadTokens: 1200, cacheWriteTokens: 0, outputTokens: 420 });
   assert.equal(kept[3].context, 4096);
   assert.equal(kept[3].window, 131072);
-  await until(() => existsSync(vibeInstructionsFile(options.profile.home, session.id())));
-  assert.equal(readFileSync(vibeInstructionsFile(options.profile.home, session.id()), "utf8").trim(), instructionsHash(options.instructions));
-  const sid = session.id();
-  await session.dispose();
+  assert.equal(existsSync(vibeInstructionsFile(options.profile.home, sid)), true);
+  assert.equal(readFileSync(vibeInstructionsFile(options.profile.home, sid), "utf8").trim(), instructionsHash(options.instructions));
 
   // Resume with same instructions: no context resent; uses session/resume.
   const same = setup();
-  const again = await same.driver.open({ ...options, profile: { ...options.profile, env: { ...(options.profile.env as Record<string, string>), FAKE_DUMP: same.dump } }, resume: sid }, (e) => same.events.push(e));
+  const again = await same.driver.open({ ...options, profile: { ...options.profile, env: { ...(options.profile.env as Record<string, string>), FAKE_DUMP: same.dump } }, resume: sid }, same.onEvent);
   assert.equal(again.id(), sid);
   assert.equal(sent(same.dump, "session/resume").length, 1);
   assert.equal(sent(same.dump, "session/load").length, 0);
+  const secondTurn = same.nextTurnEnd();
   await again.prompt("follow up");
-  await until(() => ended(same.events).length === 1);
+  await secondTurn;
   assert.deepEqual(prompts(same.dump), ["follow up"]);
   await again.dispose();
 });
 
 test("vibe model/thinking retune, catalog, version check, and auth failure classification", async () => {
-  const { options, events, driver, dump } = setup();
-  const session = await driver.open({ ...options, model: "mistral-large-latest", effort: "high" }, (e) => events.push(e));
+  const { options, events, onEvent, nextTurnEnd, driver, dump } = setup();
+  const session = await driver.open({ ...options, model: "mistral-large-latest", effort: "high" }, onEvent);
   assert.deepEqual(sent(dump, "session/set_config_option").map((p) => [p.configId, p.value]), [
     ["model", "mistral-large-latest"],
     ["thinking", "high"],
   ]);
   assert.equal(session.retune!({ ...options, model: "devstral-2", effort: "medium" }), true);
   assert.equal(session.retune!({ ...options, model: "unknown-model" }), false);
+  const turn = nextTurnEnd();
   await session.prompt("hi");
-  await until(() => ended(events).length === 1);
+  await turn;
   await session.dispose();
 
   // Too old version rejected
@@ -173,9 +176,10 @@ test("vibe model/thinking retune, catalog, version check, and auth failure class
 
   // Auth failure classified as auth
   const expired = setup({ FAKE_VIBE_FAIL: "1" });
-  const s2 = await expired.driver.open(expired.options, (e) => expired.events.push(e));
+  const s2 = await expired.driver.open(expired.options, expired.onEvent);
+  const expiredTurn = expired.nextTurnEnd();
   await s2.prompt("hi");
-  await until(() => ended(expired.events).length === 1);
+  await expiredTurn;
   assert.deepEqual(ended(expired.events)[0], {
     type: "turnEnded",
     outcome: { kind: "failed", reason: "auth", message: "Your Mistral sign-in has expired." },
@@ -191,16 +195,19 @@ test("vibe delegated OIDC login flow via LoginManager writes credentials to VIBE
     join(data, "login-run"),
     { claude: "claude", codex: "codex", vibe: join(fakeDir, "vibe-acp") },
   );
+  let resolveDone!: () => void;
+  const loginDone = new Promise<void>((r) => { resolveDone = r; });
   logins.changes((id) => {
     const job = logins.get(id);
     if (job) {
       states.push(job.state);
       if (job.url) seenUrl = job.url;
+      if (id === "vibe-sub" && job.state === "done") resolveDone();
     }
   });
   try {
     await logins.start({ id: "vibe-sub", runtime: "vibe", home }, "en");
-    await until(() => logins.get("vibe-sub")?.state === "done");
+    if (logins.get("vibe-sub")?.state !== "done") await loginDone;
     assert.equal(seenUrl, "https://console.mistral.ai/auth/vibe?attempt=attempt-vibe-1");
     assert.equal(states.includes("needs_approval"), true);
     assert.equal(existsSync(join(vibeHome(home), "oidc_tokens.json")), true);

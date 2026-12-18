@@ -10,7 +10,7 @@
 <p align="center"><strong>Join the coding agents on all your computers into one.</strong></p>
 
 <p align="center">
-  Share one account pool across <a href="#agents-and-providers">14 agent runtimes</a>, including Claude Code, Codex and Cursor.<br>
+  Share one account pool across <a href="#agents-and-providers">15 agent runtimes</a>, including Claude Code, Codex and Cursor.<br>
   Work in Slack, Feishu, Telegram, <a href="https://comma.surf">Comma</a> or the native Pion apps for desktop and mobile.<br>
   Chats stay on your machines. Clients connect peer to peer over <a href="https://github.com/n0-computer/iroh">iroh</a> without opening inbound ports.
 </p>
@@ -79,7 +79,7 @@ Use each runtime's own subscription login, a provider API key, or a local model 
 
 | Category | Supported |
 | --- | --- |
-| **Agent runtimes (14)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi, fx, ACP, Monoid Agent Runtime (separate installation) |
+| **Agent runtimes (15)** | Claude Code, Codex, Cursor, GitHub Copilot, Kiro, Devin, Grok Build, DeepSeek Harness, Hermes Agent, Antigravity CLI, Pi, fx, Mistral Vibe, ACP, Monoid Agent Runtime (separate installation) |
 | **Model providers and gateways** | OpenAI, Anthropic, Google Gemini, Google Vertex AI, xAI, Mistral, DeepSeek, Qwen, Kimi / Kimi Code, Z.ai, MiniMax, Xiaomi MiMo, Ant Ling, OpenRouter, Vercel AI Gateway, OpenCode Zen / Go, Command Code, Open Design, Cloudflare AI Gateway, Azure OpenAI, Cloudflare Workers AI, Groq, Together AI, Fireworks, Cerebras, Hugging Face, NVIDIA, Baseten (plus China endpoints for Qwen, Kimi, Z.ai, and MiniMax) |
 | **Local and custom endpoints** | Ollama, custom OpenAI-compatible or Anthropic-compatible HTTP endpoints |
 | **GPU sandboxes** | Google Colab (G4, L4, T4) via your own Google Colab accounts |
