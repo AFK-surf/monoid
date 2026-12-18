@@ -184,6 +184,9 @@ pub enum HubFailure {
   /// By iroh (a station from before the hub), and where iroh does not reach it either (`NoLink`), told through its
   /// mailbox.
   IrohThenTell
+  /// The hub waited out the station's answer: not reached, though it may have taken the request (as a direct ask
+  /// timed out after it was written), so never asked again another way.
+  TimedOut
   /// Any other failure, said as it is.
   Other
 }
@@ -196,6 +199,9 @@ pub fn hub_is_reply_too_large(why : String) -> Bool {
 pub fn hub_failure_route(code : String, method : String, fallback : Bool, why~ : String = "") -> HubFailure {
   if code == "refused" {
     return HubFailure::Refused
+  }
+  if code == "timeout" {
+    return HubFailure::TimedOut
   }
   if code == "no_link" && fallback {
     return if hub_is_tell(method) { HubFailure::IrohThenTell } else { HubFailure::Iroh }

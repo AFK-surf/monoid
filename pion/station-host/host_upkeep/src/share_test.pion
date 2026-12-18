@@ -190,6 +190,9 @@ test "a borrower falls back on the login lent before only when the transport say
   debug_assert(!use(lend_failed("x",true,"claude",false,false,hour)),"a Claude token is never kept")
   debug_assert(use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS)),"an Antigravity CLI sign-in lent before, not reached")
   debug_assert(!use(lend_failed("x",true,"agy",false,false,KEEP_AGY_MS - 1L)),"an Antigravity CLI sign-in running out")
+  // (the Hub waited out the host's answer: told unreached as a direct ask timed out, so the one lent before goes on)
+  debug_assert(use(lend_failed("ask timed out",true,"agy",false,false,KEEP_AGY_MS)),"an Antigravity CLI sign-in, the Hub timed out")
+  debug_assert(use(lend_failed("ask timed out",true,"codex",false,false,hour)),"a Codex login, the Hub timed out")
 }
 
 test "an account's sign-in goes whole with it, by how it signs in; a file not of its login is refused, not left out" {
