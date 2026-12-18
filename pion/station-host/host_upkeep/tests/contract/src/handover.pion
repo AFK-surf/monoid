@@ -39,6 +39,24 @@ fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }
 
+// A station's store held open for a case, as its sessions actor holds it while the station runs: each of the case's
+// own short connections closing is then never the file's last, so SQLite does not checkpoint, delete and make its WAL
+// again (three syncs a close) where the station it plays would not.
+fn hold_stores(datas : Array[String]) -> Result[Array[sql_db::Db],String] {
+  let held : Array[sql_db::Db] = []
+  for data in datas {
+    match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => held.push(d)
+      Err(e) => { let_go(held); return Err(e.message) }
+    }
+  }
+  Ok(held)
+}
+
+fn let_go(held : Array[sql_db::Db]) -> Unit {
+  for d in held { d.close() }
+}
+
 fn one(data : String, sql : String) -> base_codec::Json {
   match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => { let v = match db.first(sql,[base_codec::json_str(KEY)]) { Ok(Some(r)) => sql_db::row_val(r,"v"); _ => base_codec::json_str("<none>") }; db.close(); v }
@@ -101,16 +119,24 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
 }
 
 pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,String] {
-  let a = root + "/alpha"
-  let b = root + "/beta"
-  station_dir(w,a,true)?
-  station_dir(w,b,false)?
-  if case.starts_with("lend-") { return lend_case(w,a,case) }
-  if case.starts_with("connect-") { return connect_case(w,a,b,case) }
+  // (these make their own stations under root: none of alpha's and beta's)
   if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
   if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
   if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
   if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
+  let a = root + "/alpha"
+  let b = root + "/beta"
+  station_dir(w,a,true)?
+  station_dir(w,b,false)?
+  let held = hold_stores([a,b])?
+  let r = handover_case_held(w,root,a,b,case)
+  let_go(held)
+  r
+}
+
+fn handover_case_held(w : World, root : String, a : String, b : String, case : String) -> Result[Unit,String] {
+  if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case.starts_with("connect-") { return connect_case(w,a,b,case) }
   if case == "w5-handover-parity" { return w5_handover_parity_case(w,a,b,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)

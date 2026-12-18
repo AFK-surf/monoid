@@ -56,6 +56,18 @@ test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline
   assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
 });
 
+test("live CopiesHandle actor: close handover deletes removed chat and exclusive attachments across keeper retirement", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await runBinary(["copies-live-close-delete", root], { ...process.env, TMPDIR: root }, 90000);
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("live CopiesHandle actor: close handover with key reuse keeps fresh chat and drops old exclusive attachments across keeper retirement", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await runBinary(["copies-live-close-reuse", root], { ...process.env, TMPDIR: root }, 90000);
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
 // (station/test/chat-handover-let-be.test.ts's cases: a chat's letting be of its restart cut-off goes with it)
 test("handover: a chat let be as a restart cut it off is let be there, of the same turn; a hand-over cut before it was counted takes it out there, or puts back the one there before", async (t) => {
   for (const name of ["let-be", "let-be-cut", "let-be-cut-before"]) {

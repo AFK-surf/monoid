@@ -86,6 +86,7 @@ fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
   let b1 = root + "/hist-b1"
   station_dir(w, a1, true)?
   station_dir(w, b1, false)?
+  let held1 = hold_stores([a1, b1])?
   let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
   let tr_dir_a1 = a1 + "/transcripts/claude/" + claude_dir(ws_a1)
   if !fs_mkdir_p(w, tr_dir_a1) { return Err("mkdir " + tr_dir_a1) }
@@ -114,6 +115,7 @@ fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(said(one(a1, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"B\"", "handed to B")
   debug_assert(w7b_file_exists(tr_a1), "transcript stays on A when history=without")
   debug_assert(!w7b_file_exists(tr_b1), "no transcript on B when history=without")
+  let_go(held1)
 
   // Pair 2: history="with" (and default app press) carries transcript to B; then move.back with askHistory refuses,
   // and move.back with history="without" returns chat to A while leaving B's transcript on B.
@@ -121,6 +123,7 @@ fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
   let b2 = root + "/hist-b2"
   station_dir(w, a2, true)?
   station_dir(w, b2, false)?
+  let held2 = hold_stores([a2, b2])?
   let ws_a2 = a2 + "/sessions/chat/c-1/workspace"
   let tr_dir_a2 = a2 + "/transcripts/claude/" + claude_dir(ws_a2)
   if !fs_mkdir_p(w, tr_dir_a2) { return Err("mkdir " + tr_dir_a2) }
@@ -151,6 +154,7 @@ fn w7b_handover_history_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(said(one(b2, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"A\"", "handed back to A")
   debug_assert(w7b_file_exists(tr_b2), "transcript stays on B on move.back without")
   debug_assert(!w7b_file_exists(tr_a2), "no transcript returned to A on move.back without")
+  let_go(held2)
   Ok(())
 }
 
@@ -159,6 +163,7 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
   let b = root + "/conv-b"
   station_dir(w, a, false)?
   station_dir(w, b, false)?
+  let held = hold_stores([a, b])?
 
   let cl = "chat:cl-1"
   let gpt = "chat:gpt-1"
@@ -217,6 +222,7 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
     }
     Err(e) => return Err(e.message)
   }
+  let_go(held)
   Ok(())
 }
 
@@ -230,6 +236,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
     let b1 = root + "/flush-b-" + tag
     station_dir(w, a1, true)?
     station_dir(w, b1, false)?
+    let held1 = hold_stores([a1, b1])?
     let ws_a1 = a1 + "/sessions/chat/c-1/workspace"
     let ws_b1 = b1 + "/sessions/chat/c-1/workspace"
     for i in 0..<n {
@@ -270,6 +277,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
     r1?
     debug_assert(order.join(",") == "flush,placed,flush,placed", "flush before place return for n=" + tag + ", got " + order.join(","))
     debug_assert(put_count >= 1 && put_count < n / 5, "packed puts for n=" + tag + ": got " + put_count.to_string())
+    let_go(held1)
   }
 
   // 2. Flush failure fails the handover: chat stays on A (can still take messages), nothing on B, meta=dropped.
@@ -277,6 +285,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   let b2 = root + "/flush-b2"
   station_dir(w, a2, true)?
   station_dir(w, b2, false)?
+  let held2 = hold_stores([a2, b2])?
   let ins2 = w7b_mk_ins(w, b2, "B")
   let mut fail_flushes = 0
   let flush_fail = Some(fn(_dir : String) -> Result[Unit, String] {
@@ -314,6 +323,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
     }
     Err(e) => return Err(e.message)
   }
+  let_go(held2)
 
   // 3. Receiver reboot mid-handover (after first placing, while step=coming): HandIns::settle drops it,
   // removes B's workspace, sender gets dropped refusal, chat stays on A, and retry handover arrives whole.
@@ -321,6 +331,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   let b3 = root + "/flush-b3"
   station_dir(w, a3, true)?
   station_dir(w, b3, false)?
+  let held3 = hold_stores([a3, b3])?
   let ws_a3 = a3 + "/sessions/chat/c-1/workspace"
   let ws_b3 = b3 + "/sessions/chat/c-1/workspace"
   for i in 0..<5 { fs_write(w, ws_a3 + "/f" + i.to_string() + ".md", "file " + i.to_string())? }
@@ -375,5 +386,6 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(retry_flushes == 2, "retry handover flushed twice (first + held), got " + retry_flushes.to_string())
   debug_assert(w7b_file_exists(ws_b3 + "/f4.md"), "retry handover placed all files whole")
   debug_assert(said(one(a3, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"B\"", "handed to B on retry")
+  let_go(held3)
   Ok(())
 }
