@@ -173,6 +173,7 @@ fn still_open(w : World, kind : station_drivers::RuntimeKind, home : String, ses
     Devin => session != "" && kept_exists(home,"devin",session)
     Acp => session != "" && kept_exists(home,"acp",session)
     Grok => session != "" && grok_session_dir(home,session).is_some()
+    Vibe => session != "" && kept_exists(home,"vibe",session)
     _ => true
   }
 }

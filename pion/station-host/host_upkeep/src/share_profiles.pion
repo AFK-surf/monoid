@@ -183,6 +183,7 @@ pub fn share_why(p : base_codec::Json) -> Option[(String, ShareKey)] {
   if subscription(p) && runtime == "cursor" { return Some(("a Cursor account cannot be shared with other stations yet", ShareKey::NotYet("Cursor"))) }
   if subscription(p) && runtime == "devin" { return Some(("a Devin account cannot be shared with other stations yet", ShareKey::NotYet("Devin"))) }
   if subscription(p) && runtime == "kiro" { return Some(("a Kiro account cannot be shared with other stations yet", ShareKey::NotYet("Kiro"))) }
+  if subscription(p) && runtime == "vibe" { return Some(("a Mistral account cannot be shared with other stations yet", ShareKey::NotYet("Mistral"))) }
   if station_drivers::ultra_plan_of(runtime, jstr(access,"kind"), jstr(access,"plan")) is Some(_) { return Some(("a Google AI Ultra sign-in cannot be shared with other stations yet", ShareKey::NotYet("Google AI Ultra"))) }
   if (jstr(access,"provider") == "kimi-code" || jstr(access,"provider") == "kimi-code-global") && jtrue(access,"login") { return Some(("a Kimi Code sign-in cannot be shared with other stations yet", ShareKey::NotYet("Kimi Code"))) }
   if jstr(access,"kind") == "api-provider" {

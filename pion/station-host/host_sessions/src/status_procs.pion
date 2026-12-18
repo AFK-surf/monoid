@@ -56,7 +56,7 @@ fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner, acti
   for k in active.keys() {
     if !active_ids.contains(k) {
       let ids : Array[String] = []
-      for rt in ["claude", "agy", "dsh", "devin", "grok"] {
+      for rt in ["claude", "agy", "dsh", "devin", "grok", "vibe"] {
         match warm_runner_id(rt, k) { Some(id) => ids.push(id); None => () }
       }
       active_ids.set(k, ids)

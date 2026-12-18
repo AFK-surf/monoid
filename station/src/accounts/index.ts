@@ -2997,7 +2997,7 @@ export class Accounts {
     if (
       kind === "subscription" &&
       !borrowed(profile) &&
-      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || ultraOf(profile.runtime, profile.access) !== undefined)
+      (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy" || profile.runtime === "vibe" || ultraOf(profile.runtime, profile.access) !== undefined)
     ) {
       this.invalidateHome(id);
       await this.homeRead(profile, true);

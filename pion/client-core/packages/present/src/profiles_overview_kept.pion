@@ -114,6 +114,7 @@ fn ov_title(i : base_codec::Json, group : String, ws : Array[OvWin]) -> String {
     "devin" => "Devin"
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
+    "mistral" => "Mistral"
     "agy" => {
       let profile = cj_at(i, "profile")
       let runtime = ov_str(profile, "runtime")
@@ -190,7 +191,7 @@ fn ov_pool_rows(items : Array[base_codec::Json], prev : Option[OvKeptScope], mem
     }
   }
   let order : Array[String] = []
-  for title in ["Claude", "Fable", "Codex", "Gemini", "SuperGrok", "Kimi Code", "OpenCode Go", "Cursor", "Devin", "GitHub Copilot", "Kiro"] {
+  for title in ["Claude", "Fable", "Codex", "Gemini", "SuperGrok", "Kimi Code", "OpenCode Go", "Cursor", "Devin", "GitHub Copilot", "Kiro", "Mistral"] {
     if groups.contains(title) { order.push(title) }
   }
   OvSelection::{ accounts, keyed, groups, order, stations }

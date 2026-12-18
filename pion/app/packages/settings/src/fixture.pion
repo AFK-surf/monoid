@@ -623,6 +623,8 @@ fn fixture_reset() -> Unit {
   fx_claude_max.v = false
   fx_colab_profiles.v = false
   fx_acp_profile.v = false
+  fx_mistral_profiles.v = false
+  fx_mistral_login.v = false
   fx_colab_login.v = false
   fx_colab_chat.v = false
   fx_long_name.v = false
@@ -1536,6 +1538,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-codex-pro" => fx_api_credits.v = true
     "settings-profiles-colab" | "settings-profile-colab" | "chat-colab-gpu" | "chat-colab-gpu-sheet" | "chat-colab-gpu-pop" | "chat-colab-gpu-info" | "chat-colab-gpu-info-pop" | "chat-colab-gpu-multi" | "chat-colab-gpu-multi-sheet" | "chat-colab-gpu-multi-pop" | "chat-colab-gpu-multi-info" | "chat-colab-gpu-multi-info-pop" | "chat-colab-gpu-crowded" => fx_colab_profiles.v = true
     "settings-profile-acp" | "settings-new-profile-acp" => fx_acp_profile.v = true
+    "settings-profiles-mistral" | "settings-profile-mistral-unshareable" => fx_mistral_profiles.v = true
+    "settings-new-profile-mistral-login" => fx_mistral_login.v = true
     "settings-profile-colab-chat" => {
       fx_colab_profiles.v = true
       fx_colab_chat.v = true
@@ -1916,7 +1920,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-mistral-login" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -1981,6 +1985,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-move-shared" => "profile:ws1/st1#cc"
     "settings-profile-copy" | "settings-profile-copy-workspaces" => "profile:ws1/st1#bx"
     "settings-profile-quota" | "settings-profile-quota-login" | "settings-profile-quota-expiry" | "settings-profile-unshareable" => "profile:ws1/st1#cx"
+    "settings-profile-mistral-unshareable" => "profile:ws1/st1#vibe-sub"
     "settings-profile-quota-kinds" => "profile:ws1/st1#cc"
     // (an account on several stations by its key, and one station's profiles from its page)
     // (an account on several stations by its key, and one station's profiles from its page)
@@ -1998,7 +2003,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
     "settings-profiles-states" => "profiles"
-    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
+    "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-mistral" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
     "settings-stations-overview-fleet" => "stations-overview"
@@ -2308,6 +2313,9 @@ fn fx_profiles() -> Array[codec::Json] {
   }
   if fx_acp_profile.v {
     profiles.push(fx_profile("acp1", "Internal ACP", "env", "green", "可用", "acp", "自定义 ACP Harness", [("runtime", str("acp")), ("runtimes", codec::Json::Array([str("acp")])), ("access", obj([("kind", str("env")), ("key", str("")), ("login", codec::Json::False)])), ("acp", obj([("command", str("/usr/local/bin/custom-acp")), ("args", codec::Json::Array([str("--acp"), str("--stdio")]))])), ("env", codec::Json::Array([obj([("key", str("ACP_API_KEY")), ("secret", codec::Json::True), ("value", str("••••"))]), obj([("key", str("ACP_ENDPOINT")), ("secret", codec::Json::False), ("value", str("••••"))])])), ("kindText", str("自定义 ACP Harness")), ("usesText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::True), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已就绪 · Internal ACP v1.2")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
+  }
+  if fx_mistral_profiles.v {
+    profiles.push(fx_profile("vibe-sub", "lin@mistral.example", "subscription", "green", "可用", "mistral", "Mistral 订阅", [("runtime", str("vibe")), ("runtimes", codec::Json::Array([str("vibe")])), ("email", str("lin@mistral.example")), ("planText", str("Mistral")), ("signInProvider", str("Mistral")), ("signInKind", str("mistral")), ("usesText", str("Mistral Vibe")), ("models", codec::Json::Array([str("mistral-large-4-0")])), ("available", codec::Json::Array([str("mistral-large-4-0")])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("mistral-large-4-0")), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("usedBy", codec::Json::Array([])), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@mistral.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("unsupported")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]))
   }
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
@@ -3032,6 +3040,8 @@ fn fx_station(address : String) -> codec::Json {
     })); out.push(("overview", obj(({ let joined : Array[(String, codec::Json)] = []; joined.push(("counts", obj([("running", codec::Json::Number(2.0, Option::None))]))); joined.push(("connects", codec::Json::Array([fx_connect("k1", "星火助手", "online", "在线", "multi-session")]))); joined.push(("profiles", codec::Json::Array(profiles))); if fx_acp_profile.v { joined.push(("canManageAcp", codec::Json::True)) }; joined.push(// a new profile's sign-in under way (settings-new-profile-login…)
       ("logins", if fx_colab_login.v {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))])])
+      } else if fx_mistral_login.v {
+        codec::Json::Array([obj([("id", str("login-new")), ("runtime", str("vibe")), ("job", obj([("profile", str("login-new")), ("runtime", str("vibe")), ("state", str("needs_approval")), ("url", str("https://console.mistral.ai/device?user_code=VIBE-4829")), ("userCode", str("VIBE-4829")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))])])
       } else if fx_google_login.v != "" {
         codec::Json::Array([obj([("id", str("login-new")), ("runtime", str("agy")), ("job", fx_google_job(fx_google_login.v)), ("created", if fx_google_login.v == "done" { str("gw") } else { codec::Json::Null })])])
       } else if fx.new_login && fx_new_login_done.v {
@@ -4151,6 +4161,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     Some(fx_profile_flow_mistral())
     "profileFlow" if mode == "settings-new-profile-mistral-ways" =>
     Some(fx_profile_flow_mistral_ways())
+    "profileFlow" if mode == "settings-new-profile-mistral-login" =>
+    Some(fx_profile_flow_mistral_login())
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
     "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
@@ -5207,6 +5219,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // an Anthropic plan's sign-in for a new profile, begun (settings-new-profile-login…)
     "login.new" if fx_colab_login.v =>
     Some(Ok(obj([("id", str("login-new")), ("job", obj([("profile", str("login-new")), ("runtime", codec::Json::Null), ("service", str("colab")), ("state", str("needs_code")), ("url", str("https://accounts.google.com/o/oauth2/v2/auth?client_id=1014160490159&scope=colaboratory")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None)), ("browser", codec::Json::True)]))]),),)
+    "login.new" if fx_mistral_login.v =>
+    Some(Ok(obj([("id", str("login-new")), ("job", obj([("profile", str("login-new")), ("runtime", str("vibe")), ("state", str("needs_approval")), ("url", str("https://console.mistral.ai/device?user_code=VIBE-4829")), ("userCode", str("VIBE-4829")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))]),),)
     "login.new" if fx.new_login => Some(Ok(obj([("id", str("login-new")), ("job", fx_login_job("login-new", "needs_code"))])))
     // a code pasted back for Claude's sign-in, as the station takes it (station/src/accounts/login.ts claudeCodeOf):
     // refused without its `#` and what follows it, the sign-in still waiting; whole, signed in
@@ -5705,6 +5719,12 @@ fn fx_profile_flow_mistral() -> codec::Json {
 /// A new profile's draft at Mistral's access ways (`profileFlow`, settings-new-profile-mistral-ways): 连接 Mistral.
 fn fx_profile_flow_mistral_ways() -> codec::Json {
   obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Mistral")), ("hint", str("Mistral 账号，用于运行 Mistral Vibe。用设备码登录一次。"))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Mistral 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+}
+
+///|
+/// A new profile's draft at Mistral's sign-in in progress (`profileFlow`, settings-new-profile-mistral-login): 连接 Mistral.
+fn fx_profile_flow_mistral_login() -> codec::Json {
+  obj([("step", str("connect")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", str("plan")), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", obj([("runtime", str("vibe")), ("provider", str("Mistral")), ("access", str("")), ("kind", str("mistral"))])), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str("添加后可用于：Mistral Vibe"))])
 }
 
 ///|

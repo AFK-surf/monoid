@@ -359,7 +359,7 @@ fn profile_view_with(
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))
-  out.push(("shareable",base_codec::json_bool(runtime != "acp" && !is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
+  out.push(("shareable",base_codec::json_bool(runtime != "acp" && !is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin" || runtime == "vibe")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
   // (the joined workspaces whose chats run on it; those withheld from it, a member shown only their own: accounts/index.ts)
   let serving : Array[base_codec::Json] = []
   for i in 1..<all_ws.length() { if profile_serves_ws(p,Some(all_ws[i]),home) { serving.push(base_codec::json_str(all_ws[i])) } }

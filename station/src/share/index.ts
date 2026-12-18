@@ -548,6 +548,8 @@ export function whyNotShared(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "devin") return named("Devin", "a Devin account cannot be shared with other stations yet");
   // Nor Kiro's.
   if (p?.access?.kind === "subscription" && p.runtime === "kiro") return named("Kiro", "a Kiro account cannot be shared with other stations yet");
+  // Nor Mistral Vibe's (its OIDC refresh token stays on the station that signed in).
+  if (p?.access?.kind === "subscription" && p.runtime === "vibe") return named("Mistral", "a Mistral account cannot be shared with other stations yet");
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if ((p?.access?.provider === "kimi-code" || p?.access?.provider === "kimi-code-global") && p?.access?.login === true) return named("Kimi Code", "a Kimi Code sign-in cannot be shared with other stations yet");
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
