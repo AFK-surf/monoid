@@ -96,12 +96,6 @@ fn sh_field(name : String, ty : SchTy, dflt : Bool, skip_none : Bool) -> SchFiel
   SchField::{ name, ty, dflt, skip_none, omit_missing }
 }
 
-/// `sh_find`'s answer as each of its lines gives it: `s` where `name` is the shape's own (`want`), or is empty (an id
-/// `shapes_gen.pion` wrote, read as its own).
-fn sh_hit(name : String, want : String, s : Shape) -> Option[Shape] {
-  if name.length() == 0 || name == want { Some(s) } else { None }
-}
-
 /// The shape a `Ref` names. Every id in a `Ref` is one `shapes_gen.pion` wrote, of a shape it holds.
 fn sh_by_id(id : Int) -> Option[Shape] {
   sh_find(id, "")
@@ -1353,6 +1347,9 @@ fn HistoryShape::prior(self : HistoryShape, source : Array[base_codec::Json], i 
   None
 }
 
+/// The shape the native history topic is walked as.
+let SH_HISTORY_VIEW : Shape = sh_held("HistoryView")
+
 /// Conform the native history topic. Walk the changing envelope with the original schema.
 /// Only successful, one-for-one item walks can be reused. A rejected or omitted element
 /// takes the normal vector path so the shape's own error and omission rules always apply.
@@ -1363,7 +1360,7 @@ pub fn HistoryMemo::shaped_history(self : HistoryMemo, value : base_codec::Json)
     if fs[i].0 == "items" { return as_shaped("HistoryView", value) }
   }
   let source = match fs[0].1 { base_codec::Json::Arr(xs) => xs; _ => return as_shaped("HistoryView", value) }
-  let inner = match SH_HistoryView {
+  let inner = match SH_HISTORY_VIEW {
     Shape::Struct(fields, _) if fields.length() > 0 && fields[0].name == "items" => match fields[0].ty {
       SchTy::Vec(t) => t
       _ => return as_shaped("HistoryView", value)
