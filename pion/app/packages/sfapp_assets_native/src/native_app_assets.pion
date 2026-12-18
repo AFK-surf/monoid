@@ -7,5 +7,4 @@ pub fn register_all() -> Unit {
   sfbase::register_share_files(fn() -> Array[(Bytes, Int)] {
     [(share_400_gz(), 400), (share_600_gz(), 600)]
   })
-  sfbase::register_christmas_recap_html(christmas_recap_gz)
 }

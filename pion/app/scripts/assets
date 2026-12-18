@@ -13,22 +13,24 @@ const crypto = require("node:crypto");
 
 const ui = "pion/ui/packages/sf_assets_data/src";
 const app = "pion/app/packages/sfapp_assets_native/src";
+// [dir, name, length, sha256, written as]: the recap is the site's file of the share looks (web/public/share-looks/),
+// which the native apps fetch through the core; the web keeps asking for it by its old name.
 const carried = [
   [ui, "jetbrains_mono.ttf", 304208, "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa"],
   [ui, "math_glyphs.gz", 293607, "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4"],
   [app, "share_400.gz", 97995, "f9370d9773226a0fd024ad17b402e84ad98217c3b486a8a32ff711020a99ebc6"],
   [app, "share_600.gz", 98596, "8e258027d2980667fbcb10290287329b550d86c0a7319c790dfa629c9b543914"],
-  [app, "christmas_recap_2026.html.gz", 2036504, "4ab21ed806ff3bfe5cba06ee2dd7ad3b271774a78c606cbc9f00097e1d1c18dc"],
+  ["web/public/share-looks/2026", "christmas-recap.html.gz", 2036504, "4ab21ed806ff3bfe5cba06ee2dd7ad3b271774a78c606cbc9f00097e1d1c18dc", "christmas_recap_2026.html.gz"],
 ];
 
 const [root, outDir] = process.argv.slice(2);
 fs.mkdirSync(outDir, { recursive: true });
-for (const [dir, name, length, sha] of carried) {
+for (const [dir, name, length, sha, out = name] of carried) {
   const buf = fs.readFileSync(path.join(root, dir, name));
   if (buf.length !== length || crypto.createHash("sha256").update(buf).digest("hex") !== sha) {
     throw new Error(`assets: unexpected contents of ${dir}/${name}`);
   }
-  fs.writeFileSync(path.join(outDir, name), buf);
-  process.stdout.write(`${name} ${buf.length}\n`);
+  fs.writeFileSync(path.join(outDir, out), buf);
+  process.stdout.write(`${out} ${buf.length}\n`);
 }
 JS

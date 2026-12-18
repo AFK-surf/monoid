@@ -3,6 +3,7 @@
 // `wasm32` module and eliminates dead Hermes bytecode (`mermaid_hbc.mbt`).
 
 import "codec"
+import "collections"
 import "hostapi"
 import "signals"
 import "zip"
@@ -202,6 +203,32 @@ pub fn register_christmas_recap_html(provider : () -> Bytes) -> Unit {
 /// Register an on-demand fetch trigger for hosts (such as Web) that do not embed the recap HTML in Wasm.
 pub fn register_christmas_recap_request(request : () -> Unit) -> Unit {
   app_asset_state.v.recap_request = request
+}
+
+/// The recap as a file of the site's share looks (`web/public/share-looks/2026/`), what `fonts.share` fetches.
+pub let christmas_recap_file : String = "2026/christmas-recap.html.gz"
+
+/// The native apps' way to the recap: fetched through the core as it is first opened (`fonts.share`, the file had
+/// whole and checked by its size and hash before the device keeps it, so a later opening reads it off the device),
+/// one fetch at a time; one that fails is said (the overlay's own poster in its place) and asked again at the next
+/// opening. The web asks its page instead (`stillfail_web`).
+pub fn christmas_recap_from_core(src : Source) -> Unit {
+  let in_flight : signals::Ref[Bool] = signals::ref_new(false)
+  register_christmas_recap_request(fn() {
+    if in_flight.v {
+      return
+    }
+    in_flight.v = true
+    let params = codec::Json::Object(collections::ordered_map_from_array([("file", codec::Json::String(christmas_recap_file))]))
+    (src.read_bytes)("fonts.share", params, fn(r) {
+      in_flight.v = false
+      match r {
+        Ok((_, bytes)) if bytes.length() > 0 => register_christmas_recap_html(fn() { bytes })
+        _ => mark_christmas_recap_failed()
+      }
+      hostapi::request_frame()
+    })
+  })
 }
 
 /// Trigger on-demand loading of the recap HTML if it is not yet available.
