@@ -270,13 +270,9 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
         sf::theme().p.sidebar
       }
     },
-    before: fn(filter, view) {
-      let parts : Array[sfpages::NodePart] = sfpages::restart_interrupted_parts(src, view, fn() {
-        match workspace() {
-          Some(w) => sfbase::chats_of(src, w.id, filter).0
-          Option::None => Option::None
-        }
-      })
+    before: fn(_, _) {
+      // (chats a restart cut off are the foot's line here, lists_foot_node's: never a card over the lists)
+      let parts : Array[sfpages::NodePart] = []
       if sfpages::stale_build_card_shown() {
         parts.push(sfpages::NodePart::{ key: "stale-build-card", make: fn(p) { sfpages::stale_build_card_node(p, src) } })
       }
