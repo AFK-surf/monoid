@@ -70,12 +70,6 @@ fn found_rows[T](j : Option[base_codec::Json], key : String, read : (base_codec:
   out.take_imm()
 }
 
-fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
-  if a.length() != b.length() { return false }
-  for i in 0..<a.length() { if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false } }
-  true
-}
-
 fn found_message(j : base_codec::Json) -> TypedFoundMessage {
   let o = Some(j); TypedFoundMessage::{
     station: btext(o, "station"), seq: bnumber(o, "seq"), chat: typed_chat_item(bfield(o, "chat").unwrap_or(base_codec::json_obj([]))), by: btext(o, "by"),
@@ -114,9 +108,7 @@ pub fn typed_chat_search_from_base(j : base_codec::Json, prev? : TypedChatSearch
 
 /// Fields of a row no page reads (`time.lastActiveAt.at`, what `chat_item` leaves) send no frame when they change.
 pub fn typed_search_same(a : TypedSearchView, b : TypedSearchView) -> Bool {
-  rows_same(a.items, b.items) && rows_same(a.messages, b.messages) && rows_same(a.groups, b.groups) && bus_json_equal(a.head, b.head)
+  rows_same(a.items, b.items) && rows_same(a.messages, b.messages) && rows_same(a.groups, b.groups) && a.head == b.head
 }
 
-pub fn typed_chat_search_same(a : TypedChatSearchView, b : TypedChatSearchView) -> Bool {
-  rows_same(a.items, b.items) && bus_json_equal(a.head, b.head)
-}
+pub fn typed_chat_search_same(a : TypedChatSearchView, b : TypedChatSearchView) -> Bool { rows_same(a.items, b.items) && a.head == b.head }

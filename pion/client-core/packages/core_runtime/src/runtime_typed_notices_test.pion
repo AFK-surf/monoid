@@ -48,7 +48,7 @@ test "runtime: notices skip hidden changes and reset on subscription changes" {
     emit_topic_refresh(sess, "notices")
     rtn_frames(v)
   }
-  let n = fn() { sess.router_typed.notices.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
   if rtn_frames(now[0]) != "typed" || n() != 1 { panic("first value: " + emitted_text()) }

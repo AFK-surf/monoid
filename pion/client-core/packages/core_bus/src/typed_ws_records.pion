@@ -14,6 +14,7 @@ pub struct TypedRemoteItem {
   pub kind : String, pub station : String, pub screen : String, pub cwd : String
 }
 
+#derive(Eq)
 pub struct TypedWsRecordsView { pub folders : ImmArray[TypedRemoteFolder], pub items : ImmArray[TypedRemoteItem], pub head : BusJson }
 
 /// `xs` put in order by rank, then id (sfbase's `rr_order`), rows of the same rank and id kept as they came.
@@ -63,6 +64,4 @@ pub fn typed_ws_records_from_base(j : base_codec::Json) -> TypedWsRecordsView {
   TypedWsRecordsView::{ folders: folders.take_imm(), items: kept.take_imm(), head: head_of_value(j, ["rows"]) }
 }
 
-pub fn typed_ws_records_same(a : TypedWsRecordsView, b : TypedWsRecordsView) -> Bool {
-  a.folders == b.folders && a.items == b.items && bus_json_equal(a.head, b.head)
-}
+pub fn typed_ws_records_same(a : TypedWsRecordsView, b : TypedWsRecordsView) -> Bool { a == b }

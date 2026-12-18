@@ -15,6 +15,7 @@ pub struct TypedVaultUse {
   pub at_ago : String
 }
 
+#derive(Eq)
 pub struct TypedVaultUsesView {
   pub uses : ImmArray[TypedVaultUse]
   pub head : BusJson
@@ -42,10 +43,4 @@ pub fn typed_vault_uses_from_base(j : base_codec::Json) -> TypedVaultUsesView {
   TypedVaultUsesView::{ uses: uses.take_imm(), head: head_of_value(j, ["uses"]) }
 }
 
-pub fn typed_vault_uses_same(a : TypedVaultUsesView, b : TypedVaultUsesView) -> Bool {
-  if a.uses.length() != b.uses.length() { return false }
-  for i in 0..<a.uses.length() {
-    if a.uses[i] != b.uses[i] { return false }
-  }
-  bus_json_equal(a.head, b.head)
-}
+pub fn typed_vault_uses_same(a : TypedVaultUsesView, b : TypedVaultUsesView) -> Bool { a == b }

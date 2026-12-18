@@ -62,7 +62,7 @@ test "runtime: an agent's history goes typed, unchanged items kept, and resets o
     let _ = drain_and_emit(sess)
     rth_frames(v, views)
   }
-  let n = fn() { sess.router_typed.history.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let last = fn() { views[views.length() - 1] }
   let _ = core_bus::enable(typed=true)
   ask()

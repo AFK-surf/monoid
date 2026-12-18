@@ -6,6 +6,7 @@
 import "base_codec"
 
 /// What the steps read of an item: `body_kind` its `body.kind`, `body_messages` whether its `body.content.messages` holds any.
+#derive(Eq)
 pub struct TypedHistoryItem {
   pub key : String, pub work : Bool, pub has_turn : Bool, pub turn_time : String
   pub has_entries : Bool, pub entries_from : Int, pub entries_to : Int, pub body_kind : String, pub body_messages : Bool
@@ -73,8 +74,4 @@ pub fn typed_history_from_base(j : base_codec::Json, prev : Option[TypedHistoryV
   TypedHistoryView::{ items: items.take_imm(), head: head_of_value(j, ["items"]) }
 }
 
-pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool {
-  if a.items.length() != b.items.length() { return false }
-  for i in 0..<a.items.length() { if !physical_equal(a.items[i], b.items[i]) && !bus_json_equal(a.items[i].raw, b.items[i].raw) { return false } }
-  bus_json_equal(a.head, b.head)
-}
+pub fn typed_history_same(a : TypedHistoryView, b : TypedHistoryView) -> Bool { rows_same(a.items, b.items) && a.head == b.head }

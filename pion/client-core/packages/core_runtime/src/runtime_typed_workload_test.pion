@@ -62,25 +62,25 @@ test "runtime: a workload goes whole and typed, nothing where only what no page 
   }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rtw_frames(now[0], "first subscription") != "t1" || sess.router_typed.workloads.length() != 1 { panic("first usageWorkload value: " + emitted_text()) }
+  if rtw_frames(now[0], "first subscription") != "t1" || sess.router_typed.views.length() != 1 { panic("first usageWorkload value: " + emitted_text()) }
   if refresh(rtw_value("t1", "viewer", false)) != "" { panic("unchanged") }
   if refresh(rtw_value("t1", "edit", false)) != "" { panic("hidden field changed alone") }
   if refresh(rtw_value("t2", "edit", false)) != "t2" { panic("label changed") }
   if refresh(rtw_value("t2", "edit", true)) != "t2!" { panic("reading changed") }
   let _ = core_bus::enable(typed=false)
   let off = rtw_value("t3", "edit", true)
-  if refresh(off) != "whole" || sess.router_typed.workloads.length() != 0 { panic("typed off") }
+  if refresh(off) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
   let _ = core_bus::enable(typed=true)
-  if refresh(rtw_value("t4", "edit", false)) != "t4" || sess.router_typed.workloads.length() != 1 { panic("typed on") }
+  if refresh(rtw_value("t4", "edit", false)) != "t4" || sess.router_typed.views.length() != 1 { panic("typed on") }
   send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.workloads.length() != 0 { panic("unsubscribe") }
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
   ask()
-  if rtw_frames(now[0], "resubscribe") != "t4" || sess.router_typed.workloads.length() != 1 { panic("resubscribe") }
+  if rtw_frames(now[0], "resubscribe") != "t4" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
-  if sess.router_typed.workloads.length() != 0 { panic("switch db") }
-  if refresh(rtw_value("refill", "edit", false)) != "refill" || sess.router_typed.workloads.length() != 1 { panic("refill") }
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
+  if refresh(rtw_value("refill", "edit", false)) != "refill" || sess.router_typed.views.length() != 1 { panic("refill") }
   core_bus::disable()
   let _ = refresh(rtw_value("t5", "edit", false))
-  if emitted("\"buckets\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.workloads.length() != 0 { panic("bus off: " + emitted_text()) }
+  if emitted("\"buckets\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
 }

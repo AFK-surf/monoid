@@ -50,7 +50,7 @@ test "runtime: chatThings with q skips hidden changes and forgets typed rows whe
     emit_topic_refresh(sess, "chatThings")
     rtct_frames(v)
   }
-  let n = fn() { sess.router_typed.chat_things.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
   if rtct_frames(now[0]) != "a/a/1m" || n() != 1 { panic("first value: " + emitted_text()) }

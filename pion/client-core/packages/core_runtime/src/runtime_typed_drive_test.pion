@@ -68,25 +68,25 @@ test "runtime: a drive folder goes whole and typed, nothing where only what no p
   }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rtd_frames(now[0]) != "t1" || sess.router_typed.drives.length() != 1 { panic("first drive value: " + emitted_text()) }
+  if rtd_frames(now[0]) != "t1" || sess.router_typed.views.length() != 1 { panic("first drive value: " + emitted_text()) }
   if refresh(rtd_value("t1", "viewer", false)) != "" { panic("unchanged") }
   if refresh(rtd_value("t1", "edit", false)) != "" { panic("opens changed alone") }
   if refresh(rtd_value("t2", "edit", false)) != "t2" { panic("time changed") }
   if refresh(rtd_value("t2", "edit", true)) != "t2!" { panic("truncated changed") }
   let _ = core_bus::enable(typed=false)
   let off = rtd_value("t3", "edit", true)
-  if refresh(off) != "whole" || sess.router_typed.drives.length() != 0 { panic("typed off") }
+  if refresh(off) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
   let _ = core_bus::enable(typed=true)
-  if refresh(rtd_value("t4", "edit", false)) != "t4" || sess.router_typed.drives.length() != 1 { panic("typed on") }
+  if refresh(rtd_value("t4", "edit", false)) != "t4" || sess.router_typed.views.length() != 1 { panic("typed on") }
   send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  if sess.router_typed.drives.length() != 0 { panic("unsubscribe") }
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
   ask()
-  if rtd_frames(now[0]) != "t4" || sess.router_typed.drives.length() != 1 { panic("resubscribe") }
+  if rtd_frames(now[0]) != "t4" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
   sess.core.router.switch_db(sess.core.db)
-  if sess.router_typed.drives.length() != 0 { panic("switch db") }
-  if refresh(rtd_value("refill", "edit", false)) != "refill" || sess.router_typed.drives.length() != 1 { panic("refill") }
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
+  if refresh(rtd_value("refill", "edit", false)) != "refill" || sess.router_typed.views.length() != 1 { panic("refill") }
   core_bus::disable()
   let _ = refresh(rtd_value("t5", "edit", false))
-  if emitted("\"entries\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.drives.length() != 0 { panic("bus off: " + emitted_text()) }
+  if emitted("\"entries\":[") != 1 || emitted("\"t5\"") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
 }

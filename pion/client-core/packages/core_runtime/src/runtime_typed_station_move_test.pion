@@ -57,7 +57,7 @@ test "runtime: a station's move skips hidden changes and resets on subscription 
     emit_topic_refresh(sess, "stationMove")
     rsm_frames(v)
   }
-  let n = fn() { sess.router_typed.station_move.length() }
+  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
   if rsm_frames(now[0]) != "typed" || n() != 1 { panic("first value: " + emitted_text()) }
