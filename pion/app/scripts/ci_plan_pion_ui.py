@@ -15,9 +15,11 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
                        over the client core's production sources, then test-stillfail-web.mjs; merge_group packs it for
                        pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
-  client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
+  client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
+                       checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; view-work, pc-scale and replay audit;
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
+                       pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
   fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
                        store and reads), run where any of them changes
@@ -327,6 +329,7 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
     "pion/client-core/pion.lock",
     "package.json",
     "pnpm-lock.yaml",
+    "client/math/font.json",
 })
 
 
@@ -360,6 +363,8 @@ def _is_contract_pr_direct(p: str) -> bool:
             "pion/client-core/packages/sql_native/",
             "pion/client-core/packages/core_bus/",
             "pion/client-core/packages/vault/",
+            "pion/client-core/packages/alloc_gate/",
+            "pion/ui/packages/sf_assets_data/",
             "pion/base/packages/wire/",
             "pion/base/packages/base_codec/",
             "pion/rules/",
@@ -614,6 +619,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["host_win"] = True
             out["web_build"] = True
             out["client_core_test"] = True
+            # (`math_glyphs.gz`: the table the contract job's math drawing suite holds the core's drawings to)
+            out["client_core_contract"] = True
         elif p.startswith("pion/app/android/"):
             out["host"] = True
         elif p.startswith(("pion/ui/", "pion/app/")):
@@ -629,10 +636,13 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
         elif p == "client/math/font.json":
+            # (`gen-math-font.mjs --check` in pion-client-core-test, the math drawing suite in the contract job)
             out["client_core_test"] = True
+            out["client_core_contract"] = True
         elif p.startswith(CORE_TEST_INPUTS):
-            # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`, `budgets`, `math.drawing`) and the contract job
-            # (`sfreplay-rpc`, `view-work`, `pc-scale`) and the scale gate, linked by no app)
+            # (`core_gate`: the gates' own driver, run by the contract job alone (`sfreplay-rpc`, `view-work`, `pc-scale`,
+            # `perf`, `budgets`, `math.drawing`) and the scale gate, linked by no app; the tests' sources and data are
+            # read by both jobs)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
