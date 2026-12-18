@@ -162,6 +162,12 @@ async function write<T>(sub: string, method: string, path: string, body?: unknow
 const text = (v: unknown) => typeof v === "string" && v !== "";
 const texts = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
 
+/** A provisioning key just made, its key whole (`sfpk_`). */
+const madeKey = (v: unknown) => {
+  const k = v !== null && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  return k !== null && text(k.id) && text(k.prefix) && typeof k.key === "string" && k.key.startsWith("sfpk_") && k.key.length > "sfpk_".length;
+};
+
 const at = (id: string) => encodeURIComponent(id);
 const post = <T>(sub: string, path: string, body?: unknown, whole?: (answer: Record<string, unknown>) => boolean) => write<T>(sub, "POST", path, body ?? null, whole);
 /** Only the fields given (the core's `pick`). */
@@ -204,9 +210,14 @@ export const admin = {
   /** Takes back what an email nobody signed in with yet was given. */
   removePending: (sub: string, email: string) => post<{ ok: true }>(sub, "/v1/admin/pending/remove", { email }),
   deleteWorkspace: (sub: string, workspace: string) => post<{ ok: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/delete`),
-  /** A workspace for a company: its owners by email (members when they first sign in), and limits of its own. */
-  createWorkspace: (sub: string, input: { name: string; owners: string[]; members: number; stations: number }) =>
-    post<{ id: string; joined: string[]; added: string[] }>(sub, "/v1/admin/workspaces", pick(input), (a) => text(a.id) && texts(a.joined) && texts(a.added)),
+  /**
+   * A workspace for a company: its owners by email (members when they first sign in), and limits of its own. With
+   * `provision_key: true` also its first provisioning key, the key in this answer alone. An answer without that key (a
+   * cloud from before, which ignores the field) is not taken for done: the person must not think a key was made.
+   */
+  createWorkspace: (sub: string, input: { name: string; owners: string[]; members: number; stations: number; provision_key?: boolean; provision_key_name?: string; provision_key_days?: number }) =>
+    post<{ id: string; joined: string[]; added: string[]; provision_key?: { id: string; prefix: string; name: string; key: string; expires_at: number | null } }>(sub, "/v1/admin/workspaces", pick(input), (a) =>
+      text(a.id) && texts(a.joined) && texts(a.added) && (input.provision_key !== true || madeKey(a.provision_key))),
   /** Its limits; `reset` back to its creator's plan (no limits of its own). */
   setLimits: (sub: string, workspace: string, limits: { members: number; stations: number } | { reset: true }) =>
     post<{ members: number; stations: number; reset?: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/limits`, pick(limits as Record<string, unknown>)),

@@ -111,18 +111,10 @@ export class DirectoryStations {
     this.#requireUnblockedUser(sub);
     this.#requireManager(sub, workspace, revealWorkspace);
     orgByod(this.#db, workspace);
-    const clean = cleanName(name) ?? fail(400, "invalid_name");
     const now = nowSeconds();
-    let expiresAt: number | null = null;
-    if (days !== undefined && days !== null) {
-      if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650) fail(400, "invalid_days");
-      expiresAt = now + (days as number) * 24 * 60 * 60;
-    }
+    const terms = provisionKeyTerms(name, days, now);
     if (this.#activeProvisionKeys(workspace, now) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
-    const id = `pk_${ulid()}`;
-    const key = `${PROVISION_KEY_PREFIX}${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
-    const prefix = key.slice(0, 13);
-    const keyHash = await digest(key);
+    const minted = await mintProvisionKey();
     let email = "";
     // (its maker may have been blocked, deleted, or demoted, or other keys been made, while the hash was made)
     this.#db.ctx.storage.transactionSync(() => {
@@ -130,10 +122,10 @@ export class DirectoryStations {
       this.#requireManager(sub, workspace, revealWorkspace);
       orgByod(this.#db, workspace);
       if (this.#activeProvisionKeys(workspace, nowSeconds()) >= PROVISION_KEYS_MAX) fail(409, "too_many_keys");
-      this.#db.run("INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, workspace, clean, prefix, keyHash, sub, now, expiresAt);
+      insertProvisionKey(this.#db, workspace, terms, minted, sub, now);
     });
     this.#host.changed(workspace, false, [], null, "none");
-    return { id, workspace, name: clean, prefix, created_by: sub, ...(email ? { created_by_email: email } : {}), created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
+    return provisionKeyMade(workspace, terms, minted, sub, email, now);
   }
 
   #activeProvisionKeys(workspace: string, now: number): number {
@@ -641,6 +633,35 @@ export function pushRegistration(r: Record<string, unknown>): PushRegistration {
   const app = typeof r.app === "string" ? { app: r.app } : {};
   if (r.kind === "apns") return { id, lang, shows, ...who, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
   return { id, lang, shows, ...who, kind: "fcm", token: r.token as string, ...app };
+}
+
+/** A provisioning key's name and when it ends (`days` 1..3650 from `now`, or never), checked before anything is written. */
+export function provisionKeyTerms(name: unknown, days: unknown, now: number): { name: string; expiresAt: number | null } {
+  const clean = cleanName(name) ?? fail(400, "invalid_name");
+  if (days === undefined || days === null) return { name: clean, expiresAt: null };
+  if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650) fail(400, "invalid_days");
+  return { name: clean, expiresAt: now + (days as number) * 24 * 60 * 60 };
+}
+
+/** A new provisioning key: `key` is shown once, only its prefix and hash are kept. Made before a transaction, which awaits nothing. */
+export async function mintProvisionKey(): Promise<{ id: string; key: string; prefix: string; keyHash: string }> {
+  const key = `${PROVISION_KEY_PREFIX}${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+  return { id: `pk_${ulid()}`, key, prefix: key.slice(0, 13), keyHash: await digest(key) };
+}
+
+/** Writes a minted key's row, inside the caller's transaction. */
+export function insertProvisionKey(db: DirectoryDb, workspace: string, terms: { name: string; expiresAt: number | null }, minted: { id: string; prefix: string; keyHash: string }, by: string, now: number): void {
+  db.run("INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", minted.id, workspace, terms.name, minted.prefix, minted.keyHash, by, now, terms.expiresAt);
+}
+
+/** A key just made as its maker sees it, the key itself this once. */
+export function provisionKeyMade(workspace: string, terms: { name: string; expiresAt: number | null }, minted: { id: string; key: string; prefix: string }, by: string, email: string, now: number): ProvisionKeyView & { key: string } {
+  return { id: minted.id, workspace, name: terms.name, prefix: minted.prefix, created_by: by, ...(email ? { created_by_email: email } : {}), created_at: now, expires_at: terms.expiresAt, last_used_at: null, revoked_at: null, key: minted.key };
+}
+
+/** A made key as the console's 操作记录 notes it: `<prefix> · <id> · days=<n>|never · <name>`, never the key itself. */
+export function provisionKeyNote(made: { id: string; prefix: string; name: string; created_at: number; expires_at: number | null }): string {
+  return [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ");
 }
 
 /** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
