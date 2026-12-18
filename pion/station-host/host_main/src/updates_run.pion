@@ -36,6 +36,8 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     for k in station_drivers::runtime_kinds() {
       if !(k is Acp) && !(k is Mar) { kinds.push(station_drivers::runtime_kind_to_str(k)) }
     }
+    kinds.push("qoder")
+    kinds.push("qodercn")
   }
   for k in kinds { items.set(k, empty_item()) }
   if !station_only {

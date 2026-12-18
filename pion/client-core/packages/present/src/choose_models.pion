@@ -416,7 +416,7 @@ fn gather_profiles_of[T](g : ModelGather[T], r : String) -> Array[T] {
   []
 }
 
-/// A profile-level default option for an enabled custom ACP profile whose model catalog is empty.
+/// A choice bound to one ACP profile. The agent selects its default model.
 fn acp_default_option(p : base_codec::Json, now : Int64, lang : String, include_accounts : Bool, current : Option[String] = None) -> base_codec::Json {
   let id = match cj_string(p, "id") {
     Some(x) => x
@@ -455,10 +455,10 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       continue
     }
     let ms = ch_strings(cj_arr(p, "models"))
-    if ms.length() == 0 {
-      if ch_has(rts, "acp") { acp_defaults.push(acp_default_option(p, now, lang, include_accounts)) }
-      continue
+    if ch_has(rts, "acp") && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
+      acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
     }
+    if ms.is_empty() { continue }
     profiles.push(model_account(p, rts, ms, now, lang, include_accounts, keys_of))
   }
   // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
@@ -661,9 +661,8 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
     }
     let seen : Array[String] = []
     let ms = ch_strings(cj_arr(p, "models"))
-    if ms.length() == 0 && runtime == "acp" {
+    if runtime == "acp" && (ms.is_empty() || qoder_profile_edition(p).is_some()) {
       acp_defaults.push(acp_default_option(p, now, lang, true, current=current))
-      continue
     }
     for j in 0..<ms.length() {
       let k = if runtime == "acp" { ms[j] } else { model_key(ms[j]) }

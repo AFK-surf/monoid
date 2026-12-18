@@ -71,7 +71,7 @@ import { sdkPrefix as cursorPrefix, sdkVersionSoon as cursorVersionSoon } from "
 import { sdkPrefix as copilotPrefix, sdkVersionSoon as copilotVersionSoon } from "../agents/copilot.ts";
 import { canSwitchCodexSoon, captureCodexSoon, codexBinarySoon, hasCodexHostSoon, missingCodexHost, restoreCodex, switchCodex, type CodexEntry } from "./codex-repair.ts";
 import {
-  DEVIN_MANIFEST, FX_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
+  DEVIN_MANIFEST, FX_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, isQoder, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
   isNpmInstall, kindCommand, kindName, kindPackage, linkBesideNpm, noSuchVersion, npmInstallSoon, ownNode, ownNodeHome, pinNpmVersion, putOwnNodes, putOwnNodesSoon,
   removeOwnNodeLinks, run, runLines,
 } from "./runtimes.ts";
@@ -339,7 +339,7 @@ export class Updates {
   private nodeVersion: Promise<string> | null = null;
   /// The asks of `stillfail-station channel` answered one after another (two SIGHUPs never interleave).
   private answering: Promise<void> = Promise.resolve();
-  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty() };
+  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty(), qoder: empty(), qodercn: empty() };
   marVersion: string | null = null;
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
@@ -1240,7 +1240,7 @@ export class Updates {
     if (!item.installed) throw refused(lang, "station.updates.uninstallNotInstalled", { name });
     const how = item.uninstall;
     if (how === null) throw new Error(item.unremovable ? say(item.unremovable, lang) : tr(lang, "station.updates.uninstallElsewhere", { name, path: item.at ?? "" }));
-    const turns = this.runningOn(kind);
+    const turns = this.runningOn(isQoder(kind) ? "acp" : kind);
     if (turns > 0) throw refused(lang, "station.updates.uninstallTurns", { name, count: turns });
     this.set(kind, (i) => {
       i.updating = this.fibers.now();
@@ -1267,7 +1267,7 @@ export class Updates {
       read = await this.readRuntime(kind);
     } catch (error) {
       this.set(kind, (item) => { item.updating = null; item.progress = null; item.percent = null; item.failed = failed ?? { text: (error as Error).message }; });
-      try { this.runtimeChanged(kind, this.items[kind].installed, false); } catch {}
+      try { if (!isQoder(kind)) this.runtimeChanged(kind, this.items[kind].installed, false); } catch {}
       this.autoUpdate("a runtime removal ended without a version reading");
       return;
     }
@@ -1276,7 +1276,7 @@ export class Updates {
     if (failed) log.warn("updates", "the runtime not uninstalled", { runtime: kind, failed: say(failed, "en") });
     this.set(kind, (i) => Object.assign(i, read, { failed }));
     try {
-      this.runtimeChanged(kind, read.installed, false);
+      if (!isQoder(kind)) this.runtimeChanged(kind, read.installed, false);
     } catch {}
     // The station's own update waited for this one.
     this.autoUpdate("a newer release out, waited for a runtime");
@@ -1453,7 +1453,7 @@ export class Updates {
     }
     this.set(kind, (i) => Object.assign(i, read, { failed }));
     try {
-      this.runtimeChanged(kind as RuntimeKind, read.installed, false);
+      if (kind !== "station" && !isQoder(kind)) this.runtimeChanged(kind, read.installed, false);
     } catch {}
     // The station's own update waited for this one.
     this.autoUpdate("a newer release out, waited for a runtime");

@@ -15,15 +15,20 @@ import { RUNTIME_KINDS, runtimeLabel, type RuntimeKind } from "../agents/runtime
 /// The environment commands run in: the station's own (its PATH says where the runtimes are).
 export type Env = Record<string, string | undefined>;
 
-export type Kind = "station" | Exclude<RuntimeKind, "acp" | "mar">;
-export const RUNTIMES = RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar");
+const QODER = {
+  qoder: { name: "Qoder", command: "qodercli", pkg: "@qoder-ai/qodercli" },
+  qodercn: { name: "Qoder CN", command: "qoderclicn", pkg: "@qodercn-ai/qoderclicn" },
+} as const;
+export type Kind = "station" | keyof typeof QODER | Exclude<RuntimeKind, "acp" | "mar">;
+export const isQoder = (kind: string): kind is keyof typeof QODER => Object.hasOwn(QODER, kind);
+export const RUNTIMES: Exclude<Kind, "station">[] = [...RUNTIME_KINDS.filter((runtime) => runtime !== "acp" && runtime !== "mar"), "qoder", "qodercn"];
 export const KINDS: Kind[] = ["station", ...RUNTIMES];
 
-export const kindName = (k: Kind) => (k === "station" ? "Station" : runtimeLabel(k));
-export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : k === "kiro" ? "kiro-cli" : k);
+export const kindName = (k: Kind) => (k === "station" ? "Station" : isQoder(k) ? QODER[k].name : runtimeLabel(k));
+export const kindCommand = (k: Kind) => (k === "station" ? "stillfail-station" : isQoder(k) ? QODER[k].command : k === "kiro" ? "kiro-cli" : k);
 /// Where the latest is said: the npm registry's latest of the runtime's package (none for Devin: its manifest says it,
 /// DEVIN_MANIFEST).
-export const kindPackage = (k: Kind) => (k === "claude" ? "@anthropic-ai/claude-code" : k === "codex" ? "@openai/codex" : k === "dsh" ? "@deepseek-ai/dsh" : k === "grok" ? "@xai-official/grok" : k === "cursor" ? "@cursor/sdk" : k === "copilot" ? "@microsoft/copilot-sdk" : k === "pi" ? "@earendil-works/pi-coding-agent" : "");
+export const kindPackage = (k: Kind) => (isQoder(k) ? QODER[k].pkg : k === "claude" ? "@anthropic-ai/claude-code" : k === "codex" ? "@openai/codex" : k === "dsh" ? "@deepseek-ai/dsh" : k === "grok" ? "@xai-official/grok" : k === "cursor" ? "@cursor/sdk" : k === "copilot" ? "@microsoft/copilot-sdk" : k === "pi" ? "@earendil-works/pi-coding-agent" : "");
 
 /// Where fx's installer reads its latest version (`v0.0.20`).
 export const FX_LATEST = "https://releases.fx.sh/latest.txt";
@@ -258,8 +263,11 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env, data?:
   const brew = () => brewOf(env, name);
   const using = (program: string | Unable, args: string[]): How | Unable => (program instanceof Unable ? program : { program, args });
   const pkg = `${kindPackage(kind)}@latest`;
+  if (isQoder(kind) && (realPath.includes("/Caskroom/") || realPath.includes("/Cellar/"))) {
+    return new Unable("station.updates.brewManaged", { name, path: realPath });
+  }
   // Homebrew has Claude Code and Codex (DeepSeek Harness, Grok Build and Pi are npm's only here).
-  const npmOnly = kind === "dsh" || kind === "grok" || kind === "pi";
+  const npmOnly = isQoder(kind) || kind === "dsh" || kind === "grok" || kind === "pi";
   if (!npmOnly && realPath.includes("/Caskroom/")) return using(await brew(), ["upgrade", "--cask", kind === "claude" ? "claude-code" : "codex"]);
   if (!npmOnly && realPath.includes("/Cellar/")) return using(await brew(), ["upgrade", kind === "claude" ? "claude-code" : "codex"]);
   if (realPath.includes("/node_modules/")) {
@@ -271,7 +279,7 @@ export async function howToUpdateSoon(kind: Kind, found: Found, env: Env, data?:
     const target = data && isOwnNodeDir(prefix, data) ? ownNodeGlobal(data) : prefix;
     return using(await npmOf(found, realPath, env, name), ["install", "-g", pkg, "--prefix", target]);
   }
-  if (kind === "claude") return { program: found.onPath, args: ["update"] };
+  if (kind === "claude" || isQoder(kind)) return { program: found.onPath, args: ["update"] };
   if (npmOnly) return new Unable("station.updates.codexElsewhere", { path: realPath });
   // Its installer is a shell script (install.sh): where the platform runs it.
   if (platform.codexStandalone && realPath.includes("/packages/standalone/releases/")) return standaloneCodexUpdate(found);
@@ -350,7 +358,7 @@ export async function howToUninstallSoon(kind: Kind, found: Found, env: Env): Pr
     return { program: vp, args: ["uninstall", "-g", pkg] };
   }
   const using = (program: string | Unable, args: string[]): How | Unable => (program instanceof Unable ? program : { program, args });
-  const npmOnly = kind === "dsh" || kind === "grok" || kind === "pi";
+  const npmOnly = isQoder(kind) || kind === "dsh" || kind === "grok" || kind === "pi";
   const formula = kind === "claude" ? "claude-code" : "codex";
   if (!npmOnly && realPath.includes("/Caskroom/")) return using(await brewOf(env, name), ["uninstall", "--cask", brewPackageIn(realPath, "/Caskroom/", formula)]);
   if (!npmOnly && realPath.includes("/Cellar/")) return using(await brewOf(env, name), ["uninstall", brewPackageIn(realPath, "/Cellar/", formula)]);
@@ -422,7 +430,7 @@ export async function howToInstallSoon(kind: Kind, env: Env, node: OwnNode | nul
   if (kind === "devin") return platform.devinInstall;
   // DeepSeek Harness is an npm package (it runs on the Node npm is of: 22.19 or newer), Pi too (22.19 too; it needs none
   // of its dependencies' install scripts, which it says to leave out).
-  if (kind === "dsh" || kind === "grok") return npmInstallSoon(env, node, ["install", "-g", `${kindPackage(kind)}@latest`], kindName(kind));
+  if (isQoder(kind) || kind === "dsh" || kind === "grok") return npmInstallSoon(env, node, ["install", "-g", `${kindPackage(kind)}@latest`], kindName(kind));
   if (kind === "pi") return npmInstallSoon(env, node, ["install", "-g", "--ignore-scripts", `${kindPackage(kind)}@latest`], kindName(kind));
   const args = ["install", "-g", "@openai/codex@latest"];
   const npm = await findCommandSoon("npm", env);

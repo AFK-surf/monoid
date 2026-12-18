@@ -28,12 +28,15 @@ const nonempty = (v: unknown): v is string => typeof v === "string" && v.trim() 
 const n = (v: unknown): number => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 const thoughtOption = (options: Json) => kiroOption(options, "thought_level") ?? kiroOption(options, "reasoning_effort");
 
-export function acpCatalog(result: Json): { models: string[]; efforts: Record<string, string[]>; current: string | null } {
+export function acpCatalog(result: Json, capabilities?: Json): { models: string[]; efforts: Record<string, string[]>; current: string | null } {
   const picker = kiroOption(result?.configOptions, "model");
   const current = picker?.currentValue ?? result?.models?.currentModelId;
   const described = Array.isArray(result?.models?.availableModels) ? result.models.availableModels.map((m: Json) => m?.modelId) : [];
   const ids = Array.isArray(result?.models?.availableModelIds) ? result.models.availableModelIds : [];
-  const models = [...new Set<unknown>([current, ...(picker === null ? [...described, ...ids] : kiroChoices(picker).map((o) => o.value))])].filter(nonempty);
+  const offered = (picker === null ? [...described, ...ids] : kiroChoices(picker).map((o) => o.value)).filter(nonempty);
+  // On first sign-in Qoder can report "auto" even though it rejects that ID on the first prompt.
+  const unlistedAuto = capabilities?._meta?.qoder != null && current === "auto" && offered.length > 0 && !offered.includes(current);
+  const models = [...new Set<string>(unlistedAuto ? offered : [current, ...offered].filter(nonempty))];
   const effort = thoughtOption(result?.configOptions);
   return { models, efforts: nonempty(current) && effort !== null ? { [current]: kiroChoices(effort).map((o) => o.value) } : {}, current: nonempty(current) ? current : null };
 }
@@ -191,7 +194,11 @@ export class GenericAcpDriver extends AcpDriver<GenericAcpSession> {
   }
 
   protected async ready(session: GenericAcpSession, options: OpenOptions, probe: boolean) {
-    if (!probe && options.model) await session.selectModel(options.model, options.effort);
+    if (probe) return;
+    const { current, models } = session.catalog;
+    const model = (!options.model || options.model === "auto") && current === "auto" && !models.includes(current)
+      ? models[0] : options.model;
+    if (model) await session.selectModel(model, options.effort);
   }
 
   protected handedOver(options: OpenOptions, snapshot: Json, _info: RunnerInfo, events: Events) {
@@ -294,7 +301,7 @@ class GenericAcpSession extends AcpSession {
   private absorb(result: Json) {
     if (Array.isArray(result?.configOptions)) this.configOptions = result.configOptions;
     if (result?.models && typeof result.models === "object") this.models = result.models;
-    this.catalog = acpCatalog({ configOptions: this.configOptions, models: this.models });
+    this.catalog = acpCatalog({ configOptions: this.configOptions, models: this.models }, this.capabilities);
     if (this.catalog.current !== null) this.model = this.catalog.current;
   }
 
