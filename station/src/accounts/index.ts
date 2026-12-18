@@ -144,6 +144,9 @@ function localAgy(p: Profile): boolean {
 
 /// How often allowances are asked again while someone follows.
 const QUOTA_EVERY_MS = 5 * 60_000;
+/// Backoff ladder for consecutive unanswered quota reads (5m -> 15m -> 30m -> 60m cap), evaluated on the existing
+/// `QUOTA_EVERY_MS` polling tick without adding timers.
+const QUOTA_BACKOFF_STEPS_MS = [QUOTA_EVERY_MS, 3 * QUOTA_EVERY_MS, 6 * QUOTA_EVERY_MS, 12 * QUOTA_EVERY_MS] as const;
 /// How long an allowance read stands while its provider gives no answer (six rounds): past it the failure is said, so
 /// a station long off the network says that, not an allowance of hours ago (the user, 2026-11-11).
 const QUOTA_STANDS_MS = 30 * 60_000;
@@ -523,6 +526,8 @@ export class Accounts {
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
   private quotaUnanswered = new Map<string, { detail: string; at: number }>();
+  /// Per-profile exponential backoff for consecutive unanswered quota reads (`5m -> 15m -> 30m -> 60m` cap).
+  private quotaBackoff = new Map<string, { streak: number; retryAt: number }>();
   /// Each profile's checks in the order they started, and the latest kept (`check`).
   private checksStarted = new Map<string, number>();
   private checksKept = new Map<string, number>();
@@ -1276,9 +1281,12 @@ export class Accounts {
       this.deps.hub?.accounts.clearCreditCooldown?.(id);
     }
     const after = this.profile(id);
+    this.clearQuotaBackoff(id);
     const wasEnabled = before?.enabled !== false;
     const nowEnabled = after?.enabled !== false;
     if (wasEnabled && !nowEnabled) {
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
       this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a disabled profile failed", { profile: id, error: (error as Error).message }));
     } else {
       if (!wasEnabled && nowEnabled) {
@@ -2319,6 +2327,8 @@ export class Accounts {
   /// shows them at once.
   private afterSignIn(id: string, loginStartedAt?: number) {
     this.authRevoked.delete(id);
+    this.clearQuotaBackoff(id);
+    this.quotaUnanswered.delete(id);
     this.deps.hub?.accounts.resetAllowance?.(id);
     if (this.quotas.get(id)?.restricted === true) {
       this.quotas.delete(id);
@@ -2696,6 +2706,7 @@ export class Accounts {
       // check then asks nothing of it)
       return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew, viewer)).catch(() => this.askedCheck(id, lang, false, anew, viewer));
     }
+    this.clearQuotaBackoff(id);
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
@@ -3228,6 +3239,7 @@ export class Accounts {
   /// one that got no answer refused saying so, the allowance read before left standing.
   async askedQuota(id: string): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
+    this.clearQuotaBackoff(id);
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
@@ -3280,6 +3292,9 @@ export class Accounts {
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false && !allowDisabled) {
       this.quotaUnanswered.delete(id);
+      this.clearQuotaBackoff(id);
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
       return this.quotas.get(id) ?? null;
     }
     const generation = this.loginGeneration.get(id) ?? 0;
@@ -3333,92 +3348,98 @@ export class Accounts {
     // A provider account restriction (e.g. Anthropic Verification Portal, FB-68) stays blocked across routine quota
     // rounds even when `/api/oauth/usage` still answers 200 OK; cleared only by sign-in or explicit user check/refresh.
     if (stands && existing?.state === "blocked" && existing.restricted === true) return existing;
-    const result = await this.providerQuota(profile, manual);
-    if (!result) return this.quotas.get(id) ?? null;
-    const { signedOut, unanswered, recheck, ...asked } = result;
-    if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-    if (out) out.unanswered = unanswered === true;
-    // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
-    // Claude Code.
-    if (asked.state === "unsupported" && profile.runtime === "claude" && accessKind(profile) === "subscription" && profile.machine !== true && (await claudeTokenLoginIn(profile.home))) {
+    const agyLocal = localAgy(profile);
+    try {
+      const result = await this.providerQuota(profile, manual);
+      if (!result) return this.quotas.get(id) ?? null;
+      const { signedOut, unanswered, recheck, ...asked } = result;
       if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-      return this.#tokenQuota(profile, generation, manual);
-    }
-    // No answer (the provider not reached, or in trouble itself) says nothing of the allowance: the one read before
-    // stands, with when it was read, till an answer comes or it is too old to show. One such miss took every Claude
-    // account's allowance and resets off their pages for a round (2026-11-11). Asked again each round as ever: what
-    // stands keeps its `checkedAt`.
-    const before = this.quotas.get(id);
-    if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < QUOTA_STANDS_MS) {
-      if (!this.quotaUnanswered.has(id)) {
-        log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
-      }
-      this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
-      return before;
-    }
-    this.quotaUnanswered.delete(id);
-    let current = asked;
-    let refused = signedOut === true;
-    if (profile.runtime === "codex" && accessKind(profile) === "subscription" && refused) {
-      // An app-server can still hold the pre-login token. Check the file directly before marking the account unusable.
-      const fresh = await codexUsage(join(profile.home, "auth.json"), this.urls).catch(() => null);
-      if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-      if (fresh?.state === "ok") {
-        await this.deps.codex?.()?.loginChanged?.(id);
+      if (out) out.unanswered = unanswered === true;
+      if (unanswered === true) this.noteQuotaUnanswered(id, this.background.now());
+      else this.clearQuotaBackoff(id);
+      // A login whose allowance cannot be asked of its provider (`claude setup-token`'s, claudeWithRefresh) is told it by
+      // Claude Code.
+      if (asked.state === "unsupported" && profile.runtime === "claude" && accessKind(profile) === "subscription" && profile.machine !== true && (await claudeTokenLoginIn(profile.home))) {
         if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
-        current = fresh;
-        refused = false;
+        return this.#tokenQuota(profile, generation, manual);
       }
-    }
-    const read = { ...current, checkedAt: this.background.now() };
-    const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
-    this.quotas.set(id, read);
-    this.#keepQuota(id, read, !stands, !unchanged);
-    if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
-      log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
-    }
-    if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
-    if (!unchanged) this.changed();
-    // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
-    // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
-    // again on each allowance read until such a check answers.
-    const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierStale(id, read.plan);
-    // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
-    if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
-      if (refused) this.codexLogin(id, true);
-      else if (read.state === "ok") {
-        this.codexLogin(id, false);
-        if (planChanged) this.checkTier(profile);
+      // No answer (the provider not reached, or in trouble itself) says nothing of the allowance: the one read before
+      // stands, with when it was read, till an answer comes or it is too old to show. One such miss took every Claude
+      // account's allowance and resets off their pages for a round (2026-11-11). What stands keeps its `checkedAt`.
+      const before = this.quotas.get(id);
+      if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < QUOTA_STANDS_MS) {
+        if (!this.quotaUnanswered.has(id)) {
+          log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
+        }
+        this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
+        return before;
       }
-    } else if (planChanged && !signedOut) {
-      this.checkTier(profile);
-    } else if (signedOut && this.checks.get(id)?.state !== "login") {
-      if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
-        // `agy -p /usage` already asked Google with its refreshed token and was refused; `agy acp` cannot renew it
-        // further and reports an empty model catalog (`AgyNoCatalog`), so mark the login expired directly while
-        // preserving known models for the pool.
-        const before = this.checks.get(id);
-        this.keepCheck(id, {
-          ...(before ?? { models: null, checkedAt: 0 }),
-          state: "login",
-          detail: read.detail ?? tr(stationLang(), "station.quota.signInExpired"),
-        });
-      } else {
-        // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
-        // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
-        await this.check(id, stationLang(), true).catch(() => undefined);
+      this.quotaUnanswered.delete(id);
+      let current = asked;
+      let refused = signedOut === true;
+      if (profile.runtime === "codex" && accessKind(profile) === "subscription" && refused) {
+        // An app-server can still hold the pre-login token. Check the file directly before marking the account unusable.
+        const fresh = await codexUsage(join(profile.home, "auth.json"), this.urls).catch(() => null);
+        if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
+        if (fresh?.state === "ok") {
+          await this.deps.codex?.()?.loginChanged?.(id);
+          if ((this.loginGeneration.get(id) ?? 0) !== generation) return this.quotas.get(id) ?? null;
+          current = fresh;
+          refused = false;
+        }
       }
-    } else if (recheck && this.checks.get(id)?.state === "ok") {
-      this.background.spawn(() => this.check(id).catch(() => undefined));
-    } else if (
-      (profile.runtime !== "codex" || this.authRevoked.has(id)) &&
-      accessKind(profile) === "subscription" &&
-      read.state === "ok" &&
-      (this.checks.get(id)?.state === "failed" || this.checks.get(id)?.state === "login")
-    ) {
-      this.background.spawn(() => this.check(id).catch(() => undefined));
+      const read = { ...current, checkedAt: this.background.now() };
+      const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
+      this.quotas.set(id, read);
+      this.#keepQuota(id, read, !stands, !unchanged);
+      if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
+        log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
+      }
+      if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
+      if (!unchanged) this.changed();
+      // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
+      // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
+      // again on each allowance read until such a check answers.
+      const planChanged = accessKind(profile) === "subscription" && read.state === "ok" && this.tierStale(id, read.plan);
+      // Its login found over: its check says so, and the pool passes it over (as a Console or Kimi sign-in refused).
+      if (profile.runtime === "codex" && accessKind(profile) === "subscription") {
+        if (refused) this.codexLogin(id, true);
+        else if (read.state === "ok") {
+          this.codexLogin(id, false);
+          if (planChanged) this.checkTier(profile);
+        }
+      } else if (planChanged && !signedOut) {
+        this.checkTier(profile);
+      } else if (signedOut && this.checks.get(id)?.state !== "login") {
+        if (profile.runtime === "agy" && accessKind(profile) === "subscription") {
+          // `agy -p /usage` already asked Google with its refreshed token and was refused; `agy acp` cannot renew it
+          // further and reports an empty model catalog (`AgyNoCatalog`), so mark the login expired directly while
+          // preserving known models for the pool.
+          const before = this.checks.get(id);
+          this.keepCheck(id, {
+            ...(before ?? { models: null, checkedAt: 0 }),
+            state: "login",
+            detail: read.detail ?? tr(stationLang(), "station.quota.signInExpired"),
+          });
+        } else {
+          // Checked before this answers (asked again with its login renewed), so a host lending it says it signed out with
+          // the allowance that found it so, never `ok` from before (share/index.ts `share.status`).
+          await this.check(id, stationLang(), true).catch(() => undefined);
+        }
+      } else if (recheck && this.checks.get(id)?.state === "ok") {
+        this.background.spawn(() => this.check(id).catch(() => undefined));
+      } else if (
+        (profile.runtime !== "codex" || this.authRevoked.has(id)) &&
+        accessKind(profile) === "subscription" &&
+        read.state === "ok" &&
+        (this.checks.get(id)?.state === "failed" || this.checks.get(id)?.state === "login")
+      ) {
+        this.background.spawn(() => this.check(id).catch(() => undefined));
+      }
+      return read;
+    } finally {
+      if (agyLocal) this.rescheduleAgyQuota(id, generation);
     }
-    return read;
   }
 
   /// A check of profile `id` starting: its order among the profile's checks, local or its host's.
@@ -3496,11 +3517,51 @@ export class Accounts {
       const [waiter] = this.agyQuotaLane.splice(Math.max(0, next), 1);
       this.agyQuotaRunning = !!waiter;
       waiter?.resume(true);
-      const p = this.closed ? undefined : this.profile(id);
-      if (!this.closed && this.loginGeneration.get(id) === generation && p && localAgy(p) && p.enabled !== false) {
-        const jitter = Math.min(90_000, Math.floor((this.deps.random ?? Math.random)() * 90_001)) - 45_000;
-        this.scheduleAgyQuota(id, QUOTA_EVERY_MS + jitter, true);
-      }
+    }
+  }
+
+  private quotaBackoffDelay(id: string): number {
+    const entry = this.quotaBackoff.get(id);
+    if (!entry) return QUOTA_EVERY_MS;
+    return QUOTA_BACKOFF_STEPS_MS[Math.min(entry.streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+  }
+
+  private noteQuotaUnanswered(id: string, now: number): number {
+    const streak = (this.quotaBackoff.get(id)?.streak ?? 0) + 1;
+    const delay = QUOTA_BACKOFF_STEPS_MS[Math.min(streak - 1, QUOTA_BACKOFF_STEPS_MS.length - 1)]!;
+    this.quotaBackoff.set(id, { streak, retryAt: now + delay });
+    return delay;
+  }
+
+  private clearQuotaBackoff(id: string) {
+    this.quotaBackoff.delete(id);
+  }
+
+  private quotaBackedOff(id: string, now: number): boolean {
+    const entry = this.quotaBackoff.get(id);
+    return entry !== undefined && now < entry.retryAt;
+  }
+
+  /// Whether routine background quota polling is paused for local profile `id`: terminal auth expiry (`login`,
+  /// `authRevoked`, `codexRevoked`) or provider block (`blocked`, including `restricted`). Cleared on sign-in,
+  /// explicit user check/quota, or editing/re-enabling the profile.
+  private quotaPollingPaused(id: string): boolean {
+    if (this.authRevoked.has(id)) return true;
+    const check = this.checks.get(id);
+    if (check?.state === "login" || check?.codexRevoked === true) return true;
+    return this.quotas.get(id)?.state === "blocked";
+  }
+
+  private rescheduleAgyQuota(id: string, generation: number) {
+    if (!this.closed && (this.loginGeneration.get(id) ?? 0) !== generation) return;
+    const p = this.closed ? undefined : this.profile(id);
+    if (!this.closed && p && localAgy(p) && p.enabled !== false && !this.quotaPollingPaused(id)) {
+      const base = this.quotaBackoffDelay(id);
+      const jitter = Math.min(90_000, Math.floor((this.deps.random ?? Math.random)() * 90_001)) - 45_000;
+      this.scheduleAgyQuota(id, base + jitter, true);
+    } else {
+      this.agyQuotaDueAt.get(id)?.cancel();
+      this.agyQuotaDueAt.delete(id);
     }
   }
 
@@ -3513,7 +3574,7 @@ export class Accounts {
       this.agyQuotaDueAt.delete(id);
       if (this.closed || !(this.deps.following?.() ?? !recurring)) return;
       const p = this.profile(id);
-      if (p && localAgy(p) && p.enabled !== false) this.background.spawn(() => this.refreshQuota(id));
+      if (p && localAgy(p) && p.enabled !== false && !this.quotaPollingPaused(id)) this.background.spawn(() => this.refreshQuota(id));
     });
     this.agyQuotaDueAt.set(id, { at, cancel });
   }
@@ -3525,7 +3586,19 @@ export class Accounts {
     const due: string[] = [];
     for (const p of this.profiles()) {
       if (p.enabled === false) continue;
-      if (!all && localAgy(p) && (this.agyQuotaDueAt.has(p.id) || this.quotaBusy.has(p.id))) continue;
+      if (all) this.clearQuotaBackoff(p.id);
+      else if (!borrowed(p)) {
+        if (this.quotaPollingPaused(p.id)) {
+          this.agyQuotaDueAt.get(p.id)?.cancel();
+          this.agyQuotaDueAt.delete(p.id);
+          continue;
+        }
+        if (localAgy(p)) {
+          if (this.agyQuotaDueAt.has(p.id) || this.quotaBusy.has(p.id) || this.quotaBackedOff(p.id, now)) continue;
+        } else if (this.quotaBackedOff(p.id, now)) {
+          continue;
+        }
+      }
       const fresh = this.quotas.has(p.id) && now - this.quotaAskedAt(p.id) < QUOTA_EVERY_MS - 1000;
       if (fresh && !all) {
         this.refreshMissingBorrowedResetDetails(p);

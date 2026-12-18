@@ -132,6 +132,11 @@ fn ProfileDoor::apply_quota_checked(
   let quota = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
   let unanswered = prop(quota, "unanswered") is Bool(true)
   let signed_out = prop(quota, "signedOut") is Bool(true)
+  if unanswered {
+    let _ = self.tokens.note_quota_unanswered(id, now)
+  } else {
+    self.tokens.clear_quota_backoff(id)
+  }
   let clean_quota = strip_quota_internal(quota)
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now)
   let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)
