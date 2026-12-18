@@ -326,7 +326,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     fields.push(("currentModelId",opt(self.warm.current_model)))
     fields.push(("configOptions",self.warm.config_options))
     fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(self.warm.fx_context[0])),("size",base_codec::json_int(self.warm.fx_context[1]))])))
-  } else if rt == "fx" {
+  } else if rt == "fx" || rt == "vibe" {
     // (fx.ts `kept`: what it offers and runs, its config options as last said)
     let models : Array[base_codec::Json] = []
     match station_drivers::kiro_option(self.warm.config_options,"model") {

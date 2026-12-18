@@ -78,8 +78,9 @@ pub fn codex_account_identity_of(doc : base_codec::Json) -> Option[String] {
   ])))
 }
 
-/// The address a Codex login's `auth.json` is signed in as (accounts/index.ts `accountEmailSoon` of `codex`,
-/// host_upkeep `codex_auth_email_plan`): its id token's `email`, else its OpenAI profile's.
+/// The address a Mistral Vibe OIDC login's `oidc_tokens.json` is signed in as (accounts/index.ts `accountEmailSoon`
+/// of `vibe`): parses FileTokenStore's `entries["cli-oidc:v1:tokens"]` JSON string (or top-level `id_token`) and
+/// reads its JWT `email` claim.
 pub fn vibe_oidc_email_of(doc : base_codec::Json) -> Option[String] {
   let entry = match base_codec::json_get(doc, "entries") {
     Some(entries) => match base_codec::json_get(entries, "cli-oidc:v1:tokens") {
@@ -100,6 +101,8 @@ pub fn vibe_oidc_email_of(doc : base_codec::Json) -> Option[String] {
   }
 }
 
+/// The address a Codex login's `auth.json` is signed in as (accounts/index.ts `accountEmailSoon` of `codex`,
+/// host_upkeep `codex_auth_email_plan`): its id token's `email`, else its OpenAI profile's.
 pub fn codex_auth_email_of(doc : base_codec::Json) -> Option[String] {
   let token = match base_codec::json_get(doc, "tokens") {
     Some(t) => station_common::json_str_field(t, "id_token").unwrap_or("")

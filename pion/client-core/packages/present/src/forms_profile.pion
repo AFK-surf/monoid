@@ -592,6 +592,7 @@ fn fm_plan_hint(hint : String, lang : String) -> String {
     "agy" => i18n::tr(lang, "core-views.flow.plan_hint.agy")
     "copilot" => i18n::tr(lang, "core-views.flow.plan_hint.copilot")
     "kiro" => i18n::tr(lang, "core-views.flow.plan_hint.kiro")
+    "vibe" => i18n::tr(lang, "core-views.flow.plan_hint.vibe")
     other => "core-views.flow.plan_hint" + "." + other
   }
 }
@@ -615,6 +616,7 @@ fn fm_plan_of(runtime : String) -> String {
     "devin" => "Devin"
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
+    "vibe" => "Mistral"
     "agy" => "Google AI"
     r if ch_has(views::ULTRA_RUNTIMES, r) => "Google AI Ultra"
     _ => "Claude"

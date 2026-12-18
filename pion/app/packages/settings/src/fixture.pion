@@ -1916,7 +1916,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-adb-second" => "adb:ws1/st2"
     "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
     "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
+    "settings-new-profile" | "settings-new-profile-acp" | "settings-new-profile-acp-pick" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-offers" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-mistral" | "settings-new-profile-mistral-ways" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways" | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     // (a down station's connect, as the stations up know it: its page, and taking it over)
     "settings-connect-offline" => "connect:ws1/st2#k-off"
@@ -4147,6 +4147,10 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "profileFlow" if fx_google.v != "" => Some(fx_profile_flow_google(fx_google.v))
     "profileFlow" if mode == "settings-new-profile-anthropic-ways" || mode == "settings-new-profile-anthropic-ways-token" =>
     Some(fx_profile_flow_anthropic_ways(fx.claude_token))
+    "profileFlow" if mode == "settings-new-profile-mistral" =>
+    Some(fx_profile_flow_mistral())
+    "profileFlow" if mode == "settings-new-profile-mistral-ways" =>
+    Some(fx_profile_flow_mistral_ways())
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
     "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab", acp=mode == "settings-new-profile-acp-pick"))
@@ -5665,6 +5669,42 @@ fn fx_profile_flow_anthropic_ways(token : Bool) -> codec::Json {
     "Claude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。"
   }
   obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Anthropic")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("anthropic-api")), ("runtime", str("claude")), ("mark", str("anthropic")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Claude")), ("hint", str(plan_hint))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Anthropic 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
+}
+
+///|
+/// A new profile's provider picker with Mistral included (settings-new-profile-mistral).
+fn fx_profile_flow_mistral() -> codec::Json {
+  guard fx_profile_flow() is codec::Json::Object(m) else { return fx_profile_flow() }
+  let mistral = obj([("id", str("mistral")), ("name", str("Mistral")), ("group", str("labs")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])
+  let groups = match m.get("groups") {
+    Some(codec::Json::Array(gs)) =>
+    collections::arr_mapi(gs, fn(i, g) {
+      match g {
+        .Object(o) if i == 0 =>
+        match o.get("providers") {
+          Some(.Array(ps)) => {
+            let o2 = o.copy()
+            let next = ps.copy()
+            next.push(mistral)
+            o2.set("providers", codec::Json::Array(next))
+            codec::Json::Object(o2)
+          }
+          _ => g
+        }
+        _ => g
+      }
+    })
+    _ => []
+  }
+  let m2 = m.copy()
+  m2.set("groups", codec::Json::Array(groups))
+  codec::Json::Object(m2)
+}
+
+///|
+/// A new profile's draft at Mistral's access ways (`profileFlow`, settings-new-profile-mistral-ways): 连接 Mistral.
+fn fx_profile_flow_mistral_ways() -> codec::Json {
+  obj([("step", str("method")), ("station", str("ws1/st1")), ("title", str("连接 Mistral")), ("hint", str("")), ("method", codec::Json::Null), ("tile", obj([("id", str("mistral")), ("name", str("Mistral")), ("kind", str("api-provider")), ("runtime", str("vibe")), ("mark", str("mistral")), ("hasKey", codec::Json::True), ("hasPlan", codec::Json::True)])), ("signIn", codec::Json::Null), ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([obj([("id", str("plan")), ("title", str("订阅 · Mistral")), ("hint", str("Mistral 账号，用于运行 Mistral Vibe。用设备码登录一次。"))]), obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Mistral 的 API key，按量计费"))])])), ("showEndpoint", codec::Json::False), ("endpoint", str("")), ("protocols", codec::Json::Array([])), ("showKey", codec::Json::False), ("key", str("")), ("keyLabel", str("")), ("canSubmit", codec::Json::False), ("pending", codec::Json::False), ("submitLabel", str("")), ("usesLine", str(""))])
 }
 
 ///|
