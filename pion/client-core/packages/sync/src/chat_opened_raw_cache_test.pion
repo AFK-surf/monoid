@@ -1,0 +1,139 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+let RAW_SELECT : String = "SELECT json FROM chat_opened WHERE"
+
+fn raw_parent() -> base_codec::Json { nr_json("{\"id\":\"p\",\"~opened\":[1,0,0]}") }
+
+fn raw_fixture(rt : effect::Runtime, sh : sqlite_shell::SqliteShell) -> (ClientCore, ClientCore) {
+  let c = opb_core(rt, sh, "acct-raw")
+  om_run(c.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',0,0,'{}'),('ws/a','s',0,1,'{}')")
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',0,'[{\"session\":\"live\"}]')")
+  let cold = opb_core(rt, sh, "acct-raw")
+  cold.db.set_read_only(true)
+  om_must(store::row_cache_trusted(c.db) && !store::row_cache_trusted(cold.db), "writer and read-only handle")
+  (c, cold)
+}
+
+fn raw_compare(c : ClientCore, cold : ClientCore, row : base_codec::Json) -> Array[base_codec::Json] {
+  let (items, doc) = c.chat_opened_cached(CO_ST, row, "en")
+  cold.opened_kept.clear()
+  let ref = cold.chat_opened_cached(CO_ST, row, "en").1
+  om_must(base_codec::json_stringify(doc) == base_codec::json_stringify(ref), "cold list")
+  om_must(base_codec::json_stringify(base_codec::json_arr(c.chat_opened_raw(CO_ST, row))) ==
+    base_codec::json_stringify(base_codec::json_arr(cold.chat_opened_raw(CO_ST, row))), "cold split row")
+  items
+}
+
+fn raw_write(c : ClientCore, id : String, mode : String) -> Unit {
+  let before = c.chat_gen_now()
+  let start = c.db.table_generation("chat")
+  let stmt = if mode == "delete" { "DELETE FROM chat" } else if mode == "unread" { "UPDATE chat SET unread=NULL" } else { "UPDATE chat SET ord=ord+1" }
+  om_run(c.db, stmt + " WHERE station='ws/a' AND archived=0 AND id='" + id + "'")
+  let end = c.db.table_generation("chat")
+  om_must(end == start + 1L, "one chat write")
+  if mode == "unread" {
+    c.opened_over_unread(CO_ST, store::ChatUnreadCleared::{ changed: 1, legacy: 0, writes: 1L, gen_before: start, gen_after: end }, before)
+  } else {
+    let row = RowTold::{ id, opened: None, counts: None, before: Some(raw_parent()), after: if mode == "delete" { None } else { Some(raw_parent()) } }
+    c.opened_chats_committed(CO_ST, [row], before, c.chat_gen_now(), ArchivedTold::{ touched: false, all: false, keys: [] }, (start, end))
+  }
+}
+
+test "opened split keeps the same list over stream, unread and tracked chat edits" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let first = raw_compare(c, cold, row)
+  om_must(first.length() == 1, "one child")
+  let raw = c.chat_opened_raw(CO_ST, row)
+  for mode in ["idle", "stream", "unread", "parent", "sibling", "delete"] {
+    match mode {
+      "idle" => ()
+      "stream" => om_run(c.db, "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',7,1,'{}')")
+      "parent" => raw_write(c, "p", mode)
+      _ => raw_write(c, "s", mode)
+    }
+    let start = sh.ran.length()
+    let next = c.chat_opened_cached(CO_ST, row, "en")
+    om_must(physical_equal(first, next.0) && sh.ran.length() == start, mode)
+    om_must(physical_equal(raw, c.chat_opened_raw(CO_ST, row)), "reuse parsed " + mode)
+    om_must(c.chat_opened_stations(CO_ST, row).length() == 1, "station")
+    om_must(c.chat_opened_entries(CO_ST, row, "en", false).length() == 1, "entry")
+    om_must(co_ran(sh, start, RAW_SELECT) == 0, "no split reads " + mode)
+    let _ = raw_compare(c, cold, row)
+  }
+  raw_write(c, "p", "delete")
+  om_must(raw_compare(c, cold, row).length() == 0, "tracked trigger")
+  sh.dispose()
+}
+
+test "opened split distinguishes archives and inline lists and follows direct writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let archived = nr_json("{\"id\":\"p\",\"~opened\":[1,0,0],\"archived\":true}")
+  let inline = nr_json("{\"id\":\"p\",\"opened\":[{\"session\":\"inline\"}]}")
+  let _ = raw_compare(c, cold, archived)
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',1,'[{\"session\":\"old\"}]')")
+  for r in [archived, row, inline, row, archived, row] {
+    om_must(raw_compare(c, cold, r).length() == 1, "source switch")
+  }
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"new\"}]' WHERE archived=0")
+  let _ = raw_compare(c, cold, row)
+  om_run(c.db, "DELETE FROM chat_opened")
+  om_must(raw_compare(c, cold, row).length() == 0, "deleted split")
+  let start = sh.ran.length()
+  om_must(c.chat_opened_raw(CO_ST, row).length() == 0 && sh.ran.length() == start, "negative hit")
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',0,'[{\"session\":\"back\"}]')")
+  om_must(raw_compare(c, cold, row).length() == 1, "restored")
+  om_run(c.db, "DELETE FROM chat WHERE id='p'")
+  om_must(raw_compare(c, cold, row).length() == 0, "direct trigger")
+  sh.dispose()
+}
+
+test "opened split discards both rollback forms and bypasses read-only caches" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  for save in [false, true] {
+    let _ = raw_compare(c, cold, row)
+    let _ = dns_ok(c.db.exec(if save { "SAVEPOINT raw_test" } else { "BEGIN" }))
+    om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"temporary\"}]'")
+    let _ = c.chat_opened_cached(CO_ST, row, "en")
+    om_must(j_str(c.chat_opened_raw(CO_ST, row)[0], "session") == "temporary", "inside")
+    let _ = dns_ok(c.db.exec(if save { "ROLLBACK TO raw_test" } else { "ROLLBACK" }))
+    if save { let _ = dns_ok(c.db.exec("RELEASE raw_test")) }
+    let _ = raw_compare(c, cold, row)
+  }
+  let start = sh.ran.length()
+  for _ in 0..<2 { let _ = cold.chat_opened_cached(CO_ST, row, "en") }
+  om_must(co_ran(sh, start, RAW_SELECT) == 2 && cold.opened_kept.raw_rows.length() == 0, "read-only always reads")
+  sh.dispose()
+}
+
+test "opened split bounds negative entries and clears them on workspace loss" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (c, cold) = raw_fixture(rt, sh)
+  let row = raw_parent()
+  let _ = raw_compare(c, cold, row)
+  for i in 0..<64 {
+    let missing = nr_json("{\"id\":\"absent-" + i.to_string() + "\",\"~opened\":[1,0,0]}")
+    om_must(c.chat_opened_raw(CO_ST, missing).length() == 0, "missing")
+  }
+  om_must(c.opened_kept.raw_rows.length() == 1, "clear on 65")
+  let start = sh.ran.length()
+  let _ = c.chat_opened_raw(CO_ST, row)
+  om_must(co_ran(sh, start, RAW_SELECT) == 1, "evicted")
+  om_run(c.db, "DELETE FROM chat_opened")
+  let _ = raw_compare(c, cold, row)
+  c.opened_kept_forget_workspace(CO_WS, [CO_ST])
+  om_must(c.opened_kept.raw_rows.length() == 0 && c.opened_kept.raw_db_id == 0, "forgot workspace")
+  sh.dispose()
+}

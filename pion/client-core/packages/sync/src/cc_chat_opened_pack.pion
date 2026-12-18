@@ -227,6 +227,7 @@ fn ClientCore::read_opened_pack(
   if asked.length() != ats.length() { return None }
   let dirty = match store::opened_pack_dirty(self.db, key) { Some(d) => d; None => return None }
   let entry = OpenedKeptEntry::{
+    split_raw: "",
     id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened"), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),
     asked, places: Map::new(), items_by_idx: [], ranks_by_idx: [], dirty_targets: dirty,
