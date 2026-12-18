@@ -384,6 +384,60 @@ test "R1 P1-1: where an account may be used follows a list chosen by hand as ask
   s.dispose()
 }
 
+test "profilePlaces filters console_only stations and profileDetail exposes profileMode" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let shared = pdl_station([pdl_profile("p1", "Work", "lin@example.com")]).replace("\"name\":\"Work\",", "\"name\":\"Work\",\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\",\"allow\":null},")
+  let core = pst_real_core(rt, s, st1, ov=shared)
+  let co_st2 = "{\"id\":\"st2\",\"name\":\"ConsoleBox\",\"online\":true,\"sharing\":true,\"profileMode\":\"console_only\",\"profiles\":[]}"
+  ch_overview(core, "st2", co_st2)
+  core.invalidate_overview_cache(ch_st("st2"))
+  pst_settle(core)
+  let places_v = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  let ids : Array[String] = []
+  for it in present::cj_arr(places_v, "items") {
+    ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  }
+  ch_must(ids.join(",") == "st1", "profilePlaces excludes console_only station st2: " + ids.join(","))
+  ch_must(base_codec::json_eq(present::cj_at(places_v, "total"), base_codec::json_int(1)), "profilePlaces total excludes console_only station: " + base_codec::json_stringify(places_v))
+  // Add a 3rd standard station st3 and verify paginated total/cursor with console_only st2 in the middle.
+  let raw3 = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw3), base_codec::json_int64(1001L)])
+  let std_st3 = "{\"id\":\"st3\",\"name\":\"Oak\",\"online\":true,\"sharing\":true,\"profiles\":[]}"
+  ch_overview(core, "st3", std_st3)
+  core.invalidate_overview_cache(ch_st("st3"))
+  pst_settle(core)
+  let page1 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  ch_must(base_codec::json_eq(present::cj_at(page1, "total"), base_codec::json_int(2)) && present::cj_string(page1, "cursor") == Some("1"), "page1 total=2 cursor=1: " + base_codec::json_stringify(page1))
+  let page2 = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1")), ("rows", base_codec::json_int(1)), ("cursor", base_codec::json_str("1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => base_codec::Json::Null
+  }
+  let p2_ids : Array[String] = []
+  for it in present::cj_arr(page2, "items") {
+    p2_ids.push(present::cj_text(it, "id").unwrap_or("?"))
+  }
+  ch_must(p2_ids.join(",") == "st3" && base_codec::json_eq(present::cj_at(page2, "total"), base_codec::json_int(2)) && present::cj_string(page2, "cursor").is_none(), "page2 yields st3 with total=2 and no cursor: " + base_codec::json_stringify(page2))
+  let co_st1 = shared.replace("\"profiles\":[", "\"profileMode\":\"console_only\",\"profiles\":[")
+  ch_overview(core, "st1", co_st1)
+  core.invalidate_overview_cache(ch_st("st1"))
+  pst_settle(core)
+  let detail_v = match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected profileDetail event: " + (if other is None { "None" } else { "Other" }))
+  }
+  ch_must(present::cj_string(present::cj_at(present::cj_at(detail_v, "station"), "overview"), "profileMode") == Some("console_only"), "profileDetail exposes profileMode: " + base_codec::json_stringify(detail_v))
+  core.stop()
+  s.dispose()
+}
+
 test "R1 P1-2: a station let go of answers the writes waiting on it, and an answer to one gone sends nothing after it" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

@@ -730,7 +730,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(!emptyInstr.includes("Route memory into four layers"));
     assert.ok(emptyInstr.includes("strictly read-only in a Comma Task"));
 
-    // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory> & PROJECTS_BLOCK).
+    // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory>).
     const omittedWs = join(dir, "omitted-ws");
     mkdirSync(omittedWs, { recursive: true });
     const omittedRow = { key: omittedKey, workspace: omittedWs, token: "tok2", cwd: null };
@@ -747,7 +747,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(!omittedOpts.instructions.includes("project_manage"));
     assert.ok(!omittedOpts.instructions.includes("HOST_PERSON_MEM"));
 
-    // Normal non-Comma session keeps four-layer memory, <person-memory>, and PROJECTS_BLOCK.
+    // Normal non-Comma session keeps four-layer memory and <person-memory>.
     const normalWs = join(dir, "normal-ws");
     mkdirSync(normalWs, { recursive: true });
     const normalRow = { key: "ember:CHAT:1.0", workspace: normalWs, token: "tok3", cwd: null };
@@ -755,7 +755,7 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(normalMem.includes("HOST_PERSON_MEM"));
     const normalOpts = await openOptions(normalRow, profile, deps, normalMem, "alice@example.com");
     assert.ok(normalOpts.instructions.includes("Route memory into four layers"));
-    assert.ok(normalOpts.instructions.includes("project_manage"));
+    assert.ok(!normalOpts.instructions.includes("project_manage"));
     assert.ok(normalOpts.instructions.includes("HOST_PERSON_MEM"));
 
     // skill_read & search allow workspace skills and memory/skill kinds for Comma Tasks.

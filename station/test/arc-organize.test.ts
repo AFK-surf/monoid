@@ -8,7 +8,7 @@ import { readOnlyMay } from "../src/api/admin.ts";
 import { routes as projectRoutes } from "../src/api/routes/projects.ts";
 import type { Request } from "../src/api/request.ts";
 import { readProjectsInfo, updateProjectInfo } from "../src/projects/info.ts";
-import { ORGANIZE_INSTRUCTIONS, organizeModelInput, sanitizePlan, type OrganizeInput } from "../src/projects/organize.ts";
+import { ORGANIZE_INSTRUCTIONS, organizeInputOf, organizeModelInput, sanitizePlan, type OrganizeInput } from "../src/projects/organize.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { archiveBy, newSession } from "../src/sessions/lifecycle.ts";
 import { OrganizeError, organizeMembers, planOrganize } from "../src/sessions/organize.ts";
@@ -363,4 +363,10 @@ test("DELETE /projects/:name `onlyIfEmpty` asks again as its file is put in plac
   } finally {
     await f.close();
   }
+});
+
+test("personal organize input keeps tags but excludes folder context", () => {
+  const chat = { station: "s", thread: 3, title: "Guide", snippet: "Draft" };
+  const input = organizeInputOf({ folders: [{ name: "Docs", note: "private", prompt: "private", refs: ["private"] }], chats: [{ ...chat, tags: ["ui"] }] }, true);
+  assert.deepEqual(input, { folders: [{ name: "Docs" }], chats: [{ ...chat, tags: ["ui"] }] });
 });

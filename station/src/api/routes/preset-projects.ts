@@ -267,7 +267,7 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
           const w = Object.hasOwn(was, pid) ? was[pid] : undefined;
           if (w !== undefined && Object.hasOwn(wasMeta, pid)) {
             const wm = wasMeta[pid]!;
-            const keptWas = w.project === m.project && w.rev === m.rev && w.at === m.at && (w.ren ?? 0) === (m.ren ?? 0);
+            const keptWas = w.folder === m.folder && w.project === m.project && w.rev === m.rev && w.at === m.at && (w.ren ?? 0) === (m.ren ?? 0);
             // Inherit watermark when client explicitly edited to a higher rev at wall-clock >= watermark wallAt
             // (entry.at is immutable, so no separate chosenAt is needed).
             const explicitNewerChoice = m.rev > w.rev && m.at >= (wm.wallAt ?? wm.at);

@@ -107,29 +107,26 @@ struct SearchFilterKey {
   archived : Bool
   only_here : Bool
   station : String
-  project : Option[String]
 }
 
 fn finder_default_key() -> SearchFilterKey {
-  SearchFilterKey::{ query: "", kind: "", archived: true, only_here: false, station: "", project: None }
+  SearchFilterKey::{ query: "", kind: "", archived: true, only_here: false, station: "" }
 }
 
 // Keep the choices while switching scope. Only effective constraints enter the
 // topic, reset key, summary and pill strip.
 struct FinderFilters {
   archived : Bool
-  project : Bool
   station : Bool
   here : Bool
   implied : Bool
 }
 
-fn finder_effective_filters(kind : String, multi_ws : Bool, projects_on : Bool) -> FinderFilters {
+fn finder_effective_filters(kind : String, multi_ws : Bool) -> FinderFilters {
   let chats = kind == "" || kind == "chat"
   let threads = chats || kind == "message"
   FinderFilters::{
     archived: threads,
-    project: threads && projects_on,
     station: kind != "command",
     here: chats && multi_ws && finder.station.get() == "",
     implied: chats && multi_ws && finder.station.get() != "",
@@ -138,22 +135,20 @@ fn finder_effective_filters(kind : String, multi_ws : Bool, projects_on : Bool) 
 
 fn finder_filter_key(query : String) -> SearchFilterKey {
   let kind = finder.kind.get()
-  let project = finder.project.get()
   let here = finder.only_here.get()
   // Avoid subscribing to workspace capabilities for an unfiltered search.
   let opts = match finder_src.v {
-    Some(src) if here || project.is_some() => {
+    Some(src) if here => {
       let (ws, all, _, _) = sfbase::workspace_in_view(src)
-      finder_effective_filters(kind, all.length() > 1, project.is_some() && (match ws { Some(w) => sfbase::workspace_projects_on(src, w.id); None => false }))
+      finder_effective_filters(kind, all.length() > 1)
     }
-    _ => finder_effective_filters(kind, false, false)
+    _ => finder_effective_filters(kind, false)
   }
   SearchFilterKey::{
     query, kind,
     archived: !opts.archived || finder.archived.get(),
     only_here: opts.here && here,
     station: if opts.station { finder.station.get() } else { "" },
-    project: if opts.project { project } else { None },
   }
 }
 
@@ -163,11 +158,10 @@ struct FinderCountScope {
   archived : Bool
   only_here : Bool
   station : String
-  project : Option[String]
 }
 
 fn finder_default_count_scope() -> FinderCountScope {
-  FinderCountScope::{ query: "", archived: true, only_here: false, station: "", project: None }
+  FinderCountScope::{ query: "", archived: true, only_here: false, station: "" }
 }
 
 struct Finder {
@@ -197,7 +191,6 @@ struct Finder {
   archived : signals::Signal[Bool]
   only_here : signals::Signal[Bool]
   station : signals::Signal[String]
-  project : signals::Signal[Option[String]]
   released : signals::Signal[Bool]
   open_gen : signals::Signal[Int]
   late_count : signals::Signal[Int]
@@ -262,7 +255,6 @@ pub fn finder_cleared() -> Unit {
   finder.archived.set(true)
   finder.only_here.set(false)
   finder.station.set("")
-  finder.project.set(None)
   finder.pending_reset = None
   finder.pointer_lock = false
   finder.idle_order.clear()
@@ -373,7 +365,6 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
   if !key.archived { params.set("archived", codec::Json::False) }
   if key.only_here { params.set("elsewhere", codec::Json::False) }
   if key.station != "" { params.set("station", codec::Json::String(key.station)) }
-  match key.project { Some(name) => params.set("project", codec::Json::String(name)); None => () }
   let kind = key.kind
   if kind != "" {
     params.set("kind", codec::Json::String(kind))
@@ -2064,7 +2055,6 @@ fn finder_filter_count() -> Int {
   if !key.archived { n = n + 1 }
   if key.only_here { n = n + 1 }
   if key.station != "" { n = n + 1 }
-  if key.project.is_some() { n = n + 1 }
   n
 }
 
@@ -2209,36 +2199,16 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
     match collections::ordered_map_get_mapkey(index, address) { Some(i) => collections::arr_get(rows, i); None => None }
   }
   let station_name = fn() { finder_station_name(lookup(finder.station.get())) }
-  let project_name = fn() {
-    match finder.project.get() {
-      Some("") => sf::t("web-main.projects.unclassified")
-      Some(p) => p
-      None => ""
-    }
-  }
   let opener = sf::Opener::new()
-  let project_menu = fn(anchor : view::View, step : Bool) {
-    guard workspace() is Some(w) else { return }
-    // The picker closes on selection. Keep its checkmark and counts still during exit.
-    let initial = finder.project.untracked()
-    open_project_filter_panel(src, w.id, .Node(anchor), along=.End, from_menu=step, current=fn() {
-      match initial { None => .All; Some("") => .Unclassified; Some(name) => .Named(name) }
-    }, choose=fn(next) {
-      finder_reset_page(); finder.project.set(match next { .All => None; .Unclassified => Some(""); .Named(name) => Some(name) })
-    })
-    if !step { opener.mark() }
-  }
   let archived = fn() { sf::t("web-main.switcher.hideArchived") }
   let here = fn() { sf::t("web-main.switcher.onlyHere") }
   let station_title = fn() { finder_tab_name("station") }
-  let project_title = fn() { sf::t("web-main.projects.filter_project") }
   let label = fn() {
     let key = effective()
     let names : Array[String] = []
     if !key.archived { names.push(archived()) }
     if key.only_here { names.push(here()) }
     if key.station != "" { names.push(station_title() + " " + station_name()) }
-    if key.project.is_some() { names.push(project_title() + " " + project_name()) }
     if names.is_empty() { sf::t("web-main.attention.filter") }
     else { sf::t("web-main.switcher.filterSummary", args=[("named", names.join(", "))]) }
   }
@@ -2249,12 +2219,12 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
   }
   let multi = fn() { sfbase::workspace_in_view(src).1.length() > 1 }
   let options = fn() {
-    finder_effective_filters(finder.kind.get(), multi(), match workspace() { Some(w) => sfbase::workspace_projects_on(src, w.id); None => false })
+    finder_effective_filters(finder.kind.get(), multi())
   }
   let station_visible = fn() { options().station && (stations().length() > 1 || finder.station.get() != "") }
   let has_options = fn() {
     let o = options()
-    o.archived || o.here || o.implied || o.project || station_visible()
+    o.archived || o.here || o.implied || station_visible()
   }
   let filters = fn(anchor : view::View) {
     if sf::presented_from(.Node(anchor)) {
@@ -2279,11 +2249,6 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           sf::panel_switch_row_node(slot, here, fn() { implied() || finder.only_here.get() }, fn(on) {
             if !implied() { finder_reset_page(); finder.only_here.set(on) }
           }, disabled=implied, note=fn() { if implied() { sf::t("web-main.switcher.stationScope") } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
-        }, loc="src/sfpages/switcher.pion@stillfail")
-        col.show(at_once=true, fn() { options().project }, fn(slot) {
-          // The chevron has 4pt of clear space after its ink, unlike the switches above.
-          if !touch() { slot.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore }
-          sf::panel_row_opens_node(slot, project_title, fn(_) { close(); project_menu(anchor, true) }, icon=fn() { "folder" }, note=project_name, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
         col.show(at_once=true, station_visible, fn(group) {
           sf::panel_heading_node(group, station_title, loc="src/sfpages/switcher.pion@stillfail")
@@ -2409,9 +2374,6 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           active(fn() { effective().station != "" }, station_name, station_title, fn(b) {
             finder_station_mark(b, fn() { lookup(finder.station.get()) }, 13.0, pill=true)
           }, fn(_) { if btn_ref.v is Some(b) { filters(b) } }, fn() { finder_reset_page(); finder.station.set("") })
-          active(fn() { effective().project.is_some() }, project_name, project_title, fn(b) {
-            sf::icon_node(b, "folder", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
-          }, fn(pill) { project_menu(pill, false) }, fn() { finder_reset_page(); finder.project.set(None) })
         }) |> ignore
       }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -2564,7 +2526,6 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
     archived: finder.archived.untracked(),
     only_here: finder.only_here.untracked(),
     station: finder.station.untracked(),
-    project: finder.project.untracked(),
   }
   let counts = finder.tab_counts
   if scope_key != finder.tab_counts_scope {
@@ -2611,7 +2572,6 @@ fn finder_clear_filters() -> Unit {
   finder.archived.set(true)
   finder.only_here.set(false)
   finder.station.set("")
-  finder.project.set(None)
 }
 
 fn finder_broaden_lines(lines : Array[FindLine]) -> Unit {
@@ -2620,7 +2580,7 @@ fn finder_broaden_lines(lines : Array[FindLine]) -> Unit {
   if key.kind != "" { lines.push(.Broaden("all", sf::t("web-main.switcher.broadenAll"))) }
   if !key.archived { lines.push(.Broaden("archived", sf::t("web-main.switcher.broadenArchived"))) }
   if key.only_here { lines.push(.Broaden("everywhere", sf::t("web-main.switcher.broadenEverywhere"))) }
-  if key.station != "" || key.project.is_some() || (!key.archived && key.only_here) {
+  if key.station != "" || (!key.archived && key.only_here) {
     lines.push(.Broaden("clear_filters", sf::t("web-main.switcher.broadenClearFilters")))
   }
 }

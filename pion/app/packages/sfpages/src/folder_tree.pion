@@ -25,7 +25,7 @@ pub fn folder_kids_of(lines : Array[String], is_pin? : (String) -> Bool) -> coll
         out.set(last, true)
       }
       last = ""
-      in_folder = k.starts_with("h/project:")
+      in_folder = k.starts_with("h/folder:")
     } else if in_folder && (k.starts_with("r/") || k.starts_with("fempty/") || k.starts_with("gmore/")) {
       out.set(k, false)
       last = k
@@ -76,17 +76,18 @@ pub fn folder_line_style(at : sf::ListAt, kid : Option[Bool], row : Bool, two_li
 
 ///|
 fn folder_has_top(days : Array[sfbase::ChatDay]) -> Bool {
-  collections::arr_iter(days).any(fn(d) { d.group_kind == "project" || d.group_kind == "pin" })
+  collections::arr_iter(days).any(fn(d) { d.group_kind == "folder" || d.group_kind == "pin" })
 }
 
 ///|
 /// Keep the organize action here only when the list has no unclassified heading.
 pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, has_more~ : () -> Bool = fn() { false }, compact~ : () -> Bool = fn() { false }) -> Unit {
   let touch = ui::pointing() is .Finger
+  let has_top = signals::computed(fn(_) { folder_has_top(days()) }, same=fn(a,b) { a == b })
   let size = if touch { folder_head_touch_least } else { folder_act_btn }
   line.box(fn(h) {
     sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(if compact() { sf::list_end_column_compact_in(h, size, at) } else { sf::list_end_column_in(size, at) }) }, loc="src/sfpages/folder_tree.pion@stillfail")
-    sf::words_node(h, fn() { sf::t(if folder_has_top(days()) { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
+    sf::words_node(h, fn() { sf::t(if has_top.get() { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail")
     |> ignore

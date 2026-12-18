@@ -108,18 +108,14 @@ fn ClientCore::wal_ckpt_backoff(self : ClientCore, now : Int64, failed : Bool) -
   if failed { None } else { Some(WAL_CKPT_BUSY_BACKOFF_MS) }
 }
 
-/// Read the busy column directly. An exec would discard the native driver's prepared statements.
+/// Only a complete checkpoint clears the counters. A failed or unavailable one arms no timer.
 fn ClientCore::wal_ckpt_passive(self : ClientCore, now : Int64, clock_ms : Option[() -> Int64]) -> Option[Int64] {
   let db = self.db
-  let busy : Array[Int64] = [0L]
   let start = match clock_ms { Some(clock) => clock(); None => 0L }
-  let result = db.query_each("PRAGMA wal_checkpoint(PASSIVE)", [], fn(r : sql::SqlRow) -> Bool {
-    busy[0] = r.col_int64(0)
-    true
-  })
+  let result = db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)")
   let elapsed = match clock_ms { Some(clock) => clock() - start; None => 0L }
   match result {
-    sql::SqlResult::Ok(_) if busy[0] == 0L => {
+    sql::WalCheckpoint::Complete(_) => {
       db.clear_wal_dirty_writes()
       let (steady, urgent) = wal_ckpt_cooldown_ms(if elapsed > 0L { elapsed } else { 0L })
       self.maint.wal_ckpt_not_before = now + steady
@@ -127,8 +123,10 @@ fn ClientCore::wal_ckpt_passive(self : ClientCore, now : Int64, clock_ms : Optio
       self.maint.wal_ckpt_failed = false
       None
     }
-    sql::SqlResult::Ok(_) => self.wal_ckpt_backoff(now, false)
-    sql::SqlResult::Err(_) => self.wal_ckpt_backoff(now, true)
+    sql::WalCheckpoint::Partial(_, _) => self.wal_ckpt_backoff(now, false)
+    sql::WalCheckpoint::Busy(_, _) => self.wal_ckpt_backoff(now, false)
+    sql::WalCheckpoint::NonWal => self.wal_ckpt_backoff(now, true)
+    sql::WalCheckpoint::Invalid => self.wal_ckpt_backoff(now, true)
   }
 }
 

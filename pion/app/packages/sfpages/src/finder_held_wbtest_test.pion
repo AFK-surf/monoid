@@ -87,8 +87,8 @@ test "finder effective scope masks dormant choices and More adds only its curren
   finder.station.set("offline")
   for k in ["file", "job", "station", "member", "command"] {
     finder.kind.set(k)
-    let opts = finder_effective_filters(k, true, true)
-    if opts.archived || opts.project || opts.here || opts.implied { panic("Unexpected filter on " + k) }
+    let opts = finder_effective_filters(k, true)
+    if opts.archived || opts.here || opts.implied { panic("Unexpected filter on " + k) }
     if finder_filter_count() != (if k == "command" { 0 } else { 1 }) { panic("Wrong effective count on " + k) }
   }
   for k in ["member", "station"] {
@@ -96,10 +96,10 @@ test "finder effective scope masks dormant choices and More adds only its curren
     if !finder_tabs().contains(k) || finder_extra_tab() != k { panic("Missing current scope") }
     if !finder_back() || finder_tabs().contains(k) { panic("Stale scope") }
   }
-  let under = finder_effective_filters("", true, true)
-  if !under.implied || under.here || !under.project || !under.archived { panic("Station must imply workspace") }
+  let under = finder_effective_filters("", true)
+  if !under.implied || under.here || !under.archived { panic("Station must imply workspace") }
   finder.station.set("")
-  if !finder_effective_filters("chat", true, false).here || !finder.only_here.get() || finder.archived.get() { panic("Dormant choices lost") }
+  if !finder_effective_filters("chat", true).here || !finder.only_here.get() || finder.archived.get() { panic("Dormant choices lost") }
   finder_cleared()
 }
 
@@ -129,7 +129,6 @@ test "finder effective filters keep long duplicate names and transient tabs with
     if options.length() != 1 { panic("Single workspace has no other workspaces") }
     finder.only_here.set(false)
     finder.station.set("b")
-    finder.project.set(Some(name))
     let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=width, h=720.0, platform=2, pointing=.Finger, finish=false, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
     t.set_font_scale(1.3)
     ui::set_view_app(fn(root) {
@@ -140,7 +139,7 @@ test "finder effective filters keep long duplicate names and transient tabs with
       sf::presented_nodes(root, loc="src/sfpages/finder_held_wbtest.pion@stillfail")
     })
     t.run_for(ui::move_most_ms)
-    if finder_filter_count() != 2 { panic("Expected both station and project") }
+    if finder_filter_count() != 1 { panic("Expected only station") }
     let clear = sf::t("web-main.projects.filter_clear")
     if t.find(sf::t("android-chat.search.update")) is None || t.all(.Button, label=clear).length() != 1 { panic("Error note duplicated clear") }
     let (edge, _, _, _) = t.get(.Button, label=clear).rect
@@ -151,7 +150,6 @@ test "finder effective filters keep long duplicate names and transient tabs with
     check(finder_tab_name("station") + " #2 " + name)
     finder.station.set("")
     t.run_for(ui::move_most_ms)
-    check(sf::t("web-main.projects.filter_project") + " " + name)
     finder.station.set("deadbeef")
     t.run_for(ui::move_most_ms)
     check(finder_tab_name("station") + " " + sf::t("web-main.switcher.stationUnavailable"))

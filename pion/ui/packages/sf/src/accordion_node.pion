@@ -55,7 +55,7 @@ pub fn accordion_node[K](parent : view::View, sections : Array[AccordionSection[
         accordion_head(h, d, s.title, open)
       }, loc="src/controls/accordion_node.pion@ui")
       |> ignore
-      card.show(open, fn(p) {
+      fold_part_node(card, open, fn(p) {
         a.panel(p, key, s.title, made_for=loc, fn(body) {
           style_node(body, fn() { accordion_panel() }, loc="src/controls/accordion_node.pion@ui")
           (s.content)(body)

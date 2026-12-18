@@ -206,26 +206,26 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
 }
 
 ///|
-test "大屏: project-grouped peeking glass sidebar uses glass surface ground for sticky headers and seals top cap cleanly" {
-  let t = sticky_tester("projects-sticky", 1280.0, 800.0, 0)
-  // Switch into peeking liquid-glass drawer and scroll past the first group so sticky headers dock.
-  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="对话")).rect
-  t.tap(bx + bw / 2.0, by + bh / 2.0)
+test "Arc scrolling: peeking glass keeps its fade and clip under 新建对话" {
+  let t = sticky_tester("projects-arc-scroll", 1280.0, 800.0, 0)
+  t.click(.Button, label="对话")
   t.run_for(ui::move_most_ms)
-  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:202: expected true") }
-  sticky_scroll_by(t, 180.0, 400.0, 620.0)
+  if !sfdesk::wide.folded.get() || !sfdesk::wide.peeking.get() { panic("not peeking") }
   let tree = collections::opt_unwrap(ui::view_tree())
-  let bg = sf::theme().p.bg
-  // No sticky section heading or cap in sidebar_node.mbt may paint opaque warm-beige `p.bg` over the glass drawer.
-  let beige_sidebar_chrome = collections::arr_filter(sidebar_drawn_in("sfpages/sidebar_node.mbt"), fn(d) {
-    d.w > 120.0 && d.ground == bg
-  })
-  if !(beige_sidebar_chrome.length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:210: grouped peeking glass sidebar must not paint opaque p.bg (\{bg}) on sticky headers or cap") }
-  // While top sticky header is docked, `lists` suppresses its top fade so `cap` seals [top_inset, top_edge] at 100% opacity.
-  let faded_top = collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.pion"), fn(d) {
-    d.h > 400.0 && tree.fades_of(d.id).1 > 0.0
-  })
-  if !(faded_top.length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:219: top fade must drop to 0 while a grouped sticky header is docked") }
+  let clip = fn() {
+    let faded = collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.pion"), fn(d) { d.h > 400.0 && tree.fades_of(d.id).1 > 0.0 })
+    if faded.length() != 1 || (tree.fades_of(faded[0].id).1 - 10.0).abs() > 0.01 { panic("missing 10pt fade") }
+    let new_r = collections::opt_unwrap(t.rect_of("新建对话"))
+    let gap = faded[0].y - new_r.1 - new_r.3
+    if gap < -1.5 || gap > 16.0 { panic("clip drifted past new chat") }
+    faded[0].y
+  }
+  let top = clip()
+  sticky_scroll_by(t, 180.0, 400.0, 620.0)
+  if arc_visible_headers(t, 800.0)[0].0 == "alpha-api" || (clip() - top).abs() > 0.5 { panic("folder docked or clip moved") }
+  for file in ["sfpages/sidebar_node.pion", "sfpages/folder_heading_node.pion", "sfdesk/side_node.pion"] {
+    for d in sidebar_drawn_in(file) { if d.w > 120.0 && d.ground == sf::theme().p.bg { panic("opaque drawer " + file) } }
+  }
   let audit = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("apart:") })
   if !(audit == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:221: grouped peeking glass sidebar audit: \{repr_array(collections::arr_map(audit, fn(x) { utf16::debug_quote(x) }))}") }
 }

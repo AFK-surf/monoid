@@ -1337,7 +1337,7 @@
         "blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification enforce RBAC, validation, idempotency & workspace isolation",
         "blackbox HTTP: a project proposal beside an options card: never a pending card, left pending by a person's message, resolved once (accept / dismiss with and without markCross) with entries append-only",
         "blackbox HTTP: a viewer is refused proposal, classification and project writes (a member's cached Idempotency-Key too); keys are per workspace; PUT /projects/info refuses a whole map and wrong types; an accept with no note registers the project",
-        "blackbox HTTP: chat_configure refuses unknown projects, more than 3 tags and commas, classifies silently (tags trimmed and deduped), never with a model, and never over a member's lock; project_manage has no create",
+        "blackbox HTTP: chat_configure validates and silently edits tags on locked chats without exposing projects; project_manage is unavailable",
         "blackbox HTTP: need_human refuses about pointing to a proposal entry, by chat_state and chat_post, within a turn"
       ],
       "missing_assertions": [

@@ -8,8 +8,7 @@ pub enum Route {
   Me
   Appearance
   Experimental
-  Projects
-  Project(String)
+  Tags
   Fonts
   Workspace
   Security
@@ -70,8 +69,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Me => "Me"
     Route::Appearance => "Appearance"
     Route::Experimental => "Experimental"
-    Route::Projects => "Projects"
-    Route::Project(_) => "Project"
+    Route::Tags => "Tags"
     Route::Fonts => "Fonts"
     Route::Workspace => "Workspace"
     Route::Security => "Security"
@@ -143,8 +141,7 @@ pub fn Route::title(self : Route) -> String {
     Route::Me => "Account"
     Route::Appearance => "Terminal appearance"
     Route::Experimental => "Experimental features"
-    Route::Projects => "Projects"
-    Route::Project(_) => "Project"
+    Route::Tags => "Tags"
     Route::Fonts => "Terminal fonts"
     Route::Workspace => "Workspace"
     Route::Security => "Safe mode and trusted devices"
@@ -201,14 +198,14 @@ pub fn Route::title(self : Route) -> String {
 
 fn Route::prototype(self : Route) -> SettingsPrototype {
   match self {
-    Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Workspace |
+    Route::Me | Route::Appearance | Route::Experimental | Route::Workspace |
     Route::SecurityOpen | Route::NewProfile(_) | Route::Progress |
     Route::Shortcuts | Route::Notifications |
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
     Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General | Route::VaultGrants => SettingsPrototype::Doc
-    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
+    Route::Home | Route::Tags | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
@@ -277,8 +274,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Home => [area_topic("settings", ws)]
     Route::Me => [topic("accounts", []), topic("loginSessions", [("account", str(ctx.account))])]
     Route::Appearance | Route::Shortcuts | Route::Notifications | Route::Experimental => [topic("prefs", [])]
-    Route::Projects => [area_topic("projects", ws)]
-    Route::Project(name) => [topic("project", [("scope", str(ws)), ("name", str(name))])]
+    Route::Tags => [area_topic("tags", ws)]
     Route::Workspace => [workspace_topic("workspace", ws), workspace_topic("workspaceWays", ws)]
     // (each page deciding of the lock says so, `lockLive`: what its stations keep is read while it shows; `lock` and
     // `vaults` alone read none of it behind a Hub)
@@ -688,8 +684,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Me" => Some(Route::Me)
     "Appearance" => Some(Route::Appearance)
     "Experimental" => Some(Route::Experimental)
-    "Projects" => Some(Route::Projects)
-    "Project" => Some(Route::Project(field(params, "name")))
+    "Tags" => Some(Route::Tags)
     "Fonts" => Some(Route::Fonts)
     "VaultGrants" => Some(Route::VaultGrants)
     "Workspace" => Some(Route::Workspace)

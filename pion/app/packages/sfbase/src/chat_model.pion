@@ -1129,11 +1129,12 @@ pub struct ChatView {
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
   pub opened_text : String
-  pub project : Option[String]
-  pub project_locked : Bool
-  pub tags : Array[String]
   pub projects : Bool
   pub projects_writable : Bool
+  pub folders : Bool
+  pub pinned : Bool
+  pub tags : Array[String]
+  pub pin_folder : Option[String]
 }
 
 ///|
@@ -1334,11 +1335,10 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     },
     opened: chat_part(v, was, "opened", fn(w) { w.opened }, fn() { opened_of(s) }),
     opened_text: settings::text(s, "openedText"),
-    project: match settings::field(s, "project") {
-      Some(codec::Json::String(p)) => Some(p)
-      _ => Option::None
-    },
-    project_locked: settings::flag(s, "projectLocked"),
+    projects: settings::flag(s, "projects"),
+    projects_writable: settings::flag(s, "projectsWritable"),
+    folders: settings::flag(s, "folders"),
+    pinned: settings::flag(s, "pinned"),
     tags: chat_part(v, was, "tags", fn(w) { w.tags }, fn() {
       collections::arr_filter_map(settings::items(s, "tags"), fn(t) {
         match t {
@@ -1347,8 +1347,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
         }
       })
     }),
-    projects: settings::flag(s, "projects"),
-    projects_writable: settings::flag(s, "projectsWritable"),
+    pin_folder: settings::opt_text(s, "pinFolder"),
   }
 }
 

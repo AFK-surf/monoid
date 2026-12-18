@@ -13,6 +13,9 @@ let OPENED_KEPT_MAX : Int = 16
 
 struct OpenedKeptEntry {
   from_pack : Bool
+  mut pack_persisted : Bool
+  pack_dirty : Map[String, Bool]
+  mut pack_tail : Int
   mut id : Int64
   station : String
   parent_key : String
@@ -769,7 +772,10 @@ fn ClientCore::chat_opened_cached(
           self.opened_kept.next_id += 1L
           entry.id = self.opened_kept.next_id
           self.opened_kept.touch(key)
-          self.queue_opened_pack(entry, parent_id, lang, brand_name)
+          for tk in dirty_seen.keys() { entry.pack_dirty.set(tk, true) }
+          if !entry.pack_persisted || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY {
+            self.queue_opened_pack(entry, parent_id, lang, brand_name)
+          }
           self.opened_draw_hit(entry, draw, cur_chat_gen, old=old_id, pairs=dirty_pairs, patch=patched_map[0])
           return patched
         }
@@ -828,6 +834,7 @@ fn ClientCore::chat_opened_cached(
               }
             }
 
+            let new_stations : Array[String] = []
             let tail_asked : Array[(base_codec::Json, String, String)] = []
             let tail_origins : Array[(String, String)] = []
             for i in entry.raw_prefix.length()..<raw.length() {
@@ -850,7 +857,6 @@ fn ClientCore::chat_opened_cached(
                 return (entry.items, entry.items_json)
               }
               let resolved_tail : Array[(base_codec::Json, String, String)] = []
-              let new_stations : Array[String] = []
               for i in 0..<tail_asked.length() {
                 let (o, named, session) = tail_asked[i]
                 let at = moved.get(named + "\u{1}" + session).unwrap_or(named)
@@ -995,7 +1001,12 @@ fn ClientCore::chat_opened_cached(
             if !patch_failed[0] {
               let old_id = entry.id
               match previous { Some(prev_key) => self.opened_kept.drop_key(prev_key); None => () }
-              if refresh || meta_changed.length() > 0 { self.queue_opened_pack(entry, parent_id, lang, brand_name) }
+              for tk in query_seen.keys() { entry.pack_dirty.set(tk, true) }
+              entry.pack_tail += tail_asked.length() + meta_changed.length()
+              if !entry.pack_persisted || (loaded.is_some() && (refresh || meta_changed.length() > 0)) ||
+              new_stations.length() > 0 || entry.pack_dirty.length() >= OPENED_PACK_REWRITE_DIRTY || entry.pack_tail >= OPENED_PACK_REWRITE_TAIL {
+                self.queue_opened_pack(entry, parent_id, lang, brand_name)
+              }
               self.opened_kept.next_id += 1L
               entry.id = self.opened_kept.next_id
               entry.split_raw = split_raw
@@ -1049,6 +1060,7 @@ fn ClientCore::chat_opened_cached(
     let entry = OpenedKeptEntry::{
       id,
       from_pack: false,
+      pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0,
       station,
       parent_key,
       split_raw,

@@ -513,7 +513,7 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
     ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8125, "37e0ad9785042570bf0bc9014180de122e1692dd434423f366374e09f15f7d61"],
     ["comma-empty", { mode: "comma", content: "" }, 8075, "2730ab79b12530da038adecaecf7d65ad5918c585f67983b38efbe35912272d3"],
-    ["normal", null, 10080, "11bfb382088d7821d8db3d6236d729da34f65c3401839f0590b03d976e4c4d39"],
+    ["normal", null, 9418, "927ef1d038adcc53ddcec7f2e8f6b41541aac6254ca2b1e2e71f67fb7156403f"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
@@ -551,9 +551,13 @@ test("formatInbound and formatHistory emit bot attribute for external fromBot me
   assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
 });
 
-test("manual project choice keeps project tools available only on request", () => {
-  const rules = (projects: boolean) => ts.sessionInstructions("/w", null, "/repos", "/memory", "", "", "", true, projects, "", null, false);
-  assert.ok(rules(true).includes(ts.PROJECTS_MANUAL_BLOCK));
-  assert.ok(!rules(true).includes("silently classify"));
-  assert.ok(!rules(false).includes(ts.PROJECTS_MANUAL_BLOCK));
+test("agent instructions only offer tags when enabled", () => {
+  for (const enabled of [true, false]) {
+    for (const auto of [true, false]) {
+      const text = ts.sessionInstructions("/w", null, "/repos", "/memory", "", "", "", true, enabled, "", null, auto);
+      assert.equal(text.includes(ts.TAGS_BLOCK), enabled && auto);
+      assert.equal(text.includes(ts.TAGS_MANUAL_BLOCK), enabled && !auto);
+      assert.doesNotMatch(text, /project_manage|stillfail-projects|silently classify/);
+    }
+  }
 });

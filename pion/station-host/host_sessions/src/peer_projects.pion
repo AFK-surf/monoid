@@ -261,9 +261,10 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
     }
   }
   let old = before_tags.join("\x00")
-  let changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project) || after_tags.join("\x00") != old
+  let project_changed = base_codec::json_stringify(project) != base_codec::json_stringify(before_project)
+  let changed = project_changed || after_tags.join("\x00") != old
   let locked = sql_db::row_val(thread,"project_locked") is Num(n,_) && n == 1.0
-  if changed && locked { return Err(reject("this chat's classification is locked by a member")) }
+  if project_changed && locked { return Err(reject("this chat's classification is locked by a member")) }
   let tag_json : Array[base_codec::Json] = []
   for tag in after_tags { tag_json.push(base_codec::json_str(tag)) }
   let tag_array = base_codec::json_arr(tag_json)
@@ -274,11 +275,17 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
 }
 
+let TAG_FIELDS : ImmArray[String] = ["tags","tags_add","tags_remove"]
+
+fn tag_result(v : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("updated",prop(v,"updated")),("thread",prop(v,"thread")),("tags",prop(v,"tags"))])
+}
+
 let CLASSIFICATION_FIELDS : ImmArray[String] = ["project","tags","tags_add","tags_remove"]
 let CHAT_SETTING_FIELDS : ImmArray[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
 
 fn has_classification(args : base_codec::Json) -> Bool {
-  for key in CLASSIFICATION_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
+  for key in TAG_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }
   false
 }
 
@@ -288,9 +295,10 @@ fn has_chat_settings(args : base_codec::Json) -> Bool {
   false
 }
 
-fn classified_request(caller : String, chat : String, args : base_codec::Json) -> base_codec::Json {
+fn classified_request(caller : String, chat : String, args : base_codec::Json, tags_only : Bool = false) -> base_codec::Json {
   let fields = [("method",base_codec::json_str("thread.classify")),("session",base_codec::json_str(caller)),("chat",base_codec::json_str(chat))]
-  for key in CLASSIFICATION_FIELDS {
+  let keys = if tags_only { TAG_FIELDS } else { CLASSIFICATION_FIELDS }
+  for key in keys {
     match base_codec::json_get(args,key) { Some(v) => fields.push((key,v)); None => () }
   }
   base_codec::json_obj(fields)
@@ -302,11 +310,11 @@ fn classified_here(w : World, db : sql_db::Db, owner : TurnOwner, cloud : base_c
   if ws=="*" { return Err(reject("workspace required")) }
   let name = field(args,"chat").trim()
   let reference = if name=="" || station_common::ascii_lower(name)=="self" { caller } else { name }
-  let request = classified_request(caller,reference,args)
-  let known = public_project_names(w,owner.data,home,ws)
+  let request = classified_request(caller,reference,args,tags_only=true)
+  let known : Array[String] = []
   let v = classify_one(db,cloud,ws,request,known)?
   let rows : Array[base_codec::Json] = []
   classified_rows(v,rows)
   told_rows(owner,rows)
-  Ok(v)
+  Ok(tag_result(v))
 }

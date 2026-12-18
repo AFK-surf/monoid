@@ -210,8 +210,7 @@ struct TurnOwner {
   connect_bots : Map[String, (String, String)]
   // What the connects here learned their people are called, read as messages are handed (host_connects people_names.pion).
   people : Option[host_connects::PeopleNames]
-  // Per-session delivered `<workspace-projects>` state (projects_header.pion).
-  projects_told : Map[String, ProjectsToldState]
+  tags_told : Map[String, Array[String]]
   // In-turn failover state: 402 credit strike debounce, spent cooldowns, model_unsupported negative cache.
   failover : FailoverState
   // Where a chat this station made is told as it is made (the plugins' `chat.created`: plugin_hooks_door.pion).

@@ -147,6 +147,10 @@ test "parity(hub-parts): unlink_agent_home, session_skills, write_builtin_skills
   debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-feedback/notes.md", "mine".to_bytes()), "add notes.md")
   debug_assert(write_builtin_skills(bhome, assets, false).is_ok(), "write_builtin_skills 6")
   debug_assert(station_sys::lstat_raw(bhome + "/skills/stillfail-feedback/notes.md") is Some(_), "modified feedback kept")
+  debug_assert(shipped_project_skill("c1eca55d718d2ba30403da9700383ab3c2f5bc0b96931a1fcd27afd1253670ad"), "the first shipped projects skill is removed too")
+  let projects = bhome + "/skills/stillfail-projects"
+  debug_assert(station_sys::mkdir_p(projects) && station_sys::write_file_atomic(projects + "/SKILL.md", "My own copy".to_bytes()), "edited body")
+  debug_assert(write_builtin_skills(bhome, assets, true).is_ok() && hpsp_read(projects + "/SKILL.md") == "My own copy", "edited retired skill kept")
   // Retired skill removed if unmodified, kept if modified.
   debug_assert(station_sys::mkdir_p(bhome + "/skills/stillfail-retire"), "mkdir retired")
   debug_assert(station_sys::write_file_atomic(bhome + "/skills/stillfail-retire/SKILL.md", "---\nname: stillfail-retire\n---\n".to_bytes()), "write retired")

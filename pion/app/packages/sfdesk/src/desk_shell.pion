@@ -66,7 +66,6 @@ fn archive_side_new() -> ArchiveSide {
   ArchiveSide::{
     q: signals::signal(""),
     limit: signals::signal(archive_side_page),
-    project: signals::signal(Option::None),
     tag: signals::signal(Option::None),
     include_subchats: signals::signal(false),
     filter_ws: "",
@@ -157,10 +156,9 @@ fn wide_put(from : WideFrame) -> Unit {
 /// The shell in place's archive_side made what `from` holds (its shell's, put back: window_shell.pion).
 fn archive_side_put(from : ArchiveSide) -> Unit {
   // (every field: the literal names them all, so a field added to ArchiveSide fails to build here till it is put too)
-  let all = ArchiveSide::{ q: from.q, limit: from.limit, project: from.project, tag: from.tag, include_subchats: from.include_subchats, filter_ws: from.filter_ws, last: from.last, last_ws: from.last_ws, last_ver: from.last_ver, note: from.note, landed: from.landed }
+  let all = ArchiveSide::{ q: from.q, limit: from.limit, tag: from.tag, include_subchats: from.include_subchats, filter_ws: from.filter_ws, last: from.last, last_ws: from.last_ws, last_ver: from.last_ver, note: from.note, landed: from.landed }
   archive_side.q = all.q
   archive_side.limit = all.limit
-  archive_side.project = all.project
   archive_side.tag = all.tag
   archive_side.include_subchats = all.include_subchats
   archive_side.filter_ws = all.filter_ws

@@ -828,7 +828,10 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
       states[i] = present::cj_without(states[i], "offline")
     }
     let part = parts.get(b.address).unwrap_or(base_codec::Json::Null)
-    if !rigs.contains(b.id) && store::station_has_capability(part,"folders") { folders = true }
+    if !rigs.contains(b.id) && store::station_has_capability(part,"folders") {
+      folders = true
+      if i < states.length() { states[i] = present::cj_with(states[i],"folders",base_codec::json_bool(true)) }
+    }
     if !rigs.contains(b.id) && store::station_has_capability(part, "projects") {
       projects = true
       writable = writable || (state == "online" && b.online && role != "viewer")

@@ -343,8 +343,8 @@ fn ClientCore::projects_reached(self : ClientCore, st : String) -> Bool {
 }
 
 /// A reached full station that still manages this workspace's projects.
-fn ClientCore::projects_eligible(self : ClientCore, ws : String, st : String) -> Bool {
-  if !self.projects_reached(st) || self.projects_enabled(st) != Some(true) {
+fn ClientCore::projects_eligible(self : ClientCore, ws : String, st : String, presets : Bool = false) -> Bool {
+  if !self.projects_reached(st) || (self.projects_enabled(st) != Some(true) && !(presets && self.folders_enabled(st))) {
     return false
   }
   match self.projects_roster(ws) {

@@ -13,7 +13,6 @@ pub enum ToolDomain {
   Device
   Screen
   Browser
-  Project
   Search
   ManagedMcp
   System
@@ -45,8 +44,6 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
     ToolDomain::Screen
   } else if name == "browser" {
     ToolDomain::Browser
-  } else if name == "project_manage" {
-    ToolDomain::Project
   } else if name == "search" || name == "skill_read" {
     ToolDomain::Search
   } else if name == "mcp_servers" || name.contains("__") {
@@ -78,7 +75,6 @@ pub struct DomainHandlers {
   pub device : (String, String, base_codec::Json) -> ToolReply
   pub screen : (String, String, base_codec::Json) -> ToolReply
   pub browser : (String, String, base_codec::Json) -> ToolReply
-  pub project : (String, String, base_codec::Json) -> ToolReply
   pub search : (String, String, base_codec::Json) -> ToolReply
   pub managed_mcp : (String, String, base_codec::Json) -> ToolReply
   pub system : (String, String, base_codec::Json) -> ToolReply
@@ -187,7 +183,6 @@ pub fn dispatch_tool(
     ToolDomain::Device => (handlers.device)(session, tool, args)
     ToolDomain::Screen => (handlers.screen)(session, tool, args)
     ToolDomain::Browser => (handlers.browser)(session, tool, args)
-    ToolDomain::Project => (handlers.project)(session, tool, args)
     ToolDomain::Search => (handlers.search)(session, tool, args)
     ToolDomain::ManagedMcp => (handlers.managed_mcp)(session, tool, args)
     ToolDomain::System => (handlers.system)(session, tool, args)

@@ -1,3 +1,4 @@
+import "crypto"
 import "host_native"
 // Workspace, station builtin, and deployment skills synchronization (1:1 with
 // `station/src/sessions/agent-home.ts`: `siteSkills`, `writeBuiltinSkills`,
@@ -19,13 +20,18 @@ let BUILTIN_SKILL_NAMES : ImmArray[String] = [
   "stillfail-github-ci",
   "stillfail-move",
   "stillfail-leading",
-  "stillfail-projects",
 ]
 
 let FEEDBACK_SKILL_NAME : String = "stillfail-feedback"
 let MOVE_SKILL_NAME : String = "stillfail-move"
-let RETIRED_SKILL_NAMES : ImmArray[String] = ["stillfail-retire"]
+let RETIRED_SKILL_NAMES : ImmArray[String] = ["stillfail-retire", "stillfail-projects"]
 let SESSION_SKILL_HOMES : ImmArray[String] = [".claude/skills", ".agents/skills"]
+
+fn shipped_project_skill(digest : String) -> Bool {
+  digest == "6e98327036f3933f033e17b0fab2ebfa7e1ecfb718123cfb04ee8008e6060fb1" ||
+  digest == "ac3f3611e714c4be0248763df7a7100710f36452befeee387ae868c8613fa0ac" ||
+  digest == "c1eca55d718d2ba30403da9700383ab3c2f5bc0b96931a1fcd27afd1253670ad"
+}
 
 fn is_symlink_path(path : String) -> Bool {
   match station_sys::lstat_raw(path) {
@@ -177,6 +183,11 @@ pub fn write_builtin_skills(
   }
   for retired in RETIRED_SKILL_NAMES {
     if only_skill_md(skills + "/" + retired) {
+      if retired == "stillfail-projects" {
+        let path = skills + "/" + retired + "/SKILL.md"
+        if is_symlink_path(path) { continue }
+        guard station_sys::read_file_strict(path) is Ok(body) && shipped_project_skill(bytes_hex_lower(crypto::sha256(body))) else { continue }
+      }
       remove_tree_if_exists(skills + "/" + retired)
     }
   }

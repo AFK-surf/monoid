@@ -7,6 +7,10 @@ import "store"
 
 let OPENED_PACK_MIN : Int = 32
 
+// A cold open repairs dirty edges and compares the live prefix. Leave room below OPENED_PACK_DIRTY_MAX.
+let OPENED_PACK_REWRITE_DIRTY : Int = 16
+let OPENED_PACK_REWRITE_TAIL : Int = 16
+
 struct OpenedPackFill {
   db : sql::Sql
   mut chat_gen : Int64
@@ -183,7 +187,14 @@ fn OpenedPackPending::flush(self : OpenedPackPending, db : sql::Sql) -> Unit {
     let fields = p.key
     fields.push(base_codec::json_str(p.signature))
     for a in [prefix, asked, targets, entry.items_by_idx, ranks] { fields.push(base_codec::json_str(pack_array(a))) }
-    let _ = store::opened_pack_put(db, fields, pack_array(edges))
+    match store::opened_pack_put(db, fields, pack_array(edges)) {
+      sql::SqlResult::Ok(_) => {
+        entry.pack_persisted = true
+        entry.pack_dirty.clear()
+        entry.pack_tail = 0
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
 }
 
@@ -226,7 +237,10 @@ fn ClientCore::read_opened_pack(
   }
   if asked.length() != ats.length() { return None }
   let dirty = match store::opened_pack_dirty(self.db, key) { Some(d) => d; None => return None }
+  let pack_dirty : Map[String, Bool] = Map::new()
+  for tk in dirty.keys() { pack_dirty.set(tk, true) }
   let entry = OpenedKeptEntry::{
+    pack_persisted: true, pack_dirty, pack_tail: 0,
     split_raw: "",
     id: 0L, station, parent_key, opened_gen: self.db.table_generation("chat_opened"), raw_prefix: prev, chat_gen, moved_gen, workspace_gen,
     dirty: false, from_pack: true, dep_stations: stations, dep_station_auth: [], dep_targets: NamedFacts::new(),

@@ -52,7 +52,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
 
   let owner = wt_test_owner(dir)
 
-  // 0. Failed delivery (on_start_turn returns Ok(false)) MUST NOT advance told_notes or projects_told!
+  // 0. Failed delivery (on_start_turn returns Ok(false)) MUST NOT advance told_notes or tags_told!
   let fail_res = deliver_pending_with(
     db,
     owner,
@@ -73,7 +73,6 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
     _ => -1
   }
   debug_assert(still_one == 1, "failed delivery must NOT advance told_notes")
-  debug_assert(owner.projects_told.get(norm_key).is_none(), "failed delivery must NOT advance projects_told")
 
   // 1. Successful delivery of both isolated and ordinary sessions.
   let captured : Map[String, String] = Map::new()
@@ -98,7 +97,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
   let iso_prompt = captured.get(iso_key).unwrap_or("")
   debug_assert(iso_prompt.contains("hello isolated"), "isolated prompt contains user message")
   debug_assert(!iso_prompt.contains("still.fail changed how you work"), "isolated prompt omits still.fail migration notes")
-  debug_assert(!iso_prompt.contains("<workspace-projects>"), "isolated prompt omits <workspace-projects> header")
+  debug_assert(!iso_prompt.contains("<workspace-tags>") && !iso_prompt.contains("<workspace-projects>"), "isolated prompt omits <workspace-projects> header")
   debug_assert(station_sys::lstat_raw(iso_ws + "/.stillfail-instructions.md").is_none(), "isolated session writes no .stillfail-instructions.md")
   let iso_told = match db.first("SELECT told_notes FROM sessions WHERE key=?1", [base_codec::json_str(iso_key)]) {
     Ok(Some(r)) => match sql_db::row_val(r, "told_notes") { Num(n, _) => n.to_int(); _ => -1 }
@@ -106,14 +105,14 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
   }
   debug_assert(iso_told == latest, "isolated session told_notes advanced to latest")
 
-  // Ordinary session: gets migration notes, .stillfail-instructions.md on disk, and <workspace-projects> header.
+  // Ordinary session: gets migration notes, .stillfail-instructions.md on disk, only the tag header.
   let norm_prompt = captured.get(norm_key).unwrap_or("")
   debug_assert(norm_prompt.contains("hello normal"), "normal prompt contains user message")
   debug_assert(norm_prompt.contains("still.fail changed how you work"), "normal prompt includes migration notes")
   debug_assert(norm_prompt.contains(norm_ws + "/.stillfail-instructions.md"), "normal prompt names .stillfail-instructions.md")
-  debug_assert(norm_prompt.contains("<workspace-projects>"), "normal prompt includes <workspace-projects> header")
-  debug_assert(norm_prompt.contains("Alpha"), "normal prompt lists workspace project Alpha")
-  debug_assert(norm_prompt.contains("urgent"), "normal prompt lists workspace tag urgent")
+  debug_assert(!norm_prompt.contains("<workspace-projects>"), "normal prompt omits <workspace-projects> header")
+  debug_assert(!norm_prompt.contains("Alpha"), "normal prompt omits workspace project Alpha")
+  debug_assert(norm_prompt.contains("<workspace-tags>\\nTags: \\\"urgent\\\"\\n</workspace-tags>"), "normal prompt includes the active tag")
   let inst_file = match station_sys::read_file_strict(norm_ws + "/.stillfail-instructions.md") {
     Ok(b) => b.to_string()
     Err(_) => ""
@@ -129,11 +128,10 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
   // 2. Corrupt cloud.json fails closed: NEVER falls back to unknown home or leaks home workspace projects!
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{corrupt-json".to_bytes(), mode=420)
   debug_assert(home_workspace_from_disk(dir).is_err(), "corrupt cloud.json returns Err")
-  debug_assert(format_workspace_projects_delta(db, owner, "other:ws2", "ws-2", home_workspace_from_disk(dir)).is_none(), "corrupt cloud.json fails closed without leaking home projects")
   // Restore valid cloud.json for delta check.
   let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-1\",\"name\":\"gt1\"}".to_bytes(), mode=420)
 
-  // 3. Second delivery to normal session with no new projects/notes emits neither again (delta semantics).
+  // 3. Second delivery to normal session with no new tags/notes emits neither again (delta semantics).
   debug_assert(db.run("UPDATE deliveries SET delivered_at=105 WHERE session=?1", [base_codec::json_str(norm_key)]).is_ok(), "mark norm delivered")
   debug_assert(db.run("UPDATE deliveries SET delivered_at=105 WHERE session=?1", [base_codec::json_str(iso_key)]).is_ok(), "mark iso delivered")
   debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author,author_kind,text,at) VALUES(12,2,'m-norm-2','message','alice@example.com','person','second turn',102)", []).is_ok(), "insert second entry")
@@ -158,7 +156,7 @@ test "parity(cmft-host-isolation): deliver_pending_with enforces told_notes, .st
   let norm_prompt2 = captured.get(norm_key).unwrap_or("")
   debug_assert(norm_prompt2.contains("second turn"), "second turn carries new message")
   debug_assert(!norm_prompt2.contains("still.fail changed how you work"), "second turn does not repeat migration notes")
-  debug_assert(!norm_prompt2.contains("<workspace-projects>"), "second turn does not repeat already-told projects")
+  debug_assert(!norm_prompt2.contains("<workspace-tags>") && !norm_prompt2.contains("<workspace-projects>"), "second turn does not repeat already-told tags")
 
   // 4. R3 Regression Probe (Defect 1): continued terminal session with `cwd`, kept context (`runtime_session_id` set),
   //    no extra instructions, and a pre-existing `.stillfail-instructions.md` on disk:

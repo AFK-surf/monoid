@@ -769,7 +769,7 @@ fn font_advanced_v8_node(parent : view::View, ctx : FontPageCtx) -> Unit {
         }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
       }, loc="src/sfpages/font_setting_v4.pion@stillfail")
     }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore
-    sec.show(at_once=true, fn() { advanced_open.get() }, fn(card) {
+    sf::fold_part_node(sec, fn() { advanced_open.get() }, fn(card) {
       font_advanced_card_node(card, ctx)
     }, loc="src/sfpages/font_setting_v4.pion@stillfail")
   }, loc="src/sfpages/font_setting_v4.pion@stillfail") |> ignore

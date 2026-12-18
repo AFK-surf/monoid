@@ -135,7 +135,7 @@ fn ppm_rows_key(rev : base_codec::Json, digest : Option[String]) -> Option[Strin
 
 /// The fields of a station's profiles' part the accounts' list reads beside its rows, kept with them (`profile_row.meta`,
 /// as its part says them: `->` reads, none where it says none) so a read of the rows reads none of the part.
-let PROFILED_META : Array[String] = ["sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+let PROFILED_META : Array[String] = ["sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// `json_object` of each of `PROFILED_META` as `src` says it.
 fn profiled_meta_of(src : String) -> String {
@@ -240,7 +240,7 @@ fn kept_profiles_stmt(briefed : Bool, ranged : Bool, rows : Bool, slim : Bool = 
   let part_of = fn(j : String) -> String {
     "json_object('id'," + j + "->'$.id','name'," + j + "->'$.name','online'," + j + "->'$.online','sharing'," + meta + "->'$.sharing'," +
     "'shareAllowAuto'," + meta + "->'$.shareAllowAuto','autoChats'," + meta + "->'$.autoChats','mesh'," + meta + "->'$.mesh'," +
-    "'machineLogins'," + meta + "->'$.machineLogins')"
+    "'machineLogins'," + meta + "->'$.machineLogins','profileMode'," + meta + "->'$.profileMode')"
   }
   // (of no profiles: its part names none, by their list or, kept slim, their count (a count is no list, its text the
   // count itself; none named, none))

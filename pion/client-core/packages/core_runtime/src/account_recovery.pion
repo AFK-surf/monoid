@@ -123,7 +123,7 @@ fn account_checkpoint(db : sql::Sql) -> Result[Bool, String] {
     sql::SqlResult::Ok(rows) if rows.length() == 1 && rows[0].length() == 3 =>
     match rows[0][0] {
       base_codec::Json::Num(n,_) => {
-        if n == 0.0 { db.clear_wal_dirty_writes() }
+        store::wal_checkpoint_answered(db, rows)
         Ok(n == 0.0)
       }
       _ => Err("invalid checkpoint result")

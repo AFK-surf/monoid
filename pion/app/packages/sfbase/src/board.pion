@@ -273,8 +273,6 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
-  } else if g == "project" && workspace_projects_on(src, ws) {
-    "project"
   } else {
     "state"
   }
@@ -846,29 +844,6 @@ pub fn board_card_own(i : ChatItem) -> Bool {
 }
 
 ///|
-/// Ordered project names for workspace `ws`'s board when grouped by project, read from the core's
-/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order
-/// without perturbing `board_items`'s global pinned-first / newest-active ordering.
-pub fn board_project_order(src : Source, ws : String) -> Array[String] {
-  let out : Array[String] = []
-  guard workspace_projects_on(src, ws) else { return out }
-  let q : ListQuery = ListQuery::{ ..board_list_query(src, ws), group_by: "project" }
-  match chats_of_query(src, ws, q).0 {
-    Some(v) if v.grouped =>
-    { for d in v.days {
-      if d.group_kind == "project" {
-        match d.group_project {
-          Some(p) if p != "" && !out.contains(p) => out.push(p)
-          _ => ()
-        }
-      }
-    } }
-    _ => ()
-  }
-  out
-}
-
-///|
 /// The chats of workspace `ws` the board shows: every one listed (as board_filter_of narrows them), the newest first,
 /// and a draft started whose chat the core does not list yet as that chat's card (under the key it is made under: the
 /// same card as its pending row and the station's row after it).
@@ -885,27 +860,23 @@ pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
     } }
     Option::None => ()
   }
-  // When filtering by a specific named project, cross-project, or tag, local drafts (which have no project/tags) do not match.
-  let hide_drafts = projects_cap(src, ws) == On &&
-  (project_filter_of(ws) is .Named(_) || tag_filter_of(ws) is Some(_))
   // (stood in for till the core lists it: from then on the core's alone, gone with it as it goes)
   let coming : Array[ChatItem] = []
-  if !hide_drafts {
-    for s in board_started.get() {
-      let name = s.draft.station + "/" + s.key
-      guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
-      let mut listed = false
-      for i in all {
-        if row_name(i) == name {
-          listed = true
-          break
-        }
+  if tag_filter_of(ws).is_some() { return all }
+  for s in board_started.get() {
+    let name = s.draft.station + "/" + s.key
+    guard s.ws == ws && !collections::ordered_map_contains_mapkey(board_seen_here, name) else { continue }
+    let mut listed = false
+    for i in all {
+      if row_name(i) == name {
+        listed = true
+        break
       }
-      if listed {
-        board_seen_here.set(name, true)
-      } else {
-        coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
-      }
+    }
+    if listed {
+      board_seen_here.set(name, true)
+    } else {
+      coming.push(board_coming(s, collections::ordered_map_get_mapkey(board_titles_here, name).unwrap_or("")))
     }
   }
   collections::arr_concat(coming, all)

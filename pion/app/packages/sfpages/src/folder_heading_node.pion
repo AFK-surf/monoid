@@ -49,7 +49,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let count_text = fn() { collections::opt_map_or(day_of(), "0", fn(d) { d.chat_count.to_string() }) }
       let folder = fn() {
         let gk = gkey()
-        if gk.starts_with("project:") { utf16::exact_view(gk, start=8) } else { "" }
+        if gk.starts_with("folder:") { utf16::exact_view(gk, start=7) } else { "" }
       }
       let loose = fn() { kind == 1 }
       let finger = fn() { ui::pointing() is .Finger }
@@ -295,17 +295,11 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       }
       btn.on_menu(fn(m) {
         match signals::untracked(day_of) {
-          Some(d) if d.group_kind == "project" =>
-          match d.group_project {
+          Some(d) if d.group_kind == "folder" =>
+          match d.group_folder {
             Some(pname) if pname != "" =>
             if signals::untracked(fn() { folders_writable(src, ws) }) {
               folder_menu(src, ws, pname, order_from?=order_from, from=sf::at_point(m.wx, m.wy), at=.Unanchored)
-            } else {
-              sf::menu([Some(sf::menu_item_of(sf::t("web-main.folders.only_this"), fn() {
-                sfbase::set_project_filter(ws, .Named(pname))
-              })), Some(sf::menu_item_of(sf::t("web-main.projects.manage_project"), further=true, fn() {
-                sfbase::open_page(.Setting(settings::Route::Project(pname)))
-              }))], from=sf::at_point(m.wx, m.wy))
             }
             _ => ()
           }

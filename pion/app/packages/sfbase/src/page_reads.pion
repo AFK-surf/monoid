@@ -330,8 +330,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // core's waited for)
     // (what this device keeps and its own settings, the build's own words, the lock every shell reads: nothing of the
     // core's waited for)
-    .Projects => reads_of([("projects", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
-    .Project(name) => reads_of([("project", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))])
+    .Tags => reads_of([("tags", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
     // (安全 decides of the lock, the one every shell reads: what says so, `lockLive`, answered at once)
     .Security => reads_of(with_lock_live([], of))
     .Appearance | .General | .Experimental | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])

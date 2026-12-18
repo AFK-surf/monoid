@@ -323,7 +323,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
           if sfbase::board_on_now(src) { if mine_only { 2 } else { 4 } } else if mine_only { 5 } else { 6 }
         }, can=fn() {
           !signals::untracked(sfpages::filter_menu_accepting) &&
-          collections::opt_map(signals::untracked(workspace), fn(w) { !sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
+          collections::opt_map(signals::untracked(workspace), fn(w) { w.id == "" }).unwrap_or(false)
         })
         |> ignore
         sfpages::filter_dot_bind(f, narrowed, 23.0, home_bell_dot_at)
@@ -421,7 +421,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
   |> ignore
   v.show(at_once=true, fn() {
     bell() &&
-    collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) && sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
+    collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) }).unwrap_or(false)
   }, fn(bar) {
     sfpages::active_filter_bar_node(bar, src, fn() { collections::opt_map_or(workspace(), "", fn(w) { w.id }) }, px=12.0, along=.Start)
   }, loc="src/sfapp/home_node.pion@stillfail")

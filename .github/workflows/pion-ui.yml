@@ -957,7 +957,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          if [ "$left" -ge 10 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2142,8 +2142,9 @@ jobs:
             pion-ui-git-v8-
 
       # (its own slot: sfapp-smoke's builds no `-D INVAR_TEST_MOTION=judge -D INVAR_TEST_FPS=60|120` variant, so restoring
-      # that alone compiled both variants cold on every run. Both shards link the same two testbins; 2/2, the lighter,
-      # alone saves them on main)
+      # that alone compiled both variants cold on every run. Both shards link the same two testbins, so either shard
+      # finishing within budget on main saves them to the one exact key; the other gets `Cache already exists`, which
+      # continue-on-error passes, adding no entry)
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v6
@@ -2200,7 +2201,7 @@ jobs:
 
       - name: Check ui-motion cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: matrix.shard == '2/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
             -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
@@ -2209,7 +2210,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          if [ "$left" -ge 10 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2221,12 +2222,12 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, 10s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save ui-motion CAS (main / workflow_dispatch)
-        if: matrix.shard == '2/2' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -2410,7 +2411,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          if [ "$left" -ge 10 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2422,7 +2423,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, 10s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 

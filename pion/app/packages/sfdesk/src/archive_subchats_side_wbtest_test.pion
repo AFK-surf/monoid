@@ -67,20 +67,10 @@ test "desktop archive funnel panel shows includeSubchats switch with 0 projects/
     Some(p) => if collections::ordered_map_get_mapkey(p, "subchats") != Some(codec::Json::True) { panic("desktop archive did not ask subchats: true") }
     Option::None => panic("never asked")
   }
-  (af.call_filters)("", 0, 50, "", fn(_) { })
-  match collections::arr_get(filter_calls, filter_calls.length() - 1) {
-    Some(fc) => if settings::field(Some(fc), "subchats") != Some(codec::Json::True) { panic("desktop archive.filters did not send subchats: true") }
-    Option::None => panic("no archive.filters called")
-  }
   // Clear button resets include_subchats -> archive.filters omits subchats
   t.click(.Button, label=sf::t("web-main.projects.filter_clear"))
   t.run_for(ui::move_most_ms)
   if archive_side.include_subchats.untracked() { panic("filter_clear did not reset include_subchats") }
-  (af.call_filters)("", 0, 50, "", fn(_) { })
-  match collections::arr_get(filter_calls, filter_calls.length() - 1) {
-    Some(fc) => if settings::field(Some(fc), "subchats") is Some(_) { panic("desktop archive.filters still sent subchats after Clear") }
-    Option::None => panic("no archive.filters called after clear")
-  }
   // Turn on again, then switch workspace -> must reset to false
   archive_side.include_subchats.set(true)
   ws_sig.set("ws-b")

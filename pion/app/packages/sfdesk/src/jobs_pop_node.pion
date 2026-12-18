@@ -221,7 +221,7 @@ fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : 
     jobs_pop_row(f, job, fn() { if open() { "chevron-down" } else { "chevron-right" } }, open, fold=open, fn() {
       own.open.set(if own.open.get() == id { "" } else { id })
     })
-    f.show(open, fn(body) {
+    sf::fold_part_node(f, open, fn(body) {
       sf::style_node(body, fn() { jobs_fold_body() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       sfpages::job_notices_node(body, job)
       let exec = fn() { sfpages::job_exec_station(job(), station) }

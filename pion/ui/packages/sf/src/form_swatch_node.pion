@@ -176,7 +176,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
       }, loc="src/controls/form_swatch_node.pion@ui")
     }, loc="src/controls/form_swatch_node.pion@ui")
     |> ignore
-    b.show(open, fn(ss) {
+    fold_part_node(b, open, fn(ss) {
       style_node(loc=loc, ss, fn() { check_sections() })
       ss.each(fn() { collections::arr_mapi(sections(), fn(i, s) { (i, s) }) }, fn(x) { x.1.title + "\u{1}" + x.0.to_string() }, fn(sec, x) {
         let section = signals::untracked(fn() { x.get().1 })

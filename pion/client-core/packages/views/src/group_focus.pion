@@ -16,7 +16,6 @@ fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, In
   for w in window {
     if w.station == station && w.id == id { in_window = true; break }
   }
-  if !in_window { return false }
   let mut seen = false
   for group in j_arr(value, "groups") {
     for row in j_arr(group, "items") {
@@ -24,7 +23,14 @@ fn ListReads::natural(self : ListReads, hits : Array[(String, String, String, In
       let session = j_str(row, "session")
       let row_id = j_str(row, "id")
       if session != key && row_id != key { continue }
-      if seen || session != key || row_id != id || j_str(group, "kind") != "project" { return false }
+      let kind = j_str(group, "kind")
+      if seen || session != key || row_id != id || (kind != "project" && kind != "folder") { return false }
+      // The flat reader fetches filed chats apart from its recent window.
+      // Only a row in that exact read and in the final (non-injected) page qualifies.
+      if !in_window {
+        let q = match self.query { Some(q) => q; None => return false }
+        if kind != "folder" || !arc_extra_of((q.apart_threads, q.apart_sessions), station, key, j_opt_int(row, "thread")) { return false }
+      }
       seen = true
     }
   }

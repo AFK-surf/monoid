@@ -1890,16 +1890,16 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
           }
         }
       }
-      if f.mode.starts_with("projects-arc-order-page") && !f.windows.contains("project:board") {
+      if f.mode.starts_with("projects-arc-order-page") && !f.windows.contains("folder:board") {
         for group in settings::items(Some(chats), "groups") {
-          if group is codec::Json::Object(g) && settings::text(Some(group), "key") == "project:board" {
+          if group is codec::Json::Object(g) && settings::text(Some(group), "key") == "folder:board" {
             g.set("items", codec::Json::Array(collections::array_slice_clamp(settings::items(Some(group), "items"), 0, 6)))
           }
         }
       }
       chats
     })
-    "projects" | "project" | "tags" => fx_projects_topic(name, params)
+    "folders" | "folder" | "tags" => fx_projects_topic(name, params)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
     "chatRow" => fixture_chat_row(f, params)
@@ -2540,7 +2540,7 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
-  } else if mode.starts_with("projects-arc") {
+  } else if mode.starts_with("projects-arc") || fx_arc_on.v {
     // (Arc's folders: the Arc sidebar its list)
     ({ let pairs : Array[(String, Bool)] = [("arcSidebar", true)]; collections::ordered_map_from_array(pairs) })
   } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" || mode == "home-foot-dense" || mode == "home-foot-unified" {
@@ -2983,8 +2983,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
               _ => 0
             }
             fix_later(0.0, fn() {
-              if f.mode == "projects-arc-order-page" && settings::text(Some(params), "group") == "project:board" {
-                f.windows.set("project:board", rows)
+              if f.mode == "projects-arc-order-page" && settings::text(Some(params), "group") == "folder:board" {
+                f.windows.set("folder:board", rows)
                 f.changed()
               }
               if rows > f.windows.get(key).unwrap_or(0) {
@@ -3267,9 +3267,7 @@ pub fn fixture(mode : String) -> sfbase::Source {
           f.changed()
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
-        "chat.pin" if fx_arc_on.v =>
-        fx_projects_call(f, name, params, done) |> ignore
-        "chat.classify" | "proposal.resolve" | "preset.setProject" | "project.updateInfo" | "project.rename" | "project.merge" | "project.delete" | "project.reorder" | "projects.organizePlan" | "projects.organizeApply" =>
+        "chat.classify" | "chat.pin" | "preset.setProject" | "folder.create" | "folder.update" | "folder.delete" | "folder.reorder" | "folders.organizePlan" | "folders.organizeApply" | "folders.organizeUndo" =>
         fx_projects_call(f, name, params, done) |> ignore
         "inbox.dismiss" => {
           let key = settings::text(Some(params), "key")

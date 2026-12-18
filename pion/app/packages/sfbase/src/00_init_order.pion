@@ -4827,24 +4827,25 @@ let projects_filter_tick : signals::Signal[Int] = signals::signal(0)
 let projects_collapse_tick : signals::Signal[Int] = signals::signal(0)
 
 // origin: projects.mbt:61:1:53:53
-let projects_proposal_tick : signals::Signal[Int] = signals::signal(0)
 
 // origin: projects.mbt:65:1:50:50
 let projects_prefs_tick : signals::Signal[Int] = signals::signal(0)
 
 // origin: projects.mbt:90:1:63:82
-let list_group_overrides : collections::OrderedMap[String, (String, Int, Bool)] = collections::ordered_map_new()
 
 // origin: projects.mbt:94:1:37:49
-let list_group_gen_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: projects.mbt:98:1:52:71
-let project_filters : collections::OrderedMap[String, ProjectFilter] = collections::ordered_map_new()
 
 // origin: projects.mbt:102:1:41:60
-let tag_filters : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: projects.mbt:106:1:42:61
+let tag_filters : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let classify_queues : collections::OrderedMap[String, Array[(codec::Json, (ClassifyResult) -> Unit)]] = collections::ordered_map_new()
+let classify_inflight : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+let classify_desired_tags : collections::OrderedMap[String, DesiredTagsState] = collections::ordered_map_new()
+let classify_tag_visits : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let classify_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 let unread_filters : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: projects.pion (the workspaces whose filters were chosen in this window this run)
@@ -4899,25 +4900,18 @@ pub let tag_name_max : Int = 48
 pub let tags_max : Int = 3
 
 // origin: projects.mbt:1823:1:78:112
-let classify_queues : collections::OrderedMap[String, Array[(codec::Json, (ClassifyResult) -> Unit)]] = collections::ordered_map_new()
 
 // origin: projects.mbt:1827:1:45:64
-let classify_inflight : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: projects.mbt:1843:1:61:80
-let classify_desired_tags : collections::OrderedMap[String, DesiredTagsState] = collections::ordered_map_new()
 
 // origin: projects.mbt:1847:1:46:65
-let classify_tag_visits : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: projects.mbt:1851:1:37:49
-let classify_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: projects.mbt:2091:1:44:63
-let proposal_pending : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
 // origin: projects.mbt:2095:1:60:86
-let proposal_optimistic : collections::OrderedMap[String, (String, Option[String])] = collections::ordered_map_new()
 
 // origin: quota_chip.mbt:104:1:37:37
 fn quota_chips_parts() -> ui::Style {
@@ -6651,7 +6645,6 @@ let words_keys : String =
 "web-main.board.archived_read\u{1e}" +
 "web-main.board.board\u{1e}" +
 "web-main.board.by_person\u{1e}" +
-"web-main.board.by_project\u{1e}" +
 "web-main.board.by_state\u{1e}" +
 "web-main.board.by_station\u{1e}" +
 "web-main.board.cancel\u{1e}" +
@@ -6755,7 +6748,6 @@ let words_keys : String =
 "web-main.chat.resendFailed\u{1e}" +
 "web-main.chat.selectMessages\u{1e}" +
 "web-main.chat.sending\u{1e}" +
-"web-main.chat.setProject\u{1e}" +
 "web-main.chat.setTags\u{1e}" +
 "web-main.chat.share\u{1e}" +
 "web-main.chat.share.title\u{1e}" +
@@ -6937,6 +6929,7 @@ let words_keys : String =
 "web-main.folders.icon_label\u{1e}" +
 "web-main.folders.more\u{1e}" +
 "web-main.folders.move_down\u{1e}" +
+"web-main.folders.move_failed\u{1e}" +
 "web-main.folders.move_to\u{1e}" +
 "web-main.folders.move_up\u{1e}" +
 "web-main.folders.name_label\u{1e}" +
@@ -6967,6 +6960,7 @@ let words_keys : String =
 "web-main.folders.target_clear\u{1e}" +
 "web-main.folders.target_in\u{1e}" +
 "web-main.folders.undo\u{1e}" +
+"web-main.folders.undo_hint\u{1e}" +
 "web-main.folders.view_folders\u{1e}" +
 "web-main.folders.view_switch\u{1e}" +
 "web-main.folders.view_time\u{1e}" +
@@ -7467,12 +7461,9 @@ let words_keys : String =
 "web-main.profile.blocked\u{1e}" +
 "web-main.profile.machineSignedIn\u{1e}" +
 "web-main.profile.signedIn\u{1e}" +
-"web-main.projects.clear_project_filter\u{1e}" +
 "web-main.projects.clear_tag_filter\u{1e}" +
 "web-main.projects.clear_unread_filter\u{1e}" +
 "web-main.projects.collapse_all\u{1e}" +
-"web-main.projects.create_named\u{1e}" +
-"web-main.projects.cross_project\u{1e}" +
 "web-main.projects.err_forbidden_chars\u{1e}" +
 "web-main.projects.err_name_empty\u{1e}" +
 "web-main.projects.err_name_long\u{1e}" +
@@ -7483,23 +7474,13 @@ let words_keys : String =
 "web-main.projects.expand_all\u{1e}" +
 "web-main.projects.filter_all\u{1e}" +
 "web-main.projects.filter_clear\u{1e}" +
-"web-main.projects.filter_cleared_for_group\u{1e}" +
-"web-main.projects.filter_only_project\u{1e}" +
-"web-main.projects.filter_project\u{1e}" +
 "web-main.projects.filter_search_empty\u{1e}" +
 "web-main.projects.filter_section\u{1e}" +
 "web-main.projects.filter_tag\u{1e}" +
 "web-main.projects.filter_unread\u{1e}" +
 "web-main.projects.filter_unread_pill\u{1e}" +
-"web-main.projects.group_by_project\u{1e}" +
-"web-main.projects.group_by_project_clears_filter\u{1e}" +
-"web-main.projects.group_by_time\u{1e}" +
-"web-main.projects.group_held_by_filter\u{1e}" +
 "web-main.projects.group_more\u{1e}" +
 "web-main.projects.loading\u{1e}" +
-"web-main.projects.locked_hint\u{1e}" +
-"web-main.projects.manage_project\u{1e}" +
-"web-main.projects.more_projects\u{1e}" +
 "web-main.projects.more_tags\u{1e}" +
 "web-main.projects.preset_auto\u{1e}" +
 "web-main.projects.preset_clear_project\u{1e}" +
@@ -7507,25 +7488,9 @@ let words_keys : String =
 "web-main.projects.preset_local_only\u{1e}" +
 "web-main.projects.preset_project_unsaved\u{1e}" +
 "web-main.projects.preset_viewer_denied\u{1e}" +
-"web-main.projects.project_none\u{1e}" +
-"web-main.projects.project_prefix\u{1e}" +
-"web-main.projects.proposal_already_resolved\u{1e}" +
-"web-main.projects.proposal_approved\u{1e}" +
-"web-main.projects.proposal_create\u{1e}" +
-"web-main.projects.proposal_cross\u{1e}" +
-"web-main.projects.proposal_dismiss\u{1e}" +
-"web-main.projects.proposal_dismissed\u{1e}" +
-"web-main.projects.proposal_edit\u{1e}" +
-"web-main.projects.proposal_mark_cross\u{1e}" +
-"web-main.projects.proposal_name_placeholder\u{1e}" +
-"web-main.projects.proposal_reassign\u{1e}" +
-"web-main.projects.proposal_reassigned\u{1e}" +
-"web-main.projects.proposal_rename_create\u{1e}" +
-"web-main.projects.proposal_title\u{1e}" +
 "web-main.projects.read_only_hint\u{1e}" +
 "web-main.projects.save_failed\u{1e}" +
 "web-main.projects.scope\u{1e}" +
-"web-main.projects.search_project\u{1e}" +
 "web-main.projects.tags_add\u{1e}" +
 "web-main.projects.tags_label\u{1e}" +
 "web-main.projects.tags_manage\u{1e}" +
@@ -8385,6 +8350,8 @@ let words_keys : String =
 "web-pages.about.dscp.note\u{1e}" +
 "web-pages.about.dscp.off\u{1e}" +
 "web-pages.about.dscp.title\u{1e}" +
+"web-pages.addProfile.consoleManagedOnly.note\u{1e}" +
+"web-pages.addProfile.consoleManagedOnly.title\u{1e}" +
 "web-pages.addProfile.noOnline.action\u{1e}" +
 "web-pages.addProfile.noOnline.note\u{1e}" +
 "web-pages.addProfile.noOnline.title\u{1e}" +
@@ -9528,6 +9495,8 @@ let words_keys : String =
 "web-pages.profiles.claudeArtifacts\u{1e}" +
 "web-pages.profiles.claudeArtifactsNote\u{1e}" +
 "web-pages.profiles.collapse\u{1e}" +
+"web-pages.profiles.consoleManaged.note\u{1e}" +
+"web-pages.profiles.consoleManaged.title\u{1e}" +
 "web-pages.profiles.copiedReopen\u{1e}" +
 "web-pages.profiles.copyOpen\u{1e}" +
 "web-pages.profiles.credits\u{1e}" +
@@ -9844,42 +9813,14 @@ let words_keys : String =
 "web-pages.progress.strength\u{1e}" +
 "web-pages.progress.title\u{1e}" +
 "web-pages.progress.when\u{1e}" +
-"web-pages.projects.chat_count\u{1e}" +
-"web-pages.projects.conflict_409\u{1e}" +
-"web-pages.projects.draft_conflict\u{1e}" +
-"web-pages.projects.draft_overwrite\u{1e}" +
-"web-pages.projects.draft_reload\u{1e}" +
-"web-pages.projects.empty_projects\u{1e}" +
 "web-pages.projects.empty_tags\u{1e}" +
 "web-pages.projects.load_more\u{1e}" +
-"web-pages.projects.loading_detail\u{1e}" +
-"web-pages.projects.manage_section\u{1e}" +
-"web-pages.projects.merge\u{1e}" +
-"web-pages.projects.merge_body\u{1e}" +
-"web-pages.projects.merge_confirm\u{1e}" +
-"web-pages.projects.merge_confirm_body\u{1e}" +
-"web-pages.projects.merge_cross_confirm_body\u{1e}" +
-"web-pages.projects.merge_into_cross\u{1e}" +
-"web-pages.projects.merge_target\u{1e}" +
-"web-pages.projects.merge_title\u{1e}" +
-"web-pages.projects.name_label\u{1e}" +
 "web-pages.projects.note_label\u{1e}" +
-"web-pages.projects.note_placeholder\u{1e}" +
-"web-pages.projects.partial_warning\u{1e}" +
-"web-pages.projects.refs_add\u{1e}" +
-"web-pages.projects.refs_label\u{1e}" +
-"web-pages.projects.refs_placeholder\u{1e}" +
-"web-pages.projects.refs_remove\u{1e}" +
 "web-pages.projects.rename\u{1e}" +
 "web-pages.projects.rename_placeholder\u{1e}" +
 "web-pages.projects.rename_title\u{1e}" +
-"web-pages.projects.running_count\u{1e}" +
 "web-pages.projects.save\u{1e}" +
-"web-pages.projects.save_first_before_manage\u{1e}" +
-"web-pages.projects.saved\u{1e}" +
-"web-pages.projects.search_placeholder\u{1e}" +
 "web-pages.projects.search_tags_placeholder\u{1e}" +
-"web-pages.projects.tab_projects\u{1e}" +
 "web-pages.projects.tab_tags\u{1e}" +
 "web-pages.projects.tag_delete\u{1e}" +
 "web-pages.projects.tag_delete_body\u{1e}" +
@@ -9888,7 +9829,6 @@ let words_keys : String =
 "web-pages.projects.tag_rename_hint\u{1e}" +
 "web-pages.projects.tag_rename_title\u{1e}" +
 "web-pages.projects.tag_scope_note\u{1e}" +
-"web-pages.projects.title\u{1e}" +
 "web-pages.remote.active\u{1e}" +
 "web-pages.remote.agentDriving\u{1e}" +
 "web-pages.remote.arc.all\u{1e}" +
@@ -12348,7 +12288,6 @@ let en_packed : String =
 "Archived {n} read chats\u{1e}" +
 "Board\u{1e}" +
 "People\u{1e}" +
-"Project\u{1e}" +
 "Status\u{1e}" +
 "Station\u{1e}" +
 "Cancel\u{1e}" +
@@ -12452,7 +12391,6 @@ let en_packed : String =
 "Couldn't resend: {error}\u{1e}" +
 "Select messages\u{1e}" +
 "Sending\u{1e}" +
-"Set project\u{1e}" +
 "Set tags\u{1e}" +
 "Share\u{1e}" +
 "Share\u{1e}" +
@@ -12609,7 +12547,7 @@ let en_packed : String =
 "Find in chat\u{1e}" +
 "Previous\u{1e}" +
 "Less\u{1e}" +
-"Project\u{1e}" +
+"Folder\u{1e}" +
 "Sorted {n} chats\u{1f}Sorted 1 chat\u{1e}" +
 "Sorted {n} chats; {m} could not be moved\u{1e}" +
 "Apply\u{1e}" +
@@ -12617,55 +12555,57 @@ let en_packed : String =
 "Change icon\u{1e}" +
 "Close\u{1e}" +
 "Create\u{1e}" +
-"Created project \"{name}\"\u{1e}" +
-"Delete project\u{1e}" +
-"Chats in \"{name}\" go back to Unclassified. The chats themselves are not deleted.\u{1e}" +
+"Created folder \"{name}\"\u{1e}" +
+"Delete folder\u{1e}" +
+"Deleting “{name}” keeps all its chats.\u{1e}" +
 "Delete\u{1e}" +
-"Deleted project \"{name}\"\u{1e}" +
+"Deleted folder \"{name}\"\u{1e}" +
 "Display\u{1e}" +
 "Compact\u{1e}" +
 "Standard\u{1e}" +
-"Remove from project and pin\u{1e}" +
+"Remove from folder and pin\u{1e}" +
 "Move to \"{name}\"\u{1e}" +
 "Move to Unclassified\u{1e}" +
-"Edit project prompt\u{1e}" +
+"Edit folder prompt\u{1e}" +
 "Drag chats here, or click +\u{1e}" +
-"Long-press a chat and choose \"Move to project…\" to put it here\u{1e}" +
+"Long-press a chat and choose \"Move to folder…\" to put it here\u{1e}" +
 "Icon\u{1e}" +
-"More project actions\u{1e}" +
+"More folder actions\u{1e}" +
 "Move down\u{1e}" +
-"Move to project…\u{1e}" +
+"Couldn’t move chats. Try again.\u{1e}" +
+"Move to folder…\u{1e}" +
 "Move up\u{1e}" +
-"Project name\u{1e}" +
-"Enter project name…\u{1e}" +
-"New project\u{1e}" +
+"Folder name\u{1e}" +
+"Enter folder name…\u{1e}" +
+"New folder\u{1e}" +
 "New chat\u{1e}" +
-"New chat in project\u{1e}" +
-"Only this project\u{1e}" +
+"New chat in folder\u{1e}" +
+"Only this folder\u{1e}" +
 "Tidy up\u{1e}" +
 "Could not plan a tidy-up just now. Try again in a moment.\u{1e}" +
-"Everything is already in a project. Nothing to tidy.\u{1e}" +
+"Everything is already in a folder. Nothing to tidy.\u{1e}" +
 "No station that can tidy up is online. Try again once one is.\u{1e}" +
 "Reading your chats to plan a tidy-up…\u{1e}" +
 "Move {n} chats\u{1f}Move 1 chat\u{1e}" +
 "New\u{1e}" +
-"Skip this project\u{1e}" +
-"{n} chats to sort, {m} new projects\u{1e}" +
+"Skip this folder\u{1e}" +
+"{n} chats to sort, {m} new folders\u{1e}" +
 "Tidy-up plan\u{1e}" +
 "{n} / {max}\u{1e}" +
-"New chats in this project start with it; a chat moved in is told only what changed.\u{1e}" +
-"Project prompt (optional)\u{1e}" +
+"Applies only to chats started in this folder. Moving an existing chat here won’t apply the prompt.\u{1e}" +
+"Folder prompt (optional)\u{1e}" +
 "Goals and rules…\u{1e}" +
-"A project prompt is at most {max} characters\u{1e}" +
+"A folder prompt is at most {max} characters\u{1e}" +
 "Rename\u{1e}" +
 "Retry\u{1e}" +
 "Save\u{1e}" +
 "Saved\u{1e}" +
-"Not in a project\u{1e}" +
+"Not in a folder\u{1e}" +
 "New chat goes in \"{name}\"\u{1e}" +
 "Undo\u{1e}" +
-"Projects\u{1e}" +
-"Switch between projects and time\u{1e}" +
+"Undo restores unchanged pins and keeps new folders.\u{1e}" +
+"Folders\u{1e}" +
+"Switch between folders and time\u{1e}" +
 "Time\u{1e}" +
 "Pinned\u{1e}" +
 "This link can also open in the desktop app\u{1e}" +
@@ -13164,15 +13104,12 @@ let en_packed : String =
 "Disabled by provider\u{1e}" +
 "Signed in\u{1e}" +
 "Signed in\u{1e}" +
-"Clear project filter\u{1e}" +
 "Clear tag filter\u{1e}" +
 "Clear unread filter\u{1e}" +
 "Collapse all\u{1e}" +
-"Create project \"{name}\"\u{1e}" +
-"Unclassified\u{1e}" +
 "Cannot contain commas or control characters\u{1e}" +
-"Enter a project name\u{1e}" +
-"Project name must be 80 characters or fewer\u{1e}" +
+"Enter a folder name\u{1e}" +
+"Folder name must be 80 characters or fewer\u{1e}" +
 "Up to 3 tags allowed\u{1e}" +
 "Enter a tag\u{1e}" +
 "Tag must be 48 characters or fewer\u{1e}" +
@@ -13180,49 +13117,23 @@ let en_packed : String =
 "Expand all\u{1e}" +
 "All\u{1e}" +
 "Clear filters\u{1e}" +
-"Grouped by project; the project filter was cleared\u{1e}" +
-"Only this project\u{1e}" +
-"Project\u{1e}" +
 "No matches\u{1e}" +
 "Filter\u{1e}" +
 "Tag\u{1e}" +
 "Unread only\u{1e}" +
 "Unread\u{1e}" +
-"By project\u{1e}" +
-"Grouping by project clears the project filter\u{1e}" +
-"None\u{1e}" +
-"Filtered to one project, so not grouped for now; clear the filter to group by project again\u{1e}" +
 "{n} more\u{1e}" +
 "Loading…\u{1e}" +
-"Set by a member; agents won't auto-reclassify\u{1e}" +
-"Manage project\u{1e}" +
-"More projects\u{1e}" +
 "More tags\u{1e}" +
-"Auto (let agent classify)\u{1e}" +
-"Clear default project\u{1e}" +
-"Default project\u{1e}" +
+"None\u{1e}" +
+"Clear default folder\u{1e}" +
+"Default folder\u{1e}" +
 "Saved locally; will sync when a station is online\u{1e}" +
-"Preset saved, but default project failed: {detail}\u{1e}" +
-"Viewers cannot change preset project\u{1e}" +
-"Unclassified\u{1e}" +
-"Project: {name}\u{1e}" +
-"Already resolved by another member\u{1e}" +
-"Created project \"{name}\"\u{1e}" +
-"Create\u{1e}" +
-"Left unclassified\u{1e}" +
-"Dismiss only\u{1e}" +
-"Project suggestion dismissed\u{1e}" +
-"Edit\u{1e}" +
-"Leave unclassified\u{1e}" +
-"Enter project name…\u{1e}" +
-"Move to existing\u{1e}" +
-"Assigned to \"{name}\"\u{1e}" +
-"Rename & create\u{1e}" +
-"Suggested new project: {name}\u{1e}" +
-"Read-only or no online Beta station available\u{1e}" +
+"Preset saved, but default folder failed: {detail}\u{1e}" +
+"You don’t have permission to change the default folder.\u{1e}" +
+"Read-only mode\u{1e}" +
 "Failed to save\u{1e}" +
 "Scope\u{1e}" +
-"Search or create project…\u{1e}" +
 "Add tag\u{1e}" +
 "Tags\u{1e}" +
 "Edit or remove tags\u{1e}" +
@@ -14082,6 +13993,8 @@ let en_packed : String =
 "Marks connections between this device and stations with a DSCP value (1–63) so a router can route or prioritize them directly\u{1e}" +
 "Off\u{1e}" +
 "DSCP packet marking\u{1e}" +
+"Every online station uses accounts assigned by Monoid Console and does not allow manual adding. Start or add a standard station to add a profile manually.\u{1e}" +
+"All online stations are managed by Monoid Console\u{1e}" +
 "Go to stations\u{1e}" +
 "A profile is added on an online station. Start one of your stations, or add one first.\u{1e}" +
 "No station is online\u{1e}" +
@@ -15225,6 +15138,8 @@ let en_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "Allow Claude Code sessions on this profile to publish claude.ai Artifacts. Turn off for shared team accounts.\u{1e}" +
 "Hide\u{1e}" +
+"Manual adding, sharing, borrowing, and moving are disabled here. You can still pause assigned accounts or adjust their local runtime settings.\u{1e}" +
+"Accounts managed by Monoid Console\u{1e}" +
 "Copied · Reopen sign-in page\u{1e}" +
 "Copy code and open sign-in\u{1e}" +
 "Credits {credits}\u{1e}" +
@@ -15541,42 +15456,14 @@ let en_packed : String =
 "Strength\u{1e}" +
 "Progress reports\u{1e}" +
 "When\u{1e}" +
-"{n} chats\u{1e}" +
-"Target project already exists; use Merge project instead\u{1e}" +
-"Project info was updated elsewhere\u{1e}" +
-"Overwrite & save\u{1e}" +
-"Reload & discard draft\u{1e}" +
-"No projects yet\u{1e}" +
 "No tags yet\u{1e}" +
 "Load more\u{1e}" +
-"Loading full project details…\u{1e}" +
-"Management\u{1e}" +
-"Merge project\u{1e}" +
-"Merge all chats from \"{from}\" into:\u{1e}" +
-"Merge\u{1e}" +
-"Merge all chats from \"{from}\" into \"{to}\". This cannot be undone.\u{1e}" +
-"Move all chats from \"{from}\" to Unclassified. This cannot be undone.\u{1e}" +
-"Move to Unclassified\u{1e}" +
-"Target project\u{1e}" +
-"Merge project\u{1e}" +
-"Project name\u{1e}" +
-"Project prompt\u{1e}" +
-"Notes, scope, conventions, or goals…\u{1e}" +
-"Partial sync failure: {detail}\u{1e}" +
-"Add\u{1e}" +
-"Related Links & Paths (optional)\u{1e}" +
-"e.g. doc URL, repo, or folder path…\u{1e}" +
-"Remove reference\u{1e}" +
+"Folder prompt\u{1e}" +
 "Rename\u{1e}" +
-"Enter new project name…\u{1e}" +
-"Rename project\u{1e}" +
-"{n} running\u{1e}" +
+"Enter new folder name…\u{1e}" +
+"Rename folder\u{1e}" +
 "Save\u{1e}" +
-"Save your current changes first\u{1e}" +
-"Saved\u{1e}" +
-"Search projects…\u{1e}" +
 "Search tags…\u{1e}" +
-"Projects\u{1e}" +
 "Tags\u{1e}" +
 "Delete tag\u{1e}" +
 "Removes “{name}” from {n} chats. The chats stay as they are.\u{1e}" +
@@ -15585,7 +15472,6 @@ let en_packed : String =
 "Use an existing tag's name to merge the two\u{1e}" +
 "Rename tag\u{1e}" +
 "Renaming and deleting apply to the unarchived chats this device has synced\u{1e}" +
-"Projects & Tags\u{1e}" +
 "Active sessions\u{1e}" +
 "Agent active\u{1e}" +
 "All machines\u{1e}" +
@@ -18033,7 +17919,6 @@ let ja_packed : String =
 "既読のチャット {n} 件をアーカイブしました\u{1e}" +
 "ボード\u{1e}" +
 "メンバー\u{1e}" +
-"プロジェクト\u{1e}" +
 "ステータス\u{1e}" +
 "Station\u{1e}" +
 "キャンセル\u{1e}" +
@@ -18137,7 +18022,6 @@ let ja_packed : String =
 "再送信できませんでした：{error}\u{1e}" +
 "メッセージを選択\u{1e}" +
 "送信中\u{1e}" +
-"プロジェクトを設定\u{1e}" +
 "タグを設定\u{1e}" +
 "共有\u{1e}" +
 "共有\u{1e}" +
@@ -18294,7 +18178,7 @@ let ja_packed : String =
 "チャット内を検索\u{1e}" +
 "前へ\u{1e}" +
 "折りたたむ\u{1e}" +
-"プロジェクト\u{1e}" +
+"フォルダ\u{1e}" +
 "{n} 件のチャットを整理しました\u{1e}" +
 "{n} 件を整理しました。{m} 件は移動できませんでした\u{1e}" +
 "整理を適用\u{1e}" +
@@ -18302,31 +18186,32 @@ let ja_packed : String =
 "アイコンを変更\u{1e}" +
 "閉じる\u{1e}" +
 "作成\u{1e}" +
-"プロジェクト「{name}」を作成しました\u{1e}" +
-"プロジェクトを削除\u{1e}" +
-"「{name}」のチャットは未分類に戻ります。チャット自体は削除されません。\u{1e}" +
+"フォルダ「{name}」を作成しました\u{1e}" +
+"フォルダを削除\u{1e}" +
+"「{name}」を削除しても、中のチャットは残ります。\u{1e}" +
 "削除\u{1e}" +
-"プロジェクト「{name}」を削除しました\u{1e}" +
+"フォルダ「{name}」を削除しました\u{1e}" +
 "表示モード\u{1e}" +
 "コンパクト\u{1e}" +
 "標準\u{1e}" +
-"プロジェクトから外して固定\u{1e}" +
+"フォルダから外して固定\u{1e}" +
 "「{name}」へ移動\u{1e}" +
 "未分類へ移動\u{1e}" +
-"プロジェクトの Prompt を編集\u{1e}" +
+"フォルダの Prompt を編集\u{1e}" +
 "ここへドラッグ、または + で作成\u{1e}" +
-"チャットを長押しして「プロジェクトへ移動…」を選ぶとここに入ります\u{1e}" +
+"チャットを長押しして「フォルダへ移動…」を選ぶとここに入ります\u{1e}" +
 "アイコン\u{1e}" +
-"プロジェクトのその他の操作\u{1e}" +
+"フォルダのその他の操作\u{1e}" +
 "下へ移動\u{1e}" +
-"プロジェクトへ移動…\u{1e}" +
+"チャットを移動できませんでした。再試行してください。\u{1e}" +
+"フォルダへ移動…\u{1e}" +
 "上へ移動\u{1e}" +
-"プロジェクト名\u{1e}" +
-"プロジェクト名を入力…\u{1e}" +
-"新規プロジェクト\u{1e}" +
+"フォルダ名\u{1e}" +
+"フォルダ名を入力…\u{1e}" +
+"新規フォルダ\u{1e}" +
 "新規チャット\u{1e}" +
-"プロジェクト内で新規チャット\u{1e}" +
-"このプロジェクトのみ表示\u{1e}" +
+"フォルダ内で新規チャット\u{1e}" +
+"このフォルダのみ表示\u{1e}" +
 "ワンタップで整理\u{1e}" +
 "整理案を作成できませんでした。しばらくしてからもう一度お試しください\u{1e}" +
 "すべて分類済みです。整理するものはありません\u{1e}" +
@@ -18334,23 +18219,24 @@ let ja_packed : String =
 "チャットを分析して整理案を作成中…\u{1e}" +
 "{n} 件のチャットを移動\u{1e}" +
 "新規\u{1e}" +
-"このプロジェクトは作成しない\u{1e}" +
-"{n} 件のチャットを整理し、{m} 個のプロジェクトを作成\u{1e}" +
+"このフォルダは作成しない\u{1e}" +
+"{n} 件のチャットを整理し、{m} 個のフォルダを作成\u{1e}" +
 "整理の提案\u{1e}" +
 "{n} / {max}\u{1e}" +
-"このプロジェクトの新しいチャットは自動的にこれを引き継ぎます。移ってきたチャットには変更点だけを伝えます。\u{1e}" +
-"プロジェクトの Prompt（任意）\u{1e}" +
+"このフォルダで新しく始めたチャットにのみ適用されます。既存のチャットを移動してもプロンプトは適用されません。\u{1e}" +
+"フォルダの Prompt（任意）\u{1e}" +
 "目標とルール…\u{1e}" +
-"プロジェクトの Prompt は最大 {max} 文字です\u{1e}" +
+"フォルダの Prompt は最大 {max} 文字です\u{1e}" +
 "名前を変更\u{1e}" +
 "再試行\u{1e}" +
 "保存\u{1e}" +
 "保存しました\u{1e}" +
-"プロジェクトに入れない\u{1e}" +
+"フォルダに入れない\u{1e}" +
 "新しいチャットは「{name}」に入ります\u{1e}" +
 "元に戻す\u{1e}" +
-"プロジェクト\u{1e}" +
-"プロジェクト表示と時間表示を切り替え\u{1e}" +
+"元に戻すと、変更されていないピンのみ復元され、新しいフォルダは残ります。\u{1e}" +
+"フォルダ\u{1e}" +
+"フォルダ表示と時間表示を切り替え\u{1e}" +
 "時間\u{1e}" +
 "ピン留め済み\u{1e}" +
 "このリンクはデスクトップアプリでも開けます\u{1e}" +
@@ -18849,15 +18735,12 @@ let ja_packed : String =
 "プロバイダにより無効化\u{1e}" +
 "サインイン済み\u{1e}" +
 "サインイン済み\u{1e}" +
-"プロジェクトフィルターをクリア\u{1e}" +
 "タグフィルターをクリア\u{1e}" +
 "未読フィルターをクリア\u{1e}" +
 "すべて折りたたむ\u{1e}" +
-"プロジェクト「{name}」を作成\u{1e}" +
-"未分類\u{1e}" +
 "カンマや制御文字は使用できません\u{1e}" +
-"プロジェクト名を入力してください\u{1e}" +
-"プロジェクト名は 80 文字以内で入力してください\u{1e}" +
+"フォルダ名を入力してください\u{1e}" +
+"フォルダ名は 80 文字以内で入力してください\u{1e}" +
 "タグは最大 3 個までしか追加できません\u{1e}" +
 "タグを入力してください\u{1e}" +
 "タグは 48 文字以内で入力してください\u{1e}" +
@@ -18865,49 +18748,23 @@ let ja_packed : String =
 "すべて展開\u{1e}" +
 "すべて\u{1e}" +
 "フィルターをクリア\u{1e}" +
-"プロジェクト別にグループ化し、プロジェクトの絞り込みを解除しました\u{1e}" +
-"このプロジェクトのみ表示\u{1e}" +
-"プロジェクト\u{1e}" +
 "一致する項目がありません\u{1e}" +
 "フィルター\u{1e}" +
 "タグ\u{1e}" +
 "未読のみ\u{1e}" +
 "未読\u{1e}" +
-"プロジェクト別\u{1e}" +
-"プロジェクト別表示に切り替えると、現在のプロジェクトフィルターがクリアされます\u{1e}" +
-"グループ化なし\u{1e}" +
-"単一プロジェクトで絞り込み中のため、いまはグループ化しません。絞り込みを解除するとプロジェクト別に戻ります\u{1e}" +
 "ほか {n} 件\u{1e}" +
 "読み込み中…\u{1e}" +
-"メンバーが指定したため、Agent による自動変更は行われません\u{1e}" +
-"プロジェクトを管理\u{1e}" +
-"その他のプロジェクト\u{1e}" +
 "その他のタグ\u{1e}" +
-"自動（Agent が分類）\u{1e}" +
-"デフォルトのプロジェクトをクリア\u{1e}" +
-"デフォルトのプロジェクト\u{1e}" +
+"指定なし\u{1e}" +
+"デフォルトのフォルダをクリア\u{1e}" +
+"デフォルトのフォルダ\u{1e}" +
 "ローカルに保存しました。station のオンライン時に同期されます\u{1e}" +
-"プリセットは保存されましたが、デフォルトのプロジェクトは保存できませんでした：{detail}\u{1e}" +
-"閲覧のみのメンバーはプリセットのプロジェクトを変更できません\u{1e}" +
-"未分類\u{1e}" +
-"プロジェクト：{name}\u{1e}" +
-"この提案はすでに他のメンバーが処理済みです\u{1e}" +
-"プロジェクト「{name}」を作成しました\u{1e}" +
-"作成\u{1e}" +
-"未分類に設定しました\u{1e}" +
-"無視のみ\u{1e}" +
-"プロジェクトの提案を無視しました\u{1e}" +
-"編集\u{1e}" +
-"未分類のままにする\u{1e}" +
-"プロジェクト名を入力…\u{1e}" +
-"既存プロジェクトに割り当て\u{1e}" +
-"プロジェクト「{name}」に割り当てました\u{1e}" +
-"名前を変更して作成\u{1e}" +
-"新規プロジェクトの提案：{name}\u{1e}" +
-"読み取り専用、またはオンラインの Beta station がないため変更できません\u{1e}" +
+"プリセットは保存されましたが、デフォルトのフォルダは保存できませんでした：{detail}\u{1e}" +
+"既定のフォルダを変更する権限がありません\u{1e}" +
+"読み取り専用です\u{1e}" +
 "保存に失敗しました\u{1e}" +
 "範囲\u{1e}" +
-"プロジェクトを検索または新規作成…\u{1e}" +
 "タグを追加\u{1e}" +
 "タグ\u{1e}" +
 "タグを編集または削除\u{1e}" +
@@ -19767,6 +19624,8 @@ let ja_packed : String =
 "この端末と Station 間の接続に DSCP 値（1〜63）を付与し、ルーターで経路制御や優先処理できるようにします\u{1e}" +
 "オフ\u{1e}" +
 "DSCP パケットマーク\u{1e}" +
+"現在オンラインの Station は Monoid Console から割り当てられたアカウントのみを使用し、手動追加はできません。手動で追加するには、標準モードの Station を起動または追加してください。\u{1e}" +
+"オンラインの Station はすべて Monoid Console が管理しています\u{1e}" +
 "Station へ\u{1e}" +
 "Profile はオンラインの Station に追加します。追加済みの Station を起動するか、先に追加してください。\u{1e}" +
 "オンラインの Station がありません\u{1e}" +
@@ -20910,6 +20769,8 @@ let ja_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "このアカウントの Claude Code セッションで claude.ai Artifacts の公開を許可します。チーム共有アカウントではオフを推奨します\u{1e}" +
 "折りたたむ\u{1e}" +
+"手動での追加・共有・借用・移動はできません。割り当て済みアカウントの一時停止やローカル設定の調整は引き続き可能です。\u{1e}" +
+"この Station のアカウントは Monoid Console が管理しています\u{1e}" +
 "コピーしました · サインインページを再度開く\u{1e}" +
 "コードをコピーしてサインインを開く\u{1e}" +
 "クレジット残高 {credits}\u{1e}" +
@@ -21226,42 +21087,14 @@ let ja_packed : String =
 "強さ\u{1e}" +
 "進捗報告\u{1e}" +
 "タイミング\u{1e}" +
-"{n} 件のチャット\u{1e}" +
-"統合先のプロジェクトはすでに存在します。統合する場合は「プロジェクトを統合」を使用してください\u{1e}" +
-"このプロジェクトの説明は別の場所で更新されました\u{1e}" +
-"上書き保存\u{1e}" +
-"再読み込みして下書きを破棄\u{1e}" +
-"プロジェクトはまだありません\u{1e}" +
 "タグはまだありません\u{1e}" +
 "さらに読み込む\u{1e}" +
-"プロジェクトの詳細を読み込み中…\u{1e}" +
-"管理操作\u{1e}" +
-"プロジェクトを統合\u{1e}" +
-"「{from}」のすべてのチャットを統合するプロジェクト：\u{1e}" +
-"統合\u{1e}" +
-"「{from}」のすべてのチャットを「{to}」に統合します。この操作は取り消せません。\u{1e}" +
-"「{from}」のすべてのチャットをプロジェクトから外して未分類にします。この操作は取り消せません。\u{1e}" +
-"プロジェクトから外す（未分類にする）\u{1e}" +
-"統合先プロジェクト\u{1e}" +
-"プロジェクトを統合\u{1e}" +
-"プロジェクト名\u{1e}" +
-"プロジェクト Prompt\u{1e}" +
-"背景、スコープ、規約、目標などを記録…\u{1e}" +
-"一部の station で同期に失敗しました：{detail}\u{1e}" +
-"追加\u{1e}" +
-"関連リンクとパス（任意）\u{1e}" +
-"例：ドキュメント URL、リポジトリ、フォルダパス…\u{1e}" +
-"関連付けを解除\u{1e}" +
+"フォルダ Prompt\u{1e}" +
 "名前を変更\u{1e}" +
-"新しいプロジェクト名を入力…\u{1e}" +
-"プロジェクト名を変更\u{1e}" +
-"{n} 件実行中\u{1e}" +
+"新しいフォルダ名を入力…\u{1e}" +
+"フォルダ名を変更\u{1e}" +
 "保存\u{1e}" +
-"現在の変更を先に保存してください\u{1e}" +
-"保存しました\u{1e}" +
-"プロジェクトを検索…\u{1e}" +
 "タグを検索…\u{1e}" +
-"プロジェクト\u{1e}" +
 "タグ\u{1e}" +
 "タグを削除\u{1e}" +
 "{n} 件のチャットから「{name}」を外します。チャット自体はそのままです。\u{1e}" +
@@ -21270,7 +21103,6 @@ let ja_packed : String =
 "既存のタグ名にすると 2 つのタグが 1 つにまとまります\u{1e}" +
 "タグ名を変更\u{1e}" +
 "名前の変更と削除は、この端末に同期済みのアーカイブされていないチャットに適用されます\u{1e}" +
-"プロジェクトとタグ\u{1e}" +
 "アクティブなセッション\u{1e}" +
 "Agent 操作中\u{1e}" +
 "すべてのマシン\u{1e}" +
@@ -23718,7 +23550,6 @@ let ko_packed : String =
 "읽은 대화 {n}개 보관됨\u{1e}" +
 "보드\u{1e}" +
 "멤버별\u{1e}" +
-"프로젝트별\u{1e}" +
 "상태별\u{1e}" +
 "Station별\u{1e}" +
 "취소\u{1e}" +
@@ -23822,7 +23653,6 @@ let ko_packed : String =
 "다시 보낼 수 없습니다: {error}\u{1e}" +
 "메시지 선택\u{1e}" +
 "전송 중\u{1e}" +
-"프로젝트 설정\u{1e}" +
 "태그 설정\u{1e}" +
 "공유\u{1e}" +
 "공유\u{1e}" +
@@ -23979,7 +23809,7 @@ let ko_packed : String =
 "대화에서 찾기\u{1e}" +
 "이전\u{1e}" +
 "접기\u{1e}" +
-"프로젝트\u{1e}" +
+"폴더\u{1e}" +
 "대화 {n}개를 정리했습니다\u{1e}" +
 "대화 {n}개를 정리했고 {m}개는 옮기지 못했습니다\u{1e}" +
 "정리 적용\u{1e}" +
@@ -23987,31 +23817,32 @@ let ko_packed : String =
 "아이콘 변경\u{1e}" +
 "닫기\u{1e}" +
 "만들기\u{1e}" +
-"\"{name}\" 프로젝트를 만들었습니다\u{1e}" +
-"프로젝트 삭제\u{1e}" +
-"\"{name}\"의 대화는 미분류로 돌아가며, 대화 자체는 삭제되지 않습니다.\u{1e}" +
+"\"{name}\" 폴더를 만들었습니다\u{1e}" +
+"폴더 삭제\u{1e}" +
+"‘{name}’ 폴더를 삭제해도 대화는 유지됩니다.\u{1e}" +
 "삭제\u{1e}" +
-"\"{name}\" 프로젝트를 삭제했습니다\u{1e}" +
+"\"{name}\" 폴더를 삭제했습니다\u{1e}" +
 "표시 모드\u{1e}" +
 "간단히\u{1e}" +
 "표준\u{1e}" +
-"프로젝트에서 빼고 고정\u{1e}" +
+"폴더에서 빼고 고정\u{1e}" +
 "\"{name}\"(으)로 이동\u{1e}" +
 "미분류로 이동\u{1e}" +
-"프로젝트 Prompt 편집\u{1e}" +
+"폴더 Prompt 편집\u{1e}" +
 "여기로 끌어오거나 + 로 새 대화\u{1e}" +
-"대화를 길게 누르고 \"프로젝트로 이동…\"을 선택해 여기에 넣으세요\u{1e}" +
+"대화를 길게 누르고 \"폴더로 이동…\"을 선택해 여기에 넣으세요\u{1e}" +
 "아이콘\u{1e}" +
-"프로젝트 작업 더 보기\u{1e}" +
+"폴더 작업 더 보기\u{1e}" +
 "아래로 이동\u{1e}" +
-"프로젝트로 이동…\u{1e}" +
+"대화를 이동하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"폴더로 이동…\u{1e}" +
 "위로 이동\u{1e}" +
-"프로젝트 이름\u{1e}" +
-"프로젝트 이름 입력…\u{1e}" +
-"새 프로젝트\u{1e}" +
+"폴더 이름\u{1e}" +
+"폴더 이름 입력…\u{1e}" +
+"새 폴더\u{1e}" +
 "새 대화\u{1e}" +
-"프로젝트에서 새 대화\u{1e}" +
-"이 프로젝트만 보기\u{1e}" +
+"폴더에서 새 대화\u{1e}" +
+"이 폴더만 보기\u{1e}" +
 "한 번에 정리\u{1e}" +
 "지금은 정리안을 만들지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
 "모두 분류되어 있어 정리할 것이 없습니다\u{1e}" +
@@ -24019,23 +23850,24 @@ let ko_packed : String =
 "대화를 분석해 정리안을 만드는 중…\u{1e}" +
 "대화 {n}개 이동\u{1e}" +
 "새로\u{1e}" +
-"이 프로젝트는 만들지 않기\u{1e}" +
-"대화 {n}개 정리, 새 프로젝트 {m}개\u{1e}" +
+"이 폴더는 만들지 않기\u{1e}" +
+"대화 {n}개 정리, 새 폴더 {m}개\u{1e}" +
 "정리 제안\u{1e}" +
 "{n} / {max}\u{1e}" +
-"이 프로젝트의 새 대화는 자동으로 이 내용을 이어받고, 옮겨 온 대화에는 바뀐 점만 알려 줍니다.\u{1e}" +
-"프로젝트 Prompt (선택)\u{1e}" +
+"이 폴더에서 새로 시작한 대화에만 적용됩니다. 기존 대화를 옮겨도 프롬프트가 적용되지 않습니다.\u{1e}" +
+"폴더 Prompt (선택)\u{1e}" +
 "목표와 규칙…\u{1e}" +
-"프로젝트 Prompt는 최대 {max}자입니다\u{1e}" +
+"폴더 Prompt는 최대 {max}자입니다\u{1e}" +
 "이름 바꾸기\u{1e}" +
 "다시 시도\u{1e}" +
 "저장\u{1e}" +
 "저장했습니다\u{1e}" +
-"프로젝트에 넣지 않기\u{1e}" +
+"폴더에 넣지 않기\u{1e}" +
 "새 대화는 \"{name}\"에 들어갑니다\u{1e}" +
 "실행 취소\u{1e}" +
-"프로젝트\u{1e}" +
-"프로젝트 보기와 시간 보기 전환\u{1e}" +
+"실행 취소 시 변경되지 않은 고정만 복원하고 새 폴더는 유지합니다.\u{1e}" +
+"폴더\u{1e}" +
+"폴더 보기와 시간 보기 전환\u{1e}" +
 "시간\u{1e}" +
 "고정됨\u{1e}" +
 "이 링크는 데스크톱 앱에서도 열 수 있습니다\u{1e}" +
@@ -24534,15 +24366,12 @@ let ko_packed : String =
 "제공자에 의해 비활성화\u{1e}" +
 "로그인됨\u{1e}" +
 "로그인됨\u{1e}" +
-"프로젝트 필터 지우기\u{1e}" +
 "태그 필터 지우기\u{1e}" +
 "읽지 않음 필터 지우기\u{1e}" +
 "모두 접기\u{1e}" +
-"\"{name}\" 프로젝트 만들기\u{1e}" +
-"미분류\u{1e}" +
 "쉼표나 제어 문자는 포함할 수 없습니다\u{1e}" +
-"프로젝트 이름을 입력하세요\u{1e}" +
-"프로젝트 이름은 최대 80자까지 입력할 수 있습니다\u{1e}" +
+"폴더 이름을 입력하세요\u{1e}" +
+"폴더 이름은 최대 80자까지 입력할 수 있습니다\u{1e}" +
 "태그는 최대 3개까지만 추가할 수 있습니다\u{1e}" +
 "태그를 입력하세요\u{1e}" +
 "태그는 최대 48자까지 입력할 수 있습니다\u{1e}" +
@@ -24550,49 +24379,23 @@ let ko_packed : String =
 "모두 펼치기\u{1e}" +
 "전체\u{1e}" +
 "필터 지우기\u{1e}" +
-"프로젝트별로 묶고 프로젝트 필터를 해제했습니다\u{1e}" +
-"이 프로젝트만 보기\u{1e}" +
-"프로젝트\u{1e}" +
 "일치하는 항목 없음\u{1e}" +
 "필터\u{1e}" +
 "태그\u{1e}" +
 "읽지 않음만\u{1e}" +
 "읽지 않음\u{1e}" +
-"프로젝트별\u{1e}" +
-"프로젝트별 그룹으로 전환하면 현재 프로젝트 필터가 해제됩니다\u{1e}" +
-"그룹 없음\u{1e}" +
-"한 프로젝트로 필터링 중이라 지금은 그룹으로 묶지 않습니다. 필터를 지우면 프로젝트별 그룹으로 돌아갑니다\u{1e}" +
 "{n}개 더 보기\u{1e}" +
 "불러오는 중…\u{1e}" +
-"멤버가 직접 지정하여 Agent가 자동으로 변경하지 않습니다\u{1e}" +
-"프로젝트 관리\u{1e}" +
-"프로젝트 더 보기\u{1e}" +
 "태그 더 보기\u{1e}" +
-"자동 (Agent가 분류)\u{1e}" +
-"기본 프로젝트 지우기\u{1e}" +
-"기본 프로젝트\u{1e}" +
+"지정 안 함\u{1e}" +
+"기본 폴더 지우기\u{1e}" +
+"기본 폴더\u{1e}" +
 "이 기기에 저장됨 · station이 온라인 상태가 되면 동기화됩니다\u{1e}" +
-"프리셋은 저장되었으나 기본 프로젝트 저장에 실패했습니다: {detail}\u{1e}" +
-"뷰어 권한 멤버는 프리셋 프로젝트를 변경할 수 없습니다\u{1e}" +
-"미분류\u{1e}" +
-"프로젝트: {name}\u{1e}" +
-"다른 멤버가 이미 처리한 제안입니다\u{1e}" +
-"\"{name}\" 프로젝트 생성됨\u{1e}" +
-"만들기\u{1e}" +
-"미분류로 설정됨\u{1e}" +
-"제안만 무시\u{1e}" +
-"프로젝트 제안 무시됨\u{1e}" +
-"편집\u{1e}" +
-"미분류로 두기\u{1e}" +
-"프로젝트 이름 입력…\u{1e}" +
-"기존 프로젝트로 이동\u{1e}" +
-"\"{name}\" 프로젝트로 지정됨\u{1e}" +
-"이름 변경 후 만들기\u{1e}" +
-"새 프로젝트 제안: {name}\u{1e}" +
-"읽기 전용이거나 온라인 상태인 Beta station이 없어 변경할 수 없습니다\u{1e}" +
+"프리셋은 저장되었으나 기본 폴더 저장에 실패했습니다: {detail}\u{1e}" +
+"기본 폴더를 변경할 권한이 없습니다\u{1e}" +
+"읽기 전용 모드\u{1e}" +
 "저장 실패\u{1e}" +
 "범위\u{1e}" +
-"프로젝트 검색 또는 새로 만들기…\u{1e}" +
 "태그 추가\u{1e}" +
 "태그\u{1e}" +
 "태그 편집 또는 제거\u{1e}" +
@@ -25452,6 +25255,8 @@ let ko_packed : String =
 "이 기기와 Station 간의 연결에 DSCP 값(1–63)을 표시해 라우터에서 직접 라우팅하거나 우선 처리할 수 있습니다\u{1e}" +
 "끄기\u{1e}" +
 "DSCP 패킷 표시\u{1e}" +
+"현재 온라인 Station은 Monoid Console에서 할당한 계정만 사용하며 수동 추가가 비활성화되어 있습니다. 수동으로 추가하려면 표준 모드의 Station을 시작하거나 추가하세요.\u{1e}" +
+"모든 온라인 Station이 Monoid Console에서 관리됩니다\u{1e}" +
 "Station으로 이동\u{1e}" +
 "Profile은 온라인 Station에 추가됩니다. 추가한 Station을 시작하거나 먼저 하나를 추가하세요.\u{1e}" +
 "온라인 Station이 없습니다\u{1e}" +
@@ -26595,6 +26400,8 @@ let ko_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "이 계정의 Claude Code 세션에서 claude.ai Artifacts 게시를 허용합니다. 팀 공유 계정에서는 끄는 것을 권장합니다.\u{1e}" +
 "접기\u{1e}" +
+"수동 추가, 공유, 대여 및 이동은 비활성화되어 있습니다. 할당된 계정의 일시 중지 및 로컬 실행 설정 조정은 계속할 수 있습니다.\u{1e}" +
+"이 Station의 계정은 Monoid Console에서 관리합니다\u{1e}" +
 "복사됨 · 로그인 페이지 다시 열기\u{1e}" +
 "코드 복사 및 로그인 페이지 열기\u{1e}" +
 "크레딧 잔액 {credits}\u{1e}" +
@@ -26911,42 +26718,14 @@ let ko_packed : String =
 "강도\u{1e}" +
 "진행 보고\u{1e}" +
 "시점\u{1e}" +
-"대화 {n}개\u{1e}" +
-"대상 프로젝트가 이미 존재합니다. 병합하려면 '프로젝트 병합'을 사용하세요\u{1e}" +
-"이 프로젝트 설명이 다른 곳에서 업데이트되었습니다\u{1e}" +
-"덮어쓰기 및 저장\u{1e}" +
-"다시 불러오고 초안 버리기\u{1e}" +
-"아직 프로젝트가 없습니다\u{1e}" +
 "아직 태그가 없습니다\u{1e}" +
 "더 보기\u{1e}" +
-"전체 프로젝트 설명 불러오는 중…\u{1e}" +
-"관리\u{1e}" +
-"프로젝트 병합\u{1e}" +
-"'{from}'의 모든 대화를 다음 프로젝트로 병합:\u{1e}" +
-"병합\u{1e}" +
-"'{from}'의 모든 대화를 '{to}' 프로젝트로 병합합니다. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
-"'{from}'의 모든 대화를 프로젝트에서 제거하여 미분류로 이동합니다. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
-"프로젝트에서 제거 (미분류로 이동)\u{1e}" +
-"대상 프로젝트\u{1e}" +
-"프로젝트 병합\u{1e}" +
-"프로젝트 이름\u{1e}" +
-"프로젝트 Prompt\u{1e}" +
-"배경, 범위, 규칙 또는 목표 기록…\u{1e}" +
-"일부 station 동기화 실패: {detail}\u{1e}" +
-"추가\u{1e}" +
-"관련 링크 및 경로 (선택 사항)\u{1e}" +
-"예: 문서 링크, 저장소 또는 폴더 경로…\u{1e}" +
-"참조 제거\u{1e}" +
+"폴더 Prompt\u{1e}" +
 "이름 변경\u{1e}" +
-"새 프로젝트 이름 입력…\u{1e}" +
-"프로젝트 이름 변경\u{1e}" +
-"{n}개 실행 중\u{1e}" +
+"새 폴더 이름 입력…\u{1e}" +
+"폴더 이름 변경\u{1e}" +
 "저장\u{1e}" +
-"먼저 현재 변경 사항을 저장하세요\u{1e}" +
-"저장됨\u{1e}" +
-"프로젝트 검색…\u{1e}" +
 "태그 검색…\u{1e}" +
-"프로젝트\u{1e}" +
 "태그\u{1e}" +
 "태그 삭제\u{1e}" +
 "{n}개 대화에서 '{name}'을(를) 제거합니다. 대화는 그대로 유지됩니다.\u{1e}" +
@@ -26955,7 +26734,6 @@ let ko_packed : String =
 "기존 태그 이름으로 바꾸면 두 태그가 하나로 합쳐집니다\u{1e}" +
 "태그 이름 변경\u{1e}" +
 "이름 변경과 삭제는 이 기기에 동기화된 보관되지 않은 대화에 적용됩니다\u{1e}" +
-"프로젝트 및 태그\u{1e}" +
 "활성 세션\u{1e}" +
 "Agent 작업 중\u{1e}" +
 "모든 머신\u{1e}" +
@@ -29403,7 +29181,6 @@ let zh_packed : String =
 "已归档 {n} 个已读的对话\u{1e}" +
 "看板\u{1e}" +
 "按成员\u{1e}" +
-"按项目\u{1e}" +
 "按状态\u{1e}" +
 "按机器\u{1e}" +
 "取消\u{1e}" +
@@ -29507,7 +29284,6 @@ let zh_packed : String =
 "无法重新发送：{error}\u{1e}" +
 "多选\u{1e}" +
 "正在发送\u{1e}" +
-"设置项目\u{1e}" +
 "设置标签\u{1e}" +
 "分享\u{1e}" +
 "分享\u{1e}" +
@@ -29664,7 +29440,7 @@ let zh_packed : String =
 "在对话中查找\u{1e}" +
 "上一个\u{1e}" +
 "收起\u{1e}" +
-"项目\u{1e}" +
+"文件夹\u{1e}" +
 "已整理 {n} 个对话\u{1e}" +
 "已整理 {n} 个对话，{m} 个没能移动\u{1e}" +
 "应用整理\u{1e}" +
@@ -29672,31 +29448,32 @@ let zh_packed : String =
 "更改图标\u{1e}" +
 "关闭\u{1e}" +
 "创建\u{1e}" +
-"已新建项目「{name}」\u{1e}" +
-"删除项目\u{1e}" +
-"「{name}」里的对话会回到未归类，对话本身不会被删除。\u{1e}" +
+"已新建文件夹「{name}」\u{1e}" +
+"删除文件夹\u{1e}" +
+"删除「{name}」不会删除里面的对话。\u{1e}" +
 "删除\u{1e}" +
-"已删除项目「{name}」\u{1e}" +
+"已删除文件夹「{name}」\u{1e}" +
 "显示模式\u{1e}" +
 "简洁\u{1e}" +
 "标准\u{1e}" +
-"移出项目并固定\u{1e}" +
+"移出文件夹并固定\u{1e}" +
 "移至「{name}」\u{1e}" +
 "移至未归类\u{1e}" +
-"编辑项目 Prompt\u{1e}" +
+"编辑文件夹 Prompt\u{1e}" +
 "拖入对话，或点 + 新建\u{1e}" +
-"长按对话，选「移至项目…」放到这里\u{1e}" +
+"长按对话，选「移至文件夹…」放到这里\u{1e}" +
 "图标\u{1e}" +
-"更多项目操作\u{1e}" +
+"更多文件夹操作\u{1e}" +
 "下移\u{1e}" +
-"移至项目…\u{1e}" +
+"未能移动对话，请重试\u{1e}" +
+"移至文件夹…\u{1e}" +
 "上移\u{1e}" +
-"项目名称\u{1e}" +
-"输入项目名称…\u{1e}" +
-"新建项目\u{1e}" +
+"文件夹名称\u{1e}" +
+"输入文件夹名称…\u{1e}" +
+"新建文件夹\u{1e}" +
 "新建对话\u{1e}" +
-"在项目内新建对话\u{1e}" +
-"仅看此项目\u{1e}" +
+"在文件夹内新建对话\u{1e}" +
+"仅看此文件夹\u{1e}" +
 "一键整理\u{1e}" +
 "暂时没能生成整理方案，请稍后重试\u{1e}" +
 "对话都已归好类，暂时没有要整理的\u{1e}" +
@@ -29704,23 +29481,24 @@ let zh_packed : String =
 "正在分析对话并生成整理方案…\u{1e}" +
 "移动 {n} 个对话\u{1e}" +
 "新建\u{1e}" +
-"不新建这个项目\u{1e}" +
-"将整理 {n} 个对话，新建 {m} 个项目\u{1e}" +
+"不新建这个文件夹\u{1e}" +
+"将整理 {n} 个对话，新建 {m} 个文件夹\u{1e}" +
 "整理建议\u{1e}" +
 "{n} / {max}\u{1e}" +
-"这个项目里的新对话会自动带上它；对话换进来时只补充告知变化。\u{1e}" +
-"项目 Prompt（可选）\u{1e}" +
-"项目目标和规则…\u{1e}" +
-"项目 Prompt 最多 {max} 个字符\u{1e}" +
+"仅在此文件夹中新建对话时生效。移入已有对话不会带入提示词。\u{1e}" +
+"文件夹 Prompt（可选）\u{1e}" +
+"文件夹目标和规则…\u{1e}" +
+"文件夹 Prompt 最多 {max} 个字符\u{1e}" +
 "重命名\u{1e}" +
 "重试\u{1e}" +
 "保存\u{1e}" +
 "已保存\u{1e}" +
-"不放进项目\u{1e}" +
+"不放进文件夹\u{1e}" +
 "新对话将放进「{name}」\u{1e}" +
 "撤销\u{1e}" +
-"项目\u{1e}" +
-"切换项目或时间视图\u{1e}" +
+"撤销只恢复未更改的置顶，保留新文件夹\u{1e}" +
+"文件夹\u{1e}" +
+"切换文件夹或时间视图\u{1e}" +
 "时间\u{1e}" +
 "已固定\u{1e}" +
 "此链接也可以在桌面应用中打开\u{1e}" +
@@ -30219,15 +29997,12 @@ let zh_packed : String =
 "被服务商停用\u{1e}" +
 "已登录\u{1e}" +
 "已登录\u{1e}" +
-"清除项目筛选\u{1e}" +
 "清除标签筛选\u{1e}" +
 "清除未读筛选\u{1e}" +
 "全部收起\u{1e}" +
-"新建项目「{name}」\u{1e}" +
-"未归类\u{1e}" +
 "不能包含逗号或控制字符\u{1e}" +
-"请输入项目名称\u{1e}" +
-"项目名称最多 80 个字符\u{1e}" +
+"请输入文件夹名称\u{1e}" +
+"文件夹名称最多 80 个字符\u{1e}" +
 "最多只能添加 3 个标签\u{1e}" +
 "请输入标签\u{1e}" +
 "标签最多 48 个字符\u{1e}" +
@@ -30235,49 +30010,23 @@ let zh_packed : String =
 "全部展开\u{1e}" +
 "全部\u{1e}" +
 "清除筛选\u{1e}" +
-"已按项目分组，并清除了项目筛选\u{1e}" +
-"只看此项目\u{1e}" +
-"项目\u{1e}" +
 "没有匹配项\u{1e}" +
 "筛选\u{1e}" +
 "标签\u{1e}" +
 "仅看未读\u{1e}" +
 "未读\u{1e}" +
-"按项目\u{1e}" +
-"切换到按项目分组将清除当前项目筛选\u{1e}" +
-"不分组\u{1e}" +
-"正在按单个项目筛选，暂不分组；清除筛选后恢复按项目分组\u{1e}" +
 "还有 {n} 个\u{1e}" +
 "正在加载…\u{1e}" +
-"由成员指定后，Agent 不会自动改\u{1e}" +
-"管理项目\u{1e}" +
-"更多项目\u{1e}" +
 "更多标签\u{1e}" +
-"不指定（由 Agent 归类）\u{1e}" +
-"清除默认项目\u{1e}" +
-"默认项目\u{1e}" +
+"不指定\u{1e}" +
+"清除默认文件夹\u{1e}" +
+"默认文件夹\u{1e}" +
 "已保存在本机，待站点上线后同步\u{1e}" +
-"预设已保存，默认项目未保存：{detail}\u{1e}" +
-"只读成员不可修改预设项目\u{1e}" +
-"未归类\u{1e}" +
-"项目：{name}\u{1e}" +
-"该建议已被其他成员处理\u{1e}" +
-"已创建项目「{name}」\u{1e}" +
-"创建\u{1e}" +
-"已设为未归类\u{1e}" +
-"仅忽略\u{1e}" +
-"已忽略项目建议\u{1e}" +
-"编辑\u{1e}" +
-"不归入项目\u{1e}" +
-"输入项目名称…\u{1e}" +
-"改归已有\u{1e}" +
-"已归入项目「{name}」\u{1e}" +
-"改名创建\u{1e}" +
-"建议新建项目：{name}\u{1e}" +
-"当前只读或无在线 Beta 站，暂不可修改\u{1e}" +
+"预设已保存，默认文件夹未保存：{detail}\u{1e}" +
+"没有权限修改默认文件夹\u{1e}" +
+"当前为只读模式\u{1e}" +
 "保存失败\u{1e}" +
 "范围\u{1e}" +
-"搜索或新建项目…\u{1e}" +
 "添加标签\u{1e}" +
 "标签\u{1e}" +
 "编辑或移除标签\u{1e}" +
@@ -31137,6 +30886,8 @@ let zh_packed : String =
 "给本设备与 Station 之间的连接打上 DSCP 标记（1–63），方便路由器按标记分流或直连\u{1e}" +
 "关闭\u{1e}" +
 "DSCP 流量标记\u{1e}" +
+"当前在线的 Station 仅使用 Monoid Console 统一下发的账号，不支持手动添加。如需手动添加，请先启动或添加一台标准模式的 Station。\u{1e}" +
+"所有在线 Station 均由 Monoid Console 托管\u{1e}" +
 "前往 Station\u{1e}" +
 "Profile 要添加在一台在线的 Station 上。启动已添加的 Station，或先添加一台。\u{1e}" +
 "没有在线的 Station\u{1e}" +
@@ -32280,6 +32031,8 @@ let zh_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "允许此账号的 Claude Code 会话发布 claude.ai Artifacts，团队共享账号建议关闭\u{1e}" +
 "收起\u{1e}" +
+"不支持手动添加、共享、借用或迁移账号；你仍可本地暂停或调整已下发账号的运行参数。\u{1e}" +
+"此 Station 的账号由 Monoid Console 统一托管\u{1e}" +
 "已复制，重新打开登录页\u{1e}" +
 "复制代码并打开登录页\u{1e}" +
 "积分余额 {credits}\u{1e}" +
@@ -32596,42 +32349,14 @@ let zh_packed : String =
 "强度\u{1e}" +
 "进度汇报\u{1e}" +
 "时机\u{1e}" +
-"{n} 个对话\u{1e}" +
-"目标项目已存在，如需合并请使用「合并项目」\u{1e}" +
-"此项目说明已在其他地方更新\u{1e}" +
-"覆盖保存\u{1e}" +
-"重新载入并放弃草稿\u{1e}" +
-"暂无项目\u{1e}" +
 "暂无标签\u{1e}" +
 "加载更多\u{1e}" +
-"正在加载完整项目说明…\u{1e}" +
-"管理操作\u{1e}" +
-"合并项目\u{1e}" +
-"将「{from}」的所有对话合并到目标项目：\u{1e}" +
-"确认合并\u{1e}" +
-"将「{from}」的所有对话合并到「{to}」，此操作不可撤销。\u{1e}" +
-"将「{from}」的所有对话移出项目并设为未归类，此操作不可撤销。\u{1e}" +
-"移出项目（设为未归类）\u{1e}" +
-"目标项目\u{1e}" +
-"合并项目\u{1e}" +
-"项目名称\u{1e}" +
-"项目 Prompt\u{1e}" +
-"记录背景、范围、规范或目标…\u{1e}" +
-"部分站点同步失败：{detail}\u{1e}" +
-"添加\u{1e}" +
-"参考链接与目录（可选）\u{1e}" +
-"如文档链接、仓库或目录路径…\u{1e}" +
-"移除关联\u{1e}" +
+"文件夹 Prompt\u{1e}" +
 "重命名\u{1e}" +
-"输入新项目名称…\u{1e}" +
-"重命名项目\u{1e}" +
-"{n} 个运行中\u{1e}" +
+"输入新文件夹名称…\u{1e}" +
+"重命名文件夹\u{1e}" +
 "保存\u{1e}" +
-"请先保存当前修改\u{1e}" +
-"已保存\u{1e}" +
-"搜索项目…\u{1e}" +
 "搜索标签…\u{1e}" +
-"项目\u{1e}" +
 "标签\u{1e}" +
 "删除标签\u{1e}" +
 "从 {n} 个对话上移除「{name}」，对话本身不受影响。\u{1e}" +
@@ -32640,7 +32365,6 @@ let zh_packed : String =
 "改成已有的标签名，两个标签会合并为一个\u{1e}" +
 "重命名标签\u{1e}" +
 "重命名与删除作用于本机已同步、未归档的对话\u{1e}" +
-"项目与标签\u{1e}" +
 "活跃会话\u{1e}" +
 "Agent 正在操作\u{1e}" +
 "所有机器\u{1e}" +
@@ -35088,7 +34812,6 @@ let zh_tw_packed : String =
 "已封存 {n} 個已讀的對話\u{1e}" +
 "看板\u{1e}" +
 "按成員\u{1e}" +
-"按專案\u{1e}" +
 "按狀態\u{1e}" +
 "按機器\u{1e}" +
 "取消\u{1e}" +
@@ -35192,7 +34915,6 @@ let zh_tw_packed : String =
 "無法重新傳送：{error}\u{1e}" +
 "多選\u{1e}" +
 "正在傳送\u{1e}" +
-"設定專案\u{1e}" +
 "設定標籤\u{1e}" +
 "分享\u{1e}" +
 "分享\u{1e}" +
@@ -35349,7 +35071,7 @@ let zh_tw_packed : String =
 "在對話中尋找\u{1e}" +
 "上一個\u{1e}" +
 "收起\u{1e}" +
-"專案\u{1e}" +
+"資料夾\u{1e}" +
 "已整理 {n} 個對話\u{1e}" +
 "已整理 {n} 個對話，{m} 個沒能移動\u{1e}" +
 "套用整理\u{1e}" +
@@ -35357,31 +35079,32 @@ let zh_tw_packed : String =
 "更改圖示\u{1e}" +
 "關閉\u{1e}" +
 "建立\u{1e}" +
-"已新增專案「{name}」\u{1e}" +
-"刪除專案\u{1e}" +
-"「{name}」裡的對話會回到未歸類，對話本身不會被刪除。\u{1e}" +
+"已新增資料夾「{name}」\u{1e}" +
+"刪除資料夾\u{1e}" +
+"刪除「{name}」不會刪除裡面的對話。\u{1e}" +
 "刪除\u{1e}" +
-"已刪除專案「{name}」\u{1e}" +
+"已刪除資料夾「{name}」\u{1e}" +
 "顯示模式\u{1e}" +
 "簡潔\u{1e}" +
 "標準\u{1e}" +
-"移出專案並釘選\u{1e}" +
+"移出資料夾並釘選\u{1e}" +
 "移至「{name}」\u{1e}" +
 "移至未歸類\u{1e}" +
-"編輯專案 Prompt\u{1e}" +
+"編輯資料夾 Prompt\u{1e}" +
 "拖入對話，或點 + 新建\u{1e}" +
-"長按對話，選「移至專案…」放到這裡\u{1e}" +
+"長按對話，選「移至資料夾…」放到這裡\u{1e}" +
 "圖示\u{1e}" +
-"更多專案操作\u{1e}" +
+"更多資料夾操作\u{1e}" +
 "下移\u{1e}" +
-"移至專案…\u{1e}" +
+"無法移動對話，請重試\u{1e}" +
+"移至資料夾…\u{1e}" +
 "上移\u{1e}" +
-"專案名稱\u{1e}" +
-"輸入專案名稱…\u{1e}" +
-"新增專案\u{1e}" +
+"資料夾名稱\u{1e}" +
+"輸入資料夾名稱…\u{1e}" +
+"新增資料夾\u{1e}" +
 "新增對話\u{1e}" +
-"在專案內新增對話\u{1e}" +
-"僅看此專案\u{1e}" +
+"在資料夾內新增對話\u{1e}" +
+"僅看此資料夾\u{1e}" +
 "一鍵整理\u{1e}" +
 "暫時無法產生整理方案，請稍後重試\u{1e}" +
 "對話都已歸好類，暫時沒有要整理的\u{1e}" +
@@ -35389,23 +35112,24 @@ let zh_tw_packed : String =
 "正在分析對話並產生整理方案…\u{1e}" +
 "移動 {n} 個對話\u{1e}" +
 "新增\u{1e}" +
-"不新增這個專案\u{1e}" +
-"將整理 {n} 個對話，新增 {m} 個專案\u{1e}" +
+"不新增這個資料夾\u{1e}" +
+"將整理 {n} 個對話，新增 {m} 個資料夾\u{1e}" +
 "整理建議\u{1e}" +
 "{n} / {max}\u{1e}" +
-"這個專案裡的新對話會自動帶上它；對話換進來時只補充告知變化。\u{1e}" +
-"專案 Prompt（選填）\u{1e}" +
-"專案目標與規則…\u{1e}" +
-"專案 Prompt 最多 {max} 個字元\u{1e}" +
+"僅適用於在此資料夾中新建的對話。移入現有對話不會套用提示詞。\u{1e}" +
+"資料夾 Prompt（選填）\u{1e}" +
+"資料夾目標與規則…\u{1e}" +
+"資料夾 Prompt 最多 {max} 個字元\u{1e}" +
 "重新命名\u{1e}" +
 "重試\u{1e}" +
 "儲存\u{1e}" +
 "已儲存\u{1e}" +
-"不放進專案\u{1e}" +
+"不放進資料夾\u{1e}" +
 "新對話將放進「{name}」\u{1e}" +
 "復原\u{1e}" +
-"專案\u{1e}" +
-"切換專案或時間檢視\u{1e}" +
+"復原只會還原未變更的置頂，保留新資料夾\u{1e}" +
+"資料夾\u{1e}" +
+"切換資料夾或時間檢視\u{1e}" +
 "時間\u{1e}" +
 "已釘選\u{1e}" +
 "此連結也可以在桌面應用程式中開啟\u{1e}" +
@@ -35904,15 +35628,12 @@ let zh_tw_packed : String =
 "被服務商停用\u{1e}" +
 "已登入\u{1e}" +
 "已登入\u{1e}" +
-"清除專案篩選\u{1e}" +
 "清除標籤篩選\u{1e}" +
 "清除未讀篩選\u{1e}" +
 "全部收合\u{1e}" +
-"建立專案「{name}」\u{1e}" +
-"未歸類\u{1e}" +
 "不能包含逗號或控制字元\u{1e}" +
-"請輸入專案名稱\u{1e}" +
-"專案名稱最多 80 個字元\u{1e}" +
+"請輸入資料夾名稱\u{1e}" +
+"資料夾名稱最多 80 個字元\u{1e}" +
 "最多只能新增 3 個標籤\u{1e}" +
 "請輸入標籤\u{1e}" +
 "標籤最多 48 個字元\u{1e}" +
@@ -35920,49 +35641,23 @@ let zh_tw_packed : String =
 "全部展開\u{1e}" +
 "全部\u{1e}" +
 "清除篩選\u{1e}" +
-"已按專案分組，並清除了專案篩選\u{1e}" +
-"只看此專案\u{1e}" +
-"專案\u{1e}" +
 "沒有符合項目\u{1e}" +
 "篩選\u{1e}" +
 "標籤\u{1e}" +
 "僅看未讀\u{1e}" +
 "未讀\u{1e}" +
-"依專案\u{1e}" +
-"切換為依專案分組將清除目前的專案篩選\u{1e}" +
-"不分組\u{1e}" +
-"正在按單一專案篩選，暫不分組；清除篩選後恢復按專案分組\u{1e}" +
 "還有 {n} 個\u{1e}" +
 "正在載入…\u{1e}" +
-"由成員指定後，Agent 不會自動變更\u{1e}" +
-"管理專案\u{1e}" +
-"更多專案\u{1e}" +
 "更多標籤\u{1e}" +
-"不指定（由 Agent 歸類）\u{1e}" +
-"清除預設專案\u{1e}" +
-"預設專案\u{1e}" +
+"不指定\u{1e}" +
+"清除預設資料夾\u{1e}" +
+"預設資料夾\u{1e}" +
 "已儲存在本機，待站點上線後同步\u{1e}" +
-"預設設定已儲存，預設專案未儲存：{detail}\u{1e}" +
-"唯讀成員不可修改預設專案\u{1e}" +
-"未歸類\u{1e}" +
-"專案：{name}\u{1e}" +
-"此建議已由其他成員處理\u{1e}" +
-"已建立專案「{name}」\u{1e}" +
-"建立\u{1e}" +
-"已設為未歸類\u{1e}" +
-"僅忽略\u{1e}" +
-"已忽略專案建議\u{1e}" +
-"編輯\u{1e}" +
-"不歸入專案\u{1e}" +
-"輸入專案名稱…\u{1e}" +
-"改歸現有\u{1e}" +
-"已歸入專案「{name}」\u{1e}" +
-"改名建立\u{1e}" +
-"建議建立專案：{name}\u{1e}" +
-"目前為唯讀或無線上 Beta 站，暫不可修改\u{1e}" +
+"預設設定已儲存，預設資料夾未儲存：{detail}\u{1e}" +
+"沒有權限修改預設資料夾\u{1e}" +
+"目前為唯讀模式\u{1e}" +
 "儲存失敗\u{1e}" +
 "範圍\u{1e}" +
-"搜尋或建立專案…\u{1e}" +
 "新增標籤\u{1e}" +
 "標籤\u{1e}" +
 "編輯或移除標籤\u{1e}" +
@@ -36822,6 +36517,8 @@ let zh_tw_packed : String =
 "為本裝置與 Station 之間的連線加上 DSCP 標記（1–63），方便路由器依標記分流或直連\u{1e}" +
 "關閉\u{1e}" +
 "DSCP 流量標記\u{1e}" +
+"目前在線的 Station 僅使用 Monoid Console 統一下發的帳號，不支援手動新增。如需手動新增，請先啟動或新增一台標準模式的 Station。\u{1e}" +
+"所有在線 Station 均由 Monoid Console 託管\u{1e}" +
 "前往 Station\u{1e}" +
 "Profile 要新增在一台在線的 Station 上。啟動已新增的 Station，或先新增一台。\u{1e}" +
 "沒有在線的 Station\u{1e}" +
@@ -37965,6 +37662,8 @@ let zh_tw_packed : String =
 "Claude Code Artifacts\u{1e}" +
 "允許此帳號的 Claude Code 對話發布 claude.ai Artifacts，團隊共用帳號建議關閉\u{1e}" +
 "收起\u{1e}" +
+"不支援手動新增、共享、借用或遷移帳號；你仍可本機暫停或調整已下發帳號的執行參數。\u{1e}" +
+"此 Station 的帳號由 Monoid Console 統一託管\u{1e}" +
 "已複製，重新開啟登入頁\u{1e}" +
 "複製代碼並開啟登入頁\u{1e}" +
 "點數餘額 {credits}\u{1e}" +
@@ -38281,42 +37980,14 @@ let zh_tw_packed : String =
 "強度\u{1e}" +
 "進度回報\u{1e}" +
 "時機\u{1e}" +
-"{n} 個對話\u{1e}" +
-"目標專案已存在，如需合併請使用「合併專案」\u{1e}" +
-"此專案說明已在其他地方更新\u{1e}" +
-"覆寫儲存\u{1e}" +
-"重新載入並捨棄草稿\u{1e}" +
-"暫無專案\u{1e}" +
 "暫無標籤\u{1e}" +
 "載入更多\u{1e}" +
-"正在載入完整專案說明…\u{1e}" +
-"管理操作\u{1e}" +
-"合併專案\u{1e}" +
-"將「{from}」的所有對話合併到目標專案：\u{1e}" +
-"確認合併\u{1e}" +
-"將「{from}」的所有對話合併到「{to}」，此操作無法復原。\u{1e}" +
-"將「{from}」的所有對話移出專案並設為未歸類，此操作無法復原。\u{1e}" +
-"移出專案（設為未歸類）\u{1e}" +
-"目標專案\u{1e}" +
-"合併專案\u{1e}" +
-"專案名稱\u{1e}" +
-"專案 Prompt\u{1e}" +
-"記錄背景、範圍、規範或目標…\u{1e}" +
-"部分站點同步失敗：{detail}\u{1e}" +
-"新增\u{1e}" +
-"參考連結與目錄（選填）\u{1e}" +
-"如文件連結、儲存庫或目錄路徑…\u{1e}" +
-"移除關聯\u{1e}" +
+"資料夾 Prompt\u{1e}" +
 "重新命名\u{1e}" +
-"輸入新專案名稱…\u{1e}" +
-"重新命名專案\u{1e}" +
-"{n} 個執行中\u{1e}" +
+"輸入新資料夾名稱…\u{1e}" +
+"重新命名資料夾\u{1e}" +
 "儲存\u{1e}" +
-"請先儲存目前修改\u{1e}" +
-"已儲存\u{1e}" +
-"搜尋專案…\u{1e}" +
 "搜尋標籤…\u{1e}" +
-"專案\u{1e}" +
 "標籤\u{1e}" +
 "刪除標籤\u{1e}" +
 "從 {n} 個對話上移除「{name}」，對話本身不受影響。\u{1e}" +
@@ -38325,7 +37996,6 @@ let zh_tw_packed : String =
 "改成已有的標籤名，兩個標籤會合併為一個\u{1e}" +
 "重新命名標籤\u{1e}" +
 "重新命名與刪除作用於本機已同步、未封存的對話\u{1e}" +
-"專案與標籤\u{1e}" +
 "使用中的工作階段\u{1e}" +
 "Agent 正在操作\u{1e}" +
 "所有機器\u{1e}" +

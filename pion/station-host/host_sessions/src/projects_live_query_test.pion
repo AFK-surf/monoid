@@ -224,21 +224,12 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
   plq_same("projects",projects,[("Alpha",1),("Zeta",1),("alpha",2),("beta",1),("home-null",1),("zeta",1),("émoji 😀",1),("中文",1),("中文项目",1),("\u{E000}private",1),("😀first",1)])
   plq_same("tags",tags,[("",1),("Bee",1),("CI",1),("a",1),("bee",1),("bug",2),("ci",3),("obj-tag",1),("ok",2),("solo",1),("中",1),("标签",1),("\u{E000}",1),("Ａfull",1),("😀",1)])
 
-  // The header names and tags, read through PROJECTS.jsonl-less homes: the old statements' names, the empty tag left out.
-  let owner = wt_test_owner(root)
-  let (_hdr,names,hdr_tags) = match format_workspace_projects_delta(db,owner,"s1",ws,Ok(Some(ws))) { Some(v) => v; None => panic("header expected") }
-  let want_names : Array[String] = []
-  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
-    let (n,_) = pair
-    want_names.push(n) }
-  want_names.sort()
-  debug_assert(names.join("\n") == want_names.join("\n"),"header names: " + names.join(",") + " want " + want_names.join(","))
-  let want_tags : Array[String] = []
-  for pair in plq_rows(db,plq_old_tags_sql(40),ws) {
-    let (n,_) = pair
-    if n != "" { want_tags.push(n) } }
-  debug_assert(hdr_tags.join("\n") == want_tags.join("\n"),"header tags: " + hdr_tags.join(",") + " want " + want_tags.join(","))
-
+  let own = wt_test_owner(root)
+  let (header, sent) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(header.starts_with("<workspace-tags>\nTags: ") && header.to_bytes().length() <= 1024 && !header.contains("Projects:"), header)
+  mark_tags_told(own,"s1",sent)
+  let (again, _) = workspace_tags_delta(db,own,"s1",ws,Ok(Some(ws)))
+  debug_assert(again == "", again)
   // VM steps over 2,000 archived and 20 live threads: both old statements against the one new.
   let old_steps = plq_steps(db,fn() -> Unit {
     let _ = plq_rows(db,PLQ_OLD_PROJECTS,ws)
@@ -255,17 +246,8 @@ test "projects-live-query: one seek of the live sessions answers as the threads 
     plq_member(db,100 + i,if i % 2 == 0 { "s1" } else { "s-null" })
   }
   plq_check_all(db,"past the limits",ws)
-  let (_hdr2,names2,tags2) = match format_workspace_projects_delta(db,wt_test_owner(root),"s2",ws,Ok(Some(ws))) { Some(v) => v; None => panic("header expected") }
-  let old_names2 : Array[String] = []
-  for pair in plq_rows(db,PLQ_OLD_PROJECTS,ws) {
-    let (n,_) = pair
-    old_names2.push(n) }
-  for n in names2 { debug_assert(old_names2.contains(n),"header name from the old 200: " + n) }
-  let old_tags2 : Array[String] = []
-  for pair in plq_rows(db,plq_old_tags_sql(40),ws) {
-    let (n,_) = pair
-    if n != "" { old_tags2.push(n) } }
-  for t in tags2 { debug_assert(old_tags2.contains(t),"header tag from the old 40: " + t) }
+  let (bounded, top) = workspace_tags_delta(db,own,"s2",ws,Ok(Some(ws)))
+  debug_assert(bounded.to_bytes().length() <= 1024 && top.length() <= 40 && top.length() > 0,"tag header bounds")
   db.close()
   clone_rm_rf(root)
 }

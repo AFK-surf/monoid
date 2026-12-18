@@ -720,7 +720,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let own = self.choose_own_presets(scope_ws, usage, station_names)
   let presets : Array[base_codec::Json] = []
   // (the projects kept read once, where there is a preset to show)
-  let projects : Map[String, Option[String]] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
+  let projects : Map[String, base_codec::Json] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
   for i in 0..<own.length() {
     let (p, at, station_name) = own[i]
     let pid = match present::cj_text(p, "id") {
@@ -739,7 +739,11 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     ]
     present::preset_meta(fields, p, station_names, lang)
     match projects.get(pid) {
-      Some(Some(project)) => fields.push(("project", base_codec::json_str(project)))
+      Some(entry) => {
+        for key in ["project", "folder"] {
+          if let Some(value) = present::cj_string(entry, key) { fields.push((key, base_codec::json_str(value))) }
+        }
+      }
       _ => ()
     }
     if used {

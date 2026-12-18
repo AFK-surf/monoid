@@ -20,7 +20,7 @@ import "sql"
 
 /// What is kept here is made thus: a change to what is kept, or how, is a new making, and every database of an older
 /// one has all of it made again.
-pub let PC_MAKING : String = "10"
+pub let PC_MAKING : String = "11"
 
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
@@ -47,7 +47,8 @@ pub fn pc_profile_index_current(name : String, ddl : String) -> Bool {
 fn pc_schema_sql() -> String {
   "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
-  "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL, console_only INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS pc_station_head_console_only ON pc_station_head (ws, address) WHERE console_only = 1;\n" +
   "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, raw TEXT NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
@@ -71,7 +72,7 @@ fn pc_schema_sql() -> String {
 /// What `ensure_pc_accounts` makes, each by its name.
 pub fn pc_schema_names() -> Array[String] {
   [
-    "pc_dirty", "pc_view_gen", "pc_station_head", "pc_profile", "pc_share_allow", "pc_profile_share", "pc_profile_host", "pc_connect",
+    "pc_dirty", "pc_view_gen", "pc_station_head", "pc_station_head_console_only", "pc_profile", "pc_share_allow", "pc_profile_share", "pc_profile_host", "pc_connect",
     "pc_account_member", "pc_account_member_key", "pc_account_rank", "pc_account_rank_key", "pc_account", "pc_account_order", "pc_machine_login", "pc_machine_login_ord", "pc_unread", "pc_unread_ord", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop",
   ]
 }
@@ -97,7 +98,7 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
     }
     // (a table of an older making whose columns are not this one's made again; the rest let go of)
     // (a trigger's statement takes the conflict rule of the write that fires it: it is written to meet none)
-    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DELETE FROM pc_station_head; DELETE FROM pc_connect; DELETE FROM pc_account_member;") {
+    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DROP TABLE IF EXISTS pc_station_head; DELETE FROM pc_connect; DELETE FROM pc_account_member;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -628,8 +629,23 @@ pub fn pc_allows(db : sql::Sql, address : String, pid : String, station : String
   }
 }
 
-pub fn pc_put_head(b : sql::Burst, ws : String, address : String, head : String) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO pc_station_head (address, ws, head) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Text(head)])
+pub fn pc_put_head(b : sql::Burst, ws : String, address : String, head : String, console_only : Bool = false) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT OR REPLACE INTO pc_station_head (address, ws, head, console_only) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Text(head), sql::SqlParam::Int(if console_only { 1 } else { 0 })])
+}
+
+/// Addresses of stations in workspace `ws` whose kept overview has `profileMode == "console_only"`.
+/// Uses the partial index `pc_station_head_console_only` so standard workspaces scan 0 rows in O(1).
+pub fn pc_console_only_stations(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, Bool]] {
+  match rows_typed(db, "SELECT address FROM pc_station_head WHERE ws = ? AND console_only = 1", [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(addrs) => {
+      let out : Map[String, Bool] = Map::new()
+      for a in addrs {
+        out.set(a, true)
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
 }
 
 pub fn pc_drop_head(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
@@ -982,7 +998,7 @@ pub fn pc_drop_station_profiles(b : sql::Burst, address : String) -> sql::SqlRes
 /// Keep the patch guard and the SQL slice on the same set of fields.
 pub let PC_OVERVIEW_FIELDS : Array[String] = [
   "profiles", "connects", "machineLogins", "machineProfileBindings", "sharing", "shareAllowAuto",
-  "profileWithheld", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "autoChats", "mesh",
+  "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "profileDisabledModels", "autoChats", "mesh",
 ]
 
 /// The 12 overview keys `pc_materialize` reads of station `address`, projected in SQLite so unrelated overview churn

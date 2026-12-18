@@ -1,7 +1,6 @@
 import "view"
 
-// (a fictional organization for the pictures and tests: no real person, customer or machine)
-let demo_now : Int = 1797421000
+// (a fictional organization for the pictures and tests: no real person, customer or machine; its now `demo_now`)
 
 fn member_row(name : String, mail : String, status : String, teams : Array[String], spaces : Array[(String, String)]) -> String {
   let ws : Array[String] = []
@@ -26,6 +25,47 @@ fn station_row(id : String, name : String, mode : String, ws : String, pool : St
   obj([("id", q(id)), ("name", q(name)), ("mode", q(mode)), ("workspace_id", if ws == "" { "null" } else { q(ws) }), ("pool_id", if pool == "" { "null" } else { q(pool) }), ("org_capable", capable.to_string()), ("enrolled_at", (demo_now - 86400 * 9).to_string()), ("enrolled_by", q("lin")), ("last_seen", if seen < 0 { "null" } else { (demo_now + 300 - seen).to_string() }), ("version", q(if capable { "1.0.4" } else { "1.0.1" }))])
 }
 
+// A role as `GET /roles` says it (the built-in ones as directory/org-iam.ts `BUILTIN_ROLES` has them).
+fn role_row(id : String, name : String, kind : String, scopes : Array[String], perms : Array[String], hint : String, own~ : Bool = false) -> String {
+  let ks : Array[String] = []
+  for k in scopes { ks.push(q(k)) }
+  let ps : Array[String] = []
+  for p in perms { ps.push(q(p)) }
+  obj([("id", q(id)), ("name", q(name)), ("description", q(hint)), ("kind", q(kind)), ("builtin", (!own).to_string()), ("scope_kinds", list_of(ks)), ("permissions", list_of(ps)), ("created_by", if own { q("lin") } else { "null" }), ("created_at", if own { (demo_now - 86400 * 10).to_string() } else { "null" })])
+}
+
+fn demo_roles() -> Array[String] {
+  [
+    role_row("owner", "Owner", "control", ["org"], org_perms, ""),
+    role_row("org_admin", "Org admin", "control", ["org"], ["audit.read", "roles.manage", "bindings.manage", "people.manage", "workspaces.manage", "infra.manage"], ""),
+    role_row("people_admin", "People admin", "control", ["org", "team"], ["people.manage"], ""),
+    role_row("infra_admin", "Infrastructure admin", "control", ["org", "team"], ["infra.manage"], ""),
+    role_row("team_admin", "Team admin", "control", ["team"], ["bindings.manage", "people.manage", "workspaces.manage", "infra.manage"], ""),
+    role_row("auditor", "Auditor", "control", ["org"], ["audit.read"], ""),
+    role_row("ws_admin", "Workspace admin", "workspace", ["workspace"], [], ""),
+    role_row("ws_member", "Workspace member", "workspace", ["workspace"], [], ""),
+    role_row("r_rd_director", "研发总监", "control", ["team"], ["people.manage", "workspaces.manage"], "带一个业务线：管人和工作区，碰不到算力与授权", own=true),
+    role_row("r_compliance", "安全合规官", "control", ["org"], ["org.settings.write", "audit.read"], "守全局护栏、查审计，不管人也不管机器", own=true),
+  ]
+}
+
+// A binding as `GET /bindings` says it (`ends` seconds from the demo's now, 0 for always).
+fn binding_row(id : String, kind : String, who : String, role : String, over : String, scope_id : String, ends : Int, by~ : String = "lin", reason~ : String = "") -> String {
+  obj([("id", q(id)), ("principal_type", q(kind)), ("principal_id", q(who)), ("role_id", q(role)), ("scope_type", q(over)), ("scope_id", q(scope_id)), ("granted_by", q(by)), ("reason", q(reason)), ("created_at", (demo_now - 86400 * 12).to_string()), ("expires_at", if ends == 0 { "null" } else { (demo_now + ends).to_string() })])
+}
+
+// What each one the pictures sign in as may do (`my_permissions`): an owner, an admin of the engineering subtree, an
+// auditor, the people's admin and the machines'.
+fn demo_perms(page : String) -> String {
+  match page {
+    "teamAdmin" => "{\"owner\":false,\"org\":[],\"teams\":{\"t_rd\":[\"bindings.manage\",\"people.manage\",\"workspaces.manage\",\"infra.manage\"]}}"
+    "readOnly" => "{\"owner\":false,\"org\":[\"audit.read\"],\"teams\":{}}"
+    "hrView" => "{\"owner\":false,\"org\":[\"people.manage\"],\"teams\":{}}"
+    "infraView" => "{\"owner\":false,\"org\":[\"infra.manage\"],\"teams\":{}}"
+    _ => "{\"owner\":true,\"org\":[\"org.settings.write\",\"audit.read\",\"roles.manage\",\"bindings.manage\",\"people.manage\",\"workspaces.manage\",\"infra.manage\"],\"teams\":{}}"
+  }
+}
+
 fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -> App {
   let a = app(send)
   a.dark = dark
@@ -41,8 +81,8 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   a.auth_other = true
   a.auth_password = false
   if page == "loginFallback" { a.page = "login"; a.auth_afk = false; a.auth_other = true; a.auth_password = false }
-  let roles = match page { "readOnly" => "[\"auditor\"]", "teamAdmin" => "[\"admin\"]", _ => "[\"owner\"]" }
-  a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"status\":\"active\",\"roles\":" + roles + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":9,\"rigs\":2},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":true,\"allow_byod_station\":false,\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
+  let roles = match page { "readOnly" => "[\"auditor\"]", "teamAdmin" | "hrView" | "infraView" => "[\"admin\"]", _ => "[\"owner\"]" }
+  a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"status\":\"active\",\"roles\":" + roles + ",\"my_permissions\":" + demo_perms(page) + ",\"used\":{\"seats\":9,\"workspaces\":6,\"stations\":9,\"rigs\":2},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":true,\"allow_byod_station\":false,\"guests_policy\":\"by_workspace\",\"xshare_policy\":\"deny\"}")
   for raw in [
     team_row("t_staff", "", "/t_staff/", "正式员工"),
     team_row("t_rd", "t_staff", "/t_staff/t_rd/", "研发部"),
@@ -88,16 +128,27 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
     station_row("st_c3", "build-node-03", "compute", "", "p_build", 86400 * 2, true),
     station_row("st_c4", "gpu-shared-01", "compute", "", "p_shared", 300, false),
   ] { a.stations.push(json(raw)) }
-  a.grants = [
-    json("{\"id\":\"g1\",\"principal_type\":\"user\",\"principal_id\":\"lin\",\"role\":\"owner\",\"scope_type\":\"org\",\"scope_id\":" + q(a.org) + ",\"granted_by\":\"system\",\"created_at\":" + (demo_now - 86400 * 30).to_string() + "}"),
-    json("{\"id\":\"g2\",\"principal_type\":\"user\",\"principal_id\":\"alex\",\"role\":\"admin\",\"scope_type\":\"org\",\"scope_id\":" + q(a.org) + ",\"granted_by\":\"lin\",\"created_at\":" + (demo_now - 86400 * 21).to_string() + "}"),
-    json("{\"id\":\"g3\",\"principal_type\":\"user\",\"principal_id\":\"chen\",\"role\":\"admin\",\"scope_type\":\"team\",\"scope_id\":\"t_rd\",\"granted_by\":\"lin\",\"created_at\":" + (demo_now - 86400 * 14).to_string() + "}"),
-    json("{\"id\":\"g4\",\"principal_type\":\"team\",\"principal_id\":\"t_vendor\",\"role\":\"admin\",\"scope_type\":\"team\",\"scope_id\":\"t_vendor\",\"granted_by\":\"lin\",\"created_at\":" + (demo_now - 86400 * 7).to_string() + "}"),
-    json("{\"id\":\"g5\",\"principal_type\":\"user\",\"principal_id\":\"maya\",\"role\":\"auditor\",\"scope_type\":\"org\",\"scope_id\":" + q(a.org) + ",\"granted_by\":\"lin\",\"created_at\":" + (demo_now - 86400 * 3).to_string() + "}"),
-  ]
+  for raw in demo_roles() { a.roles.push(json(raw)) }
+  for raw in [
+    binding_row("b_1", "user", "lin", "owner", "org", a.org, 0, by="system"),
+    binding_row("b_2", "user", "alex", "org_admin", "org", a.org, 0),
+    binding_row("b_3", "user", "chen", "team_admin", "team", "t_rd", 0),
+    binding_row("b_4", "team", "t_vendor", "team_admin", "team", "t_vendor", 2592000),
+    binding_row("b_5", "user", "maya", "auditor", "org", a.org, 0),
+    binding_row("b_6", "user", "ivy", "people_admin", "org", a.org, 0),
+    binding_row("b_7", "user", "kai", "infra_admin", "org", a.org, 0),
+    binding_row("b_8", "team", "t_client", "r_rd_director", "team", "t_client", 604800),
+    binding_row("b_9", "user", "chen", "r_compliance", "org", a.org, 86400),
+    // (a workspace's own, read here as every binding is: its page shows them)
+    binding_row("a_1", "team", "t_rd", "ws_member", "workspace", "ws1", 0),
+    binding_row("a_2", "user", "chen", "ws_admin", "workspace", "ws1", 0),
+    binding_row("a_3", "user", "alex", "ws_admin", "workspace", "ws1", 5400, by="alex", reason="排查构建失败"),
+  ] { a.bindings.push(json(raw)) }
   // (a team admin's own view: Chen manages the engineering subtree)
   if page == "teamAdmin" { a.me = json("{\"sub\":\"chen\",\"email\":\"chen@example.com\",\"name\":\"Chen Wei\"}") }
   if page == "readOnly" { a.me = json("{\"sub\":\"maya\",\"email\":\"maya@example.com\",\"name\":\"Maya Patel\"}") }
+  if page == "hrView" { a.me = json("{\"sub\":\"ivy\",\"email\":\"ivy@example.com\",\"name\":\"Ivy Zhou\"}") }
+  if page == "infraView" { a.me = json("{\"sub\":\"kai\",\"email\":\"kai@example.com\",\"name\":\"Kai Brandt\"}") }
   a.keys = [
     json("{\"id\":\"opk_1\",\"name\":\"客户端 Agent 批量接入\",\"prefix\":\"sfopk_Ab12cdE\",\"mode\":\"agent\",\"workspace_id\":\"ws1\",\"pool_id\":null,\"created_at\":" + demo_now.to_string() + ",\"expires_at\":" + (demo_now + 86400 * 30).to_string() + "}"),
     json("{\"id\":\"opk_2\",\"name\":\"构建节点扩容\",\"prefix\":\"sfopk_Zx98wvU\",\"mode\":\"compute\",\"workspace_id\":null,\"pool_id\":\"p_build\",\"created_at\":" + demo_now.to_string() + "}"),
@@ -139,7 +190,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
   a.recent = a.events.copy()
   if page == "overview_empty" {
     a.page = "overview"
-    a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"roles\":[\"owner\"],\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0,\"rigs\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":false,\"allow_byod_station\":false,\"guests_policy\":\"deny\",\"xshare_policy\":\"deny\"}")
+    a.info = json("{\"id\":" + q(a.org) + ",\"name\":\"Acme Robotics\",\"roles\":[\"owner\"],\"my_permissions\":" + demo_perms("") + ",\"used\":{\"seats\":1,\"workspaces\":0,\"stations\":0,\"rigs\":0},\"max\":{\"seats\":25,\"workspaces\":12,\"stations\":20,\"rigs\":10},\"allow_member_create_ws\":false,\"allow_byod_station\":false,\"guests_policy\":\"deny\",\"xshare_policy\":\"deny\"}")
     a.teams = []
     a.spaces = []
     a.members = [a.members[0]]
@@ -148,7 +199,7 @@ fn sample(page : String, dark : Bool, send~ : (String) -> Unit = fn(_) { () }) -
     a.keys = []
     a.events = []
     a.recent = []
-    a.grants = [a.grants[0]]
+    a.bindings = [a.bindings[0]]
   }
   a
 }
@@ -171,10 +222,18 @@ fn stage(a : App, page : String) -> Unit {
       a.edit.set("客户端研发")
       if page == "accessAdd" || page == "intervene" { open_dialog(a, page, a.spaces[0]) }
     }
-    "teams" | "members_drawer" | "teamAdmin" => {
+    "teams" | "members_drawer" | "teamAdmin" | "hrView" => {
       a.page = "teams"
-      if page != "teamAdmin" { a.team_filter = "t_rd" }
+      if page != "teamAdmin" && page != "hrView" { a.team_filter = "t_rd" }
       if page == "members_drawer" { inspect(a, a.members[1]) }
+    }
+    // (the wide screen's sidebars folded away: the navigation, the org tree, both, both under a member's drawer)
+    "teams_nav_collapsed" | "teams_tree_collapsed" | "teams_both_collapsed" | "teams_drawer_collapsed" => {
+      a.page = "teams"
+      a.team_filter = "t_rd"
+      a.nav_collapsed = page != "teams_tree_collapsed"
+      a.tree_collapsed = page != "teams_nav_collapsed"
+      if page == "teams_drawer_collapsed" { inspect(a, a.members[1]) }
     }
     // (a department just made, no one in it yet; one taking in people already here; an invitation from a department)
     "team_empty" => {
@@ -196,7 +255,38 @@ fn stage(a : App, page : String) -> Unit {
     "audit_drawer" | "eventDetail" => { a.page = "audit"; a.range = "7d"; inspect(a, a.events[0]) }
     "offboard" => { a.page = "teams"; open_dialog(a, "offboard", a.members[1]) }
     "teamMove" => { a.page = "teams"; a.team_filter = "t_infra"; open_dialog(a, "teamMove", a.teams[3]) }
-    "grantAdd" => { a.page = "policies"; open_dialog(a, "grantAdd", a.info) }
+    "infraView" => { a.page = "infra"; a.tab = "pools" }
+    "rbac_roles" => a.page = "policies"
+    "rbac_bindings" => { a.page = "policies"; a.tab = "bindings" }
+    "rbac_guardrails" => { a.page = "policies"; a.tab = "guardrails" }
+    "rbac_role_drawer" => { a.page = "policies"; inspect(a, role_of(a, "people_admin")) }
+    "rbac_custom_drawer" => { a.page = "policies"; inspect(a, role_of(a, "r_rd_director")) }
+    "rbac_role_new" => {
+      a.page = "policies"
+      open_dialog(a, "roleNew", json("{}"))
+      a.fields[0].set("数据合规专员")
+      a.fields[1].set("守全局安全策略、查审计日志")
+      a.selected = ["org.settings.write", "audit.read"]
+      a.reach = "org"
+    }
+    "rbac_role_new_scoped" => {
+      a.page = "policies"
+      open_dialog(a, "roleNew", json("{}"))
+      a.fields[0].set("交付经理")
+      a.fields[1].set("带客户交付团队：管人和工作区")
+      a.selected = ["people.manage", "workspaces.manage"]
+      a.reach = "team"
+    }
+    "rbac_role_edit" => { a.page = "policies"; open_dialog(a, "roleEdit", role_of(a, "r_rd_director")) }
+    "rbac_binding_add" => {
+      a.page = "policies"
+      a.tab = "bindings"
+      open_dialog(a, "bindingAdd", json("{}"))
+      a.option = "maya"
+      a.role = "people_admin"
+      a.reach = "t_rd"
+      a.span = "604800"
+    }
     "enroll" => { a.page = "infra"; open_dialog(a, "enroll", json(obj([("mode", q("compute")), ("pool", q("p_build"))]))) }
     "newKey" => { a.page = "settings"; open_dialog(a, "newKey", json(obj([("mode", q("agent"))]))) }
     "readOnly" => a.page = "policies"

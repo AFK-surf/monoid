@@ -1,6 +1,7 @@
 // Two independent account databases read one member's chats from the same station.
 // Compare the Arc list that each device shows, including after each connection is closed.
 import "base_codec"
+import "present"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -77,8 +78,8 @@ fn reorder_devices(top : Bool) -> Unit {
   let _ = rt.run_ready()
   gp_must(traffic == ["device-a GET", "device-b GET"] || traffic == ["device-b GET", "device-a GET"], "stream reads: " + traffic.join(","))
   traffic.clear()
-  let initial = arc_shape(arc_groups_of(a, 10, 40))
-  gp_must(initial == "project:alpha=a2,a1 project:beta=b1" && arc_shape(arc_groups_of(b, 10, 40)) == initial, "initial order: " + initial)
+  let initial = arc_shape(legacy_order_view(a, 10, 40))
+  gp_must(initial == "project:alpha=a2,a1 project:beta=b1" && arc_shape(legacy_order_view(b, 10, 40)) == initial, "initial order: " + initial)
   let want = if top { "project:beta=b1 project:alpha=a2,a1" } else { "project:alpha=a1,a2 project:beta=b1" }
   let reply = fr_ok(fr_reorder(a, 20, if top {
     [("top", base_codec::json_bool(true)), ("move", fr_s("project:beta")), ("before", fr_s("project:alpha"))]
@@ -86,28 +87,28 @@ fn reorder_devices(top : Bool) -> Unit {
     [("folder", fr_s("alpha")), ("move", fr_s(fr_k("a1"))), ("before", fr_s(fr_k("a2")))]
   }))
   let _ = rt.run_ready()
-  let moved = arc_shape(arc_groups_of(a, 30, 40))
+  let moved = arc_shape(legacy_order_view(a, 30, 40))
   gp_must(reply.contains("\"ok\":true") && moved == want, "A: " + reply + " " + moved)
   let group = if top { "top" } else { "folder:alpha" }
   guard orders.get(group) is Some(v) else { panic("missing station group " + group + traffic.join(",")) }
   let keys = if top { ["project:beta", "project:alpha"] } else { [fr_k("a1"), fr_k("a2")] }
   gp_must(v.rev == 1L && v.keys == keys && traffic == ["device-a GET", "device-a PUT"], "A station: " + base_codec::json_stringify(ws_records::sidebar_document(orders)) + traffic.join(","))
-  gp_must(arc_shape(arc_groups_of(b, 42, 40)) == initial, "B changed before notification")
+  gp_must(arc_shape(legacy_order_view(b, 42, 40)) == initial, "B changed before notification")
   close_device(a)
   let again = open_device("device-a", false)
-  let durable = arc_shape(arc_groups_of(again, 40, 40))
+  let durable = arc_shape(legacy_order_view(again, 40, 40))
   gp_must(durable == moved, "A reopened: " + durable)
   // Change a title without changing the sort keys. This proves B applied a fresh shared row.
   let row = fr_retitled(gp_chat("b1", 1, "beta", now - 3000L, running=true), "fresh-title")
   second.push_sse("id: title-1\nevent: chat-shared\ndata: " + base_codec::json_stringify(row) + "\n\n")
   second.push_sse("id: order-1\nevent: sidebarOrder\ndata: {\"workspace\":\"" + OPS_WS + "\"}\n\n")
   let _ = rt.run_ready()
-  let synced = arc_groups_of(b, 50, 40)
+  let synced = legacy_order_view(b, 50, 40)
   gp_must(base_codec::json_stringify(synced).contains("fresh-title"), "B missed the new title")
   let other = arc_shape(synced)
   close_device(b)
   let reopened = open_device("device-b", false)
-  let cold = arc_shape(arc_groups_of(reopened, 60, 40))
+  let cold = arc_shape(legacy_order_view(reopened, 60, 40))
   close_device(again)
   close_device(reopened)
   shell.dispose()
@@ -225,4 +226,13 @@ test "project.reorder across devices: concurrent first edits converge without sh
   gp_must(fr_order(a, "a") != fr_order(b, "a"), "different before merge")
   gp_must(a.sidebar_take(OPS_WS, DL_ST, right).is_some() && b.sidebar_take(OPS_WS, DL_ST, left).is_some(), "exchange")
   gp_must(fr_order(a, "a") == fr_order(b, "a") && fr_order(a, "b") == "L" && fr_order(b, "b") == "R", "only a converges")
+}
+
+// The older station still carries sidebar-order as a migration source. Inspect the
+// source directly without activating a second, independent personal folder lane.
+fn legacy_order_view(core : ClientCore,id : Int,rows : Int) -> base_codec::Json {
+  let _ = gp_window(core,id,"",rows)
+  let body = gp_value(core,id+1,"")
+  let groups = views::arc_groups([],present::cj_arr(body,"groups"),core.arc_top_of(OPS_WS))
+  j_set_field(body,"groups",base_codec::json_arr(groups))
 }

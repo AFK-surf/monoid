@@ -2,7 +2,7 @@
 test "folders: sorting past a closed heading never opens it" {
   for title in ["monoid", "周报的模板"] {
     let (t, src) = folder_desk("projects-arc")
-    let group = "project:board"
+    let group = "folder:board"
     sfbase::set_group_collapsed(src, "ws1", group, true)
     t.run_for(ui::move_most_ms)
     let (x, y) = collections::opt_unwrap(t.find(title))
@@ -23,7 +23,7 @@ test "folders: sorting past a closed heading never opens it" {
 ///|
 test "folders: leaving a spring-open folder restores it before release" {
   let (t, src) = folder_desk("projects-arc")
-  let group = "project:board"
+  let group = "folder:board"
   sfbase::set_group_collapsed(src, "ws1", group, true)
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("周报的模板"))
@@ -44,8 +44,8 @@ test "folders: rejected classification keeps the original pin and closes the pre
   let refused = signals::ref_new(false)
   let reordered = signals::ref_new(false)
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    if name == "project.reorder" { reordered.v = true }
-    if name == "chat.classify" {
+    if name == "folder.reorder" { reordered.v = true }
+    if name == "chat.pin" {
       refused.v = true
       done(Err(settings::obj([("message", codec::Json::String("refused"))])))
     } else {
@@ -54,7 +54,7 @@ test "folders: rejected classification keeps the original pin and closes the pre
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:55@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  let group = "project:board"
+  let group = "folder:board"
   let title = "周报的模板"
   sfbase::set_group_collapsed(src, "ws1", group, true)
   t.run_for(ui::move_most_ms)
@@ -72,7 +72,7 @@ test "folders: rejected classification keeps the original pin and closes the pre
   let (cx, cy) = collections::opt_unwrap(t.find(filed))
   let (px, py) = collections::opt_unwrap(t.find("盯着 CI，绿了告诉我"))
   t.hold_drag(cx, cy, px, py, steps=12)
-  if sfpages::fdrag_said() != "移出项目并固定" { panic("missing change of project and pin") }
+  if sfpages::fdrag_said() != "移出文件夹并固定" { panic("missing change of project and pin") }
   t.release(px, py)
   t.run_for(ui::move_most_ms)
   if sfpages::flip_acting() { panic("refused top drop left an armed drop") }
@@ -111,7 +111,7 @@ test "folders: edge scrolling updates the drop under a stationary pointer" {
 ///|
 test "folders: cancelling over a preview closes it without moving the chat" {
   let (t, src) = folder_desk("projects-arc")
-  let group = "project:design-review"
+  let group = "folder:design-review"
   sfbase::set_group_collapsed(src, "ws1", group, true)
   t.run_for(ui::move_most_ms)
   let title = "首页的列表改成按天分组"
@@ -131,13 +131,13 @@ test "folders: sidebar keys and the blank footer cannot start a drag" {
   let (x, y) = collections::opt_unwrap(t.find("monoid"))
   t.move_to(x, y)
   t.run_for(ui::move_most_ms)
-  let (px, py, _, ph) = t.get(.Button, label="在项目内新建对话").rect
+  let (px, py, _, ph) = t.get(.Button, label="在文件夹内新建对话").rect
   t.hold_drag(px + 1.0, py + ph / 2.0, px - 4.0, py + ph / 2.0, steps=5)
   if sfpages::fdrag_active() { panic("the left edge of the add button started a drag") }
   t.touch(3, x, y)
   t.move_to(x, y)
   t.run_for(ui::move_most_ms)
-  let (bx, by, bw, bh) = t.get(.Button, label="更多项目操作").rect
+  let (bx, by, bw, bh) = t.get(.Button, label="更多文件夹操作").rect
   t.hold_drag(bx + bw / 2.0, by + bh / 2.0, x, y, steps=8)
   if sfpages::fdrag_active() { panic("more button started a drag") }
   t.touch(3, x, y)
@@ -192,8 +192,8 @@ test "folders: a held heading clears its target and drops before it at either wi
     t.release(hx, hy - 10.0)
     t.run_for(ui::move_most_ms)
     let keys = folder_keys(src)
-    let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
-    if sfpages::fdrag_active() || board < 1 || keys[board - 1] != "project:monoid" { panic("drop missed board") }
+    let board = collections::opt_unwrap(collections::arr_search(keys, "folder:board"))
+    if sfpages::fdrag_active() || board < 1 || keys[board - 1] != "folder:monoid" { panic("drop missed board") }
   }
 }
 
@@ -222,8 +222,8 @@ test "folders: the line beneath the last chat stays visible when a folder is ins
     t.release(hx, hy + 9.0)
     t.run_for(ui::move_most_ms)
     let keys = folder_keys(src)
-    let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
-    if board + 1 >= keys.length() || keys[board + 1] != "project:monoid" { panic("folder did not land after board") }
+    let board = collections::opt_unwrap(collections::arr_search(keys, "folder:board"))
+    if board + 1 >= keys.length() || keys[board + 1] != "folder:monoid" { panic("folder did not land after board") }
   }
 }
 
@@ -255,7 +255,7 @@ test "folders: after a mouse drop the neighboring row eases to its final positio
       max_gap_change = sf::dmax(max_gap_change, (gap() - old_gap).abs())
       if frame < 5 {
         for button in t.all(.Button) {
-          if button.label == "更多项目操作" || button.label == "在项目内新建对话" || button.label.starts_with("归档「") { panic("hover action appeared during drop") }
+          if button.label == "更多文件夹操作" || button.label == "在文件夹内新建对话" || button.label.starts_with("归档「") { panic("hover action appeared during drop") }
         }
       }
       if kind == "folder" {
@@ -311,8 +311,8 @@ test "folders: reduced motion or unchanged drop leaves each row still after rele
     }
     if reduced {
       let keys = folder_keys(src)
-      let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
-      if board < 1 || keys[board - 1] != "project:monoid" { panic("reduced-motion drop missed its target") }
+      let board = collections::opt_unwrap(collections::arr_search(keys, "folder:board"))
+      if board < 1 || keys[board - 1] != "folder:monoid" { panic("reduced-motion drop missed its target") }
     }
     t.set_reduce_motion(false)
   }
@@ -390,7 +390,7 @@ test "folders: a pin placed after the selected folder needs its real tail on scr
     let after = folder_keys(src)
     if long {
       if after != before { panic("a mounted row stood in for the offscreen tail") }
-    } else if arc_place_of(src, pin) != collections::arr_search(after, "project:board").unwrap_or(-2) + 1 {
+    } else if arc_place_of(src, pin) != collections::arr_search(after, "folder:board").unwrap_or(-2) + 1 {
       panic("missed the seam after board")
     }
     t.dispose()
@@ -404,7 +404,7 @@ fn noted_desk(mode : String, h~ : Double = 800.0) -> (ui::Tester, sfbase::Source
   let base = fixture_app(mode)
   let asked : signals::Ref[Array[String]] = signals::ref_new([])
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    if name == "project.reorder" || name == "chat.classify" || name == "chat.pin" { asked.v.push(name) }
+    if name == "folder.reorder" || name == "chat.pin" || name == "chat.pin" { asked.v.push(name) }
     (base.call)(name, params, done)
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:410@stillfail")
@@ -527,7 +527,7 @@ test "folders: a drop where it stands, among a folder's chats or the top's, draw
   if !(row_words(t, a) is Some((_, _, f)) && (f - 0.4).abs() <= 0.02) { panic("the held row not faded over a real move") }
   t.release(x, y)
   t.run_for(ui::move_most_ms * 2.0)
-  if asked.v != ["project.reorder"] || folder_titles(src, "board") != [b, a] { panic("real move: \{asked.v.join(",")} \{folder_titles(src, "board").join(",")}") }
+  if asked.v != ["folder.reorder"] || folder_titles(src, "board") != [b, a] { panic("real move: \{asked.v.join(",")} \{folder_titles(src, "board").join(",")}") }
   let (x, y) = row(a, 0.25)
   drop_in_place(t, src, asked, b, x, y)
   // (the open chat's row, lit as chosen, faded the same)
@@ -569,7 +569,7 @@ test "folders: two pinned chats side by side at the top: over the one above's lo
   if !drop_target_drawn(t) { panic("a pin over the upper half of the one above drew no line") }
   t.release(x, y)
   t.run_for(ui::move_most_ms * 2.0)
-  if asked.v != ["project.reorder"] || arc_place_of(src, pin) + 1 != arc_place_of(src, ci) { panic("pin over the upper half: \{asked.v.join(",")} \{arc_place_of(src, ci)} \{arc_place_of(src, pin)}") }
+  if asked.v != ["folder.reorder"] || arc_place_of(src, pin) + 1 != arc_place_of(src, ci) { panic("pin over the upper half: \{asked.v.join(",")} \{arc_place_of(src, ci)} \{arc_place_of(src, pin)}") }
   t.dispose()
 }
 

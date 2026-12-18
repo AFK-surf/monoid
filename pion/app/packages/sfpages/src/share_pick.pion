@@ -109,6 +109,7 @@ fn SharePick::picked(self : SharePick) -> Array[String] {
 /// else every station (`allowed` None -> `All`); else explicit `Picked` with those `allowed` names (never upgraded to
 /// `All` even when every current station is in `allowed`).
 fn share_pick_of(stations : Array[codec::Json], own : String, allowed : Option[Array[String]], initial : Bool, follow : Bool, auto_ok : Bool) -> SharePick {
+  let stations = collections::arr_filter(stations, fn(x) { settings::text(Some(x), "id") == own || !settings::station_console_only(Some(x)) })
   let following = follow && auto_ok
   let mode : ShareMode = if following {
     ShareMode::Follow

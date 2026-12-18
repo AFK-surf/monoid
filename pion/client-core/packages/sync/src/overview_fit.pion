@@ -5,7 +5,7 @@ import "store"
 import "present"
 
 /// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
-let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
 let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced"]
@@ -18,7 +18,7 @@ let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMaker
 let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
 
 /// Overview fields projected into `station_part.row`.
-let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features"]
+let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode"]
 
 /// Overview fields projected into `station_part.connects`.
 let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]

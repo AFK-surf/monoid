@@ -334,3 +334,38 @@ test "what the host says of this machine's station: parsed once while the words 
     panic("expected reset to forget what was parsed")
   }
 }
+
+///|
+test "place_action profiles filters console_only stations and station_console_only reads top-level and overview" {
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let std_st = obj([("station", str("ws-a/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])
+  let co_top = obj([("station", str("ws-a/st2")), ("id", str("st2")), ("name", str("ConsoleBox")), ("online", codec::Json::True), ("profileMode", str("console_only"))])
+  let co_ov = obj([("station", str("ws-a/st3")), ("id", str("st3")), ("name", str("ConsoleOv")), ("online", codec::Json::True), ("overview", obj([("profileMode", str("console_only"))]))])
+  if station_console_only(Some(std_st)) || !station_console_only(Some(co_top)) || !station_console_only(Some(co_ov)) {
+    panic("station_console_only must match top-level and overview.profileMode only")
+  }
+  let make_core = fn(list : Array[codec::Json], pushed : Array[String]) -> Core {
+    let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+    let st_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array(list)), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    Core::{ ..base, topic: fn(name, _) { if name == "stations" { st_read } else { (base.topic)(name, collections::ordered_map_new()) } }, push: fn(r) {
+      match r {
+        Route::NewProfile(addr) => pushed.push(addr)
+        _ => ()
+      }
+    } }
+  }
+  let pushed_all_co : Array[String] = []
+  if place_action(make_core([co_top, co_ov], pushed_all_co), here, "profiles") is Some(_) {
+    panic("all online stations console_only must hide profiles add action")
+  }
+  let pushed_mixed : Array[String] = []
+  match place_action(make_core([co_top, std_st], pushed_mixed), here, "profiles") {
+    Some(run) => {
+      run(.At(0.0, 0.0, 0.0, 0.0))
+      if pushed_mixed != ["ws-a/st1"] {
+        panic("single standard station beside console_only must push directly, got: " + pushed_mixed.join(","))
+      }
+    }
+    Option::None => panic("mixed stations must still allow adding on the standard station")
+  }
+}

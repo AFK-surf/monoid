@@ -463,7 +463,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
         if (!hub) return error(503, "station hub is not ready");
         const body = parseBody(r);
         if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
-        const input = organizeInputOf(body);
+        const input = organizeInputOf(body, r.path === "/folders/organize-plan");
         if (typeof input === "string") return error(400, input);
         try {
           const plan = await planOrganize(hub, viewerWs(r), r.viewer, input);

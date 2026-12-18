@@ -544,7 +544,7 @@ fn subchats_collapsible_group_node(list : view::View, label : () -> String, icon
       |> ignore
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
-    g.show(open, fn(ag) {
+    sf::fold_part_node(g, open, fn(ag) {
       sf::style_node(ag, fn() { subchats_group() }, loc="src/sfpages/subchats_node.pion@stillfail")
       ag.each(fn() { collections::arr_map(items(), key_of) }, fn(k) { k }, fn(row, k) {
         let id = k.untracked()

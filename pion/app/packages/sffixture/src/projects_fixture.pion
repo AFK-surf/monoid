@@ -53,8 +53,8 @@ import "utf16"
 ///|
 /// Pre-seed list grouping mode for isolated `projects-*` fixture scenes.
 pub fn fx_set_list_group(scope_ : String, group : String) -> Unit {
-  if group == "project" {
-    fx_list_groups.set(scope_, "project")
+  if group == "folder" {
+    fx_list_groups.set(scope_, "folder")
   } else {
     fx_list_groups.remove(scope_)
   }
@@ -155,7 +155,7 @@ fn fx_reorder(params : codec::Json) -> Result[codec::Json, codec::Json] {
 fn fx_reordered(params : codec::Json, natural? : Bool) -> Result[codec::Json, codec::Json] {
   let natural = natural.unwrap_or(true)
   let s = Some(params)
-  let ws = settings::text(s, "workspace")
+  let ws = settings::text(s, "scope")
   let moved = settings::text(s, "move")
   let folder = settings::text(s, "folder")
   let from = settings::text(s, "removeFrom")
@@ -374,7 +374,7 @@ fn fx_apply_prefs_list_groups(params : codec::Json) -> Unit {
     Some(codec::Json::Object(m)) =>
     { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
       match v {
-        codec::Json::String("project") => fx_list_groups.set(k, "project")
+        codec::Json::String("folder") => fx_list_groups.set(k, "folder")
         codec::Json::Null => fx_list_groups.remove(k)
         _ => ()
       }
@@ -418,7 +418,7 @@ fn fx_sticky_days(quiet : Bool) -> Array[codec::Json] {
       seq += 1
       let extra : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("last", last(summary))])
       if proj != "" {
-        extra.set("project", codec::Json::String(proj))
+        extra.set("pinFolder", codec::Json::String(proj))
       }
       if unread {
         extra.set("unread", codec::Json::True)
@@ -471,7 +471,15 @@ fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, c
   if fx_projects_writable.v {
     out.set("projectsWritable", codec::Json::True)
   }
-  if mode == "projects-sticky" || mode == "projects-sticky-quiet" {
+  out.set("folders", codec::Json::True)
+  out.set("stations", codec::Json::Array(collections::arr_map(settings::items(Some(v), "stations"), fn(row) {
+    guard row is codec::Json::Object(fields) else { return row }
+    let copy = fields.copy()
+    copy.set("projects", codec::Json::True)
+    copy.set("folders", codec::Json::True)
+    codec::Json::Object(copy)
+  })))
+  if mode == "projects-sticky" || mode == "projects-sticky-quiet" || mode == "projects-arc-scroll" {
     let raw_days = fx_sticky_days(mode == "projects-sticky-quiet")
     let new_days : Array[codec::Json] = []
     for d in raw_days {
@@ -489,9 +497,7 @@ fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, c
       }
     }
     out.set("days", codec::Json::Array(new_days))
-    if settings::text(Some(codec::Json::Object(params)), "groupBy") == "project" {
-      out.set("groups", codec::Json::Array(fx_build_groups(new_days, params~)))
-    } else if settings::text(Some(codec::Json::Object(params)), "groupBy") == "arc" {
+    if settings::text(Some(codec::Json::Object(params)), "groupBy") == "arc" {
       out.set("groups", codec::Json::Array(fx_arc_groups(new_days, params)))
     }
     return codec::Json::Object(out)
@@ -520,7 +526,7 @@ fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, c
         _ => ()
       }
       // (each folder's chats whole, unfiltered, newest first: what an order by hand is put in order of)
-      match settings::field(Some(item), "project") {
+      match settings::field(Some(item), "pinFolder") {
         Some(codec::Json::String(p)) if p != "" => {
           let k = settings::text(Some(item), "station") + "/" + settings::text(Some(item), "id")
           match collections::ordered_map_get_mapkey(fx_folder_natural, p) {
@@ -544,9 +550,7 @@ fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, c
   }
   out.set("days", codec::Json::Array(new_days))
   fx_arc_note_loose(all_items)
-  if settings::text(Some(codec::Json::Object(params)), "groupBy") == "project" {
-    out.set("groups", codec::Json::Array(fx_build_groups(new_days, params~)))
-  } else if settings::text(Some(codec::Json::Object(params)), "groupBy") == "arc" {
+  if settings::text(Some(codec::Json::Object(params)), "groupBy") == "arc" {
     out.set("groups", codec::Json::Array(fx_arc_groups(new_days, params)))
   }
   codec::Json::Object(out)
@@ -556,7 +560,7 @@ fn fx_decorate_chats(v : codec::Json, params : collections::OrderedMap[String, c
 fn fx_decorate_chat_item(raw : codec::Json, idx : Int) -> codec::Json {
   guard raw is codec::Json::Object(m) else { return raw }
   let out = m.copy()
-  // (by its session, as chat.classify keeps what it set and the chat's page reads it)
+  // (by its session, as chat.pin keeps its folder and the chat's page reads it)
   let key = settings::text(Some(raw), "station") + ":" + settings::text(Some(raw), "session")
   let proj : Option[String] = match collections::ordered_map_get_mapkey(fx_chat_project, key) {
     Some(p) => p
@@ -575,12 +579,8 @@ fn fx_decorate_chat_item(raw : codec::Json, idx : Int) -> codec::Json {
     }
   }
   match proj {
-    Some(p) => out.set("project", codec::Json::String(p))
-    Option::None => out.remove("project")
-  }
-  let locked = collections::ordered_map_get_mapkey(fx_chat_locked, key).unwrap_or(idx % 5 == 0)
-  if locked {
-    out.set("projectLocked", codec::Json::True)
+    Some(p) => out.set("pinFolder", codec::Json::String(p))
+    Option::None => out.remove("pinFolder")
   }
   let tags = match collections::ordered_map_get_mapkey(fx_chat_tags, key) {
     Some(ts) => ts
@@ -606,17 +606,6 @@ fn fx_item_matches_filters(item : codec::Json, params : collections::OrderedMap[
   let s = Some(item)
   if collections::ordered_map_get_mapkey(params, "unread") is Some(codec::Json::True) && !settings::flag(s, "unread") {
     return false
-  }
-  if collections::ordered_map_get_mapkey(params, "unclassified") is Some(codec::Json::True) || collections::ordered_map_get_mapkey(params, "project") is Some(codec::Json::String("")) {
-    match settings::field(s, "project") {
-      Some(codec::Json::String(p)) if p != "" => return false
-      _ => ()
-    }
-  } else if collections::ordered_map_get_mapkey(params, "project") is Some(codec::Json::String(want)) {
-    match settings::field(s, "project") {
-      Some(codec::Json::String(got)) if got == want => ()
-      _ => return false
-    }
   }
   match collections::ordered_map_get_mapkey(params, "tag") {
     Some(codec::Json::String(want_tag)) if want_tag != "" => {
@@ -661,7 +650,7 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
     for item in settings::items(Some(d), "items") {
       let s = Some(item)
       let entry = (day_label, item)
-      match settings::field(s, "project") {
+      match settings::field(s, "pinFolder") {
         Some(codec::Json::String(p)) if p != "" =>
         match collections::ordered_map_get_mapkey(by_proj, p) {
           Some(arr) => arr.push(entry)
@@ -685,12 +674,12 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
     // (a folder's chats as the core orders them (chats_groups' `manual`): those put in order by hand first in that
     // order, the rest after by thread, newest first; no days among them)
     let rows = match proj {
-      Some(p) if kind == "project" => fx_folder_rows(ws, p, rows)
+      Some(p) if kind == "folder" => fx_folder_rows(ws, p, rows)
       _ => rows
     }
     // Ensure pinned rows appear first within the group, then non-pinned in day order.
     let ordered : Array[(String, codec::Json)] = []
-    if kind == "project" {
+    if kind == "folder" {
       for r in rows {
         ordered.push(("", r.1))
       }
@@ -738,7 +727,7 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
     }
     match proj {
       Some(p) => {
-        m.set("project", codec::Json::String(p))
+        m.set("folder", codec::Json::String(p))
         if fx_arc_on.v && fx_arc_prompted(p) {
           m.set("hasInfo", codec::Json::True)
         }
@@ -764,7 +753,7 @@ fn fx_build_groups(new_days : Array[codec::Json], params? : collections::Ordered
   let groups : Array[codec::Json] = []
   for p in named {
     match collections::ordered_map_get_mapkey(by_proj, p) {
-      Some(rows) => groups.push(mk("project:" + p, "project", p, Some(p), rows))
+      Some(rows) => groups.push(mk("folder:" + p, "folder", p, Some(p), rows))
       Option::None => ()
     }
   }
@@ -786,6 +775,7 @@ fn fx_decorate_chat(v : codec::Json, params : collections::OrderedMap[String, co
   if fx_projects_writable.v {
     out.set("projectsWritable", codec::Json::True)
   }
+  out.set("folders", codec::Json::True)
   let station = settings::text(Some(codec::Json::Object(params)), "station")
   let session = settings::text(Some(codec::Json::Object(params)), "session")
   let key = station + ":" + session
@@ -794,33 +784,12 @@ fn fx_decorate_chat(v : codec::Json, params : collections::OrderedMap[String, co
     Option::None => Some("monoid")
   }
   match proj {
-    Some(p) => out.set("project", codec::Json::String(p))
-    Option::None => out.remove("project")
+    Some(p) => out.set("pinFolder", codec::Json::String(p))
+    Option::None => out.remove("pinFolder")
   }
-  out.set("projectLocked", (if collections::ordered_map_get_mapkey(fx_chat_locked, key).unwrap_or(true) { codec::Json::True } else { codec::Json::False }))
   let tags = collections::ordered_map_get_mapkey(fx_chat_tags, key).unwrap_or(["ui-review", "ios"])
   out.set("tags", codec::Json::Array(collections::arr_map(tags, codec::Json::string)))
-  // Attach a pending proposal to the last message if present
-  let msgs = settings::items(Some(v), "messages")
-  if !msgs.is_empty() {
-    let last_i = msgs.length() - 1
-    let last = msgs[last_i]
-    if last is codec::Json::Object(lm) {
-      let lm2 = lm.copy()
-      let seq = settings::number(Some(last), "seq").to_int()
-      let pk = station + ":" + seq.to_string()
-      let (st, rp) = collections::ordered_map_get_mapkey(fx_proposal_state, pk).unwrap_or(("pending", Option::None))
-      let prop : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("prop-1")), ("name", codec::Json::String("chat-projects")), ("note", codec::Json::String("Agent 与人协作的 Chat 分类系统")), ("refs", codec::Json::Array([codec::Json::String("AFK-surf/monoid")])), ("proposer", codec::Json::String("agent")), ("status", codec::Json::String(st))])
-      match rp {
-        Some(p) => prop.set("resolvedProject", codec::Json::String(p))
-        None => ()
-      }
-      lm2.set("proposal", codec::Json::Object(prop))
-      let msgs2 = msgs.copy()
-      msgs2[last_i] = codec::Json::Object(lm2)
-      out.set("messages", codec::Json::Array(msgs2))
-    }
-  }
+  out.set("pinned", if collections::ordered_map_get_mapkey(fx_arc_pinned, key).unwrap_or(proj.is_some()) { codec::Json::True } else { codec::Json::False })
   codec::Json::Object(out)
 }
 
@@ -835,164 +804,55 @@ fn fx_project_info(pname : String) -> (String, Array[String], String) {
 }
 
 ///|
-/// Handle `projects`, `project`, and `tags` topics when `fx_projects_on` is true.
 fn fx_projects_topic(name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
-  if !fx_projects_on.v {
-    return Option::None
-  }
+  guard fx_projects_on.v else { return None }
   let p = Some(codec::Json::Object(params))
-  let cur = settings::text(p, "cursor")
-  let q = utf16::to_lower(settings::text(p, "q"))
-  match name {
-    "projects" => {
-      let page1 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("monoid")), ("chatCount", codec::Json::Number(Double::from_bits(0x402C000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B564000000UL.reinterpret_as_int64()), Option::None)), ("hasInfo", codec::Json::True), ("refsCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("stations", codec::Json::Array([codec::Json::String("ws1/st1")]))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("board")), ("chatCount", codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B082000000UL.reinterpret_as_int64()), Option::None)), ("hasInfo", codec::Json::False), ("refsCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("stations", codec::Json::Array([codec::Json::String("ws1/st1")]))]))]
-      let page2 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(fx_stress_project_80)), ("chatCount", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1ABA0000000UL.reinterpret_as_int64()), Option::None)), ("hasInfo", codec::Json::True), ("refsCount", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("stations", codec::Json::Array([codec::Json::String("ws1/st1")]))]))]
-      let rows = if cur == "p2" { page2 } else { page1 }
-      let filtered = if q == "" {
-        rows
-      } else {
-        collections::arr_filter(rows, fn(r) { utf16::to_lower(settings::text(Some(r), "name")).contains(q) })
-      }
-      let marked = collections::arr_map(filtered, fn(r) {
-        guard r is codec::Json::Object(m) else { return r }
-        match collections::ordered_map_get_mapkey(fx_arc_icons, settings::text(Some(r), "name")) {
-          Some(ic) => {
-            let row = m.copy()
-            row.set("icon", codec::Json::String(ic))
-            codec::Json::Object(row)
-          }
-          None => r
-        }
-      })
-      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("items", codec::Json::Array(marked)), ("total", codec::Json::Number(3.0, Option::None)), ("unclassifiedCount", codec::Json::Number(3.0, Option::None)), ("crossCount", codec::Json::Number(0.0, Option::None))])
-      if cur == "" && q == "" {
-        out.set("nextCursor", codec::Json::String("p2"))
-      }
-      Some(codec::Json::Object(out))
+  if name == "tags" {
+    let cur = settings::text(p, "cursor")
+    let q = utf16::to_lower(settings::text(p, "q"))
+    let page1 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B564000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B370000000UL.reinterpret_as_int64()), Option::None))]))]
+    let page2 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(fx_stress_tag_48)), ("chatCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1AC9A000000UL.reinterpret_as_int64()), Option::None))]))]
+    let rows = if cur == "t2" { page2 } else { page1 }
+    let filtered = if q == "" {
+      rows
+    } else {
+      collections::arr_filter(rows, fn(r) { utf16::to_lower(settings::text(Some(r), "name")).contains(q) })
     }
-    "tags" => {
-      let page1 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ui-review")), ("chatCount", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B564000000UL.reinterpret_as_int64()), Option::None))])), codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("ios")), ("chatCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1B370000000UL.reinterpret_as_int64()), Option::None))]))]
-      let page2 : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(fx_stress_tag_48)), ("chatCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", codec::Json::Number(Double::from_bits(0x41DAC1AC9A000000UL.reinterpret_as_int64()), Option::None))]))]
-      let rows = if cur == "t2" { page2 } else { page1 }
-      let filtered = if q == "" {
-        rows
-      } else {
-        collections::arr_filter(rows, fn(r) { utf16::to_lower(settings::text(Some(r), "name")).contains(q) })
-      }
-      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(3.0, Option::None))])
-      if cur == "" && q == "" {
-        out.set("nextCursor", codec::Json::String("t2"))
-      }
-      Some(codec::Json::Object(out))
+    let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("items", codec::Json::Array(filtered)), ("total", codec::Json::Number(3.0, Option::None))])
+    if cur == "" && q == "" {
+      out.set("nextCursor", codec::Json::String("t2"))
     }
-    "project" => {
-      let pname = settings::text(p, "name")
-      let (note, refs, rev) = fx_project_info(pname)
-      if cur == "" {
-        // Page 1: first part of note + nextCursor "r:0"
-        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(pname)), ("note", codec::Json::String(note)), ("refs", codec::Json::Array([])), ("updatedAt", codec::Json::Number(1795610000.0, Option::None)), ("infoRevision", codec::Json::String(rev)), ("chatCount", codec::Json::Number(14.0, Option::None)), ("runningCount", codec::Json::Number(2.0, Option::None)), ("askingCount", codec::Json::Number(1.0, Option::None)), ("unreadCount", codec::Json::Number(3.0, Option::None)), ("nextCursor", codec::Json::String("r:0"))])
-        match collections::ordered_map_get_mapkey(fx_arc_icons, pname) {
-          Some(ic) => out.set("icon", codec::Json::String(ic))
-          None => ()
-        }
-        Some(codec::Json::Object(out))
-      } else {
-        // Page 2 (final): refs + consistent infoRevision, no nextCursor
-        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(pname)), ("refs", codec::Json::Array(collections::arr_map(refs, codec::Json::string))), ("updatedAt", codec::Json::Number(1795610000.0, Option::None)), ("infoRevision", codec::Json::String(rev)), ("chatCount", codec::Json::Number(14.0, Option::None)), ("runningCount", codec::Json::Number(2.0, Option::None)), ("askingCount", codec::Json::Number(1.0, Option::None)), ("unreadCount", codec::Json::Number(3.0, Option::None))])
-        Some(codec::Json::Object(out))
-      }
-    }
-    _ => Option::None
+    return Some(codec::Json::Object(out))
   }
+  let record = fn(id : String) {
+    let (prompt, refs, _) = fx_project_info(id)
+    let icon = collections::ordered_map_get_mapkey(fx_arc_icons, id).unwrap_or("")
+    settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("prompt", codec::Json::String(prompt)), ("refs", codec::Json::Array(collections::arr_map(refs, codec::Json::string))), ("icon", codec::Json::String(icon))])
+  }
+  if name == "folder" {
+    let id = settings::text(p, "id")
+    return if fx_arc_exists(id) || id == fx_stress_project_80 { Some(record(id)) } else { None }
+  }
+  let ids = if fx_arc_zero.v { [] } else { ["board", "monoid", fx_stress_project_80] }
+  for id in fx_arc_empty(ids, params) { ids.push(id) }
+  let q = utf16::to_lower(settings::text(p, "q"))
+  let rows = collections::arr_filter(ids, fn(id) { !collections::ordered_set_contains_mapkey(fx_arc_gone, id) && (q == "" || utf16::to_lower(id).contains(q)) })
+  Some(settings::obj([("items", codec::Json::Array(collections::arr_map(rows, record)))]))
 }
 
-///|
-/// Handle the 6 classification commands in `sffixture`. Returns `true` if handled.
 fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
   let s = Some(params)
   if fx_arc_call(f, name, params, done) {
     return true
   }
   match name {
-    "project.reorder" => {
-      let answer = fx_reorder(params)
-      f.changed()
-      done(answer)
-      true
-    }
     "chat.classify" => {
       fx_classifies.push(params)
       let station = settings::text(s, "station")
       let thread = settings::number(s, "thread").to_int()
-      // (`place`: its place by hand in its folder made with it (the core's classifyPlace), refused before anything is
-      // asked of its station where it cannot be put there)
-      let ws = collections::arr_map(station.split("/"), fn(x) { x.to_string() })[0]
-      let placed : Array[String] = []
-      match settings::field(s, "place") {
-        Some(codec::Json::Object(pl)) => {
-          let folder = settings::text(s, "project")
-          if folder == "" {
-            done(Err(settings::obj([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String("参数无效：place"))])))
-            return true
-          }
-          let ps = Some(codec::Json::Object(pl))
-          let moved = match settings::field(ps, "move") {
-            Some(codec::Json::String(m)) => m
-            _ => collections::ordered_map_get_mapkey(fx_thread_keys, station + ":" + thread.to_string()).unwrap_or([""])[0]
-          }
-          let fields : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws)), ("move", codec::Json::String(moved)), ("folder", codec::Json::String(folder))]
-          for f in ["at", "before", "after", "aliases"] {
-            match settings::field(ps, f) {
-              Some(v) => fields.push((f, v))
-              Option::None => ()
-            }
-          }
-          match fx_reordered(settings::obj(fields)) {
-            Ok(_) => {
-              placed.push(moved)
-              for a in settings::items(ps, "aliases") {
-                match a {
-                  codec::Json::String(k) => placed.push(k)
-                  _ => ()
-                }
-              }
-            }
-            Err(e) => {
-              done(Err(e))
-              return true
-            }
-          }
-          // (`fx_classify_refuse`: its station refusing it, `fx_classify_refuse_wait` later: its place let go of again
-          // (classifyUnplaced), its own folder's never touched)
-          if fx_classify_refuse.v {
-            fx_classify_refuse.v = false
-            f.changed()
-            fix_later(fx_classify_refuse_wait.v, fn() {
-              fx_set_folder_order(ws, folder, collections::arr_filter(fx_folder_order_of(ws, folder), fn(k) { !placed.contains(k) }))
-              f.changed()
-              done(Err(settings::obj([("code", codec::Json::String("refused")), ("message", codec::Json::String("没能移动"))])))
-            })
-            return true
-          }
-        }
-        _ => ()
-      }
       let key = match fx_arc_session(station, thread) {
         Some(session) => station + ":" + session
         Option::None => station + ":s-c" + thread.to_string()
-      }
-      match settings::field(s, "project") {
-        Some(codec::Json::String(p)) => {
-          fx_chat_project.set(key, Some(p))
-          fx_chat_locked.set(key, true)
-          fx_folder_order_filed(station, thread, p)
-        }
-        Some(codec::Json::Null) => {
-          fx_chat_project.set(key, Option::None)
-          fx_chat_locked.set(key, false)
-          fx_folder_order_filed(station, thread, "")
-        }
-        _ => ()
       }
       match settings::field(s, "tags") {
         Some(codec::Json::Array(arr)) =>
@@ -1008,34 +868,15 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
       done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
       true
     }
-    "proposal.resolve" => {
-      let station = settings::text(s, "station")
-      let entry_n = settings::number(s, "entryN").to_int()
-      let action = settings::text(s, "action")
-      let pk = station + ":" + entry_n.to_string()
-      let (st, rp) = if action == "accept" {
-        ("accepted", Some(match settings::text(s, "name") { "" => "chat-projects"; n => n }))
-      } else if action == "reassign" {
-        ("reassigned", Some(settings::text(s, "target")))
-      } else if settings::flag(s, "markCross") {
-        ("dismissed", Some(""))
-      } else {
-        ("dismissed", None)
-      }
-      fx_proposal_state.set(pk, (st, rp))
+    "folder.reorder" => {
+      let answer = fx_reorder(params)
       f.changed()
-      let prop : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("status", codec::Json::String(st))])
-      match rp {
-        Some(p) => prop.set("resolvedProject", codec::Json::String(p))
-        Option::None => ()
-      }
-      let res : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("ok", codec::Json::True), ("alreadyResolved", codec::Json::False), ("proposal", codec::Json::Object(prop))])
-      done(Ok(codec::Json::Object(res)))
+      done(answer)
       true
     }
     "preset.setProject" => {
       let preset_id = settings::text(s, "presetId")
-      match settings::field(s, "project") {
+      match settings::field(s, "folder") {
         Some(codec::Json::String(p)) => fx_preset_projects.set(preset_id, p)
         _ => fx_preset_projects.remove(preset_id)
       }
@@ -1043,10 +884,10 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
       done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("synced", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
       true
     }
-    "project.updateInfo" => {
-      let pname = settings::text(s, "name")
+    "folder.update" | "folder.create" => {
+      let pname = settings::text(s, if name == "folder.create" { "name" } else { "id" })
       let (old_note, old_refs, _) = fx_project_info(pname)
-      let note = match settings::field(s, "note") {
+      let note = match settings::field(s, "prompt") {
         Some(codec::Json::String(n)) => n
         _ => old_note
       }
@@ -1065,30 +906,13 @@ fn fx_projects_call(f : Fixture, name : String, params : codec::Json, done : (Re
       // (its own mark: set where said, "" let go of; left as it is where not said)
       match settings::field(s, "icon") {
         Some(codec::Json::String(ic)) => if ic == "" { fx_arc_icons.remove(pname) } else { fx_arc_icons.set(pname, ic) }
+        Some(codec::Json::Null) => fx_arc_icons.remove(pname)
         _ => ()
       }
       fx_arc_gone.remove(pname)
       fx_arc_touch(pname) |> ignore
       f.changed()
-      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))))
-      true
-    }
-    "project.rename" | "project.merge" => {
-      let from = settings::text(s, "from")
-      let to = settings::text(s, "to")
-      match collections::ordered_map_get_mapkey(fx_project_notes, from) {
-        Some(v) => {
-          fx_project_notes.remove(from)
-          if to != "" {
-            fx_project_notes.set(to, v)
-          }
-        }
-        Option::None => ()
-      }
-      // (its chats' order by hand with it, as the core takes it along)
-      fx_folder_order_renamed(from, to)
-      f.changed()
-      done(Ok(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("ok", codec::Json::True), ("peers", codec::Json::Array([]))]; collections::ordered_map_from_array(pairs) }))))
+      done(Ok(settings::obj([("id", codec::Json::String(pname))])))
       true
     }
     _ => false

@@ -281,10 +281,7 @@ test "migrations: watermark and projects gate bitmask" {
   expect((latest_off & GATED_PROJECTS_BIT) != 0, "projects gate bit recorded when off")
   expect((latest_on & GATED_PROJECTS_BIT) == 0, "projects gate bit cleared when on")
   expect(!has_untold(latest_off, false), "nothing untold while projects stays off")
-  expect(has_untold(latest_off, true), "turning projects on unlocks gated notes")
-  let unlocked = untold_entries(latest_off, true)
-  expect(unlocked.length() == 2, "exactly 2 gated projects notes (186, 188)")
-  expect(unlocked[0].0 == 186 && unlocked[1].0 == 188, "notes 186 and 188 delivered")
+  expect(!has_untold(latest_off, true), "retired classification rules never reach older sessions")
   let after_on = next_told(latest_off, true)
   expect(!has_untold(after_on, true), "no longer untold after advancing with projects on")
 }
@@ -791,7 +788,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 99, "all 99 notes 121..219 present")
+  expect(notes.length() == 100, "all 100 notes 121..220 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -818,8 +815,9 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[95].0 == 216 && station_common::str_contains(notes[95].1, "Antigravity CLI (agy)") && station_common::str_contains(notes[95].1, "sf_plugins"), "note 216 present")
   expect(notes[96].0 == 217 && station_common::str_contains(notes[96].1, "The archive_policy tool is gone"), "note 217 present")
   expect(notes[97].0 == 218 && station_common::str_contains(notes[97].1, "In Feishu chats, chat_post now replaces local image references"), "note 218 present")
-  expect(notes[98].0 == 219 && station_common::str_contains(notes[98].1, "[@name](mailto:email)"), "note 219 present")
-  expect(latest_told(true) == 219, "latest_told(true) == 219")
+  expect(notes[98].0 == 219 && station_common::str_contains(notes[98].1, "Chat organization is personal"), "note 219 present")
+  expect(notes[99].0 == 220 && station_common::str_contains(notes[99].1, "[@name](mailto:email)"), "note 220 present")
+  expect(latest_told(true) == 220, "latest_told(true) == 220")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -964,9 +962,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 10155, "out1 byte length must match TS 10155, got " + len1.to_string())
+  expect(len1 == 9493, "out1 byte length must match TS 9493, got " + len1.to_string())
   expect(
-    sha1 == "eb6d7b868fab27b63d1faca0524b562b99c808b27d921ec272b62f9642e3fcd7",
+    sha1 == "1c5075e6e54a61193bc2e5ba03500a681a7dc73c8e5df4cb167bfc4d267b3ba7",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
@@ -1048,9 +1046,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 10080, "out_norm byte length must match TS 10080, got " + len_norm.to_string())
+  expect(len_norm == 9418, "out_norm byte length must match TS 9418, got " + len_norm.to_string())
   expect(
-    sha_norm == "11bfb382088d7821d8db3d6236d729da34f65c3401839f0590b03d976e4c4d39",
+    sha_norm == "927ef1d038adcc53ddcec7f2e8f6b41541aac6254ca2b1e2e71f67fb7156403f",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 

@@ -19,7 +19,7 @@ pub fn chats_of(src : Source, scope_ : String, filter : String) -> (Option[Chats
 }
 
 ///|
-/// The chats of workspace `scope` matching `q` (filter + optional groupBy="project" + optional project/tag filter).
+/// The chats of workspace `scope` matching `q` (filter + optional Arc grouping + unread filter).
 pub fn chats_of_query(src : Source, scope_ : String, q : ListQuery) -> (Option[ChatsView], Option[String]) {
   let (params, said) = chats_asked_said_query(scope_, q)
   let (read, topic) = chats_read.read_said(src, params, said)
@@ -77,11 +77,6 @@ pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::Ordere
   if query_grouped(q) {
     params.set("groupBy", codec::Json::String(q.group_by))
   }
-  match q.project {
-    ProjectFilter::All => ()
-    .Unclassified => params.set("unclassified", codec::Json::True)
-    .Named(name) => params.set("project", codec::Json::String(name))
-  }
   match q.tag {
     Some(t) if t != "" => params.set("tag", codec::Json::String(t))
     _ => ()
@@ -95,15 +90,9 @@ pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::Ordere
 ///|
 /// Stable cache key for `chats_asked_kept` (bounded to 64 entries).
 pub fn chats_query_cache_key(scope_ : String, q : ListQuery) -> String {
-  let pf = match q.project {
-    ProjectFilter::All => ""
-    .Unclassified => "u"
-    .Named(n) => "p:" + n
-  }
-  let tf = q.tag.unwrap_or("")
   let uf = if q.unread { "\u{1}r" } else { "" }
   let mf = if workspace_chats_mine_only(scope_) { "\u{1}m" } else { "" }
-  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + pf + "\u{1}" + tf + uf + mf
+  scope_ + "\u{1}" + q.filter + "\u{1}" + q.group_by + "\u{1}" + q.tag.unwrap_or("") + uf + mf
 }
 
 ///|
@@ -237,27 +226,18 @@ pub fn chats_window_asked_query(scope_ : String, q : ListQuery) -> Int {
 }
 
 ///|
-/// A chat list's key among windows_asked: its workspace, filter, groupBy, project, unclassified, and tag as asked.
+/// A chat list's key among windows_asked: its workspace, filter, groupBy, tag and unread as asked.
 fn list_window_key(p : collections::OrderedMap[String, codec::Json]) -> String {
   let on = fn(k : String) { if collections::ordered_map_get_mapkey(p, k) is Some(codec::Json::True) { "1" } else { "0" } }
   let j = Some(codec::Json::Object(p))
-  let proj = match collections::ordered_map_get_mapkey(p, "project") {
-    Some(codec::Json::String(s)) => "p:" + s
-    _ => ""
-  }
   settings::text(j, "scope") +
   "\u{1}" +
   on("mine") +
   on("watching") +
   on("hidden") +
-  on("unclassified") +
   on("unread") +
   "\u{1}" +
-  settings::text(j, "groupBy") +
-  "\u{1}" +
-  proj +
-  "\u{1}" +
-  settings::text(j, "tag")
+  settings::text(j, "groupBy") + "\u{1}" + settings::text(j, "tag")
 }
 
 ///|
@@ -273,7 +253,7 @@ pub fn chats_told_before(name : String, topic : codec::Json) -> Array[(String, c
   }
   guard name == "chats" && topic is codec::Json::Object(t) else { return [] }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "project", "unclassified", "tag"] {
+  for k in ["scope", "mine", "watching", "hidden", "unread", "groupBy", "tag"] {
     match collections::ordered_map_get_mapkey(t, k) {
       Some(v) => params.set(k, v)
       Option::None => ()
@@ -779,7 +759,7 @@ fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections:
 /// Whether a group the core lists may show with no rows: one whose chats it shows none of (all stopped, or past its
 /// share), or a folder with no chat (`kind: "project"`, `chatCount: 0`: the core's `with_folders`).
 fn group_stands_empty(d : ChatDay) -> Bool {
-  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "project")
+  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "folder")
 }
 
 ///|

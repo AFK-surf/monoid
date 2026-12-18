@@ -11,12 +11,15 @@ fn section(a : App) -> String {
     "teams" => "members"
     "infra" => if infra_tab(a) == "pools" { "pools" } else { "agents" }
     "settings" => "keys"
-    "policies" => "grants"
+    "policies" => if policy_tab(a) == "bindings" { "bindings" } else { "roles" }
     p => p
   }
 }
 
 fn infra_tab(a : App) -> String { if a.tab == "pools" { "pools" } else { "agents" } }
+
+// The roles and permissions page's three tabs: the roles, who holds them, and the guardrails.
+fn policy_tab(a : App) -> String { if a.tab == "bindings" || a.tab == "guardrails" { a.tab } else { "roles" } }
 
 fn records(a : App) -> Array[codec::Json] {
   if a.page=="overview" {return a.recent}
@@ -26,7 +29,8 @@ fn records(a : App) -> Array[codec::Json] {
     "pools"=>a.pools
     "agents"=>agents(a)
     "keys"=>a.keys
-    "grants"=>a.grants
+    "roles"=>a.roles
+    "bindings"=>control_bindings(a)
     _=>a.events
   }
 }
@@ -40,7 +44,7 @@ fn agents(a : App) -> Array[codec::Json] {
 fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   n.pick(fn(){
     let _=a.redraw.get()
-    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length()))
+    ((a.subview,a.sub_id,a.sub_tab,a.tab),(a.spaces.length(),a.members.length(),str(current_space(a),"name"),str(current_pool(a),"name")),(a.tight,a.events.length(),a.nav_collapsed))
   },fn(top,_){top.rigid();topbar(top,a,layer)})
   n.pick(fn(){
     let _=a.redraw.get()
@@ -65,7 +69,7 @@ fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       // Editing a dialog or an inline field must not recreate the page beneath it.
       main.pick(fn(){
         let _=a.redraw.get()
-        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.team_filter,a.status_filter,(a.teams.length(),a.review.stringify(),a.rules.length()))),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
+        (((a.page,a.subview,a.sub_id,a.sub_tab),(a.tab,a.team_filter,a.status_filter,a.tree_collapsed,(a.teams.length(),a.collapsed_teams.join(","),a.review.stringify(),a.rules.length()))),((a.range,a.search.text(),a.filters_open),(a.detail,a.record.stringify())),(a.seq,a.busy && records(a).length()==0,a.error,records(a).length()))
       },fn(p,_){
         p.rigid()
         // (Back or Escape on a detail page, with no drawer or dialog above it, returns to the list)

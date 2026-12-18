@@ -15,7 +15,6 @@ import { type ColdStorage, Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { answerFiles } from "../src/slack/surface.ts";
 import { chatTools } from "../src/tools/chat.ts";
-import { projectTools } from "../src/tools/projects.ts";
 import { type Attachment, Store } from "../src/store/store.ts";
 import { letterMessage } from "../src/store/rows.ts";
 import { CcIndexPreparation } from "./reference/backfill/cc-thread-index.ts";
@@ -486,7 +485,7 @@ export class Rig {
     await this.hub.accept(connect, m);
   }
   call(key: string, name: string, args: Json): Promise<string> {
-    const tool = [...chatTools(this.hub), ...projectTools(this.hub)].find((t) => t.name === name);
+    const tool = [...chatTools(this.hub)].find((t) => t.name === name);
     if (!tool) throw new Error(`no tool ${name}`);
     return tool.run(key, args);
   }

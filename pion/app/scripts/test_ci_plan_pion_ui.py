@@ -1469,10 +1469,15 @@ class WorkflowTableTest(unittest.TestCase):
                 self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS[group], trees, job)
         self.assertEqual(found, set(writers))
         self.assertEqual(len(found), 11)
-        # (ui-motion's shards link the same testbins: 2/2 alone writes its slot)
-        ui_motion = [s for s in self.blocks["pion-app-ui-motion"].split("\n      - ") if "uses: actions/cache/save@" in s]
+        # (ui-motion's shards link the same testbins: either shard with budget left writes the one exact key)
+        steps = self.blocks["pion-app-ui-motion"].split("\n      - ")
+        ui_motion = [s for s in steps if "uses: actions/cache/save@" in s]
         self.assertEqual(len(ui_motion), 1)
-        self.assertIn("if: matrix.shard == '2/2' && (github.ref == 'refs/heads/main'", ui_motion[0])
+        self.assertIn("if: (github.ref == 'refs/heads/main'", ui_motion[0])
+        budget = [s for s in steps if s.startswith("name: Check ui-motion cache save budget")]
+        self.assertEqual(len(budget), 1)
+        for step in (budget[0], ui_motion[0]):
+            self.assertNotIn("matrix.shard == '2/2'", step)
 
     def test_only_scheduled_motion_cache_warmers_get_five_minutes(self) -> None:
         for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
@@ -1494,7 +1499,7 @@ class WorkflowTableTest(unittest.TestCase):
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
         self.assertNotIn("ci_run_replay_motion.sh", pages)
-        self.assertIn('if [ "$left" -ge 25 ]; then', pages)
+        self.assertIn('if [ "$left" -ge 10 ]; then', pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 25 ]; then', replay)
         fused = "ci_run_replay_motion.sh --fused 1,2/4 1/2"
@@ -1515,7 +1520,10 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertLess(realsize.index("uses: actions/cache/save@"), realsize.index(second))
         motion = self.blocks["pion-app-ui-motion"]
         self.assertNotIn("sfreplay_flows", motion)
-        self.assertIn('if [ "$left" -ge 25 ]; then', motion)
+        self.assertIn('if [ "$left" -ge 10 ]; then', motion)
+        sfpages = self.blocks["pion-app-sfpages"].split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn('if [ "$left" -ge 10 ]; then', sfpages)
+        self.assertIn('echo "skipped_budget=true" >> "$GITHUB_OUTPUT"', sfpages)
         for job in ("pion-app-pages-motion", "pion-app-ui-motion", "pion-app-replay-flows"):
             self.assertIn("            pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-\n", self.blocks[job], job)
 

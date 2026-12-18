@@ -47,7 +47,7 @@ fn mixed_row(i : Int, r : codec::Json, people_pool : Array[codec::Json]) -> code
   let mut o = json_with(json_with(r, "id", json_str(id)), "session", json_str(id))
   o = mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(mixed_del(o, "stateText"), "stateLead"), "stateRest"), "stateLeadText"), "decision"), "pinned"), "tone")
   o = mixed_del(mixed_del(mixed_del(mixed_del(o, "connect"), "originText"), "originKind"), "opener")
-  o = mixed_del(mixed_del(o, "project"), "stationIcon")
+  o = mixed_del(mixed_del(o, "pinFolder"), "stationIcon")
   o = json_with(o, "title", json_str("对话 \{i}：" + json_text(Some(r), "title")))
   o = json_with(o, "last", json_obj([("seq", json_num(10 + i)), ("by", json_obj([("mine", codec::Json::False)])), ("preview", json_str("第 \{i} 条的最新进展：构建跑完了，测试 2,431 个全部通过，等你看一下 PR。"))]))
   // (its second line: None / static / wait / watch / decision / "")
@@ -67,7 +67,7 @@ fn mixed_row(i : Int, r : codec::Json, people_pool : Array[codec::Json]) -> code
     _ => ()
   }
   if i % 5 != 0 {
-    o = json_with(o, "project", json_str(["monoid", "invar", "pion", "farview"][i % 4]))
+    o = json_with(o, "pinFolder", json_str(["monoid", "invar", "pion", "farview"][i % 4]))
   }
   if i % 7 == 3 {
     o = json_with(o, "opener", json_obj([("station", json_str(json_text(Some(r), "station"))), ("session", json_str("h-p\{i}")), ("title", json_str("父对话 \{i}")), ("text", json_str("由 父对话 \{i} 开启"))]))
@@ -137,29 +137,29 @@ fn mixed_data(n : Int) -> MixedData {
     Some(v) => v
     Option::None => json_obj([])
   }
-  let flat = json_with(json_with(json_with(json_with(whole, "days", codec::Json::Array(days)), "more", json_num(0)), "projects", codec::Json::True), "projectsWritable", codec::Json::True)
-  // grouped: one group a project (and 未归类), day breaks each 10 rows
+  let flat = json_with(json_with(json_with(whole, "days", codec::Json::Array(days)), "more", json_num(0)), "folders", codec::Json::True)
+  // Arc folders have no day breaks. Only the remaining timeline has them.
   let names = ["monoid", "invar", "pion", "farview", ""]
   let groups : Array[codec::Json] = []
   for p in names {
     let items : Array[codec::Json] = []
     for r in rows {
-      if json_text(Some(r), "project") == p {
+      if json_text(Some(r), "pinFolder") == p {
         items.push(r)
       }
     }
     let breaks : Array[codec::Json] = []
     let mut at = 0
     let mut d = 0
-    while at < items.length() {
+    while p == "" && at < items.length() {
       breaks.push(json_obj([("at", json_num(at)), ("label", json_str(if d == 0 { "今天" } else { "\{d} 天前" }))]))
       at = at + 10
       d = d + 1
     }
-    let key = if p == "" { "unclassified" } else { p }
-    let base = [("key", json_str(key)), ("kind", json_str(if p == "" { "unclassified" } else { "project" })), ("label", json_str(if p == "" { "未归类" } else { p })), ("chatCount", json_num(items.length())), ("runningCount", json_num(0)), ("alertCount", json_num(0)), ("askingCount", json_num(0)), ("unreadCount", json_num(0)), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]
+    let key = if p == "" { "unclassified" } else { "folder:" + p }
+    let base = [("key", json_str(key)), ("kind", json_str(if p == "" { "unclassified" } else { "folder" })), ("label", json_str(if p == "" { "未归类" } else { p })), ("chatCount", json_num(items.length())), ("runningCount", json_num(0)), ("alertCount", json_num(0)), ("askingCount", json_num(0)), ("unreadCount", json_num(0)), ("dayBreaks", codec::Json::Array(breaks)), ("items", codec::Json::Array(items))]
     if p != "" {
-      base.push(("project", json_str(p)))
+      base.push(("folder", json_str(p)))
     }
     groups.push(json_obj(base))
   }
@@ -177,8 +177,8 @@ fn mixed_source(base : sfbase::Source, data : MixedData, grouped : Bool) -> sfba
     }
     if name == "prefs" && grouped {
       let v = match t.value {
-        Some(p) => json_with(p, "listGroups", json_obj([("ws1", json_str("project"))]))
-        Option::None => json_obj([("listGroups", json_obj([("ws1", json_str("project"))]))])
+        Some(p) => json_with(p, "features", json_obj([("arcSidebar", codec::Json::True)]))
+        Option::None => json_obj([("features", json_obj([("arcSidebar", codec::Json::True)]))])
       }
       return sfbase::Topic::{ ..t, value: Some(v) }
     }

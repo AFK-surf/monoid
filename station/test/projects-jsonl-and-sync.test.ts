@@ -243,7 +243,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     off();
 
     // 2. Propose & resolve writes proposal_outcomes without mutating entries, and handover carries proposal_outcomes cleanly!
-    const prop = JSON.parse(await r.call(session, "project_manage", { action: "propose", args: { name: "new-p", note: "n1" } }));
+    const prop = JSON.parse(await projectManage(r.hub, session, { action: "propose", args: { name: "new-p", note: "n1" } }));
     r.store.resolveProposal(thread.id, prop.n, { action: "accept", name: "new-p", resolvedBy: "ada@example.com" });
     // Before markProposalInfoSynced (info_synced = 0), both TS store and the reader still surface status: "pending"!
     assert.equal(r.store.entriesBetween(thread.id, prop.n, prop.n)[0]?.proposal?.status, "pending");
@@ -286,7 +286,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     // 3. leftAt !== null blocks propose on that thread.
     r.store.db.prepare("UPDATE thread_sessions SET left_at = 5000 WHERE thread = ? AND session = ?").run(thread.id, session);
     await assert.rejects(
-      () => r.call(session, "project_manage", { action: "propose", args: { name: "after-leave" } }),
+      () => projectManage(r.hub, session, { action: "propose", args: { name: "after-leave" } }),
       /left/,
     );
 
@@ -297,7 +297,7 @@ test("tx rollback leaks zero StoreChange notifications, leftAt blocks propose, r
     try {
       const [sRig] = await newSession(rigStation.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
       await settle();
-      await assert.rejects(() => rigStation.call(sRig, "project_manage", { action: "list" }), /rig/);
+      await assert.rejects(() => projectManage(rigStation.hub, sRig, { action: "list" }), /rig/);
       await assert.rejects(() => projectNamesForPeer(rigStation.hub, "ws-1"), /rig/);
       await assert.rejects(() => classifyForPeer(rigStation.hub, { chat: sRig, project: "" }, "ws-1"), /rig/);
     } finally {
@@ -317,8 +317,7 @@ test("R2 P0-1 & P0-2: unbound station refuses classification writes; 0600 PROJEC
   try {
     const [s, t] = await newSession(rUnbound.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: null });
     await settle();
-    await assert.rejects(() => rUnbound.call(s, "chat_configure", { chat: `CHAT/${t.threadTs}`, project: "" }), /unbound|workspace/);
-    await assert.rejects(() => rUnbound.call(s, "project_manage", { action: "list" }), /unbound|workspace/);
+    await assert.rejects(() => projectManage(rUnbound.hub, s, { action: "list" }), /unbound|workspace/);
     assert.equal(rUnbound.store.getThread(t.id)?.project, undefined);
   } finally {
     await rUnbound.close();
@@ -435,7 +434,6 @@ test("R2 P1: oversize >512 KiB PROJECTS.jsonl merge returns keep without blockin
   }
 
   // 4. Beta -> Stable classifyForPeer returns Refused("unknown peer method"); cold-cache cross-station classifyForPeer succeeds via peersInWorkspace;
-  //    formatWorkspaceProjectsDelta NEVER awaits a hanging peer!
   const rStable = new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => false });
   const rA = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-a" }, projectsOn: () => true });
   const rB = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-b" }, projectsOn: () => true });
@@ -460,17 +458,6 @@ test("R2 P1: oversize >512 KiB PROJECTS.jsonl merge returns keep without blockin
     assert.equal(classified.project, "only-on-a");
     assert.equal(rB.store.getThread(tB.id)?.project, "only-on-a");
 
-    // Zero-await formatWorkspaceProjectsDelta with a slow/hanging peer that hasn't resolved yet!
-    const { formatWorkspaceProjectsDelta } = await import("../src/sessions/projects.ts");
-    let releaseSlowPeer = (): void => {};
-    rA.hub.onPeer(() => new Promise((resolve) => { releaseSlowPeer = () => resolve({ stations: [] }); }));
-    const [sHang] = await newSession(rA.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-    const delta = await Promise.race([
-      formatWorkspaceProjectsDelta(rA.hub, sHang, new Map()),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("delta blocked on slow peer")), 500)),
-    ]);
-    assert.ok(delta !== null && delta.text.includes("only-on-a"), "delta must return immediately without awaiting slow peer");
-    releaseSlowPeer();
   } finally {
     await rStable.close();
     await rA.close();
@@ -810,32 +797,6 @@ test("R4-1 & R4-2: derived active_thread_index/tags SQL exactness, EXPLAIN plan,
     assert.equal(byT.get("tag-b"), 1, "tag-b must return exact 1");
     assert.equal(byT.has("archived-tag"), false, "archived tags must not appear");
 
-    // Hot path cache: 2 consecutive ordinary messages -> 2nd delivery calls workspaceProjectNames 0 times!
-    const r = new Rig({ link: true, workspaces: ["ws-1"], place: { workspace: "ws-1", station: "st-hot" }, projectsOn: () => true });
-    r.raw.profiles = [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["claude-opus-4-6"] }];
-    r.config = hubConfig(r.raw, r.dir);
-    try {
-      const [s1, t1] = await newSession(r.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
-      r.store.setThreadClassification(t1.id, { project: "hot-proj", force: true });
-      const { formatWorkspaceProjectsDelta } = await import("../src/sessions/projects.ts");
-      const told = new Map();
-      let sqlCalls = 0;
-      const origWpn = r.store.workspaceProjectNames.bind(r.store);
-      r.store.workspaceProjectNames = (...a: Parameters<typeof origWpn>) => { sqlCalls++; return origWpn(...a); };
-
-      const d1 = await formatWorkspaceProjectsDelta(r.hub, s1, told);
-      assert.ok(d1 !== null && d1.text.includes("hot-proj"));
-      d1.markTold();
-      assert.equal(sqlCalls, 1);
-
-      // Append an ordinary user message (entries.length > 0) -> MUST NOT invalidate localProjectsCache!
-      r.store.insertMessage({ thread: t1.id, ts: "99.1", authorKind: "person", author: "ada", text: "ordinary msg 2", attachments: [] });
-      const d2 = await formatWorkspaceProjectsDelta(r.hub, s1, told);
-      assert.equal(d2, null);
-      assert.equal(sqlCalls, 1, "ordinary message delivery must hit hot cache with 0 SQL calls");
-    } finally {
-      await r.close();
-    }
   } finally {
     store.close();
     await rm(dir, { recursive: true, force: true });

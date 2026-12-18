@@ -97,6 +97,8 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     people,
     creator: t.creator,
     pinned: t.pinned,
+    tags,
+    pin_folder: t.pin_folder,
     kept: t.kept,
     hidden: t.hidden,
     muted: t.muted,
@@ -142,9 +144,6 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     subchats: t.subchats,
     opener_led: t.opener_led,
     archive_read: t.archive_read,
-    project: t.project,
-    project_locked: t.project_locked,
-    tags,
   }
 }
 
@@ -214,7 +213,7 @@ pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core
       key: d.key,
       label: d.label,
       group_kind: d.group_kind,
-      group_project: d.group_project,
+      group_folder: folder_id_from_group(d.key),
       group_icon: d.group_icon,
       chat_count: d.chat_count,
       running_count: d.running_count,
@@ -252,6 +251,7 @@ pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core
     interrupted,
     projects: snap.projects,
     projects_writable: snap.projects_writable,
+    folders: snap.folders,
     grouped: snap.grouped,
   }
   (view, read)

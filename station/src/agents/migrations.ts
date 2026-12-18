@@ -223,7 +223,8 @@ export const NOTES: [number, string][] = [
   [216, "In Antigravity CLI (agy) sessions, station-managed, cross-station and per-session third-party MCP servers are now mounted separately as sf-<server> (the workspace's plugins as sf_plugins), while stillfail exposes only native station tools. On a resumed session's first turn after upgrade, any removal notice for third-party tools under stillfail reflects this move: use them under sf-<server>."],
   [217, "The archive_policy tool is gone: the station no longer reviews chats ended all_done for the archive, and archives chats only once they have been idle long enough."],
   [218, "In Feishu chats, chat_post now replaces local image references like ![](shot.png) with uploaded image keys and merges unreferenced images into the message or card; non-image files and oversized images still go below."],
-  [219, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."],
+  [219, "Chat organization is personal: do not manage projects or infer folder membership. Follow this chat’s tagging instructions."],
+  [220, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only
@@ -270,7 +271,7 @@ function untoldEntries(told: number, opts?: { projectsOn?: boolean }): [number, 
   const prevMark = told & WATERMARK_MASK;
   const withheld = told & ~WATERMARK_MASK;
   return NOTES.filter(([n]) => {
-    if (n < REWRITTEN || !noteVisible(n, opts)) return false;
+    if (n === 186 || n === 188 || n < REWRITTEN || !noteVisible(n, opts)) return false;
     if (n > prevMark) return true;
     const gate = GATED_NOTES.get(n);
     return gate !== undefined && (withheld & GATED_BIT[gate]) !== 0;

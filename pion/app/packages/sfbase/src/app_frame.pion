@@ -276,11 +276,11 @@ pub fn cached_list_query_for(ws : String) -> Option[ListQuery] {
   let filter = parts[1]
   let group_by = parts[2]
   let valid_filter = filter == "all" || filter == "mine" || filter == "watching" || filter == "hidden"
-  let valid_group = group_by == "" || group_by == "project"
-  if !valid_filter || !valid_group || (filter == "all" && group_by != "project") {
+  let valid_group = group_by == "" || group_by == "arc"
+  if !valid_filter || !valid_group || (filter == "all" && group_by != "arc") {
     return Option::None
   }
-  Some(ListQuery::{ filter: filter, group_by: group_by, project: ProjectFilter::All, tag: Option::None, unread: false })
+  Some(ListQuery::{ filter: filter, group_by: group_by, tag: None, unread: false })
 }
 
 ///|

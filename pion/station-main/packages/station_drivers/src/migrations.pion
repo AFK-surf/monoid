@@ -111,7 +111,8 @@ fn migration_notes() -> Array[(Int, String)] {
     (216, "In Antigravity CLI (agy) sessions, station-managed, cross-station and per-session third-party MCP servers are now mounted separately as sf-<server> (the workspace's plugins as sf_plugins), while stillfail exposes only native station tools. On a resumed session's first turn after upgrade, any removal notice for third-party tools under stillfail reflects this move: use them under sf-<server>."),
     (217, "The archive_policy tool is gone: the station no longer reviews chats ended all_done for the archive, and archives chats only once they have been idle long enough."),
     (218, "In Feishu chats, chat_post now replaces local image references like ![](shot.png) with uploaded image keys and merges unreferenced images into the message or card; non-image files and oversized images still go below."),
-    (219, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."),
+    (219, "Chat organization is personal: do not manage projects or infer folder membership. Follow this chat’s tagging instructions."),
+    (220, "In still.fail chats, mention a workspace member as [@name](mailto:email) (it renders as @name and notifies them)."),
   ]
 }
 
@@ -161,7 +162,7 @@ fn untold_entries(told : Int, projects_on : Bool) -> Array[(Int, String)] {
   let out : Array[(Int, String)] = []
   for i in 0..<notes.length() {
     let (n, text) = notes[i]
-    if n < REWRITTEN || !note_visible(n, projects_on) {
+    if is_projects_gated(n) || n < REWRITTEN || !note_visible(n, projects_on) {
       continue
     }
     if n > prev_mark {

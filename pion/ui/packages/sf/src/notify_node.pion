@@ -632,7 +632,7 @@ pub fn kind_row_node(parent : view::View, title : () -> String, sum : () -> Stri
     words_node(head, note, fn() { notify_kind_note }, loc="src/controls/notify_node.pion@ui") |> ignore
   }, loc="src/controls/notify_node.pion@ui")
   |> ignore
-  parent.show(open, fn(w) {
+  fold_part_node(parent, open, fn(w) {
     w.padding(.Is((notify_ways_in, 0.0, 0.0, notify_ways_in)), loc="src/controls/notify_node.pion@ui").gap(.Is(notify_ways_gap), loc="src/controls/notify_node.pion@ui") |> ignore
     ways(w)
   }, loc="src/controls/notify_node.pion@ui")

@@ -335,6 +335,7 @@ let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:646:1:44:56
 let fx_station_many_profiles : signals::Ref[Bool] = signals::ref_new(false)
+let fx_station_console_only : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:650:1:44:56
 let fx_station_update_failed : signals::Ref[Bool] = signals::ref_new(false)
@@ -475,7 +476,7 @@ let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "pr
 let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText"]
 
 // origin: fixture_stations.mbt:12:1:34:34
-let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
+let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
 
 // origin: fixture_stations.mbt:19:1:39:39
 let row_host_fields : Array[String] = ["identity", "os", "meters", "egressText"]
@@ -5655,7 +5656,7 @@ let en_packed : String =
 "View all files\u{1e}" +
 "Click an agent in the capsule above the composer, or a message's avatar or name, to open the model picker directly instead of its hover card; a running agent gets a stop button beside it. Turn off to restore the hover card immediately\u{1e}" +
 "Click an agent to switch models\u{1e}" +
-"Replace the default chat list with an Arc-style sidebar mixing pinned chats and project folders, with drag-and-drop and one-click organize\u{1e}" +
+"Replace the default chat list with an Arc-style sidebar mixing pinned chats and personal folders, with drag-and-drop and one-click organize\u{1e}" +
 "Arc-style sidebar\u{1e}" +
 "View chats in columns by status, station, person, or project and manage pending tasks; turning it off returns to the chat list\u{1e}" +
 "Board view for chats\u{1e}" +
@@ -8184,7 +8185,7 @@ let ja_packed : String =
 "すべてのファイルを表示\u{1e}" +
 "入力欄上部のカプセル、メッセージのアバターや名前にあるエージェントをクリックすると、ホバーカードの代わりにモデル選択パネルを直接開きます。実行中のエージェントの横には停止ボタンを表示します。オフにするとすぐに元のホバーカードに戻ります\u{1e}" +
 "エージェントをクリックしてモデルを切り替え\u{1e}" +
-"通常のチャット一覧の代わりに、ピン留めしたチャットとプロジェクトフォルダを並べた Arc 風サイドバーを使います。ドラッグでの並べ替えとワンクリック整理に対応\u{1e}" +
+"通常のチャット一覧の代わりに、ピン留めしたチャットと個人フォルダを並べた Arc 風サイドバーを使います。ドラッグでの並べ替えとワンクリック整理に対応\u{1e}" +
 "Arc 風サイドバー\u{1e}" +
 "ホーム画面でステータス、station、メンバー、プロジェクトごとに列分けしてチャットを表示し、未割り当てのタスクを管理します。オフにすると通常のチャット一覧に戻ります\u{1e}" +
 "チャットのボード表示\u{1e}" +
@@ -10713,7 +10714,7 @@ let ko_packed : String =
 "모든 파일 보기\u{1e}" +
 "입력창 위 캡슐이나 메시지의 아바타·이름에 있는 에이전트를 클릭하면 호버 카드 대신 모델 선택 패널을 바로 엽니다. 실행 중인 에이전트 옆에는 중지 버튼을 표시합니다. 끄면 원래 호버 카드로 바로 돌아갑니다\u{1e}" +
 "에이전트를 클릭해 모델 전환\u{1e}" +
-"기본 대화 목록 대신 고정한 대화와 프로젝트 폴더를 함께 배치한 Arc 스타일 사이드바를 사용합니다. 드래그로 순서를 바꾸고 한 번에 정리할 수 있습니다\u{1e}" +
+"기본 대화 목록 대신 고정한 대화와 개인 폴더를 함께 배치한 Arc 스타일 사이드바를 사용합니다. 드래그로 순서를 바꾸고 한 번에 정리할 수 있습니다\u{1e}" +
 "Arc 스타일 사이드바\u{1e}" +
 "홈에서 상태, station, 멤버 또는 프로젝트별 열로 대화를 보고 대기 중인 작업을 관리합니다. 끄면 일반 대화 목록으로 돌아갑니다\u{1e}" +
 "대화 보드 보기\u{1e}" +
@@ -13242,7 +13243,7 @@ let zh_packed : String =
 "查看所有文件\u{1e}" +
 "点击输入框上方胶囊、消息头像或名字里的 Agent，直接打开模型选择面板，不再悬停弹出状态卡片；运行中的 Agent 旁显示停止按钮。关闭后立即恢复原来的悬停卡片\u{1e}" +
 "点击 Agent 直接切换模型\u{1e}" +
-"用固定对话与项目文件夹混排的列表替代普通对话列表，支持拖拽排序与一键整理\u{1e}" +
+"用固定对话与个人文件夹混排的列表替代普通对话列表，支持拖拽排序与一键整理\u{1e}" +
 "Arc 风格侧栏\u{1e}" +
 "在主页按状态、机器、成员或项目分列查看对话并管理待派发事项；关闭后自动退回普通对话列表\u{1e}" +
 "对话列表看板视图\u{1e}" +
@@ -15771,7 +15772,7 @@ let zh_tw_packed : String =
 "檢視所有檔案\u{1e}" +
 "點擊輸入框上方膠囊、訊息頭像或名稱裡的 Agent，直接開啟模型選擇面板，不再懸停彈出狀態卡片；執行中的 Agent 旁顯示停止按鈕。關閉後立即恢復原本的懸停卡片\u{1e}" +
 "點擊 Agent 直接切換模型\u{1e}" +
-"用釘選對話與專案資料夾混排的列表取代一般對話列表，支援拖曳排序與一鍵整理\u{1e}" +
+"用釘選對話與個人資料夾混排的列表取代一般對話列表，支援拖曳排序與一鍵整理\u{1e}" +
 "Arc 風格側欄\u{1e}" +
 "在首頁依狀態、機器、成員或專案分欄檢視對話並管理待派發事項；關閉後自動退回一般對話列表\u{1e}" +
 "對話列表看板檢視\u{1e}" +

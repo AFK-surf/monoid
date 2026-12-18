@@ -110,7 +110,7 @@ test "folders: a chat removed while waiting for a page closes its sorter" {
   let cover = sf::last_presented()
   t.run_for(600.0)
   let (st, th) = folder_row_of(src, "同步离线改动")
-  sfbase::chat_classify(src, st, th.to_double(), project=Some(Some("")))
+  sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), false)
   t.run_for(600.0)
   if !sf::presented_open_of(cover) { panic("closed another panel") }
   t.back()

@@ -117,7 +117,7 @@ test "domain2(cmft-host-isolation): launch_instructions isolates mcp_only sessio
     Ok(s) => s
     Err(e) => panic("normal launch_instructions failed: " + e)
   }
-  for kept in ["Only chat_post reaches people", "Route memory into four layers", "project_manage", "<memory path=", "HOST_GLOBAL_RULE", "HOST_MACHINE_MEM", "HOST_PERSON_MEM"] {
+  for kept in ["Only chat_post reaches people", "Route memory into four layers", "<memory path=", "HOST_GLOBAL_RULE", "HOST_MACHINE_MEM", "HOST_PERSON_MEM"] {
     debug_assert(norm_inst.contains(kept), "ordinary instructions must keep: " + kept)
   }
 
