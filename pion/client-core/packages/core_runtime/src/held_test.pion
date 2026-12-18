@@ -362,6 +362,45 @@ test "held reports only the WAL counters from the worst turn" {
   held_must(!missing.contains("stillfail.sql.wal") && !missing.contains("stillfail.sql.commit"), missing)
 }
 
+test "held passes the WAL worker's counts, or why there is none, through as they are said" {
+  let with_worker = base_codec::json_obj([
+    ("walKb", base_codec::json_int(10)), ("walWorker", base_codec::json_int(1)), ("walWorkerRuns", base_codec::json_int(7)),
+    ("walWorkerWholes", base_codec::json_int(6)), ("walWorkerHookCkpts", base_codec::json_int(2)), ("walWorkerFallback", base_codec::json_int(0)),
+    ("walWorkerPartials", base_codec::json_int(1)), ("walWorkerHwWaits", base_codec::json_int(3)),
+  ])
+  let without = base_codec::json_obj([("walKb", base_codec::json_int(10)), ("walWorker", base_codec::json_int(0)), ("walSqliteVer", base_codec::json_int(3046001)), ("walWorkerCan", base_codec::json_int(0))])
+  let shown = [with_worker]
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj(if op == "sql.turn" { [("wal", shown[0])] } else { [] }))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let report = fn() -> String {
+    let attrs = match held_count(HeldTurns::new(), sh, 150L, "wake") { Some(a) => a; None => panic("missing held") }
+    base_codec::json_stringify(base_codec::json_obj(attrs))
+  }
+  let said = report()
+  for field in ["wal_worker\":1", "wal_worker_runs\":7", "wal_worker_wholes\":6", "wal_worker_hook_ckpts\":2", "wal_worker_fallback\":0", "wal_worker_partials\":1", "wal_worker_hw_waits\":3"] {
+    held_must(said.contains("\"stillfail.sql." + field), said)
+  }
+  held_must(!said.contains("stillfail.sql.wal_sqlite_ver") && !said.contains("stillfail.sql.wal_worker_can"), "no why where a worker is: " + said)
+  shown[0] = without
+  let none = report()
+  for field in ["wal_worker\":0", "wal_sqlite_ver\":3046001", "wal_worker_can\":0"] {
+    held_must(none.contains("\"stillfail.sql." + field), none)
+  }
+  for field in ["runs", "wholes", "hook_ckpts", "fallback", "partials", "hw_waits"] {
+    held_must(!none.contains("stillfail.sql.wal_worker_" + field), "no counts where none is: " + none)
+  }
+  // (a shell saying none of them, the WebAssembly worker's or `sqlite_shell`'s: none said)
+  shown[0] = base_codec::json_obj([("walKb", base_codec::json_int(10))])
+  let bare = report()
+  held_must(bare.contains("stillfail.sql.wal_kb") && !bare.contains("stillfail.sql.wal_worker") && !bare.contains("stillfail.sql.wal_sqlite_ver"), bare)
+}
+
 test "held reports at most four write fingerprints and omits an empty list" {
   let item = base_codec::json_obj([("fp", base_codec::json_str("a")), ("kb", base_codec::json_int(1)), ("bytes", base_codec::json_int(750)), ("private", base_codec::json_str("omit"))])
   for items in [[], [item, item, item, item, item]] {

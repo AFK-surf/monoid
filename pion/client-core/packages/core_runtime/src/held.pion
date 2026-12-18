@@ -401,7 +401,13 @@ fn held_count(
     attrs.push(("stillfail.sql.write_top", base_codec::json_str(base_codec::json_stringify(wt))))
   }
   if h.worst_wal is Some(wal) {
-    for pair in [("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms")] {
+    for pair in [
+      ("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms"),
+      ("walWorker", "wal_worker"), ("walWorkerRuns", "wal_worker_runs"), ("walWorkerWholes", "wal_worker_wholes"),
+      ("walWorkerHookCkpts", "wal_worker_hook_ckpts"), ("walWorkerFallback", "wal_worker_fallback"),
+      ("walWorkerPartials", "wal_worker_partials"), ("walWorkerHwWaits", "wal_worker_hw_waits"), ("walSqliteVer", "wal_sqlite_ver"),
+      ("walWorkerCan", "wal_worker_can"),
+    ] {
       match base_codec::json_get(wal, pair.0) {
         Some(base_codec::Json::Num(n, _)) => attrs.push(("stillfail.sql." + pair.1, base_codec::json_int64(n.to_int64())))
         _ => ()

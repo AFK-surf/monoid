@@ -226,7 +226,7 @@ const STATION_DOC_NON_OVERVIEW_KIND = /^("usage"|"memory\\n[^"]*"(\s*\+\s*[A-Za-
 /// Rule 13: each file's writes of rule 13, and what lets the station's overview go (or preserves `station_ov_gen`).
 const STATION_ROW_WRITERS = {
   // (store SQL definitions + helper calls for `station`: non-overview callers preserve `station_ov_gen` via `station_brief_cache_preserved`)
-  "packages/store/src/chat_list.pion": 11,
+  "packages/store/src/chat_list.pion": 10,
   // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
@@ -282,7 +282,6 @@ const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
   "packages/store/src/chat_held.pion#letter": 2,
   "packages/store/src/chat_linked_meta.pion#chat_linked_meta": 1,
-  "packages/store/src/chat_list.pion#station": 1,
   "packages/store/src/chat_marks.pion#chat_marks_row": 1,
   "packages/store/src/chat_marks.pion#chat_marks_sum": 1,
   "packages/store/src/chat_named.pion#chat_opened_named": 1,
