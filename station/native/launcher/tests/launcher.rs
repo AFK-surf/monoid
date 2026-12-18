@@ -1603,9 +1603,82 @@ fn a_release_whose_pion_crash_loops_falls_back_to_the_last_known_good_pion_witho
     // The release's file is v2 still, and the one kept v1.
     let probe = |path: PathBuf| String::from_utf8(output(Command::new(path).arg("--version")).stdout).unwrap();
     assert!(probe(station.app.join("station/stillfail-station-pion")).contains(" 0.2.0 "));
-    assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
+    assert!(probe(station.data.join("run/pion-last-good/station/stillfail-station-pion")).contains(" 0.1.0 "));
     station.signal(libc::SIGTERM);
     assert!(station.wait().success());
+}
+
+/// A Pion station stand-in as a release ships it: `--version` says `0.1.<BUILD>` from the BUILD two directories above
+/// itself, `0.1.0` without one, as station-host version.pion does (it is one binary over many releases). `version` is
+/// `version_exit` is what `--version` exits with (0: usable), `crashes` as `install_pion_station`.
+fn install_built_pion_station(station: &Station, build: &str, version_exit: i32, crashes: bool) {
+    std::fs::write(station.app.join("BUILD.tmp"), format!("{build}\n")).unwrap();
+    std::fs::rename(station.app.join("BUILD.tmp"), station.app.join("BUILD")).unwrap();
+    let engines = station.data.join("pion-engines");
+    let run = if crashes {
+        "exit 1\n".to_string()
+    } else {
+        format!("exec '{}' '{}' \"$@\"\n", node(), station.app.join("station/main.js").display())
+    };
+    write_exec_script(
+        &station.app.join("station/stillfail-station-pion"),
+        &format!(
+            "#!/bin/sh\nbuild=$(tr -d ' \\r\\n' 2>/dev/null < \"$(dirname \"$(dirname \"$0\")\")/BUILD\")\ncase \"$build\" in ''|*[!0-9]*) version=0.1.0 ;; *) version=0.1.$build ;; esac\nif [ \"$1\" = \"--version\" ]; then\n  [ {version_exit} = 0 ] || exit {version_exit}\n  printf '%s\\n' \"stillfail-station-pion $version roles:whole commands:\"\n  exit 0\nfi\necho \"$version $$\" >> '{}'\n{run}",
+            engines.display()
+        ),
+    );
+}
+
+// The last known good Pion as releases ship it: its `--version` reads its release's BUILD, so it is kept with it
+// (`pion-last-good/station/<binary>` and `pion-last-good/BUILD`) and passes as the 0.1.16351 it was kept as, both when
+// the update crash-loops and when the update's `--version` does not answer: no Node at all.
+#[test]
+fn the_last_known_good_pion_of_a_real_release_layout_runs_by_its_kept_build() {
+    let mut station = Station::new("g6-built-prev");
+    write_config(&station, r#"{"http":{"port":0},"engine":"pion"}"#);
+    install_built_pion_station(&station, "16351", 0, false);
+    station.conf("version=0.1.16351\n");
+    let times = "stable=200,backoff=10,backoff_max=20";
+    station.start(times);
+    station.up();
+    let kept_dir = station.data.join("run/pion-last-good");
+    let kept = until("v1 kept as the last known good", || std::fs::read_to_string(kept_dir.join("meta.json")).ok());
+    assert!(kept.contains("\"version\":\"0.1.16351\""), "{kept}");
+    assert_eq!(std::fs::read_to_string(kept_dir.join("BUILD")).unwrap(), "16351\n");
+    assert!(!kept_dir.join("stillfail-station-pion").exists(), "kept as a release holds it, not flat");
+    let probe = |path: PathBuf| String::from_utf8(output(Command::new(path).arg("--version")).stdout).unwrap();
+    assert!(probe(kept_dir.join("station/stillfail-station-pion")).contains(" 0.1.16351 "));
+    stop_and_forget(&mut station);
+
+    // The update to 16354 crash-loops: the third crash starts the kept 16351.
+    install_built_pion_station(&station, "16354", 0, true);
+    assert!(probe(kept_dir.join("station/stillfail-station-pion")).contains(" 0.1.16351 "), "the kept one reads its own BUILD");
+    station.start(times);
+    let record = until("the breaker tripped to pion-prev", || {
+        station.file("engine-circuit-breaker.json").and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    });
+    station.up();
+    assert_eq!(record["fallbackEngine"], "pion-prev", "{record}\n{}", station.launcher_log());
+    assert_eq!(record["pionVersion"], "0.1.16354");
+    assert_eq!(record["fallbackPionVersion"], "0.1.16351");
+    let engines = pion_engines(&station);
+    let versions: Vec<&str> = engines.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(versions, ["0.1.16351", "0.1.16354", "0.1.16354", "0.1.16354", "0.1.16351"], "{engines:?}\n{}", station.launcher_log());
+    assert_eq!(station.started(), vec![engines[0].1, engines[4].1], "no Node: {}", station.launcher_log());
+    assert!(!station.launcher_log().contains("falling back to Node"), "{}", station.launcher_log());
+    stop_and_forget(&mut station);
+
+    // An update whose --version fails runs the kept 16351 at once, still no Node.
+    let _ = std::fs::remove_file(station.data.join("run/engine-circuit-breaker.json"));
+    install_built_pion_station(&station, "16355", 3, false);
+    station.start(times);
+    station.up();
+    let engines = pion_engines(&station);
+    let (version, prev) = engines.last().cloned().unwrap();
+    assert_eq!(version, "0.1.16351", "{engines:?}\n{}", station.launcher_log());
+    assert_eq!(station.started().last(), Some(&prev), "no Node: {}", station.launcher_log());
+    assert_eq!(station.started().len(), 3, "{}", station.launcher_log());
+    stop_and_forget(&mut station);
 }
 
 /// Stops the launcher and clears what the next start must not take for a running one.
@@ -1684,7 +1757,7 @@ fn a_release_pion_without_the_stations_role_never_replaces_the_last_known_good()
         assert_eq!(answered_by(mcp), prev);
         stop_and_forget(&mut station);
         assert_eq!(std::fs::read_to_string(&meta).unwrap(), kept, "round {round}: pion-last-good is v1 still");
-        assert!(probe(station.data.join("run/pion-last-good/stillfail-station-pion")).contains(" 0.1.0 "));
+        assert!(probe(station.data.join("run/pion-last-good/station/stillfail-station-pion")).contains(" 0.1.0 "));
     }
     assert!(!station.launcher_log().contains("stillfail-station-pion 0.2.0 kept as the last known good"), "{}", station.launcher_log());
 }
