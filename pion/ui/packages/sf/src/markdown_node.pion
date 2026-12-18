@@ -1527,12 +1527,15 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
           slot
           .padding(.By(fn() {
             let all = bs()
-            let before = md_node_margins(inner_md, all[k - 1], tight()).1
-            let top = match collections::arr_get(all, k) {
-              Option::Some(x) => md_node_margins(inner_md, x, tight()).0
-              Option::None => 0.0
+            match (collections::arr_get(all, k - 1), collections::arr_get(all, k)) {
+              (Option::Some(a), Option::Some(b)) => {
+                let t = tight()
+                let before = md_node_margins(inner_md, a, t).1
+                let top = md_node_margins(inner_md, b, t).0
+                (0.0, dmax(before, top), 0.0, 0.0)
+              }
+              _ => (0.0, 0.0, 0.0, 0.0)
             }
-            (0.0, dmax(before, top), 0.0, 0.0)
           }), loc="src/controls/markdown_node.pion@ui")
           |> ignore
         }
