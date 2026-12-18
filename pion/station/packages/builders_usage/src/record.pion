@@ -680,6 +680,13 @@ let INSERT_PLAIN_SQL : String = "INSERT INTO usage (id, at, session, turn, threa
 /// A call recorded before grown in place (its output, its time and what it wrote then), on every store alike: an upsert's
 /// INSERT would run `usage_cache_dirty_replace` (BEFORE INSERT, before its conflict is found) and note the session to be
 /// made again whole for columns its cache statistic never reads.
+/// The quarter of a call's `at` (ms), as usage_15m's triggers put it: what `Db::run_usage_monotonic_at` is told a
+/// write to its row changes. A call's `at` is the one its id was first written with: none of these writes move it.
+fn quarter_of_at(at : Double) -> Int64 {
+  let a = at.to_int64()
+  if a >= 0L { a / 900000L } else { (a - 899999L) / 900000L }
+}
+
 let UPDATE_GROWN_SQL : String = "UPDATE usage SET output = MAX(output, ?1), gen_ms = MAX(gen_ms, ?3), gen_output = CASE WHEN MAX(gen_ms, ?3) > 0 THEN MAX(output, ?1) ELSE 0 END WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)"
 
 let UPSERT_USAGE_FILE_SQL : String = "INSERT INTO usage_files (path, session, offset, model, counter_cutoff, counter_anchor, speed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (path) DO UPDATE SET session = excluded.session, offset = excluded.offset, model = excluded.model, counter_cutoff = COALESCE(excluded.counter_cutoff, usage_files.counter_cutoff), counter_anchor = CASE WHEN excluded.counter_cutoff IS NULL THEN usage_files.counter_anchor ELSE excluded.counter_anchor END, speed = excluded.speed WHERE usage_files.session IS NOT excluded.session OR usage_files.offset IS NOT excluded.offset OR usage_files.model IS NOT excluded.model OR usage_files.speed IS NOT excluded.speed OR (excluded.counter_cutoff IS NOT NULL AND (usage_files.counter_cutoff IS NOT excluded.counter_cutoff OR usage_files.counter_anchor IS NOT excluded.counter_anchor))"
@@ -869,16 +876,17 @@ pub fn record_calls(
         }
         if is_existing {
           // (grows a call: past days' totals tell it, `sql_db::usage_15m_hist_gen` stays)
-          match db.run_usage_monotonic(
+          match db.run_usage_monotonic_at(
             UPDATE_GROWN_SQL,
             [base_codec::json_num(c.output), base_codec::json_str(c.id), base_codec::json_num(c.gen_ms)],
+            quarter_of_at(c.at),
           ) {
             Ok(_) => ()
             Err(e) => return Err(e.message)
           }
         } else {
           // (adds a call of calls > 0: past days' totals tell it)
-          match db.run_usage_monotonic(
+          match db.run_usage_monotonic_at(
             insert_sql,
             [
               base_codec::json_str(c.id),
@@ -902,6 +910,7 @@ pub fn record_calls(
               opt_num(c.window),
               base_codec::json_num(c.gen_ms),
             ],
+            quarter_of_at(c.at),
           ) {
             Ok(_) => ()
             Err(e) => return Err(e.message)
@@ -1122,9 +1131,10 @@ pub fn record_timed(
         for k in 0..<list.length() {
           let (id, at, gen_ms) = timed[list[k]]
           // (its timing alone, which no usage group reads)
-          let changed = match tx_db.run_usage_monotonic(
+          let changed = match tx_db.run_usage_monotonic_at(
             "UPDATE usage SET gen_ms = ?2, gen_output = CASE WHEN ?2 > 0 THEN output ELSE 0 END WHERE id = ?1 AND gen_ms < ?2",
             [base_codec::json_str(id), base_codec::json_num(gen_ms)],
+            quarter_of_at(at),
           ) {
             Ok(n) => n
             Err(e) => return Err(e.message)

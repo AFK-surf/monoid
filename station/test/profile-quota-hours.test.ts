@@ -352,7 +352,8 @@ describe("an account's last hours", () => {
       failing.add("profileSpendHours");
       assert.throws(() => accounts.paceView(home), /database is locked/);
       seen = await get();
-      assert.deepEqual(asked, [["profileSpendHours", H - 1], ["profileSpeedQuarters", (H - SPEED_QUARTER_HOURS) * 4]]);
+      // (the speed quarters as the spending: the last two hours', those before in the speed window as read)
+      assert.deepEqual(asked, [["profileSpendHours", H - 1], ["profileSpeedQuarters", (H - 1) * 4]]);
       assert.deepEqual(spendHours(seen, "cc"), [[-PACE_HOURS, 20], [-5, 20], [0, 20]]);
       assert.deepEqual(spendHours(seen, "cx"), [[-1, 10]]);
       assert.deepEqual(seen, fresh());
@@ -360,7 +361,7 @@ describe("an account's last hours", () => {
       // Into the next hour, 11 minutes on: the hour that left PACE_HOURS let go of the allowances' and the calls' alike.
       time.now = (H + 1) * HOUR_MS + 60_000;
       seen = await get();
-      assert.deepEqual(asked, [["profileSpendHours", H], ["profileSpeedQuarters", (H + 1 - SPEED_QUARTER_HOURS) * 4]]);
+      assert.deepEqual(asked, [["profileSpendHours", H], ["profileSpeedQuarters", H * 4]]);
       assert.deepEqual(seen.profiles.cc.quotas.map((q: any) => q.hour - H), [0]);
       assert.deepEqual(spendHours(seen, "cc"), [[-5, 20], [0, 20]]);
       assert.deepEqual(seen, fresh());
@@ -369,7 +370,7 @@ describe("an account's last hours", () => {
       call(store, (H - 3) * HOUR_MS + 1, "cc", "claude", "claude-opus-5-5", { output: 1_000_000 });
       time.now = (H + 1) * HOUR_MS + 2 * 60_000;
       seen = await get();
-      assert.deepEqual(asked.map((a) => a.slice(0, 2)), [["profileSpendHours", H], ["profileSpeedQuarters", (H + 1 - SPEED_QUARTER_HOURS) * 4]]);
+      assert.deepEqual(asked.map((a) => a.slice(0, 2)), [["profileSpendHours", H], ["profileSpeedQuarters", H * 4]]);
       assert.deepEqual(spendHours(seen, "cc"), [[-5, 20], [0, 20]]);
       // ...and read once 15 minutes have gone since all of them were.
       time.now = t0 + 15 * 60_000;
@@ -381,7 +382,7 @@ describe("an account's last hours", () => {
       // The minute after: the last two hours again, all of them not till 15 minutes on.
       time.now += 60_000;
       seen = await get();
-      assert.deepEqual(asked, [["profileSpendHours", H], ["profileSpeedQuarters", (H + 1 - SPEED_QUARTER_HOURS) * 4]]);
+      assert.deepEqual(asked, [["profileSpendHours", H], ["profileSpeedQuarters", H * 4]]);
       assert.deepEqual(seen, fresh());
       // Back over the hour, a few minutes: all of it read again.
       time.now = H * HOUR_MS + 59 * 60_000;
@@ -561,9 +562,10 @@ describe("an account's last hours", () => {
       assert.equal("speedQuarters" in delta1, false);
       assert.deepEqual(applyDelta(v2PreDirty, delta1), full1);
 
-      // DB read error on next minute does NOT advance rev or drop the pending refresh.
+      // DB read error on next minute does NOT advance rev or drop the pending refresh (a call of the last two hours:
+      // what a minute reads again of the speed quarters as of the spending).
       store.db.prepare(`INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output)
-        VALUES ('sp2', ?, 's', 'cx', 'codex', 'gpt-6.1-sol', 0, 0, 0, 0, 500, 500, 500)`).run(t0 - 3 * HOUR_MS);
+        VALUES ('sp2', ?, 's', 'cx', 'codex', 'gpt-6.1-sol', 0, 0, 0, 0, 500, 500, 500)`).run(time.now - 30 * 60_000);
       time.now += 60_000;
       failing.add("profileSpendHours");
       assert.throws(() => accounts.paceResponse(home, { v: "2", sinceRev: full1.rev }), /database is locked/);

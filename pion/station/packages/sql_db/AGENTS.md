@@ -30,6 +30,13 @@
 - Past days' usage groups are kept with no file check: other processes' writes are told by the totals of the
   quarters before today, so only a write that cannot change those calls and tokens nor any past day (a call added or
   grown, a call's timing) goes through `Db::run_usage_monotonic`; every other write to `usage` goes through `Db::run`.
+- What is kept of past quarters by `usage_range_touched` (host_sessions' pace read) is told every write to `usage`, the
+  15-minute tables, the cache statistic's tables or a session's `key`/`ws`, with every quarter, but a call added, grown or
+  timed through `Db::run_usage_monotonic_at` (its row's own `at`: never moved by these writes), a write of the
+  statistic through `Db::run_usage_cache_range` (the quarters whose read it changes), and a session made through
+  `Db::run_usage_session` (its key alone, `usage_range_sessions`: the reader looks up what is kept of it). Never name
+  fewer than the write and its triggers change. Another process's writes are told by none: the reader checks those in
+  its snapshot.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

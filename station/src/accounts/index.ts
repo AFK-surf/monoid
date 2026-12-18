@@ -97,6 +97,8 @@ type PaceReadPlan = {
   readQuotas: boolean;
   readSpendFrom: number | null;
   readSpeedFrom: number | null;
+  /// The speed window's first quarter (SPEED_QUARTER_HOURS before this hour): what is kept before `readSpeedFrom` in it stays.
+  speedWindowFrom: number;
   trimQuotasToWindow: boolean;
 };
 
@@ -4004,6 +4006,7 @@ export class Accounts {
         readQuotas: true,
         readSpendFrom: fromHour,
         readSpeedFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
+        speedWindowFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
         trimQuotasToWindow: false,
       };
     }
@@ -4015,8 +4018,10 @@ export class Accounts {
     const readQuotas = full || nowHour < read.quotaHour;
     const trimQuotasToWindow = !readQuotas && nowHour > read.quotaHour;
     const readSpendFrom = nextMinute ? (full ? fromHour : Math.max(fromHour, nowHour - 1)) : null;
-    const readSpeedFrom = nextMinute ? (nowHour - SPEED_QUARTER_HOURS) * 4 : null;
-    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, trimQuotasToWindow };
+    // (the speed quarters and the cache statistic's as the spending: a minute's read of the last two hours alone)
+    const speedWindowFrom = (nowHour - SPEED_QUARTER_HOURS) * 4;
+    const readSpeedFrom = readSpendFrom === null ? null : full ? speedWindowFrom : Math.max(speedWindowFrom, readSpendFrom * 4);
+    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, speedWindowFrom, trimQuotasToWindow };
   }
 
   #paceCommit(
@@ -4070,8 +4075,11 @@ export class Accounts {
       // (the cache statistic's hours as the calls': the last two read again, those before as read)
       nextCacheHours = plan.full ? fetched.cacheHours ?? []
         : [...read.cacheHours.filter((c) => c.at >= plan.fromHour && c.at < plan.readSpendFrom!), ...(fetched.cacheHours ?? [])];
-      nextSpeed = fetched.speed ?? [];
-      nextCacheQuarters = fetched.cacheQuarters ?? [];
+      // (the quarters before the last two hours as read, those still in the speed window; the last two read again)
+      nextSpeed = plan.full ? fetched.speed ?? []
+        : [...read.speed.filter((q) => q.quarter >= plan.speedWindowFrom && q.quarter < plan.readSpeedFrom!), ...(fetched.speed ?? [])];
+      nextCacheQuarters = plan.full ? fetched.cacheQuarters ?? []
+        : [...read.cacheQuarters.filter((c) => c.at >= plan.speedWindowFrom && c.at < plan.readSpeedFrom!), ...(fetched.cacheQuarters ?? [])];
       v1Updated = true;
     }
     const changed =
