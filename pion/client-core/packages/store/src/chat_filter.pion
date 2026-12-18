@@ -249,6 +249,7 @@ pub fn sql_chat_window_groups_tag_active() -> String {
 /// `overlaid` (`archived` 0), with the rows' columns the list is ordered by, and of those the window would show by
 /// their columns alone (`mine`, `hidden`, `led`, `watched`: what `views.ts` `#chatsMade`'s `make` decides of a row
 /// read apart, none of which a change from here moves).
+/// Unsorted: `query_chat_overlaid` puts them in order (`sort_overlaid`).
 pub fn sql_chat_overlaid() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c\n" +
   "      WHERE c.rowid IN (\n" +
@@ -257,8 +258,7 @@ pub fn sql_chat_overlaid() -> String {
   "          UNION ALL SELECT k.rowid FROM json_each(?2) AS t JOIN chat AS k ON k.station = substr(t.value, 1, instr(t.value, char(1)) - 1)\n" +
   "            AND k.session = substr(t.value, instr(t.value, char(1)) + 1) AND +k.archived = 0)\n" +
   "        AND c.station IN (SELECT value FROM json_each(?3))\n" +
-  "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)\n" +
-  "      ORDER BY (SELECT s.key FROM json_each(?3) AS s WHERE s.value = c.station), c.ord, c.id"
+  "        AND (?4 = 0 OR c.mine = 1) AND (?5 = 2 OR coalesce(c.hidden, 0) = ?5) AND coalesce(c.led, 0) = 0 AND (?6 = 0 OR c.watched = 1)"
 }
 
 let counts_head : String = "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_listed\n"
@@ -1031,7 +1031,7 @@ pub fn query_chat_overlaid(db : sql::Sql, q : ChatWindowQuery) -> sql::SqlResult
   ]
   match read_window(db, sql_chat_overlaid(), params, out) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Ok(_) => { sort_overlaid(out, q.stations); sql::SqlResult::Ok(out) }
   }
 }
 
@@ -1122,7 +1122,9 @@ fn has_apart(q : ChatWindowQuery) -> Bool {
 // The rows are private to this answer. Publish them only after all point reads have succeeded. Each bucket's counts
 // are taken down in place by the rows read apart, each such row once.
 /// Each station's count of the rows `f` filters (`CHAT_COUNTS_LIST`), without those read apart.
-fn chat_count_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) -> sql::SqlResult[Array[ChatBucketCount]] {
+/// The rows `pre` holds are taken down of what is held of them, not read again (`arc_split`).
+fn chat_count_buckets(db : sql::Sql, q0 : ChatWindowQuery, f : ChatListFilter, pre : Array[ArcApartRow]) -> sql::SqlResult[Array[ChatBucketCount]] {
+  let (q, covered) = arc_split(q0, pre)
   let args = bucket_params(q, f)
   let rows = match rows_typed(db, CHAT_COUNTS_LIST, args, fn(r : sql::SqlRow) -> ChatBucketCount {
     ChatBucketCount::{ station: r.col_text(0), n: r.col_int(1), run: r.col_int(2) }
@@ -1130,12 +1132,14 @@ fn chat_count_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  if rows.length() == 0 || !has_apart(q) {
+  if rows.length() == 0 || (!has_apart(q) && covered.length() == 0) {
     return sql::SqlResult::Ok(rows)
   }
   let by_key : Map[String, ChatBucketCount] = Map::new()
   for row in rows { by_key.set(row.station, row) }
   let seen : Map[String, Bool] = Map::new()
+  arc_counts_taken(covered, q, f, by_key, seen)
+  if !has_apart(q) { return sql::SqlResult::Ok(rows) }
   match db.query_each(CHAT_COUNTS_APART, apart_params(q, args), fn(c : sql::SqlRow) -> Bool {
     let id = c.col_text(0)
     if seen.contains(id) { return true }
@@ -1218,10 +1222,10 @@ fn chat_group_buckets(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter) ->
 
 /// The count of the rows `f` filters across the list's stations, without those read separately (`#window`'s
 /// `counts`: `countsTagUnread`, `countsUnread`, `countsTag`, `countsProject` or `counts`).
-pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
+pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)], pre~ : Array[ArcApartRow] = []) -> sql::SqlResult[Unit] {
   if q.stations.length() == 0 { return sql::SqlResult::Ok(()) }
   if f.tag.is_none() && db.verified_tables.contains("chat_counts") {
-    match chat_count_buckets(db, q, f) {
+    match chat_count_buckets(db, q, f, pre) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for st in q.stations { counts.set(st, (0, 0)) }
