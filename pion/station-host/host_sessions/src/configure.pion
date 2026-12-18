@@ -452,14 +452,14 @@ fn lead_here(t : sql_db::Db, target : String, caller : String, mode : String, no
   let k = base_codec::json_str(target)
   let parent = base_codec::json_str(caller)
   if mode == "person" {
-    return Ok(t.run("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=? AND led IS NOT 0",[k])? > 0)
+    return Ok(t.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=? AND led IS NOT 0",[k],target,true)? > 0)
   }
   if target == caller { return Err(reject("cannot lead your own chat")) }
   if t.first("SELECT 1 FROM threads WHERE home=? AND surface='chat' LIMIT 1",[k])?.is_none() { return Err(reject("only still.fail chats can be led as sub-chats")) }
   if t.first("WITH RECURSIVE chain(k) AS (SELECT ?1 UNION SELECT o.parent FROM opened_chats o JOIN chain ON o.child=chain.k WHERE o.child_station='' AND o.parent_station='' AND o.led=1) SELECT 1 FROM chain WHERE k=?2 LIMIT 1",[parent,k])?.is_some() { return Err(reject("cannot lead a chat that already leads this one")) }
   let already = t.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND parent_station='' AND parent=?2 AND led=1",[k,parent])?.is_some()
   if already { return Ok(false) }
-  let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('',?1,'',?2,'adopt:'||?1,?3,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,led=1",[k,parent,sql_db::int64_to_json(now)])?
+  let _ = t.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at,led) VALUES('',?1,'',?2,'adopt:'||?1,?3,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,led=1",[k,parent,sql_db::int64_to_json(now)],caller,target,true)?
   Ok(true)
 }
 

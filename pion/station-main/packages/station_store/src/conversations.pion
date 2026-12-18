@@ -299,7 +299,7 @@ pub fn repair_conversations(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
       }
       if live.length() > 0 {
         for j in 0..<auto.length() {
-          let _ = t.run("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(auto[j].key)])?
+          let _ = t.run_opened_view_session("UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?", [base_codec::json_str(auto[j].key)], auto[j].key, true)?
         }
         for j in 0..<manual.length() {
           let _ = t.run("UPDATE sessions SET conv = NULL WHERE key = ?", [base_codec::json_str(manual[j].key)])?
@@ -322,7 +322,7 @@ pub fn repair_conversations(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
           }
         }
         for j in 0..<auto.length() {
-          let _ = t.run("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(auto[j].key)])?
+          let _ = t.run_opened_view_session("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(auto[j].key)], auto[j].key, true)?
         }
         let _ = t.run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(eff)])?
       } else if auto.length() > 0 {
@@ -335,7 +335,7 @@ pub fn repair_conversations(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
         }
         let eff = reanchor_group_in_tx(t, anchor, auto)?
         for j in 0..<auto.length() {
-          let _ = t.run("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(auto[j].key)])?
+          let _ = t.run_opened_view_session("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(auto[j].key)], auto[j].key, true)?
         }
         let _ = t.run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(AUTO), base_codec::json_str(eff)])?
       } else if manual.length() > 0 {
@@ -348,7 +348,7 @@ pub fn repair_conversations(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
         }
         let eff = reanchor_group_in_tx(t, anchor, manual)?
         for j in 0..<manual.length() {
-          let _ = t.run("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(MANUAL), base_codec::json_str(manual[j].key)])?
+          let _ = t.run_opened_view_session("UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(MANUAL), base_codec::json_str(manual[j].key)], manual[j].key, true)?
         }
         let _ = t.run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", [sql_db::int64_to_json(max_at), base_codec::json_str(MANUAL), base_codec::json_str(eff)])?
       }

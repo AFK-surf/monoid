@@ -48,6 +48,11 @@
   `Db::run_outflow_thread` (`reads`, `outflow_chat_order`) and of one session's turns through `Db::run_outflow_session`
   (that thread or session alone). The same rule for what is named; no trigger on those tables may write another chat's
   rows an answer reads (host_sessions `outflow_threads_cache_test.pion` holds it to a real store's triggers).
+- What is kept of the opened chats view (`opened_view_touched_since`) is told every write that moves
+  `opened_view_write_gen`, every entry at once (`All`), except whitelisted writes through `Db::run_opened_view_child`,
+  `Db::run_opened_view_link`, `Db::run_opened_view_session`, and plain `INSERT INTO sessions` via
+  `Db::run_usage_session` (which record per-key touches and whether `waiting_led_all` is affected). Name only the key(s)
+  the statement writes; another process's writes are told by `data_version` alone.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,
   …) through `Db::set_*`, never `Db::exec` or `Db::run` (`station/test/pion-static-guards.test.ts`): a statement naming
   no table is taken as a write to every one, and every cache the process keeps by its shared write generations is let

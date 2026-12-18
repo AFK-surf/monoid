@@ -247,7 +247,7 @@ fn create_chat_in_db(
       None => ()
     }
     let keyarg = base_codec::json_str(key)
-    let _ = t.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })])?
+    let _ = t.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at,led) VALUES('',?1,'',?2,?3,?4,?5,?6)",[keyarg,caller,base_codec::json_str(optional(userkey).unwrap_or(key)),title,at,base_codec::json_int(if mode == "me" { 1 } else { 0 })],session,key,true)?
     let from = match t.first("SELECT COALESCE(NULLIF(h.title,''),NULLIF(h.auto_title,''),NULLIF(s.title,'')) named FROM sessions s LEFT JOIN threads h ON h.home=s.key WHERE s.key=?1 ORDER BY h.id DESC LIMIT 1",[base_codec::json_str(session)])? {
       Some(r) => optional(text_column(r,"named")).unwrap_or(session)
       None => session

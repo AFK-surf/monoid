@@ -265,7 +265,7 @@ test "opened_view_cache: past its bounds nothing is cut, and a store with no ope
   let (db, keys) = ovc_store(w, "ovc-bounds")
   let many : Array[String] = []
   for k in keys { many.push(k) }
-  for i in 0..<5000 { many.push("x-" + i.to_string()) }
+  for i in 0..<20000 { many.push("x-" + i.to_string()) }
   debug_assert(ovc_agrees(db, Some(many), OVC_NOW, "many") == 3, "many: read, each ask")
   debug_assert(ovc_agrees(db, Some(many), OVC_NOW + 1L, "many again") == 3, "past the bounds nothing is kept: read again")
   debug_assert(ovc_agrees(db, Some(keys), OVC_NOW + 2L, "within") == 2, "within the bounds: read")
@@ -281,4 +281,184 @@ test "opened_view_cache: past its bounds nothing is cut, and a store with no ope
   }
   debug_assert(readops_chats::opened_view_kept_files() == 0, "no error kept")
   old.close()
+}
+
+test "opened_view_cache: 5000 keys stay cached with 0 SQL warm hits" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-5000")
+  let many : Array[String] = []
+  for k in keys { many.push(k) }
+  for i in 0..<5000 { many.push("k5k-" + i.to_string()) }
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW, "5k cold") == 2, "5k cold reads once each")
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW + 1L, "5k warm") == 0, "5k warm hits with 0 SQL")
+  db.close()
+}
+
+test "opened_view_cache: incremental ring invalidation for child state, session insert, dangling row, title, archive, and overflow" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-ring")
+  let ids = Some(keys)
+  debug_assert(ovc_agrees(db, ids, OVC_NOW, "cold") == 2, "cold fill")
+  let wl0 = match readops_chats::waiting_led_all_at(db, OVC_NOW) { Ok(v) => v; Err(_) => panic("wl0") }
+  debug_assert(wl0.length() > 0, "waiting_led_all non-empty")
+
+  // 1. Child state update via run_opened_view_child: only 1 parent recomputed, other parents 0 SQL
+  let child_live = keys[8]
+  match db.run_opened_view_child(
+    "UPDATE opened_chats SET state='need_human' WHERE child_station='' AND child=?1",
+    [base_codec::json_str(child_live)],
+    child_live,
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let asked_after_child : Array[String] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("opened_chats") && p.length() > 0 { asked_after_child.push(base_codec::json_stringify(p[0])) }
+  }))
+  let _ = ovc_ask(db, ids, OVC_NOW + 1L)
+  db.set_query_observer(None)
+  debug_assert(asked_after_child.length() == 2, "only affected child and its parent refetched: " + asked_after_child.length().to_string())
+  for line in asked_after_child {
+    debug_assert(!line.contains("p-mix"), "unrelated parent p-mix not refetched: " + line)
+    debug_assert(!line.contains("p-arch"), "unrelated parent p-arch not refetched: " + line)
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 2L, "after child state warm") == 0, "warm again")
+
+  // Warm waiting_led_all again
+  let _ = match readops_chats::waiting_led_all_at(db, OVC_NOW + 2L) { Ok(v) => v; Err(_) => panic("wl1") }
+
+  // 2. Normal new session via run_usage_session: preserves all by_parent and waiting_led_all, next read 0 probes
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES(?1,'','','Normal New','u','claude','p','/tmp','/tmp','tk-normal',1,1)",
+    [base_codec::json_str("sess-normal-new")],
+    "sess-normal-new",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let (views_ins1, _) = ovc_ran(db, fn() -> Unit {
+    let _ = ovc_ask(db, ids, OVC_NOW + 3L)
+  })
+  // Exactly 1 O(1) probe on opened_chats, 0 refetches of by_parent or by_child
+  debug_assert(views_ins1 == 1, "normal session insert runs only 1 O(1) probe: " + views_ins1.to_string())
+  // Next read of both ids and waiting_led_all does 0 SQL
+  let (views_ins2, _) = ovc_ran(db, fn() -> Unit {
+    let _ = ovc_ask(db, ids, OVC_NOW + 4L)
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 4L)
+  })
+  debug_assert(views_ins2 == 0, "next read after normal insert does 0 SQL and preserves waiting_led_all: " + views_ins2.to_string())
+
+  // 3. Dangling opened_chats row + run_usage_session: immediately visible (0ms zero staleness)
+  let ids_with_dangle : Array[String] = ["p-dangle"]
+  for k in keys { ids_with_dangle.push(k) }
+  let ids_d = Some(ids_with_dangle)
+  match db.run_opened_view_link(
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-dangle','','p-dangle','c-dangle',NULL,'running',999,NULL,1)",
+    [],
+    "p-dangle",
+    "c-dangle",
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 5L, "before dangle session")
+  let wl_before_dangle = match readops_chats::waiting_led_all_at(db, OVC_NOW + 5L) { Ok(v) => v; Err(_) => panic("wl-dangle-0") }
+  debug_assert(!wl_before_dangle.contains("p-dangle"), "p-dangle not yet in waiting_led_all before child session exists")
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES('c-dangle','','','Dangle Live','u','claude','p','/tmp','/tmp','tk-dangle',1,1)",
+    [],
+    "c-dangle",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 6L, "dangle session immediately visible")
+  let wl_dangle = match readops_chats::waiting_led_all_at(db, OVC_NOW + 6L) { Ok(v) => v; Err(_) => panic("wl-dangle-1") }
+  debug_assert(wl_dangle.contains("p-dangle"), "p-dangle immediately appears in waiting_led_all")
+
+  // 3b. Dangling parent session inserted via run_usage_session: refreshes child's parent_title immediately
+  let ids_with_dp : Array[String] = ["p-dangle", "c-dangle"]
+  for k in keys { ids_with_dp.push(k) }
+  let ids_dp = Some(ids_with_dp)
+  let _ = ovc_agrees(db, ids_dp, OVC_NOW + 6L, "before dangling parent session inserted")
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES('p-dangle','','','Dangle Parent Title','u','claude','p','/tmp','/tmp','tk-p-dangle',1,1)",
+    [],
+    "p-dangle",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_dp, OVC_NOW + 7L, "dangling parent title immediately visible on child")
+  debug_assert(ovc_ask(db, ids_dp, OVC_NOW + 7L).0.contains("Dangle Parent Title"), "child sees newly inserted parent's title immediately")
+
+  // 4. UPDATE sessions SET title=? via run_opened_view_session(..., false):
+  // refreshes child's parent_title AND parent's child_title, while waiting_led_all keeps 0 SQL hit!
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 7L, "warm before title")
+  match db.run_opened_view_session(
+    "UPDATE sessions SET title=?1 WHERE key=?2",
+    [base_codec::json_str("Parent Live Renamed"), base_codec::json_str("p-live")],
+    "p-live",
+    false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  // waiting_led_all must stay cached (0 SQL) even right after title change
+  let (wl_views_title, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 8L)
+  })
+  debug_assert(wl_views_title == 0, "waiting_led_all stays 0 SQL after session title change: " + wl_views_title.to_string())
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 9L, "parent title propagated to children")
+  let after_title = ovc_ask(db, ids_d, OVC_NOW + 10L)
+  debug_assert(after_title.0.contains("Parent Live Renamed"), "child sees updated parent_title immediately")
+
+  // Child title update also propagates to parent's child_title while waiting_led_all stays 0 SQL
+  match db.run_opened_view_session(
+    "UPDATE sessions SET title=?1 WHERE key=?2",
+    [base_codec::json_str("Dangle Retitled"), base_codec::json_str("c-dangle")],
+    "c-dangle",
+    false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let (wl_views_ctitle, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 11L)
+  })
+  debug_assert(wl_views_ctitle == 0, "waiting_led_all stays 0 SQL after child title change: " + wl_views_ctitle.to_string())
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 12L, "child title propagated to parent")
+  debug_assert(ovc_ask(db, ids_d, OVC_NOW + 13L).1.contains("Dangle Retitled"), "parent sees updated child_title")
+
+  // 5. UPDATE sessions SET archived_at=? via run_opened_view_session(..., true): invalidates by_parent & waiting_led_all
+  match db.run_opened_view_session(
+    "UPDATE sessions SET archived_at=999 WHERE key=?1",
+    [base_codec::json_str("c-dangle")],
+    "c-dangle",
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 14L, "archived child invalidated")
+  let wl_arch = match readops_chats::waiting_led_all_at(db, OVC_NOW + 14L) { Ok(v) => v; Err(_) => panic("wl-arch") }
+  debug_assert(!wl_arch.contains("p-dangle"), "p-dangle removed from waiting_led_all after child archived")
+
+  // 6. Ring overflow (>256 writes) safely falls back to full clear and matches golden byte-for-byte
+  let _ = ovc_agrees(db, ids, OVC_NOW + 15L, "warm before overflow")
+  for i in 0..<260 {
+    match db.run_opened_view_session(
+      "UPDATE sessions SET title=?1 WHERE key=?2",
+      [base_codec::json_str("Overflow " + i.to_string()), base_codec::json_str("p-live")],
+      "p-live",
+      false,
+    ) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "after >256 overflow") == 2, "overflow falls back to full rebuild")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 17L, "warm after overflow") == 0, "warm again after overflow")
+  db.close()
 }

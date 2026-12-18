@@ -1261,3 +1261,134 @@ fn og() -> (Int, Int) {
     None => panic("outflow commit held")
   }
 }
+
+fn ov_told(writer : Db, writes : Array[(String, Option[OpenedViewTouch])]) -> Option[Array[OpenedViewTouch]] {
+  let since = opened_view_told_seq()
+  for w in writes {
+    writer.opened_view_touch = w.1
+    writer.note_table_write(w.0, false)
+    writer.opened_view_touch = None
+  }
+  writer.publish_shared_writes()
+  opened_view_touched_since(since)
+}
+
+fn ov_touch_eq(a : OpenedViewTouch, b : OpenedViewTouch) -> Bool {
+  match (a, b) {
+    (OpenedViewTouch::All, OpenedViewTouch::All) => true
+    (OpenedViewTouch::Child(c1, w1), OpenedViewTouch::Child(c2, w2)) => c1 == c2 && w1 == w2
+    (OpenedViewTouch::Link(p1, c1, w1), OpenedViewTouch::Link(p2, c2, w2)) => p1 == p2 && c1 == c2 && w1 == w2
+    (OpenedViewTouch::Session(k1, w1), OpenedViewTouch::Session(k2, w2)) => k1 == k2 && w1 == w2
+    (OpenedViewTouch::SessionInserted(k1), OpenedViewTouch::SessionInserted(k2)) => k1 == k2
+    _ => false
+  }
+}
+
+test "opened_view touches: whitelisted writers record exact touches and reject invalid SQL or columns" {
+  let writer = Db::mock_for_test(34L)
+  let seq0 = opened_view_told_seq()
+  match opened_view_touched_since(seq0) {
+    Some(arr) => expect(arr.length() == 0, "empty since current seq")
+    None => panic("expected empty Some")
+  }
+
+  // Child, Link, Session, SessionInserted
+  let t1 = ov_told(writer, [
+    ("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2", Some(OpenedViewTouch::Child("c1", true))),
+    ("INSERT INTO opened_chats(child_station,child,parent_station,parent) VALUES('',?1,'',?2)", Some(OpenedViewTouch::Link("p1", "c2", true))),
+    ("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s1", false))),
+    ("INSERT INTO sessions(key) VALUES(?1)", Some(OpenedViewTouch::SessionInserted("s2"))),
+  ])
+  match t1 {
+    Some(arr) => {
+      expect(arr.length() == 4, "4 touches recorded")
+      expect(ov_touch_eq(arr[0], OpenedViewTouch::Child("c1", true)), "child touch")
+      expect(ov_touch_eq(arr[1], OpenedViewTouch::Link("p1", "c2", true)), "link touch")
+      expect(ov_touch_eq(arr[2], OpenedViewTouch::Session("s1", false)), "session touch")
+      expect(ov_touch_eq(arr[3], OpenedViewTouch::SessionInserted("s2")), "session inserted touch")
+    }
+    None => panic("expected Some touches")
+  }
+
+  // Non-whitelisted write in same tx degrades to All (None)
+  expect(
+    ov_told(writer, [
+      ("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s1", false))),
+      ("DELETE FROM opened_chats WHERE child=?1", None),
+    ]).is_none(),
+    "mixed with non-whitelisted degrades to All",
+  )
+
+  // SQL validators
+  expect(is_plain_insert_sessions_sql("INSERT INTO sessions(key, title) VALUES(?1, ?2)"), "plain insert sessions")
+  expect(!is_plain_insert_sessions_sql("INSERT OR REPLACE INTO sessions(key) VALUES(?1)"), "reject INSERT OR REPLACE")
+  expect(!is_plain_insert_sessions_sql("INSERT OR IGNORE INTO sessions(key) VALUES(?1)"), "reject INSERT OR IGNORE")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO sessions(key) VALUES(?1) ON CONFLICT(key) DO UPDATE SET title='x'"), "reject ON CONFLICT")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO opened_chats(child) VALUES(?1)"), "reject non-sessions table")
+  expect(!is_plain_insert_sessions_sql("INSERT INTO sessions(key) VALUES(?1); DELETE FROM sessions"), "reject multi-statement")
+
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET state=?1 WHERE child=?2", true), "child state with affects_waiting=true")
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET led=0 WHERE child=?1", true), "child led with affects_waiting=true")
+  expect(is_opened_view_child_sql("UPDATE opened_chats SET title=?1 WHERE child=?2", false), "child title with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET state=?1 WHERE child=?2", false), "reject child state with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE opened_chats SET led=0 WHERE child=?1", false), "reject child led with affects_waiting=false")
+  expect(!is_opened_view_child_sql("UPDATE OR REPLACE opened_chats SET title=?1 WHERE child=?2", false), "reject UPDATE OR REPLACE")
+
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1)"), "link plain insert")
+  expect(is_opened_view_link_sql("INSERT OR IGNORE INTO opened_chats(child) VALUES(?1)"), "link insert or ignore")
+  expect(is_opened_view_link_sql("INSERT INTO opened_chats(child) VALUES(?1) ON CONFLICT(child_station,child) DO UPDATE SET led=1"), "link upsert")
+  expect(!is_opened_view_link_sql("DELETE FROM opened_chats WHERE child=?1"), "link reject delete")
+
+  expect(is_opened_view_session_sql("UPDATE sessions SET title=?1 WHERE key=?2", false), "session title with affects_waiting=false")
+  expect(is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", true), "session archived_at with affects_waiting=true")
+  expect(!is_opened_view_session_sql("UPDATE sessions SET archived_at=?1 WHERE key=?2", false), "reject session archived_at with affects_waiting=false")
+  expect(!is_opened_view_session_sql("UPDATE sessions SET key=?1 WHERE key=?2", true), "reject session key update")
+}
+
+test "opened_view touches: >64 touches in one tx degrade to All and >256 ring overflow returns None" {
+  let writer = Db::mock_for_test(35L)
+  let ok_batch : Array[(String, Option[OpenedViewTouch])] = []
+  for i in 0..<OPENED_VIEW_TOUCHES_MOST {
+    ok_batch.push(("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s" + i.to_string(), false))))
+  }
+  match ov_told(writer, ok_batch) {
+    Some(arr) => expect(arr.length() == OPENED_VIEW_TOUCHES_MOST, "exact 64 touches kept")
+    None => panic("expected 64 touches kept")
+  }
+  ok_batch.push(("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("s65", false))))
+  expect(ov_told(writer, ok_batch).is_none(), "65 touches degrade to All")
+
+  let since = opened_view_told_seq()
+  for i in 0..<(OPENED_VIEW_RING_MOST + 5) {
+    let _ = ov_told(writer, [("UPDATE sessions SET title=?1 WHERE key=?2", Some(OpenedViewTouch::Session("r" + i.to_string(), false)))])
+  }
+  expect(opened_view_touched_since(since).is_none(), "overflowed since returns None")
+  let now = opened_view_told_seq()
+  match opened_view_touched_since(now - 2) {
+    Some(arr) => expect(arr.length() == 2, "newest 2 entries still available")
+    None => panic("expected newest entries")
+  }
+}
+
+test "opened_view touches: committing barrier returns None from capture_opened_view_gens" {
+  let writer = Db::mock_for_test(36L)
+  let (g0, s0) = match capture_opened_view_gens() {
+    Some(p) => p
+    None => panic("expected gens before commit")
+  }
+  writer.opened_view_touch = Some(OpenedViewTouch::Child("c-bar", true))
+  writer.note_table_write("UPDATE opened_chats SET state='all_done' WHERE child='c-bar'", false)
+  writer.opened_view_touch = None
+  writer.begin_opened_view_commit()
+  expect(opened_view_committing(), "committing flag set")
+  expect(capture_opened_view_gens() == None, "capture_opened_view_gens None while committing")
+  writer.publish_shared_writes()
+  expect(capture_opened_view_gens() == None, "still None until end_opened_view_commit")
+  writer.end_opened_view_commit()
+  expect(!opened_view_committing(), "committing cleared")
+  expect(capture_opened_view_gens() == Some((g0 + 2, s0 + 1)), "gens advanced atomically")
+  match opened_view_touched_since(s0) {
+    Some(arr) => expect(arr.length() == 1 && ov_touch_eq(arr[0], OpenedViewTouch::Child("c-bar", true)), "touch recorded")
+    None => panic("expected touch recorded")
+  }
+}

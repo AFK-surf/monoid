@@ -274,12 +274,15 @@ pub struct Db {
   mut pending_jobs_schedule_write : Bool
   mut pending_projects_live_write : Bool
   mut pending_opened_view_write : Bool
+  mut pending_opened_view_all : Bool
+  pending_opened_view_touches : Array[OpenedViewTouch]
+  mut opened_view_touch : Option[OpenedViewTouch]
   /// A commit that may change the opened chats view is under way on this connection (table_gen.pion
   /// `begin_opened_view_commit`): the process's `opened_view_committing` held up till it ends.
   mut committing_opened_view : Bool
-  /// The opened chats view's generation as a read snapshot (`read_snapshot_err`, `read_snapshot_within`) began on it,
-  /// none once anything was written in it or it ended (`opened_view_cache_gen`).
-  mut read_snap_opened_gen : Option[Int]
+  /// The opened chats view's generation and ring seq as a read snapshot (`read_snapshot_err`, `read_snapshot_within`)
+  /// began on it, none once anything was written in it or it ended (`opened_view_cache_gens`).
+  mut read_snap_opened_gen : Option[(Int, Int)]
   /// What this connection wrote that may change the cards answered and has not told: every thread, or those
   /// `run_thread_entry` named; the thread the statement running names; a commit of them under way
   /// (`begin_answers_commit`); their generation as a read snapshot began on it (`answers_cache_gen`).
@@ -773,6 +776,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     pending_opened_view_write: false,
+    pending_opened_view_all: false,
+    pending_opened_view_touches: [],
+    opened_view_touch: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -869,6 +875,9 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_jobs_schedule_write: false,
     pending_projects_live_write: false,
     pending_opened_view_write: false,
+    pending_opened_view_all: false,
+    pending_opened_view_touches: [],
+    opened_view_touch: None,
     committing_opened_view: false,
     read_snap_opened_gen: None,
     pending_answers_all: false,
@@ -938,19 +947,28 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_usage_gen = None
 }
 
-/// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
-/// connection now: none for a store of no file of its own, a connection closed, stopped or out of its budget, while a
-/// commit of this process that may change it is under way, and within a transaction but a read snapshot's in which
-/// nothing was written and the generation stayed as it began.
-pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
+/// The opened chats view's generation and ring seq (`opened_view_write_gen`, `opened_view_told_seq`) a cache of it
+/// may be read or kept under on this connection now: none for a store of no file of its own, a connection closed,
+/// stopped or out of its budget, while a commit of this process that may change it is under way, and within a
+/// transaction but a read snapshot's in which nothing was written and the generation stayed as it began.
+pub fn Db::opened_view_cache_gens(self : Db) -> Option[(Int, Int)] {
   if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
     return None
   }
   if self.raw.autocommit() {
-    return capture_opened_view_gen()
+    return capture_opened_view_gens()
   }
   match self.read_snap_opened_gen {
-    Some(g) => if !opened_view_committing() && opened_view_write_gen() == g { Some(g) } else { None }
+    Some((g, s)) => if !opened_view_committing() && opened_view_write_gen() == g { Some((g, s)) } else { None }
+    None => None
+  }
+}
+
+/// The opened chats view's generation (`opened_view_write_gen`) a cache of it may be read or kept under on this
+/// connection now.
+pub fn Db::opened_view_cache_gen(self : Db) -> Option[Int] {
+  match self.opened_view_cache_gens() {
+    Some((g, _)) => Some(g)
     None => None
   }
 }
@@ -1578,7 +1596,8 @@ pub fn Db::run_usage_monotonic_at(self : Db, sql : String, params : Array[base_c
 
 /// `Db::run` of one plain `INSERT INTO sessions` making the session `session_key`: what it may change of usage's
 /// quarters is what is kept of that key alone (`usage_range_sessions`), which the insert's triggers take to its
-/// workspace. Any other statement runs as `Db::run` runs it, every session taken as moved.
+/// workspace, and of the opened chats view is `OpenedViewTouch::SessionInserted(session_key)`. Any other statement
+/// runs as `Db::run` runs it, every session taken as moved.
 pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec::Json], session_key : String) -> Result[Int, SqlError] {
   let (w0, p0) = tg_next_word(sql, 0)
   let (w1, _) = tg_next_word(sql, p0)
@@ -1586,8 +1605,69 @@ pub fn Db::run_usage_session(self : Db, sql : String, params : Array[base_codec:
     return self.run(sql, params)
   }
   self.usage_range_session = Some(session_key)
+  if is_plain_insert_sessions_sql(sql) {
+    self.opened_view_touch = Some(OpenedViewTouch::SessionInserted(session_key))
+  }
   let out = self.run(sql, params)
   self.usage_range_session = None
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a plain `UPDATE opened_chats SET ...` touching child `child_key` alone (`is_opened_view_child_sql`).
+/// When `!affects_waiting`, the `SET` list must not touch `state`, `led`, parent/child keys, or rowid aliases.
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_child(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  child_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_child_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Child(child_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key` (`is_opened_view_link_sql`).
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_link(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  parent_key : String,
+  child_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_link_sql(sql) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Link(parent_key, child_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
+  out
+}
+
+/// `Db::run` of a plain `UPDATE sessions SET ...` touching `session_key` alone (`is_opened_view_session_sql`).
+/// When `!affects_waiting`, the `SET` list must not touch `key`, `archived_at`, or rowid aliases.
+/// Any non-matching statement runs as `Db::run` (conservative `All`).
+pub fn Db::run_opened_view_session(
+  self : Db,
+  sql : String,
+  params : Array[base_codec::Json],
+  session_key : String,
+  affects_waiting : Bool,
+) -> Result[Int, SqlError] {
+  if !is_opened_view_session_sql(sql, affects_waiting) {
+    return self.run(sql, params)
+  }
+  self.opened_view_touch = Some(OpenedViewTouch::Session(session_key, affects_waiting))
+  let out = self.run(sql, params)
+  self.opened_view_touch = None
   out
 }
 
@@ -2174,7 +2254,7 @@ pub fn Db::read_snapshot_err[T, E](
   map_sql : (SqlError) -> E,
   f : () -> Result[T, E],
 ) -> Result[T, E] {
-  let snap_gen = if self.raw.autocommit() { capture_opened_view_gen() } else { None }
+  let snap_gen = if self.raw.autocommit() { capture_opened_view_gens() } else { None }
   let answers_gen = if self.raw.autocommit() { capture_answers_gen() } else { None }
   let outflow_gen = if self.raw.autocommit() { capture_outflow_gen() } else { None }
   let usage_gen = if self.raw.autocommit() { capture_usage_15m_gens() } else { None }
@@ -2438,7 +2518,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
     return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
   }
   let t0 = clock_monotonic_us()
-  let snap_gen = capture_opened_view_gen()
+  let snap_gen = capture_opened_view_gens()
   let answers_gen = capture_answers_gen()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()

@@ -103,7 +103,7 @@ fn ServeRunner::mark(
     let name = title_of(input)
     let home = match db.tx_err(
       fn(tx : sql_db::Db) -> Result[base_codec::Json, String] {
-        match tx.run("UPDATE sessions SET title = ?1 WHERE key = ?2", [name, base_codec::json_str(anchor)]) {
+        match tx.run_opened_view_session("UPDATE sessions SET title = ?1 WHERE key = ?2", [name, base_codec::json_str(anchor)], anchor, false) {
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
