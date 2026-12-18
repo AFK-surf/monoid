@@ -1456,6 +1456,8 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
         _ => row_line(line, fn() { k })
       }
+      // (the seam what is held would go at, over all the line draws)
+      fdrag_seam_line_node(line, fn() { k }, id, frame.at, extra)
     }, loc="src/sfpages/sidebar_node.mbt:1150:5-1311:7@stillfail")
     |> ignore
   }, reused=fn(k) {
@@ -1494,6 +1496,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       } else {
         row_line(line, key)
       }
+      fdrag_seam_line_node(line, key, id, frame.at, extra)
     }, loc="src/sfpages/sidebar_node.mbt:1326:7-1352:9@stillfail")
     |> ignore
   })

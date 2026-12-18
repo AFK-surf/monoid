@@ -85,6 +85,20 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         // (its chevron centred in the rows' end column, where their last marks stand)
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
         // name; its end quiet but for what a pointer is offered, or a closed folder's count)
+        // (lit as the heading what is held would go into: under its mark and words, over the row's whole box (never
+        // the rule above the unclassified's, nor the room under a folder's heading), its corners the rows' (square
+        // across a narrow window's whole width))
+        let drop_lit = fn() { !finger() && fdrag_lit_target(ws, gkey()) }
+        row.show(at_once=true, drop_lit, fn(lit) {
+          lit
+          .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .points(.Is(false))
+          .presses(.Is(false))
+          .radius(.By(fn() { if at != .Whole { compact_outer_corner() } else { 0.0 } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .ground(.By(fn() { sf::alpha(sf::theme().p.accent, 0.08) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          .edge(.By(fn() { (1.0, sf::alpha(sf::theme().p.accent, 0.55)) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         sf::style_node(row, fn() {
           (if finger() && loose_has_offers() { ui::css("row w=Full align=ACenter") } else if at == .Whole && (finger() || (loose() && !loose_has_end())) { folder_head_whole } else { folder_head_side })
           .then(sf::list_row_in(at))
