@@ -1339,8 +1339,27 @@ fn marks_change_thread(raw : base_codec::Json, thread : Option[Int]) -> Option[I
   }
 }
 
-/// Minimal normalized prefs needed by `project_workspace_marks` (`badgeKinds`, `failsGone`, `openChat`, `lastChat`),
-/// cached by `account_doc` table generation so `workspaceMarks` never rebuilds full `PrefsView` (fonts/keymap/rail).
+/// The prefs `project_workspace_marks` and the inbox read (`badge`, `badgeKinds`, `failsGone`, `openChat`,
+/// `lastChat`, `experimental`) as `project_prefs` says them of `stored`, never the whole `PrefsView` (fonts, keymap,
+/// rail): its every caller's one source, whether the prefs are SQLite's or held over it.
+pub fn marks_prefs_of(stored : base_codec::Json) -> base_codec::Json {
+  let prefs_m : Map[String, base_codec::Json] = Map::new()
+  match stored {
+    base_codec::Json::Obj(fs) => {
+      for f in fs { prefs_m.set(f.0, f.1) }
+    }
+    _ => ()
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  for k in ["badge", "failsGone", "openChat", "lastChat"] {
+    match prefs_m.get(k) { Some(v) => fields.push((k, v)); None => () }
+  }
+  match prefs_m.get("badgeKinds") { Some(v) => fields.push(("badgeKinds", store::badge_kinds_of(prefs_m, v))); None => () }
+  fields.push(("experimental", store::experimental_json(stored)))
+  base_codec::json_obj(fields)
+}
+
+/// `marks_prefs_of` of SQLite's prefs, cached by `account_doc` table generation.
 pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec::Json] {
   if !db.is_read_only() {
     if memo.db_id != db.id {
@@ -1352,29 +1371,10 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
       return Some(memo.prefs_doc)
     }
   }
-  let stored = match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(j) => j
+  let doc = match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(j) => marks_prefs_of(j)
     sql::SqlResult::Err(_) => return None
   }
-  let prefs_m : Map[String, base_codec::Json] = Map::new()
-  match stored {
-    base_codec::Json::Obj(fs) => {
-      for i in 0..<fs.length() {
-        prefs_m.set(fs[i].0, fs[i].1)
-      }
-    }
-    _ => ()
-  }
-  let bk = match prefs_m.get("badgeKinds") {
-    Some(v) => store::badge_kinds_of(prefs_m, v)
-    None => store::badge_kinds_of(prefs_m, base_codec::json_obj([]))
-  }
-  let fields : Array[(String, base_codec::Json)] = [("badgeKinds", bk)]
-  match prefs_m.get("failsGone") { Some(v) => fields.push(("failsGone", v)); None => () }
-  match prefs_m.get("openChat") { Some(v) => fields.push(("openChat", v)); None => () }
-  match prefs_m.get("lastChat") { Some(v) => fields.push(("lastChat", v)); None => () }
-  match prefs_m.get("experimental") { Some(v) => fields.push(("experimental", v)); None => () }
-  let doc = base_codec::json_obj(fields)
   if !db.is_read_only() {
     memo.db_id = db.id
     memo.prefs_gen = db.table_generation("account_doc")

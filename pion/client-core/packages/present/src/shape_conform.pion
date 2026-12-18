@@ -739,6 +739,133 @@ pub fn as_shaped(name : String, value : base_codec::Json, tolerant : Bool = fals
   if ctx.status == 0 { x } else { base_codec::Json::Null }
 }
 
+/// `as_shaped(name, value, tolerant)` of a struct `name`, where `prev_shaped` is what it answered of `prev_raw`: a
+/// field kept as the very value it was then is taken as it was walked then, its walk not made again; `prev_shaped` itself
+/// where `value` is `prev_raw`. Anything else (another kind of shape, an object neither, a key there twice, a field
+/// failing) is `as_shaped`'s own answer, so it answers the same to the byte.
+pub fn as_shaped_struct_reuse(name : String, value : base_codec::Json, prev_raw : base_codec::Json, prev_shaped : base_codec::Json, tolerant : Bool = false) -> base_codec::Json {
+  let sfs = match prev_shaped {
+    base_codec::Json::Obj(sfs) => sfs
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  if physical_equal(value, prev_raw) {
+    return prev_shaped
+  }
+  let (fs, pfs) = match value {
+    base_codec::Json::Obj(fs) =>
+    match prev_raw {
+      base_codec::Json::Obj(pfs) => (fs, pfs)
+      _ => return as_shaped(name, value, tolerant=tolerant)
+    }
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  let (fields, all_default) = match shape_of(name) {
+    Some(Shape::Struct(fields, all_default)) => (fields, all_default)
+    _ => return as_shaped(name, value, tolerant=tolerant)
+  }
+  let prior : Map[String, base_codec::Json] = Map::new()
+  for f in pfs {
+    if prior.contains(f.0) {
+      return as_shaped(name, value, tolerant=tolerant)
+    }
+    prior.set(f.0, f.1)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for f in fs {
+    if seen.contains(f.0) {
+      return as_shaped(name, value, tolerant=tolerant)
+    }
+    seen.set(f.0, true)
+  }
+  let walked : Map[String, base_codec::Json] = Map::new()
+  for f in sfs {
+    walked.set(f.0, f.1)
+  }
+  let ctx = ShCtx::{ tolerant, status: 0 }
+  let x = sh_walk_struct_reusing(fs, fields, all_default, prior, walked, ctx)
+  if ctx.status == 0 { x } else { as_shaped(name, value, tolerant=tolerant) }
+}
+
+/// `sh_walk_struct_any` of an object whose keys are each there once, a field whose value is the very one `prior` holds
+/// of its key taken as `walked` holds it (none there: a none left out).
+fn sh_walk_struct_reusing(
+  fs : Array[(String, base_codec::Json)],
+  fields : Array[SchField],
+  all_default : Bool,
+  prior : Map[String, base_codec::Json],
+  walked : Map[String, base_codec::Json],
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let nf = fields.length()
+  let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
+  for _ in 0..<nf {
+    found.push(None)
+  }
+  let mut guess = 0
+  for i in 0..<fs.length() {
+    let (k, x) = fs[i]
+    let j = sh_field_at(fields, k, guess)
+    if j < 0 { continue }
+    guess = j + 1
+    found[j] = Some(x)
+  }
+  let mut failed = 0
+  let mut failed_name = ""
+  for j in 0..<nf {
+    match found[j] {
+      None => ()
+      Some(x) => {
+        let same = match prior.get(fields[j].name) {
+          Some(px) => physical_equal(px, x)
+          None => false
+        }
+        if same {
+          found[j] = Some(walked.get(fields[j].name).unwrap_or(base_codec::Json::Null))
+          continue
+        }
+        let y = sh_walk(x, fields[j].ty, ctx)
+        if ctx.status == 0 {
+          found[j] = Some(y)
+        } else {
+          found[j] = None
+          if sh_first_failed(failed, failed_name, fields[j].name) {
+            failed = ctx.status
+            failed_name = fields[j].name
+          }
+          ctx.status = 0
+        }
+      }
+    }
+  }
+  if failed != 0 {
+    ctx.status = failed
+    return base_codec::Json::Null
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(nf)
+  for j in 0..<nf {
+    match found[j] {
+      Some(base_codec::Json::Null) => if fields[j].skip_none { continue } else { out.push((fields[j].name, base_codec::Json::Null)) }
+      Some(y) => out.push((fields[j].name, y))
+      None => {
+        if fields[j].omit_missing && !all_default { continue }
+        let value = if fields[j].dflt || all_default {
+          sch_default(fields[j].ty)
+        } else {
+          match fields[j].ty {
+            SchTy::Opt(_) => base_codec::Json::Null
+            _ => return sh_wrong(ctx)
+          }
+        }
+        if fields[j].skip_none && value is base_codec::Json::Null {
+          continue
+        }
+        out.push((fields[j].name, value))
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
 /// Whether two types are the same as written (`Kind`s and `Ref`s by their number, the rest by their parts): a value of
 /// one walks as the other as it walks as itself.
 fn sh_ty_same(a : SchTy, b : SchTy) -> Bool {
